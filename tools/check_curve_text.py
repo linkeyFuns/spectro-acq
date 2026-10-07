@@ -1,4 +1,5 @@
-"""曲线刻度/文字几何验证（纯计算，不建界面 —— 快且可当回归测试跑）。
+# -*- coding: utf-8 -*-
+"""曲线刻度/文字几何验证 —— **直接引用 sp_gui 里的真实几何实现**。
 
 问题（fun 2026-10-07 反馈）：
   ① 波长刻度数字与轴标题「波长 nm」重叠
@@ -6,61 +7,63 @@
   ③ 窄画布上刻度挤成一团
 根因：刻度间隔按固定"目标 8 个"算，与画布实际宽度无关；轴标题与刻度同行同高。
 
-本脚本复刻 sp_gui 的布局公式，在多种画布尺寸下断言：
-  ① 任意两段文字包围盒不相交
-  ② 所有文字都在画布内（不被框遮住）
-  ③ 刻度行与轴标题行不同
-  ④ 相邻刻度的像素间距 ≥ 每标签所需宽度
+★ 2026-10-08 重要修正（fun 的 P1 清单第 11 条）
+---------------------------------------------
+原来这个脚本**把 sp_gui 的布局公式另抄了一遍**再验证。后果是致命的：
+sp_gui 里的公式改了、抄的这份没跟着改，脚本照样打印"全部通过" ——
+**这条回归是假的**，它只证明"抄本自己和自己一致"。
+
+现在改成：
+  · 几何常量与曲线几何函数直接 `import sp_gui`（`CURVE_*` / `curve_geom`）；
+  · 刻度间隔用真实的 `_nice_step` / `_nice_step_for_width`；
+  · 只在本地保留"字符宽度估算"这一层（`CURVE_CHAR_W × 字数`）——
+    它是**对 Tk 字体度量的近似**，属于测试自己的模型，不该由产品代码提供。
+  · 另加两条元断言：几何常量必须还存在于 sp_gui（防改名后静默失效）、
+    App 的绘制代码必须引用这些常量而不是写死数字（防抽出来的常量被架空）。
+
+运行：必须用带 tkinter 的 64 位 Python（sp_gui 顶部 import tkinter）。
+      C:\\Users\\15418\\AppData\\Local\\Programs\\Python\\Python313\\python.exe tools\\check_curve_text.py
+退出码 0 = 通过。
 """
-import math
+import os
+import sys
 
-TICK_H = 10      # 8px 字高 + 余量
-CHAR_W = 4.5     # 保守字宽（8px 字号）
-PAD_L, PAD_R, PAD_T, PAD_B = 68, 16, 14, 40
-EDGE_GUARD = 14  # 距左右边界小于它就改锚点
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, BASE)
 
+try:
+    import sp_gui
+except ImportError as e:
+    raise SystemExit('[SKIP/FAIL] 无法导入 sp_gui（需要带 tkinter 的 64 位 Python）：%s' % e)
 
-def nice_step(span, target):
-    if span <= 0:
-        return 1.0
-    raw = span / float(target)
-    mag = 10.0 ** math.floor(math.log10(raw))
-    for m in (1.0, 2.0, 2.5, 5.0, 10.0):
-        if raw <= m * mag:
-            return m * mag
-    return 10.0 * mag
+# ---- 真实几何：常量与纯函数都来自 sp_gui ----
+CURVE_PAD = sp_gui.CURVE_PAD
+EDGE_GUARD = sp_gui.CURVE_EDGE_GUARD
+TICK_DY = sp_gui.CURVE_TICK_DY
+TITLE_DY = sp_gui.CURVE_TITLE_DY
+YLABEL_DX = sp_gui.CURVE_YLABEL_DX
+TICK_H = sp_gui.CURVE_LABEL_H
+CHAR_W = sp_gui.CURVE_CHAR_W          # 唯一属于"测试自己的近似"
 
-
-def nice_step_for_width(span, px, per_label=44):
-    """★ 2026-10-07：按画布实际像素宽挑刻度间隔，避免标签叠字。"""
-    if span <= 0 or px <= 0:
-        return 1.0
-    usable = max(60.0, float(px) - 24.0)
-    n = max(2, min(12, int(usable // float(per_label))))
-    return nice_step(span, n)
+# ---- 测试用的数据范围（与 sp_gui 里扫描曲线的默认量程一致）----
+NM0, NM1, VMAX = 400.0, 700.0, 12000.0
 
 
-def layout(w, h, nm0=400.0, nm1=700.0, vmax=12000.0):
-    x0, y0 = PAD_L, PAD_T
-    x1, y1 = w - PAD_R, h - PAD_B
-    vtop = max(vmax * 1.12, 1.0)
-
-    def sx(nm):
-        return x0 + (nm - nm0) / float(nm1 - nm0) * (x1 - x0)
-
-    def sy(v):
-        return y1 - max(min(v, vtop), 0.0) / vtop * (y1 - y0)
-
-    return dict(x0=x0, y0=y0, x1=x1, y1=y1, sx=sx, sy=sy, vtop=vtop,
-                xstep=nice_step_for_width(nm1 - nm0, x1 - x0),
-                ystep=nice_step(vtop, 5))
+def layout(w, h):
+    """真实几何：sp_gui.curve_geom（不是抄本）。"""
+    return sp_gui.curve_geom(w, h, NM0, NM1, VMAX, '波长 nm')
 
 
-def texts_of(L, xlabel='波长 nm'):
+def texts_of(L):
+    """把"这一帧会画出的所有文字"列成 (名字, 包围盒)。
+
+    ★ 缩放/位置全部取自真实几何 L；这里只负责按 Tk 的 anchor 语义
+      把文字换算成包围盒（这一步必须有人做，属于测试的度量模型）。
+    """
     out = []
     step = L['xstep']
-    nm = step * (int(400.0 / step) + (1 if abs(400.0 % step) > 1e-9 else 0))
-    while nm <= 700.0 + 1e-9:
+    nm = step * (int(NM0 / step) + (1 if abs(NM0 % step) > 1e-9 else 0))
+    while nm <= NM1 + 1e-9:
         x = L['sx'](nm)
         if x - L['x0'] < EDGE_GUARD:
             anc, dx = 'w', 3
@@ -69,7 +72,7 @@ def texts_of(L, xlabel='波长 nm'):
         else:
             anc, dx = 'n', 0
         half = len('%g' % round(nm, 6)) * CHAR_W
-        y0 = L['y1'] + 6
+        y0 = L['y1'] + TICK_DY
         if anc == 'n':
             bb = (x - half, y0, x + half, y0 + TICK_H)
         elif anc == 'w':
@@ -82,11 +85,12 @@ def texts_of(L, xlabel='波长 nm'):
     while v <= L['vtop'] + 1e-9:
         y = L['sy'](v)
         half = len('%g' % round(v, 6)) * CHAR_W
-        out.append(('y:%g' % v, (L['x0'] - 6 - 2 * half, y - 5, L['x0'] - 6, y + 5)))
+        out.append(('y:%g' % v,
+                    (L['x0'] - YLABEL_DX - 2 * half, y - 5, L['x0'] - YLABEL_DX, y + 5)))
         v += L['ystep']
     ax = (L['x0'] + L['x1']) / 2
-    out.append(('轴标题', (ax - len(xlabel) * CHAR_W, L['y1'] + 22,
-                          ax + len(xlabel) * CHAR_W, L['y1'] + 22 + TICK_H)))
+    out.append(('轴标题', (ax - len(L['xlabel']) * CHAR_W, L['y1'] + TITLE_DY,
+                          ax + len(L['xlabel']) * CHAR_W, L['y1'] + TITLE_DY + TICK_H)))
     return out
 
 
@@ -104,7 +108,6 @@ def check(w, h):
     ty = [t[1][1] for t in texts if t[0].startswith('x:')]
     ay = [t[1][1] for t in texts if t[0] == '轴标题']
     sep = bool(ay) and bool(ty) and min(ay) > max(ty)
-    # 相邻刻度像素间距
     xs = sorted(t[1] for t in texts if t[0].startswith('x:'))
     gaps = [xs[i + 1][0] - xs[i][2] for i in range(len(xs) - 1)]
     min_gap = min(gaps) if gaps else 999
@@ -121,7 +124,21 @@ def ck(cond, name, detail=''):
                          ('（%s）' % detail) if detail else ''))
 
 
-print('== 曲线文字几何验证 ==')
+print('== 曲线文字几何验证（几何取自 sp_gui 真实实现）==')
+
+# ---- 元断言：产品代码里必须还留着这些常量/函数，且绘制代码引用它们 ----
+_src = open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+for _n in ('CURVE_PAD', 'CURVE_EDGE_GUARD', 'CURVE_TICK_DY', 'CURVE_TITLE_DY',
+           'CURVE_YLABEL_DX', 'CURVE_LABEL_H', 'CURVE_CHAR_W', 'curve_geom'):
+    ck(hasattr(sp_gui, _n), 'sp_gui 仍导出 %s（否则本验证会静默失效）' % _n)
+ck('curve_geom' in _src and '_curve_layout' in _src
+   and 'curve_geom(w, h, nm0, nm1, vmax' in _src.replace('\n', ' ').replace('  ', ' '),
+   'App._curve_layout 确实调用模块级 curve_geom（没有另起一份公式）')
+ck("L['y1'] + CURVE_TICK_DY" in _src and "L['y1'] + CURVE_TITLE_DY" in _src
+   and "L['x0'] - CURVE_YLABEL_DX" in _src,
+   '绘制代码引用常量而不是写死 6 / 22 / -6（常量没被架空）')
+
+print()
 for w, h in ((200, 100), (320, 182), (500, 200), (760, 300)):
     L, texts, ov, out, sep, mg = check(w, h)
     print('画布 %3dx%-4d xstep=%-6g 文字 %d 条' % (w, h, L['xstep'], len(texts)))
@@ -138,6 +155,10 @@ narrow = len([1 for t in texts_of(layout(200, 100)) if t[0].startswith('x:')])
 wide = len([1 for t in texts_of(layout(760, 300)) if t[0].startswith('x:')])
 print('200px → %d 个刻度；760px → %d 个' % (narrow, wide))
 ck(narrow < wide, '窄画布刻度更少', '%d < %d' % (narrow, wide))
+# 直接对真实函数下断言，而不是通过渲染结果间接推断
+ck(sp_gui._nice_step_for_width(300.0, 200 - CURVE_PAD[0] - CURVE_PAD[1])
+   > sp_gui._nice_step_for_width(300.0, 760 - CURVE_PAD[0] - CURVE_PAD[1]),
+   '_nice_step_for_width 本身随像素宽单调变化（真实函数）')
 
 print()
 if FAILS:

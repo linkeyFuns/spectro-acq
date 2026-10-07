@@ -9,8 +9,10 @@ stdin  收一行命令；stdout 输出一行一个 JSON（纯 ASCII，ensure_asc
 """
 import ctypes
 import datetime
+import functools
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -145,6 +147,64 @@ def log_to_file(msg):
                     % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), msg))
     except OSError:
         pass
+
+
+def _stamp():
+    """文件名时间戳：精确到**秒**。
+
+    ★ 2026-10-08：原为 `%Y%m%d_%H%M`（只到分钟）。同一分钟里连跑两次
+    （改个参数重扫、中止后立刻重来、或"测一次暗本底"点两下）会算出
+    **同一个文件名**；而各任务打开文件分别用 `'w'`（新建，直接覆盖）
+    或 `'a'`（续写，把两次数据接在一起）—— 两种都是**静默的数据损坏**。
+    """
+    return datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+
+
+def unique_path(path):
+    """文件已存在则自动加 `_2` / `_3` … 后缀，绝不覆盖已有数据。
+
+    与 `_stamp()` 是两道**独立**防线：秒级时间戳把碰撞概率降到接近 0，
+    这个函数保证"万一还是撞了"也不会毁掉先到的那份。
+    返回真正可用的路径（调用方必须用返回值，不要再用原 path）。
+    """
+    if not os.path.exists(path):
+        return path
+    root, ext = os.path.splitext(path)
+    n = 2
+    while os.path.exists('%s_%d%s' % (root, n, ext)):
+        n += 1
+    return '%s_%d%s' % (root, n, ext)
+
+
+def long_task(fn):
+    """把 Worker 方法标记为「长任务」：进入时置 `task_running`，退出（含异常）必清零。
+
+    ★ 为什么必须由装饰器统一管（2026-10-08 修）
+    ------------------------------------------
+    daemon 的高压看门狗靠 `task_running` 判断"现在能不能把高压归零"。
+    此前**会持续采集**的 8 条任务里只有 3 条（`do_darkscan` / `do_scan` /
+    `do_tscan`）手工置了这个标志，另外 5 条没置：
+        do_darkbase · do_wlcal · do_chain_check · do_aux1_test · mon_start
+    后果：客户端一旦断连（超时 / 重连 / 关窗），8 秒后看门狗把高压归零，
+    而任务还在继续跑 —— **后面所有点都是"无增益"的假数据，且不报错。**
+
+    手工置位的问题是"新加一条长任务时容易忘了配对 try/finally"。
+    换成装饰器后，配对只写一次，新任务只要记得贴标签就不会漏。
+    回归用例见 `tools/scan_dry_run.py` 用例 21（用 AST 枚举 Worker 的
+    所有长任务方法，逐个验证置位与清零，**包括抛异常时**）。
+
+    嵌套调用安全：内层退出时恢复外层进入前的值，不会提前清零。
+    """
+    @functools.wraps(fn)
+    def wrapper(self, *a, **kw):
+        prev = self.task_running
+        self.task_running = True
+        try:
+            return fn(self, *a, **kw)
+        finally:
+            self.task_running = prev
+    wrapper._is_long_task = True      # 供用例 21 用 AST/属性枚举
+    return wrapper
 
 
 class Worker:
@@ -1112,6 +1172,7 @@ class Worker:
         except Exception as e:                       # noqa: BLE001
             emit({'t': 'issue', 'msg': '读单色仪状态失败：%r' % e})
 
+    @long_task
     def do_chain_check(self):
         """触发 / 计数链路自检 —— 回答"为什么一点计数都没有"。
 
@@ -1247,6 +1308,7 @@ class Worker:
                                      '（RUN_GRATING_FILTER_CHECK.bat 菜单 4），'
                                      '用万用表量后面板 AUX1（黑笔接外壳、红笔接芯线）'})
 
+    @long_task
     def do_aux1_test(self, secs=40.0, hold=3.0):
         """AUX1（后面板）电平测试：输出 ±5 V 慢方波，便于用万用表 / 示波器量。
 
@@ -1584,6 +1646,7 @@ class Worker:
             return y0, 'scan(%.0fnm)' % x0
         return y0 + (y1 - y0) * (wl_nm - x0) / (x1 - x0), 'scan(%.1fnm)' % wl_nm
 
+    @long_task
     def do_darkbase(self, n=30, note=''):
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
@@ -1621,8 +1684,7 @@ class Worker:
 
         # 存 CSV（带元数据头）+ JSON 基线文件
         os.makedirs(SNAP_DIR, exist_ok=True)
-        ts = datetime.datetime.now().strftime('%Y%m%d_%H%M')
-        csv_path = os.path.join(SNAP_DIR, 'darkbase_%s.csv' % ts)
+        csv_path = unique_path(os.path.join(SNAP_DIR, 'darkbase_%s.csv' % _stamp()))
         meta = self._meta_line('暗本底基线')
         with open(csv_path, 'w', encoding='utf-8') as f:
             f.write('# %s\n' % meta)
@@ -1643,6 +1705,7 @@ class Worker:
         log_to_file('暗本底基线 %.0f cps (n=%d)' % (mean, len(vals)))
 
     # ---------- 随波长扫描的暗本底基线（fun 2026-10-07 提的设计）----------
+    @long_task
     def do_darkscan(self, start=400.0, stop=700.0, step=5.0, nrec=1, bwth=-1):
         """★ 逐波长测暗本底 → 暗本底扫描基线.csv（每个波长一个暗值）。
 
@@ -1681,8 +1744,7 @@ class Worker:
                                                 + self.rec_window + 0.7))})
         emit({'t': 'log', 'msg': '══' * 29})
 
-        self.task_running = True
-        self.task_name = '暗本底扫描基线'
+        self.task_name = '暗本底扫描基线'   # task_running 由 @long_task 管（见装饰器注释）
         rows, t0 = [], time.time()
         try:
             for i, w in enumerate(wls):
@@ -1718,7 +1780,6 @@ class Worker:
                       'wl': w, 'elapsed': time.time() - t0,
                       'msg': '%d/%d  %.1f nm  %.0f cps' % (i + 1, n, w, cps)})
         finally:
-            self.task_running = False
             self.task_name = ''
 
         if len(rows) < 3:
@@ -1843,6 +1904,7 @@ class Worker:
         step = wls[1] - wls[0]
         return wls[i] + 0.5 * (y0 - y2) / den * step, y1, True
 
+    @long_task
     def do_wlcal(self, center=253.65, span=2.0, step=0.1):
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能标定'})
@@ -1906,8 +1968,8 @@ class Worker:
         peak_nm, peak_c, ok = self.find_peak(wls, counts, bg)
         delta = peak_nm - center
         os.makedirs(SNAP_DIR, exist_ok=True)
-        ts = datetime.datetime.now().strftime('%Y%m%d_%H%M')
-        csv_path = os.path.join(SNAP_DIR, 'wlcal_%s_%.2fnm.csv' % (ts, center))
+        csv_path = unique_path(
+            os.path.join(SNAP_DIR, 'wlcal_%s_%.2fnm.csv' % (_stamp(), center)))
         with open(csv_path, 'w', encoding='utf-8') as f:
             f.write('# %s\n' % self._meta_line('Hg 波长标定'))
             f.write('# nominal=%.4f span=%.2f step=%.3f bg_wl=%.2f bg=%.0f\n'
@@ -1957,6 +2019,7 @@ class Worker:
         'resume_from': '',    # 指定要续扫的 CSV 路径（留空 = 新建）
     }
 
+    @long_task
     def do_scan(self, cfg=None):
         """通用波长扫描。cfg 为 dict，缺项取 SCAN_DEFAULTS。"""
         # ★★ seq0 必须在这里拍（任何耗时动作之前），2026-10-07 修 bug：
@@ -2163,26 +2226,112 @@ class Worker:
 
         # ---- 断点续扫：找同名 CSV，跳过已完成点 ----
         os.makedirs(SNAP_DIR, exist_ok=True)
-        ts = datetime.datetime.now().strftime('%Y%m%d_%H%M')
         tag = c.get('tag') or ''
-        fname = 'spectrum_%s%s.csv' % (ts, ('_' + tag) if tag else '')
-        csv_path = os.path.join(SNAP_DIR, fname)
+        fname = 'spectrum_%s%s.csv' % (_stamp(), ('_' + tag) if tag else '')
+        csv_path = unique_path(os.path.join(SNAP_DIR, fname))
         done = {}
         if c['resume'] and c.get('resume_from'):
-            csv_path = c['resume_from']
+            rp = os.path.abspath(os.path.expanduser(str(c['resume_from'])))
+            snap_abs = os.path.abspath(SNAP_DIR)
+            # ★ 2026-10-08 ①：目录限制。原来 resume_from 是**任意路径**——
+            #   一次手误（或界面传错）就能把不相干的 CSV 当成"已完成点"：
+            #   轻则本次大面积跳过、产出残缺谱，重则往别的数据文件里续写。
+            #   只允许数据目录内的文件；越界一律拒绝并说明原因（不静默改成新建）。
+            if os.path.dirname(rp) != snap_abs:
+                emit({'t': 'issue', 'msg': '续扫被拒绝：文件不在数据目录内\n'
+                                           '  给的是：%s\n  只允许：%s'
+                      % (rp, snap_abs)})
+                return
             try:
-                with open(csv_path, 'r', encoding='utf-8') as f:
+                hdr_txt = []
+                rows_txt = []
+                with open(rp, 'r', encoding='utf-8') as f:
                     for line in f:
-                        if line.startswith('#') or line.startswith('wavelength'):
+                        if line.startswith('#'):
+                            hdr_txt.append(line)
+                            continue
+                        if line.startswith('wavelength'):
                             continue
                         p = line.split(',')
                         if len(p) >= 2:
-                            done[float(p[0])] = line.rstrip('\n')
+                            try:
+                                # ★ 2026-10-08 ③：波长统一 round(4) 当键。
+                                #   原来直接 float(文件里的 '%.4f') 与主循环里
+                                #   算出来的 w（start + i*step，浮点误差如
+                                #   400.10000000000002）**不相等** ⇒ 该点判不出"已完成"，
+                                #   于是重测一遍、同一波长在文件里出现两行。
+                                rows_txt.append((round(float(p[0]), 4),
+                                                 line.rstrip('\n')))
+                            except ValueError:
+                                continue
+                done = dict(rows_txt)
+
+                # ★ 2026-10-08 ②：表头参数校验。把续扫文件里的测量条件与本次
+                #   要跑的条件比一遍 —— **步长不一致必须拒绝**（波长栅格都不同，
+                #   硬接起来就是错位的谱）；其余条件（累加次数 / 高压 / 光栅 /
+                #   狭缝 / 出口缝刻度）不一致时明确告警但继续，
+                #   因为"接在一起但不是同一条件"是实验事实，程序不该替人做主，
+                #   但也不能装作没看见（跨条件的数据不可直接比较）。
+                hdr = {}
+                for m in re.finditer(r'([A-Za-z_\u4e00-\u9fff][\w\u4e00-\u9fff]*)\s*=\s*([^\s]+)',
+                                     ''.join(hdr_txt)):
+                    hdr.setdefault(m.group(1), m.group(2))
+                if hdr:
+                    try:
+                        h_step = float(hdr.get('step', 'nan'))
+                    except ValueError:
+                        h_step = float('nan')
+                    if h_step == h_step and abs(h_step - step) > 1e-6:
+                        emit({'t': 'issue',
+                              'msg': '续扫被拒绝：步长不一致（文件 %.4f nm / 本次 %.4f nm）'
+                                     '——波长栅格不同，接起来会错位' % (h_step, step)})
+                        return
+                    try:
+                        h_nrec = int(float(hdr.get('nrec', '0')))
+                    except ValueError:
+                        h_nrec = 0
+                    diffs = []
+                    if h_nrec and h_nrec != nrec:
+                        diffs.append('累加次数 %d → %d' % (h_nrec, nrec))
+                    for key, label in (('grating', '光栅'), ('slit', '入口缝'),
+                                       ('出口缝刻度', '出口缝刻度'),
+                                       ('HV', '高压'), ('BWTH', 'BWTH')):
+                        a, b = hdr.get(key), None
+                        if key == 'HV':
+                            b = '%.0f' % (-abs(self.fv('AUX2?') or 0.0) * HV_SCALE)
+                        elif key == 'BWTH':
+                            b = str(self.qy('BWTH?') or '?')
+                        elif key == 'grating':
+                            _g = ctypes.c_int(0)
+                            if self.sham_ok:
+                                self.cif.ShamrockGetGrating(0, ctypes.byref(_g))
+                            b = str(_g.value)
+                        elif key == 'slit':
+                            _s = ctypes.c_float(0)
+                            if self.sham_ok:
+                                self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(_s))
+                            b = '%.1f' % _s.value
+                        elif key == '出口缝刻度':
+                            try:
+                                b = (sp_optics.exit_slit_text() or '').split()[0] \
+                                    if sp_optics.exit_slit_text() else ''
+                            except Exception:
+                                b = ''
+                        if a and b and a != b:
+                            diffs.append('%s %s → %s' % (label, a, b))
+                    if diffs:
+                        emit({'t': 'issue',
+                              'msg': '⚠ 续扫条件与文件头不同：%s\n'
+                                     '  接在同一文件里的数据跨条件，**不可直接比较**；'
+                                     '如无必要建议改为新建。' % '；'.join(diffs)})
+
                 emit({'t': 'log', 'msg': '续扫：%s 已有 %d 个点，将跳过'
                                          % (os.path.basename(csv_path), len(done))})
             except OSError:
                 emit({'t': 'issue', 'msg': '续扫文件打不开 → 改为新建'})
                 done = {}
+            else:
+                csv_path = rp        # ★ 校验通过才认这个路径（越界/步长不符已 return）
 
         is_new = not os.path.exists(csv_path)
         # 预估耗时：用现场实测的固定成本（见文件头 SCAN_*_S 注释）
@@ -2210,8 +2359,7 @@ class Worker:
                 bins_f.write('# %s\n' % self._meta_line('波长扫描（全 bin）'))
 
         # ★ seq0 已在函数入口拍好（见上），这里不再重复拍 —— 重复拍会把中止序号吃掉
-        self.task_running = True            # ★ 长任务置位：看门狗不归零、保活让路
-        self.task_name = '波长扫描'
+        self.task_name = '波长扫描'          # task_running 由 @long_task 管（见装饰器注释）
         ok_pts = fail_pts = skip_pts = 0
         bg_peak = 0.0            # 峰点处用的基线值（逐波长扣减时不是常数）
         t_start = time.time()
@@ -2250,7 +2398,10 @@ class Worker:
                     self._pause_pos = '%d/%d  %.2f nm' % (i + 1, n, w)
                     if self.wait_if_paused(seq0):
                         break
-                    if w in done:
+                    # ★ 2026-10-08：与续扫读文件时同一口径 —— 都用 round(w,4) 当键，
+                    #   否则 start+i*step 的浮点误差（如 400.10000000000002）
+                    #   会让"已完成"的点判不出来，重测一遍、同一波长写两行。
+                    if round(w, 4) in done:
                         skip_pts += 1
                         continue
 
@@ -2338,7 +2489,6 @@ class Worker:
                     f.write('# ok=%d fail=%d skip=%d total_elapsed_s=%.1f\n'
                             % (ok_pts, fail_pts, skip_pts, time.time() - t_start))
         finally:
-            self.task_running = False           # ★ 无论如何都要清标志
             self.task_name = ''
             if bins_f:
                 bins_f.close()
@@ -2414,6 +2564,7 @@ class Worker:
     #   真实场景里"触发线掉了"是常见故障，不能让它把进程挂死。
     TSCAN_MAX_FAIL = 10
 
+    @long_task
     def do_tscan(self, cfg=None):
         """单波长时间扫描：波长固定，记录计数率随时间的变化。
 
@@ -2560,10 +2711,9 @@ class Worker:
 
         # ---- 文件 ----
         os.makedirs(SNAP_DIR, exist_ok=True)
-        ts = datetime.datetime.now().strftime('%Y%m%d_%H%M')
         tag = c.get('tag') or ''
-        fname = 'timescan_%s%s.csv' % (ts, ('_' + tag) if tag else '')
-        csv_path = os.path.join(SNAP_DIR, fname)
+        fname = 'timescan_%s%s.csv' % (_stamp(), ('_' + tag) if tag else '')
+        csv_path = unique_path(os.path.join(SNAP_DIR, fname))
 
         per_pt = (SCAN_FIX_FAST_S + nrec * (self.rec_window + 0.05) + SCAN_BINB_S + interval)
         if n_want > 0:
@@ -2585,8 +2735,7 @@ class Worker:
         emit({'t': 'log', 'msg': '═' * 58})
 
         # ★ seq0 已在函数入口拍好（见上），这里不再重复拍 —— 重复拍会把中止序号吃掉
-        self.task_running = True
-        self.task_name = '时间扫描'
+        self.task_name = '时间扫描'          # task_running 由 @long_task 管（见装饰器注释）
         rows = []
         fail_pts = 0
         consec_fail = 0
@@ -2687,7 +2836,6 @@ class Worker:
                 f.write('# ok=%d fail=%d total_elapsed_s=%.1f aborted=%d\n'
                         % (len(rows), fail_pts, time.time() - t_start, int(aborted)))
         finally:
-            self.task_running = False
             self.task_name = ''
 
         el = time.time() - t_start
@@ -2759,6 +2907,16 @@ class Worker:
         with self.io_lock:
             if not self.gpib_ok:
                 return None
+            # ★ 2026-10-08：与 read_once 对齐，先同步窗口。
+            #   理由同 `_sync_window` 的 docstring：`rec_window` 既是
+            #   `_wait_records` 的等待判据、又是 `cps = tot / rec_window` 的分母。
+            #   扫描路径过去靠 `do_scan` 开头按配置写一次就算数，但
+            #   ① BWTH 写入被仪器拒绝时返回码不报错；② 会话中途有人用
+            #   「SR430 配置」页改过档位 —— 两种情况都会让 wait 与分母错档，
+            #   表现为"采集没采满 + cps 虚高数倍，且不报错"。
+            #   代价是每点一次 `BWTH?` 查询（约 20 ms / 每点 2.5 s ≈ 0.8%），
+            #   换掉一个静默错数据的风险，值得。
+            self._sync_window()
             _t = [time.time()]
             self.wr('CLRS')
             time.sleep(0.15)
@@ -2811,8 +2969,8 @@ class Worker:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
             return
         os.makedirs(SNAP_DIR, exist_ok=True)
-        self.mon['csv_path'] = os.path.join(
-            SNAP_DIR, 'gui_monitor_%s.csv' % datetime.datetime.now().strftime('%Y%m%d_%H%M'))
+        self.mon['csv_path'] = unique_path(os.path.join(
+            SNAP_DIR, 'gui_monitor_%s.csv' % _stamp()))
         self.mon['csv'] = open(self.mon['csv_path'], 'w', encoding='utf-8')
         self.mon['csv'].write('elapsed_s,cps,total_counts,peak_bin_counts\n')
         self.mon['rows'] = 0

@@ -45,6 +45,7 @@ TOOLS_PY = [
     'grating_filter_check.py', 'repeat_test.py',
     'pe_imports.py',            # 读 PE 导入表：现场判断"缺哪个系统 DLL"
     'check_dist_drift.py',      # 现场自校验：包内文件有没有被手改过
+    'check_curve_text.py',      # 曲线刻度/文字几何回归（直接 import 真实 sp_gui）
 ]
 
 # ---- 文档（《光谱仪使用手册》md + html + 图示）----
@@ -343,27 +344,32 @@ echo  Self test (offline - no instrument touched)
 echo ============================================================
 echo.
 
-echo [1/5] GUI style (no hardcoded fonts / colors)
+echo [1/6] GUI style (no hardcoded fonts / colors)
 "%PY%" "%~dp0tools\check_gui_style.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [2/5] GUI smoke test (builds the real UI headless)
+echo [2/6] GUI smoke test (builds the real UI headless)
 "%PY%" "%~dp0tools\gui_smoke_test.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [3/5] Log levels and colors
+echo [3/6] Log levels and colors
 "%PY%" "%~dp0tools\log_verify.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [4/5] Backend dry run (20 cases, fake instrument)
+echo [4/6] Curve text geometry (tick / label overlap)
+"%PY%" "%~dp0tools\check_curve_text.py"
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo [5/6] Backend dry run (24 cases, fake instrument)
 "%~dp0py32\python.exe" -u "%~dp0tools\scan_dry_run.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [5/5] Package integrity (files vs build manifest)
+echo [6/6] Package integrity (files vs build manifest)
 "%~dp0py32\python.exe" -u "%~dp0tools\check_dist_drift.py"
 if errorlevel 1 set "FAIL=1"
 
@@ -489,7 +495,7 @@ README = u"""# 光谱仪控制台 SpectroConsole
 
 ---
 
-## 第一次用：三步
+## 第一次用：四步
 
 ### 0. 先跑一次 `CHECK_ENV.bat`（读一读，改不动任何东西）
 
@@ -519,7 +525,7 @@ README = u"""# 光谱仪控制台 SpectroConsole
 
 ### 3. 双击 `SELFTEST.bat`
 
-五项自检应该**全绿**（不需要连仪器）。全绿之后就可以用了。
+六项自检应该**全绿**（不需要连仪器）。全绿之后就可以用了。
 
 ### 4. 首次使用前：各测一次暗本底基线
 
@@ -595,7 +601,7 @@ SpectroConsole\\
   sp_gui.py sp_style.py sp_optics.py  界面（64 位 Python 跑）
   py32\\                               后端 + 自带的 32 位 Python 解释器
   dll\\                                ShamrockCIF.dll + atshamrock.dll
-  tools\\                              自检 5 件套 + 出图
+  tools\\                              自检 6 件套 + 出图
   文档\\                               使用手册（.md + **.html**）+ 图示\\ + 程序说明 + 文件清单
   现场验证_SR430快照\\                  数据输出（程序自动建）
 ```

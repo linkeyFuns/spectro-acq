@@ -40,6 +40,11 @@
 .slidep/
 .spectro_lock.json
 
+# 运行时会自己改写的文件：留在磁盘上，但不要入库（否则每次跑程序仓库都是脏的）
+gui_heartbeat.txt
+操作日志.md
+runtime_python.txt
+
 # ---- 通用 ----
 __pycache__/
 *.pyc

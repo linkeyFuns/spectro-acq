@@ -1,7 +1,32 @@
-1.0.0-rc1
+1.1.0-rc1
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
+
+变更史
+------
+1.1.0-rc1  （2026-10-08 · P1 加固，报告《光谱软件_工程化体检报告_20261007》§七 P1）
+  · 长任务生命周期统一：新增 @long_task 装饰器，覆盖 do_scan / do_tscan /
+    do_darkscan / do_darkbase / do_wlcal / do_chain_check / do_aux1_test 七条。
+    此前 8 条持续采集的任务里只有 3 条手工置了 task_running，
+    客户端断连后高压看门狗会把高压归零、后面所有点变成"无增益"的假数据且不报错。
+  · daemon 看门狗把"光路监测进行中"也算作忙（原来只有扫描会让路）。
+  · 数据文件名时间戳从"分钟"改到"秒"，并且已存在时自动加 _2/_3 后缀，绝不覆盖。
+  · 断点续扫加固：只允许数据目录内的文件；校验文件头步长（不一致直接拒绝）、
+    其余条件（nrec / 高压 / 光栅 / 狭缝 / 出口缝刻度 / BWTH）不一致时明确告警；
+    判点与读文件统一 round(...,4) 口径。
+  · read_records（扫描主路径）补 _sync_window()，与 read_once 对齐，
+    消除"BWTH 错档 ⇒ 采集没采满 + cps 虚高数倍且不报错"的静默风险。
+  · 曲线几何从 sp_gui 抽成模块级常量 + curve_geom() 纯函数；
+    tools/check_curve_text.py 改为**真 import**（此前它是照公式另抄一遍在自证，
+    公式改了也照样"全绿"）。
+  · 仓库补 README.md / LICENSE / requirements.txt / SELFTEST.bat（6 项自检）；
+    发布包自检也扩到 6 项。取消跟踪运行时会改写的 gui_heartbeat.txt / 操作日志.md。
+
+1.0.0-rc1  （2026-10-08 · 首个纳入版本控制的基线）
+  · P0：emit() 误用第二实参导致"测本波段基线"必崩；daemon 模式下
+    「暂停/继续」「终止」「中止」全部失效；do_hv 无高压上限校验（会烧 PMT）。
+  · 建立 git、VERSION、BUILD_INFO.txt/MANIFEST.sha256 与漂移核对器。
 
 规则
 ----

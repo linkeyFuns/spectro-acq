@@ -199,13 +199,23 @@ class Hub:
 
         所以：长任务进行中（w.task_running）**绝不归零**，并把断连时间戳清掉，
         等任务结束后再重新计时。
+
+        ★ 2026-10-08 补：**光路监测（w.mon['on']）也要让路**。
+        监测是从 mon_start 起一个常驻线程在持续采集的，mon_start 本身立刻返回，
+        所以它不属于"长任务"（task_running 覆盖不到它）——
+        但"客户端断开后高压被归零"对它的伤害与扫描完全一样：
+        监测曲线后半段会变成无增益的假数据，而且照样不报错。
+        （`task_running` 的覆盖面这次一并由 `@long_task` 装饰器统一管，
+          见 sp_worker.long_task 的注释与用例 21。）
         """
         while True:
             time.sleep(5)
-            # 无客户端超时 → 高压归零（安全默认，但长任务进行中必须让路）
+            # 无客户端超时 → 高压归零（安全默认，但长任务/监测进行中必须让路）
             if (self.last_client_gone is not None
                     and time.time() - self.last_client_gone > IDLE_HV_OFF_S):
-                if getattr(self.w, 'task_running', False):
+                busy = (getattr(self.w, 'task_running', False)
+                        or getattr(self.w, 'mon', {}).get('on', False))
+                if busy:
                     # 长任务在跑：不归零，并且把计时起点往后推，
                     # 免得任务结束时"积攒的超时"立刻把高压打掉。
                     self.last_client_gone = time.time()

@@ -1208,17 +1208,33 @@ def main():
         import inspect as _insp
         src_scan = _insp.getsource(sp_worker.Worker.do_scan)
         i_seq = src_scan.find('seq0 = self.abort_seq')
-        i_task = src_scan.find('self.task_running = True')
-        check('17e do_scan 源码：拍 seq0 早于置 task_running（时序正确）',
-              0 <= i_seq < i_task, 'seq0@%d task_running@%d' % (i_seq, i_task))
+
+        # ★ 2026-10-08：`task_running` 已改由 @long_task 装饰器统一置位，
+        #   源码里不再有 `self.task_running = True` 这一行 ——
+        #   原来拿它当"入口锚点"的断言失去意义。换成**更强的等价判据**：
+        #   seq0 必须早于函数体内第一个耗时/有副作用的动作。
+        #   这才是"中止不被吞掉"的真正条件（原 bug 就是 seq0 排在
+        #   光栅切换 + 自动选档探针 + 采暗本底之后，那三段最长 62 秒）。
+        _SIDE = ('self.set(', 'self.wr(', 'self.cif.', 'time.sleep(',
+                 'self.read_records(', 'self.read_once(', 'ShamrockSetGrating',
+                 'self.fv(', 'self.qy(')
+
+        def _first_side(src):
+            hits = [src.find(m) for m in _SIDE]
+            hits = [h for h in hits if h >= 0]
+            return min(hits) if hits else -1
+
+        i_side = _first_side(src_scan)
+        check('17e do_scan 源码：seq0 早于任何耗时/有副作用的动作',
+              0 <= i_seq < i_side, 'seq0@%d 首个动作@%d' % (i_seq, i_side))
         check('17e do_scan 源码：seq0 出现在光栅切换之前',
               i_seq < src_scan.find('ShamrockSetGrating'),
               'seq0@%d SetGrating@%d' % (i_seq, src_scan.find('ShamrockSetGrating')))
         src_ts = _insp.getsource(sp_worker.Worker.do_tscan)
         its = src_ts.find('seq0 = self.abort_seq')
-        check('17e do_tscan 源码：seq0 也拍在最前面',
-              0 <= its < src_ts.find('task_running = True'),
-              'seq0@%d' % its)
+        check('17e do_tscan 源码：seq0 也拍在最前（早于任何耗时动作）',
+              0 <= its < _first_side(src_ts),
+              'seq0@%d 首个动作@%d' % (its, _first_side(src_ts)))
 
         sp_worker.emit = _emit16
 
@@ -1598,6 +1614,201 @@ def main():
         finally:
             sp_worker.emit = _emit20
 
+        # ---------- 用例 21：长任务统一生命周期（@long_task）----------
+        # 背景：daemon 的高压看门狗靠 `task_running` 判断"现在能不能归零高压"。
+        #   此前 8 条会持续采集的任务里只有 3 条手工置了标志，另外 5 条没有 ⇒
+        #   客户端一断连，8 秒后高压被归零，任务却还在跑，
+        #   后面所有点都是"无增益"的假数据**且不报错**。
+        #   现在改由 @long_task 装饰器统一管（配对只写一次，新任务不会漏）。
+        print()
+        print('[21] 长任务统一生命周期：task_running 置位/清零 + 看门狗让路')
+
+        LONG7 = ('do_scan', 'do_tscan', 'do_darkscan', 'do_darkbase',
+                 'do_wlcal', 'do_chain_check', 'do_aux1_test')
+        notag = [n for n in LONG7
+                 if not getattr(getattr(sp_worker.Worker, n, None),
+                                '_is_long_task', False)]
+        check('21a 7 条长任务全部带 @long_task（看门狗才不会误归零高压）',
+              not notag, '缺失：%s' % notag)
+
+        inside21 = []
+        for _n in LONG7:
+            _s = _insp.getsource(getattr(sp_worker.Worker, _n))
+            _body = _s.split('\n', 1)[1] if _s.lstrip().startswith('@') else _s
+            if re.search(r'self\.task_running\s*=', _body):
+                inside21.append(_n)
+        check('21b 长任务函数体内不再手工置位（装饰器是唯一来源，避免两套机制）',
+              not inside21, '仍在手工置位：%s' % inside21)
+
+        w21 = make_worker(FakeInstrument(), tmp)
+        seen21 = []
+        _ro21 = w21.read_once
+
+        def ro21():
+            seen21.append(w21.task_running)
+            return _ro21()
+        w21.read_once = ro21
+        sp_worker.emit = lambda o: None
+        w21.do_darkbase(n=4)
+        check('21c 任务进行中 task_running=True（看门狗会据此让路）',
+              bool(seen21) and all(seen21), str(seen21))
+        check('21c 任务正常结束后 task_running 自动清零',
+              w21.task_running is False, str(w21.task_running))
+
+        w21b = make_worker(FakeInstrument(), tmp)
+
+        def boom21():
+            raise RuntimeError('boom')
+        w21b.read_once = boom21
+        try:
+            w21b.do_darkbase(n=3)
+        except RuntimeError:
+            pass
+        check('21d 任务抛异常时也必须清零（否则高压永远不归零 = 危险）',
+              w21b.task_running is False, str(w21b.task_running))
+
+        class _T21(object):
+            task_running = False
+
+            @sp_worker.long_task
+            def inner(self):
+                return self.task_running
+        t21 = _T21()
+        r_inner = t21.inner()
+        t21.task_running = True          # 模拟"外层已在长任务里"
+        t21.inner()
+        check('21e 嵌套安全：内层退出恢复外层的值，不提前清零',
+              r_inner is True and t21.task_running is True)
+
+        src_d21 = io.open(os.path.join(BASE, 'py32', 'spectro_daemon.py'),
+                          encoding='utf-8').read()
+        seg21 = src_d21[src_d21.find('def watchdog'):]
+        check('21f daemon 看门狗把光路监测也算作"忙"（mon[\'on\'] 时不归零）',
+              'mon' in seg21 and "'on'" in seg21 and 'busy' in seg21)
+
+        # ---------- 用例 22：文件名 = 秒级时间戳 + 冲突不覆盖 ----------
+        # 背景：原来只到分钟（%Y%m%d_%H%M），同一分钟连跑两次会算到同一个文件名，
+        #   而各任务分别用 'w'（覆盖）或 'a'（续写）打开 ⇒ 静默数据损坏。
+        print()
+        print('[22] 数据文件名：秒级时间戳 + 已存在自动改名（绝不覆盖）')
+
+        st22 = sp_worker._stamp()
+        check('22a 时间戳精确到秒（YYYYmmdd_HHMMSS）',
+              len(st22) == 15 and st22[8] == '_' and st22.replace('_', '').isdigit(),
+              st22)
+        src_scan22 = _insp.getsource(sp_worker.Worker.do_scan)
+        check('22a 四个数据任务都改用了 _stamp()（不再有 %Y%m%d_%H%M）',
+              '%Y%m%d_%H%M\')' not in io.open(
+                  os.path.join(BASE, 'py32', 'sp_worker.py'),
+                  encoding='utf-8').read())
+
+        p22 = os.path.join(tmp, 'spectrum_20260101_000000.csv')
+        with io.open(p22, 'w', encoding='utf-8') as f:
+            f.write('x')
+        p22b = sp_worker.unique_path(p22)
+        check('22b 已存在 → 落到 _2 后缀，原文件内容不动',
+              p22b.endswith('spectrum_20260101_000000_2.csv')
+              and os.path.getsize(p22) == 1, os.path.basename(p22b))
+        with io.open(p22b, 'w', encoding='utf-8') as f:
+            f.write('y')
+        check('22c 连续冲突继续递增（_3），不会覆盖 _2',
+              sp_worker.unique_path(p22).endswith('_3.csv'))
+
+        w22 = make_worker(FakeInstrument(), tmp)
+        for _ in range(2):
+            w22.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                         'bg_sub': 0, 'tag': 'uniq22'})
+        # 注意：撞车那次文件名是 ..._uniq22_2.csv，所以用 in 而不是 endswith
+        files22 = sorted(f for f in os.listdir(tmp) if 'uniq22' in f)
+        check('22d 同一秒内连跑两次扫描 → 两个文件，谁也没被覆盖',
+              len(files22) >= 2, str(files22))
+
+        # ---------- 用例 23：断点续扫加固 ----------
+        # 背景：resume_from 原来是**任意路径**、不校验表头、判点用浮点相等。
+        print()
+        print('[23] 断点续扫：目录白名单 + 表头参数校验 + 判点口径统一')
+
+        snap_abs23 = os.path.abspath(sp_worker.SNAP_DIR)
+        outside23 = os.path.join(BASE, 'VERSION')      # 真实存在，但不在数据目录
+        ev23 = []
+        sp_worker.emit = ev23.append
+        w23 = make_worker(FakeInstrument(), tmp)
+        w23.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                     'bg_sub': 0, 'resume': 1, 'resume_from': outside23,
+                     'tag': 'out23'})
+        check('23a 续扫文件不在数据目录 → 拒绝并说明（不静默改成新建）',
+              any(e.get('t') == 'issue' and u'不在数据目录' in e.get('msg', '')
+                  for e in ev23),
+              str([e.get('msg', '')[:26] for e in ev23
+                   if e.get('t') == 'issue'][:2]))
+        check('23b 越界被拒后不产生任何数据文件',
+              not [f for f in os.listdir(tmp) if 'out23' in f])
+
+        rp23 = os.path.join(snap_abs23, 'spectrum_20260101_000000_rs23.csv')
+        with io.open(rp23, 'w', encoding='utf-8') as f:
+            f.write(u'# 测试用续扫文件\n')
+            f.write(u'# 触发模式=内部AUX1(模式B)  start=500.0000 stop=504.0000 '
+                    u'step=2.0000 nrec=1 grating=1 HV=-1000 BWTH=14\n')
+            f.write(u'wavelength_nm,cps\n500.0000,10.0\n502.0000,11.0\n')
+        ev23b = []
+        sp_worker.emit = ev23b.append
+        w23b = make_worker(FakeInstrument(), tmp)
+        w23b.do_scan({'start': 500, 'stop': 504, 'step': 1, 'nrec': 1,
+                      'bg_sub': 0, 'resume': 1, 'resume_from': rp23,
+                      'tag': 'rs23'})
+        check('23c 步长不一致 → 拒绝（波长栅格不同，接起来必然错位）',
+              any(e.get('t') == 'issue' and u'步长' in e.get('msg', '')
+                  for e in ev23b),
+              str([e.get('msg', '')[:26] for e in ev23b
+                   if e.get('t') == 'issue'][:2]))
+        check('23c 步长不符时也没写进那个文件（原文件保持 2 行数据）',
+              io.open(rp23, encoding='utf-8').read().count('nm,cps') == 1
+              and len([1 for x in io.open(rp23, encoding='utf-8')
+                       if x and x[0].isdigit()]) == 2)
+
+        rp23d = os.path.join(snap_abs23, 'spectrum_20260101_000001_rs23d.csv')
+        with io.open(rp23d, 'w', encoding='utf-8') as f:
+            f.write(u'# 触发模式=内部AUX1(模式B)  start=500.0000 stop=500.2000 '
+                    u'step=0.1000 nrec=1\n')
+            f.write(u'wavelength_nm,cps\n500.0000,10.0\n500.1000,11.0\n')
+        ev23d = []
+        sp_worker.emit = ev23d.append
+        w23d = make_worker(FakeInstrument(), tmp)
+        w23d.do_scan({'start': 500.0, 'stop': 500.2, 'step': 0.1, 'nrec': 1,
+                      'bg_sub': 0, 'resume': 1, 'resume_from': rp23d,
+                      'tag': 'rs23d'})
+        d23d = [e for e in ev23d if e.get('t') == 'scan_done']
+        check('23d 续扫真的跳过已采点（skip=2，只补测最后一点）',
+              d23d and d23d[0].get('skip') == 2,
+              'skip=%s' % (d23d[0].get('skip') if d23d else '?'))
+        src_scan23 = _insp.getsource(sp_worker.Worker.do_scan)
+        check('23e 判点与读文件用同一口径（都 round(...,4)）',
+              'round(w, 4) in done' in src_scan23
+              and 'round(float(p[0]), 4)' in src_scan23)
+
+        # ---------- 用例 24：read_records 也要同步窗口 ----------
+        # 背景：`rec_window` 既是等待判据又是 cps 分母。read_once 已有 _sync_window，
+        #   但扫描主路径 read_records 没有 ⇒ BWTH 写入被仪器拒绝、或会话中途有人
+        #   改了档位时，会"没采满 + cps 虚高数倍"，且不报错。
+        print()
+        print('[24] read_records 与仪器实际档位对齐（窗口同步）')
+
+        fake24 = FakeInstrument()
+        fake24.bwth = 16
+        w24 = make_worker(fake24, tmp)
+        w24.bwth = 14
+        w24.t_bin = sp_worker.BIN_WIDTH[14]
+        w24.rec_window = sp_worker.NBINS * w24.t_bin     # 故意造出"不同步"的状态
+        stale24 = w24.rec_window
+        w24.read_records(1)
+        check('24a read_records 会把窗口同步到仪器实际档位（不再拿旧窗口当分母）',
+              abs(w24.rec_window - sp_worker.NBINS * sp_worker.BIN_WIDTH[16]) < 1e-9
+              and abs(w24.rec_window - stale24) > 1e-6,
+              '旧 %.4f s → 新 %.4f s' % (stale24, w24.rec_window))
+        src_rr24 = _insp.getsource(sp_worker.Worker.read_records)
+        check('24b read_records 源码里确实调用了 _sync_window()（防后人删掉）',
+              '_sync_window()' in src_rr24)
+
         sp_worker.emit = _emit16
     finally:
         sp_worker.time.sleep = real_sleep
@@ -1615,7 +1826,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（20 组用例）')
+    print(' ✓ 全部通过（24 组用例）')
     print('=' * 64)
     return 0
 

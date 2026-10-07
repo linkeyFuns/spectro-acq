@@ -1,0 +1,98 @@
+# HiPIMS 时间分辨发射光谱采集系统
+
+控制 **Andor Shamrock SR-500i 单色仪 + Stanford SR430 多通道定标器 + Hamamatsu R928 PMT（配 SR-ASZ-0053 高压）**
+采集 OES 光谱的软件，用于 HiPIMS 放电的波长扫描谱与单波长时间漂移。
+
+> 面向**现场操作者**的说明在发布包里的 `发布包\SpectroConsole\README.md`
+> 与《光谱仪使用手册》（`光谱仪使用手册.html`）。本文件面向**维护这套代码的人**。
+
+---
+
+## 一分钟上手（开发机）
+
+| 想干什么 | 命令 / 双击 |
+|---|---|
+| 起界面（最常用） | `sp_gui.bat`（或发布包里的 `START_GUI.bat`） |
+| 跑全部自检（**不接仪器**，约 1 分钟） | `SELFTEST.bat` |
+| 后端离线干跑（24 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
+| 出谱图 | `tools\plot_spectrum.py --latest`（需隔离环境的 numpy/matplotlib） |
+| 重新打包 | `py32\python.exe tools\build_dist.py` |
+| 核对发布包是否为当前源码 | `py32\python.exe tools\check_dist_drift.py` |
+
+---
+
+## 为什么是"两个 Python"
+
+这不是历史包袱，是**硬件决定的**：
+
+| 角色 | 解释器 | 原因 |
+|---|---|---|
+| 图形界面 `sp_gui.py` | 64 位 Python 3.13（**目标机自装**，须带 tkinter） | 界面 + 绘图 |
+| 后端采集 `py32\*.py` | **32 位** Python 3.13.1（随包内嵌，`py32\`） | 厂商 DLL（`ShamrockCIF.dll` / `gpib-32.dll`）只有 32 位版本 |
+
+两者通过**本机 socket**通信（默认端口 47699），协议是"一行一条 JSON"。
+所以：**两侧解释器不同，不要互相 import**；64 位侧没有 numpy/matplotlib/pandas（也不许装）。
+
+---
+
+## 目录速查
+
+```
+sp_gui.py            图形界面（3064 行，tkinter）
+sp_style.py          界面样式唯一来源（字号 5 档 / 颜色常量）—— sp_gui 里禁裸颜色与字号
+sp_optics.py         人工登记项（SDK 读不到的，如出口手动狭缝的螺旋刻度原值）
+sp_gui.bat           开发机起界面
+SELFTEST.bat         开发机一键自检（5 项）
+VERSION              版本号（第一行机读）
+py32\                32 位后端：sp_worker.py(核心) / spectro_daemon.py / sp_paths.py ...
+tools\               测试与工具：scan_dry_run.py(主回归,24 组) / gui_smoke_test.py /
+                     check_gui_style.py / log_verify.py / check_curve_text.py /
+                     build_dist.py / check_dist_drift.py / plot_spectrum.py
+文档\ / 光谱仪使用手册.*   使用手册（.html 为交付版，内嵌 SVG 图）
+_tmp_merge\          手册的**源分块**（改手册改这里，再跑 assemble.py 生成成品）
+发布包\SpectroConsole\  可交付包（build_dist.py 生成，不入 git）
+现场验证_SR430快照\    测量数据输出目录（程序自动建）
+```
+
+---
+
+## 改代码前后必须知道的三件事
+
+1. **改 `py32\sp_worker.py` 之后必须重启常驻服务**（STOP → START），
+   否则跑的还是旧代码。启动时会打印 sp_worker.py 的 mtime，用来核对。
+2. **改完跑自检**：`SELFTEST.bat`。它包含样式收口检查、GUI 无头冒烟、
+   日志分级、后端 24 组干跑用例、发布包完整性 —— 全绿才算没改坏。
+   曲线相关改动再加 `tools\check_curve_text.py`（纯计算，秒级）。
+3. **测试不许碰真实数据**：自测的 `sp_worker.BASE` 已整体沙箱到临时目录，
+   末尾会断言真实 BASE 下的暗本底基线文件一个字节没动。新写用例请遵守这条。
+
+---
+
+## 数据与基线（容易踩的坑）
+
+- 每个 CSV **头部自带完整元数据**（波长、狭缝、光栅、高压、门宽、累加次数…），
+  单看文件就能追溯当时怎么设的。
+- **暗本底基线是实测数据，不随包分发**。首次使用前必须各测一次：
+  扫波长 → `暗本底扫描基线.csv`；固定波长 → `暗本底基线.json`。
+  机制上没测也不会静默按 0 处理（会明确提示"本次不扣背景"，有用例守着）。
+- 出口手动狭缝**没有固定换算**（无电机/编码器），所以界面只登记旋钮刻度原值，
+  **禁止显示 µm 换算**。跨次比较必须同刻度。`check_dist_drift.py` 会盯着这条。
+
+---
+
+## 版本与交付
+
+- 版本号写在 `VERSION` 第一行（现 `1.0.0-rc1`）。加功能 +次版本，修 bug +修订，
+  现场验证通过转正式时去掉 `-rcN`。
+- 打包时 `tools\build_dist.py` 会把**版本号 + git 提交 + 构建时间 + 每个 .py 的 SHA256**
+  写进包内 `BUILD_INFO.txt` / `MANIFEST.sha256`。
+- 交付前跑 `py32\python.exe tools\check_dist_drift.py`：
+  在开发机比「包内文件 + 当前源码」，在包内比「包内文件 vs 自己的清单」。
+  **这不是形式主义** —— 2026-09 打的包曾漂移 8 天、还在对外显示已判定错误的物理量。
+
+---
+
+## 许可
+
+内部科研软件，未公开发行。第三方组件（含内嵌 Python 的 PSF 许可）见 `LICENSE`。
+`py32\LICENSE.txt` 是内嵌 Python 的许可全文，**分发时不要删**。

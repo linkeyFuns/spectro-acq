@@ -1,0 +1,22 @@
+# ---------------- 运行时：零第三方依赖 ----------------
+# GUI（sp_gui.py，64 位 Python）与后端（py32/，随包分发的 32 位解释器）
+# **只用 Python 标准库**（tkinter / ctypes / socket / json ...），
+# 所以现场部署不需要 pip install 任何东西。
+#
+# 装到目标机上的这些**不是 pip 包**，别在这里找：
+#   · 64 位 Python 3.13（带 tkinter，非 Store 版）  -> python.org 完整安装包
+#   · VC++ 2015-2022 运行库 (x86)                   -> 微软官方 VC_redist.x86.exe
+#     （py32 内嵌的 32 位解释器依赖 Universal CRT，Win8.1 不自带）
+#   · NI-488.2 驱动                                 -> SR430 的 GPIB 依赖
+#   · FTDI 驱动                                     -> 单色仪 USB 依赖
+# 现场逐项判定入口：先跑 CHECK_ENV.bat（只读，八项），全绿再 SELFTEST.bat。
+
+# ---------------- 可选：开发/离线工具脚本 ----------------
+# tools/ 里以下脚本需要第三方库，**只影响这些工具，不影响测量功能**。
+# 本机一律装在隔离环境里，不要污染系统 Python：
+#   C:/Users/15418/.workbuddy/binaries/python/envs/default/Scripts/python.exe
+#
+# numpy                # tools/plot_spectrum.py  tools/slit_plan_plot.py（出图）
+# matplotlib           # 同上
+# Pillow               # tools/build_optics_parts_page.py 等图片处理脚本
+# PyMuPDF              # tools/render_pdf_pages.py 等（从厂商手册提页/提订货号）

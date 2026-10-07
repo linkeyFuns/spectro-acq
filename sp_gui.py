@@ -209,6 +209,44 @@ def _nice_step_for_width(span, px, per_label=44):
     return _nice_step(span, n)
 
 
+# ============ 曲线几何常量（画图与"几何回归测试"共用同一份）============
+# ★ 2026-10-08：这些数字原来直接写死在 App._curve_redraw 里，
+#   而 tools/check_curve_text.py 是**照着公式另抄了一遍**去验证的 ——
+#   公式改了、抄的那份没跟着改，验证照样全绿，等于没验。
+#   现在抽成模块常量 + curve_geom() 纯函数：绘制代码和验证脚本引用**同一份**，
+#   几何一旦被改坏，验证会立刻失败（而不是安静地继续打印"全部通过"）。
+CURVE_PAD = (68, 16, 14, 40)     # 左 / 右 / 上 / 下 内边距
+CURVE_EDGE_GUARD = 14            # 刻度离左右边界小于它 → 换锚点（防被框切掉）
+CURVE_TICK_DY = 6                # x 刻度数字在轴线下方的偏移
+CURVE_TITLE_DY = 22              # 轴标题单独占底部一行（与刻度分开，防叠字）
+CURVE_YLABEL_DX = 6              # y 轴数字与轴线之间的间隙
+CURVE_LABEL_H = 10               # 单行文字包围盒高度（8 px 字号 + 余量）
+CURVE_CHAR_W = 4.5               # 保守字宽（用于估算包围盒，宁可估宽不估窄）
+
+
+def curve_geom(w, h, nm0, nm1, vmax, xlabel='波长 nm'):
+    """纯几何：画布尺寸 + 数据范围 → "数据 → 像素"映射与刻度间隔。
+
+    只看数值、不碰任何控件，所以能在无界面环境里被验证脚本直接调用。
+    """
+    if nm1 <= nm0:
+        nm1 = nm0 + 1.0
+    pad_l, pad_r, pad_t, pad_b = CURVE_PAD
+    x0, y0, x1, y1 = pad_l, pad_t, w - pad_r, h - pad_b
+    vtop = max(vmax * 1.12, 1.0)
+
+    def sx(nm):
+        return x0 + (nm - nm0) / (nm1 - nm0) * (x1 - x0)
+
+    def sy(v):
+        return y1 - max(min(v, vtop), 0.0) / vtop * (y1 - y0)
+
+    return dict(w=w, h=h, x0=x0, y0=y0, x1=x1, y1=y1, nm0=nm0, nm1=nm1,
+                vtop=vtop, sx=sx, sy=sy, xlabel=xlabel,
+                xstep=_nice_step_for_width(nm1 - nm0, x1 - x0),
+                ystep=_nice_step(vtop, 5))
+
+
 def _fmt_dur(sec):
     """把秒数说成人话。"""
     if sec < 90:
@@ -1264,6 +1302,8 @@ class App:
 
         Canvas 绘制与 SVG 导出**共用这一份**，保证屏幕看到的和导出的一致。
         ★ src 决定"画哪一份数据、x 轴叫什么" —— 扫描 = 波长，时间扫描 = 时间。
+        ★ 几何本身在模块级 `curve_geom()` 里（纯函数，可被离线验证脚本直接调用，
+          见 tools/check_curve_text.py）。这里只负责"取控件尺寸 + 取数据"。
         """
         S = self._curve_src(src)
         cv = S['cv']
@@ -1273,25 +1313,11 @@ class App:
             w = max(cv.winfo_width(), 200)
         if h is None:
             h = max(cv.winfo_height(), 100)
-        pad_l, pad_r, pad_t, pad_b = 68, 16, 14, 40
-        x0, y0, x1, y1 = pad_l, pad_t, w - pad_r, h - pad_b
         nm0, nm1 = S['rng']
-        if nm1 <= nm0:
-            nm1 = nm0 + 1.0
         vmax = max([v for _n, v in S['pts']], default=0.0)
-        vtop = max(vmax * 1.12, 1.0)
-
-        def sx(nm):
-            return x0 + (nm - nm0) / (nm1 - nm0) * (x1 - x0)
-
-        def sy(v):
-            return y1 - max(min(v, vtop), 0.0) / vtop * (y1 - y0)
-
-        return dict(w=w, h=h, x0=x0, y0=y0, x1=x1, y1=y1, nm0=nm0, nm1=nm1,
-                    vtop=vtop, sx=sx, sy=sy, pts=S['pts'], cv=cv,
-                    xlabel=S['xlabel'], xfmt=S['xfmt'], src=src,
-                    xstep=_nice_step_for_width(nm1 - nm0, x1 - x0),
-                    ystep=_nice_step(vtop, 5))
+        g = curve_geom(w, h, nm0, nm1, vmax, S['xlabel'])
+        g.update(pts=S['pts'], cv=cv, xfmt=S['xfmt'], src=src)
+        return g
 
     def _curve_redraw(self, src='scan'):
         """重画曲线（坐标轴 + 网格 + 折线 + 峰值标注）。点数少，整幅重画最简单也最稳。"""
@@ -1311,37 +1337,37 @@ class App:
             cv.create_line(x, L['y0'], x, L['y1'], fill=C_LINE)
             # ★ 边缘刻度换个锚点：贴着框的刻度用 'w'/'e' 向内画，
             #   否则半个字被框边切掉（fun 指出"有的文字被框遮住了部分"）。
-            if x - L['x0'] < 14:
+            if x - L['x0'] < CURVE_EDGE_GUARD:
                 anc = 'w'                     # 最左：向左让
                 dx = 3
-            elif L['x1'] - x < 14:
+            elif L['x1'] - x < CURVE_EDGE_GUARD:
                 anc = 'e'                     # 最右：向右让
                 dx = -3
             else:
                 anc = 'n'
                 dx = 0
-            cv.create_text(x + dx, L['y1'] + 6, anchor=anc, fill=C_SUB, font=F_CAPTION,
-                           text='%g' % round(nm, 6))
+            cv.create_text(x + dx, L['y1'] + CURVE_TICK_DY, anchor=anc, fill=C_SUB,
+                           font=F_CAPTION, text='%g' % round(nm, 6))
             nm += L['xstep']
         v = 0.0
         while v <= L['vtop'] + 1e-9:
             y = L['sy'](v)
             cv.create_line(L['x0'], y, L['x1'], y,
                            fill=C_LINE, dash=None if v == 0 else (2, 3))
-            cv.create_text(L['x0'] - 6, y, anchor='e', fill=C_SUB, font=F_CAPTION,
-                           text='%g' % round(v, 6))
+            cv.create_text(L['x0'] - CURVE_YLABEL_DX, y, anchor='e', fill=C_SUB,
+                           font=F_CAPTION, text='%g' % round(v, 6))
             v += L['ystep']
         # 轴
         cv.create_line(L['x0'], L['y0'], L['x0'], L['y1'], fill=C_TEXT)
         cv.create_line(L['x0'], L['y1'], L['x1'], L['y1'], fill=C_TEXT)
-        cv.create_text(L['x0'] - 6, L['y0'] - 2, anchor='se', fill=C_SUB,
-                       font=F_CAPTION, text='cps')
+        cv.create_text(L['x0'] - CURVE_YLABEL_DX, L['y0'] - 2, anchor='se',
+                       fill=C_SUB, font=F_CAPTION, text='cps')
         # ★ 2026-10-07（fun 指出"波长刻度和标签文字重叠"）：
         #   轴标题「波长 nm」原来画在 (x1, y1+6)——和**最后一个刻度数字同一行同一高度**
         #   （刻度在 x1 附近、标题 anchor='ne' 也贴右端）⇒ 必然叠字。
-        #   改法：轴标题单独占底部一行（y1+20），刻度仍在 y1+6；
+        #   改法：轴标题单独占底部一行（CURVE_TITLE_DY=22），刻度仍在 y1+6；
         #   并且首/末刻度做边界收缩，避免数字压到轴框外被"框遮住"。
-        cv.create_text((L['x0'] + L['x1']) / 2, L['y1'] + 22, anchor='n',
+        cv.create_text((L['x0'] + L['x1']) / 2, L['y1'] + CURVE_TITLE_DY, anchor='n',
                        fill=C_SUB, font=F_CAPTION, text=L['xlabel'])
         # 折线 + 数据点
         if pts:
