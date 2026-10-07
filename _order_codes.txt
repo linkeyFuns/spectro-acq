@@ -1,0 +1,49 @@
+================================================================================================
+■ Andor_Mechelle_5000_规格书.pdf  （7 页）
+  （无匹配）
+================================================================================================
+■ Andor_Mechelle_用户指南_含ME-OPT-0007收光镜规格.pdf  （65 页）
+  p  3 | 7.4 ME-OPT-0007 COLLIMATOR/COLLECTOR WITH ALIGNMENT LASER SPECIFICATIONS ������59
+  p  3 | ME-OPT-0009 LASER ALIGNMENT MODULE SPECIFICATIONS......................................... 59
+  p  3 | 7.6 SPECIFICATIONS FOR FIBRE OUTPUT ATTACHED TO ME-OPT-0009 LASER MODULE ����59
+  p 13 | ME-OPT-0007 Collimator/Collector Laser Safety Label
+  p 14 | ME-OPT-0009 Laser Alignment Module Safety Label
+  p 15 | ME-OPT-0009 Fibre Output Laser Aperture Safety Label
+  p 15 | As the fibre can be disconnected from the ME-OPT-0007 Collimator/Collector, laser radiation can be emitted from the
+  p 59 | 7.4 ME-OPT-0007 Collimator/Collector with Alignment Laser Specifications
+  p 59 | 7.5 ME-OPT-0009 Laser Alignment Module Specifications
+  p 59 | 7.6 Specifications for Fibre Output Attached to ME-OPT-0009 Laser Module
+================================================================================================
+■ Andor_光纤规格书_SR-OPT系列.pdf  （3 页）
+  （无匹配）
+================================================================================================
+■ Andor_单点探测器_规格书(SR-ASM_SR-ASZ).pdf  （11 页）
+  （无匹配）
+================================================================================================
+■ Shamrock_SR-500_规格书.pdf  （15 页）
+  p 11 | SMA: SR-ASM-8054
+  p 11 | SMA-Ferrule SR-OPT-80XX
+  p 11 | • For connection to manual slits, please also order Ø27 mm slit cover plate SR-ASM-0100
+  p 11 | • For connection to motorized slits, please also order Ø27 mm slit cover plate SR-ASM-0072
+  p 11 | • For connection to manual slits, please also order Ø32 mm slit cover plate SR-ASM-0106 (Marana sCMOS)
+  p 11 | • For connection to motorized slits, please also order Ø32 mm slit cover plate SR-ASM-0107 (Marana sCMOS)
+  p 11 | SMA SR-ASM-8052
+  p 11 | FC SR-ASM-8056
+  p 11 | Slit cover SR-ASM-0072 (motorised
+  p 11 | & wide-aperture slit) SR-ASM-0100
+  p 11 | FC/APC SR-ASM-8055
+  p 11 | FC SR-ASM-8053
+  p 11 | SMA SR-ASM-8054
+  p 11 | Ferrule SR-ASM-8057
+  p 11 | Ferrule SR-ASM-8069
+  p 11 | SMA-Ferrule SR-OPT-
+  p 11 | ACC-zz-SLIT-APT
+================================================================================================
+■ Shamrock_SR-500i_快速入门.pdf  （2 页）
+  （无匹配）
+================================================================================================
+■ Shamrock_SR-500i_用户指南.pdf  （65 页）
+  （无匹配）
+================================================================================================
+■ SR430_多通道定标器_操作手册.pdf  （147 页）
+  （无匹配）

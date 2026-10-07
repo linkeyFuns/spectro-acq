@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>收光镜 ME-OPT-0007（CC52）· 资料与操作</title>
+<style>
+  :root { --bg:#fff; --fg:#1c1c1c; --muted:#666; --line:#e3e3e3; --ok:#1a7f37; --warn:#b06a00; --accent:#0b5cab; --chip:#eef4fb; --box:#f6f7f9; --red:#c0392b; }
+  * { box-sizing:border-box; }
+  body { font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; margin:0; background:var(--bg); color:var(--fg); line-height:1.65; }
+  .wrap { max-width:1000px; margin:0 auto; padding:28px 22px 70px; }
+  h1 { font-size:23px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:13px; margin-bottom:18px; }
+  h2 { font-size:16px; margin:30px 0 10px; padding-bottom:6px; border-bottom:2px solid var(--line); }
+  h3 { font-size:14px; margin:18px 0 8px; color:#333; }
+  table { width:100%; border-collapse:collapse; font-size:13px; margin-bottom:8px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { background:var(--box); font-weight:600; }
+  code { background:#f2f3f5; padding:1px 5px; border-radius:4px; font-size:12px; }
+  .tag { display:inline-block; font-size:11px; padding:1px 8px; border-radius:10px; font-weight:600; }
+  .tag.ok { background:#e6f4ea; color:var(--ok); }
+  .tag.warn { background:#fdf0db; color:var(--warn); }
+  .idcard { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; margin:14px 0; }
+  .idcard .cell { border:1px solid var(--line); border-radius:9px; padding:11px 13px; }
+  .idcard .cell .k { color:var(--muted); font-size:11.5px; }
+  .idcard .cell .v { font-size:14px; font-weight:600; font-family:"SFMono-Regular",Consolas,monospace; }
+  .idcard .cell .v small { font-weight:400; color:var(--muted); font-family:inherit; font-size:12px; }
+  .steps { counter-reset:st; margin:10px 0; }
+  .step { position:relative; padding:10px 12px 10px 44px; border:1px solid var(--line); border-radius:9px; margin-bottom:8px; font-size:13px; background:#fcfdff; }
+  .step::before { counter-increment:st; content:counter(st); position:absolute; left:12px; top:10px; width:22px; height:22px; border-radius:50%; background:var(--accent); color:#fff; font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center; }
+  .danger { background:#fdf1f0; border:1px solid #f0c4bf; border-radius:9px; padding:11px 14px; font-size:13px; margin:12px 0; }
+  .danger b { color:var(--red); }
+  .note { background:#fff8e6; border:1px solid #f0d99a; border-radius:9px; padding:11px 14px; font-size:13px; margin:12px 0; }
+  .note b { color:var(--warn); }
+  .flow { display:flex; flex-wrap:wrap; align-items:stretch; gap:8px; margin:14px 0 6px; }
+  .flow .node { background:var(--box); border:1px solid var(--line); border-radius:8px; padding:9px 12px; font-size:12.5px; flex:1 1 150px; min-width:140px; }
+  .flow .node b { display:block; font-size:13px; margin-bottom:2px; }
+  .flow .node span { color:var(--muted); font-size:11.5px; }
+  .flow .node.hl { background:#eef4fb; border-color:#c9dcf2; }
+  .flow .arrow { align-self:center; color:var(--muted); font-size:18px; }
+  footer { margin-top:30px; color:var(--muted); font-size:12px; border-top:1px solid var(--line); padding-top:14px; }
+  a { color:var(--accent); text-decoration:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>收光镜 ME-OPT-0007（CC52 Collector / Collimator）· 资料与操作</h1>
+  <div class="sub">HiPIMS 光谱仪链路最上游的收光模块 · 整理于 2026-09-23 · 依据 Andor Mechelle 用户指南（§2.4 / §7.4）+ 实物照片</div>
+
+  <h2>一、它是什么</h2>
+  <p style="font-size:13.5px;">
+    <b>一句话</b>：装在等离子体前面的<b>收光/准直镜</b>——把等离子体的光以<b>大孔径（F/2）</b>收集起来，
+    准直、压缩后送进光纤，再进单色仪。它的存在是为了<b>尽可能多地"捞"到光</b>，
+    因为等离子体发出的光本来就弱（OES 测的是微弱发射谱）。
+  </p>
+  <p style="font-size:13.5px;">
+    Andor 原话（手册 §2.4）：为提升 Mechelle 的收光效率（F/# 或 N.A.），设计了一套
+    <b>UV-NIR 消色差收光/准直镜系统 CC52</b>，优化目标是把 <b>200–950 nm</b> 波段的光子
+    以 <b>高 F/2 孔径</b>收集、并"挤压"进光谱仪的 F/7 孔径里。CC52 就是它的产品名，
+    <code>ME-OPT-0007</code> 是 Andor 的<b>订单码</b>。
+  </p>
+
+  <div class="idcard">
+    <div class="cell"><div class="k">产品名 / 订单码</div><div class="v">CC52 <small>/</small> ME-OPT-0007</div></div>
+    <div class="cell"><div class="k">序列号（实物）</div><div class="v">CC-121</div></div>
+    <div class="cell"><div class="k">生产日期 / 产地</div><div class="v">Jan 2016 <small>· Made in EU</small></div></div>
+    <div class="cell"><div class="k">生产商</div><div class="v">Andor <small>(Oxford Instruments)</small></div></div>
+  </div>
+  <div class="note" style="margin-top:4px;">
+    <b>归属提示</b>：本件编号属 <b>Mechelle 系列</b>（ME-OPT = Mechelle Optical），是 Mechelle 的选配件；
+    但它是<b>独立的收光模块</b>——SMA 输出，可接任何 SMA 光纤，因此被用于本链路（Shamrock SR-500i）最上游，完全合理。
+  </div>
+
+  <h2>二、技术规格</h2>
+  <h3>2.1 光学与机械（手册 §2.4）</h3>
+  <table>
+    <tr><th>参数</th><th>规格</th><th>说明</th></tr>
+    <tr><td><b>F/#</b></td><td><b>2</b></td><td>收光孔径（越大越能捞光）</td></tr>
+    <tr><td><b>焦距</b></td><td>52 mm</td><td>——</td></tr>
+    <tr><td><b>口径</b></td><td>30 mm</td><td>前透镜通光口径</td></tr>
+    <tr><td><b>物距</b></td><td>200 mm ~ 无穷远</td><td>可对焦范围；<b>光源距 ≥50 cm 时取下前透镜</b>（见下）</td></tr>
+    <tr><td><b>波长范围</b></td><td><b>200 – 950 nm</b></td><td>UV–NIR 消色差；覆盖等离子体常用 OES 谱线</td></tr>
+    <tr><td><b>光纤接口</b></td><td>标准 SMA</td><td>接任一 SMA 光纤</td></tr>
+    <tr><td>随附</td><td>3V 适配器</td><td>+ 对准激光模块（见 §三）</td></tr>
+  </table>
+
+  <h3>2.2 内置对准激光（手册 §7.4）</h3>
+  <table>
+    <tr><th>参数</th><th>值</th></tr>
+    <tr><td>激光波长</td><td>650 nm 标称（640–665 nm，可见红光）</td></tr>
+    <tr><td>孔径处光束直径</td><td>25 – 47 mm</td></tr>
+    <tr><td>可调发散角</td><td>0 – 10.29°（0 – 180 mrad）</td></tr>
+    <tr><td>最大输出功率</td><td>≤ 0.5 mW（用于分级）</td></tr>
+    <tr><td>激光等级</td><td><b>Class 2</b>（IEC 60825-1:2014）</td></tr>
+  </table>
+
+  <h2>三、★ 对准激光怎么用（最重要的一节）</h2>
+
+  <h3>3.1 怎么连（接口清点 · 实物）</h3>
+  <div class="danger">
+    <b>按实物清点（2026-09-24 定案）</b>：收光镜<b>只有一个插口</b>；对准激光<b>后端 = 电源</b>、
+    <b>前端 = 大螺纹口，出光头可替换</b>——头 A = 光滑直口 + 内透镜（<b>在手</b>，出红光），
+    头 B = 转 SMA 光纤头（<b>缺</b>）；中间那根<b>转接件</b>一端是光滑插入杆、另一端是<b>空心外螺纹</b>（规格待复核）。
+    光纤接口是 <b>SMA</b>（手册 §2.4 / §7.4：Fibre Optics Connector = <b>Standard SMA</b>）。
+    <br><b>※ 2026-09-24 复核</b>：SMA 的标准螺纹是 <b>1/4"-36 UNS（大径 6.35 mm）</b>；<b>M8×0.75（大径 8 mm）属 FC</b>。
+    手册 §2.3.1 把 FC/ST 列为<b>可选</b>适配器 ⇒ 本链路应为 <b>SMA</b>；那颗转接件的外螺纹<b>需实测大径复核</b>
+    （判定卡见〈收光与激光装置_部件清单与配件需求〉§四）。
+    <br><br>
+    ⚠️ <b>接口对不上</b>：激光是<b>直口</b>，转接件那端是<b>外螺纹</b> —— <b>拧不上</b>。
+    ⇒ 激光目前<b>无法用这根转接件固定到收光镜上</b>，配接方式<b>待确认</b>（另有匹配转接件？或改用夹持固定？）。
+  </div>
+  <p style="font-family:Consolas,monospace;font-size:12.5px;background:var(--box);border:1px solid var(--line);border-radius:8px;padding:10px 12px;white-space:pre-wrap;">
+【对准态】
+[对准激光本体] ──前端大螺纹口──▶ 换上【头 B：转 SMA（缺件）】──▶ SMA 光纤 ──▶ 收光镜插口（内装耦合件）
+                                                                        │
+                                                收光镜「前端」射出激光 → 样品处红点
+
+【测量态】
+同一根光纤从激光端拧下 ──▶ 收光镜插口 ──▶ 单色仪侧入光纤口</p>
+  <table>
+    <tr><th>件</th><th>接口</th><th>备注</th></tr>
+    <tr><td>收光镜</td><td><b>1 个插口</b></td><td>手册标为 Standard SMA；对准态与测量态共用这一个口</td></tr>
+    <tr><td>对准激光</td><td><b>后端电源；前端大螺纹口可换头</b></td><td>实物标签：ME-OPT-0007 / CC-121 / Jan 2016；头 A = 直口透镜（在手）、头 B = 转 SMA（<b>缺</b>）</td></tr>
+    <tr><td>转接件</td><td>插入杆 + <b>空心外螺纹</b></td><td>插入收光镜插口后，外露端为空心外螺纹</td></tr>
+    <tr><td>信号光纤</td><td><b>SMA</b></td><td>测量态：收光镜插口 → 单色仪侧入光纤口</td></tr>
+  </table>
+  <div class="note">
+    <b>两种激光别混</b>：CC52 <b>自带</b>的对准激光 = <b>Class 2</b>（≤0.5 mW，光束 25–47 mm，机械插装到收光镜上）；
+    独立模块 <b>ME-OPT-0009</b> = <b>Class 3R</b>（typ 5.35 mW，孔径处光束 2 mm，带 50 µm 光纤输出，接法见其手册 §7.6）。
+    <b>都不要直视光束</b>。
+  </div>
+
+  <h3>3.2 对准流程（手册 §2.4 原文）</h3>
+  <p style="font-size:13.5px;">
+    用这颗 650 nm 红激光<b>照出一个红点，把收光镜对准等离子体最亮/最该测的那一点</b>，调好后把光纤从激光端拆下、改接到单色仪。流程如下：
+  </p>
+  <div class="steps">
+    <div class="step">把<b>对准激光模块</b>接到收光镜（CC52）上，让激光从收光镜前端射出。</div>
+    <div class="step">在样品/等离子体位置找到激光光斑，<b>移动整个收光镜</b>，让红点落在你要测的那个点上（最佳聚焦位置）。</div>
+    <div class="step">调焦：<b>松开锁定螺丝</b>，把<b>光纤耦合器在 CC52 内前后移动</b>，直到样品处出现<b>最小的激光光斑</b>。</div>
+    <div class="step" style="background:#fff8e6;">若光源距 CC52 <b>≥ 50 cm</b>：<b>取下 CC52 的前透镜</b>再对焦。</div>
+    <div class="step"><b>拧紧锁定螺丝</b>，锁死位置（这一步别忘，否则跑样时焦点会漂）。</div>
+    <div class="step">对好后 <b>断开对准激光</b>，把<b>测量光纤</b>接到 CC52 输出口（SMA），另一端进单色仪侧入光纤口 —— 对齐即完成。</div>
+  </div>
+  <div class="note">
+    <b>为什么值得做</b>：收光镜的焦斑位置直接决定"捞到多少光"。焦点跑了，cps 就掉，而你可能误以为是光源或仪器问题。
+    <b>每次重装光路/移动收光镜后都应重新对准一次。</b>
+  </div>
+
+  <h2>四、安全（激光 + 光纤）</h2>
+  <div class="danger">
+    <b>激光安全（Class 2）</b><br>
+    · <b>不要盯着光束看</b>——Class 2 直视会伤眼。正常使用下辐射是方向稳定、漫射、高发散的，<b>无需护目镜</b>。<br>
+    · 激光从"星芒"警告标左侧的大开口射出；Class 2 产品按 IEC 60825-1 §7.8 不强制标注孔径。<br>
+    · 若本单位激光安全员（LSO）认为需要护目镜：360–510 nm 用 Kentek KXP-4001；510–670 nm 用 Kentek KRA 6702。
+  </div>
+  <div class="note">
+    <b>光纤保养（手册明列，容易忽视）</b><br>
+    · 光纤是保护外壳的一部分，<b>只有 Andor 授权人员才应拆卸/检查</b>。<br>
+    · <b>最小弯曲半径 300 mm</b>——不要硬折；运输/储存盘绕直径 ≥300 mm。<br>
+    · 光纤内的激光辐射有潜在危险，避免眼睛暴露在光纤端面。
+  </div>
+
+  <h2>五、在本链路中的位置</h2>
+  <div class="flow">
+    <div class="node"><b>等离子体</b><span>HiPIMS 放电</span></div>
+    <div class="arrow">→</div>
+    <div class="node hl"><b>ME-OPT-0007</b><span>收光镜 · F/2 收集</span></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>SR-OPT-8014 光纤</b><span>100 μm · NA0.22 · 圆转线</span></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>Shamrock SR-500i</b><span>侧入光纤口 · 分光</span></div>
+  </div>
+  <p style="font-size:12.5px;color:var(--muted);margin:6px 0 0;">
+    光学匹配：收光镜 <b>F/2</b>（NA 0.25）→ 光纤 <b>NA 0.22</b>（≈F/2.27）→ 单色仪 —— 收集端与传输端口径对齐，是<b>配套设计</b>。
+  </p>
+
+  <h3>相关件与档案</h3>
+  <table>
+    <tr><th>项目</th><th>值 / 位置</th></tr>
+    <tr><td>下游光纤（在用）</td><td><code>SR-OPT-8014</code>（Andor，100 μm，UV-VIS）</td></tr>
+    <tr><td>另一根光纤</td><td><code>CeramOptec 02068-REV.A</code>（S/N 56861）— 待确认用途</td></tr>
+    <tr><td>实物照片</td><td><code>设备实物照片/02_ME-OPT-0007铭牌_SN-CC121_Jan2016.jpg</code> 等</td></tr>
+    <tr><td>官方依据</td><td>Andor Mechelle 用户指南 §2.4（描述）+ §7.4（激光规格）+ §7.8 激光安全</td></tr>
+    <tr><td>手册本地文件</td><td><code>设备说明书/Andor_Mechelle_用户指南_含ME-OPT-0007收光镜规格.pdf</code></td></tr>
+  </table>
+
+  <footer>
+    本文由 WorkBuddy 依据 Andor 官方手册与现场实物照片整理；规格数字均取自手册原文，实物信息（S/N、日期）取自铭牌照片。
+    未在手册中确证的内容一律未写入。
+  </footer>
+</div>
+</body>
+</html>

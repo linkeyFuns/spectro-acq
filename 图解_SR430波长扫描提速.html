@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SR430 波长扫描提速 · 图解</title>
+<style>
+  :root {
+    --text: #2C2C2A;
+    --text-sub: #5F5E5A;
+    --text-muted: #888780;
+    --blue: #378ADD;
+    --blue-800: #185FA5;
+    --amber: #EF9F27;
+    --amber-800: #BA7517;
+    --red: #E24B4A;
+    --red-800: #A32D2D;
+    --border: #D3D1C7;
+    --bg-soft: #F7F6F1;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    color: var(--text);
+    background: #fff;
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 32px 24px 48px;
+    line-height: 1.7;
+  }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 4px; }
+  .sub { font-size: 13px; color: var(--text-sub); margin: 0 0 28px; }
+  h2 { font-size: 16px; font-weight: 600; margin: 36px 0 8px; }
+  p { font-size: 14px; margin: 8px 0; }
+  .figure { margin: 16px 0 8px; border: 1px solid var(--border); border-radius: 12px; padding: 12px; background: var(--bg-soft); }
+  .cap { font-size: 12px; color: var(--text-muted); margin: 4px 0 0 2px; }
+  table { border-collapse: collapse; font-size: 13px; margin: 12px 0; width: 100%; }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
+  th { background: var(--bg-soft); font-weight: 600; }
+  .hl { color: var(--red-800); font-weight: 600; }
+  .mono { font-family: "SF Mono", Consolas, monospace; font-size: 12.5px; }
+</style>
+</head>
+<body>
+
+<h1>SR430 波长扫描提速 · 图解</h1>
+<p class="sub">稳态波长扫描（不需要时间信息）· 每点 6.66 s → 2.48 s · 2026-09-26 真机验收</p>
+
+<h2>一、每点 2.48 秒花在哪</h2>
+<p>蓝色是压不动的硬成本（机械移动 + 采集窗口 + 读数），橙色是可压缩项。<b>读数已经从 2.52 s 榨到 0.06 s，到头了</b>；最大的可压缩单块是 settle（波长稳定等待）。</p>
+
+<div class="figure">
+<svg viewBox="0 0 680 322" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <rect x="40" y="30" width="10" height="10" rx="2" fill="#378ADD"/>
+  <text x="56" y="40" font-size="12" fill="#5F5E5A">硬成本 ≈ 0.75 s</text>
+  <rect x="168" y="30" width="10" height="10" rx="2" fill="#EF9F27"/>
+  <text x="184" y="40" font-size="12" fill="#5F5E5A">可压缩 ≈ 1.73 s</text>
+
+  <line x1="200" y1="52" x2="200" y2="296" stroke="#D3D1C7" stroke-width="0.5"/>
+
+  <text x="40" y="66" font-size="13" fill="#2C2C2A">机械移动</text>
+  <rect x="200" y="57" width="154" height="18" rx="4" fill="#378ADD"/>
+  <text x="360" y="71" font-size="12" fill="#5F5E5A">0.35 s</text>
+
+  <text x="40" y="98" font-size="13" fill="#2C2C2A">settle 稳定</text>
+  <rect x="200" y="89" width="396" height="18" rx="4" fill="#EF9F27"/>
+  <text x="602" y="103" font-size="12" fill="#5F5E5A">0.90 s</text>
+
+  <text x="40" y="130" font-size="13" fill="#2C2C2A">准备 CLRS+SSCN</text>
+  <rect x="200" y="121" width="154" height="18" rx="4" fill="#EF9F27"/>
+  <text x="360" y="135" font-size="12" fill="#5F5E5A">0.35 s</text>
+
+  <text x="40" y="162" font-size="13" fill="#2C2C2A">AUX1 门控</text>
+  <rect x="200" y="153" width="66" height="18" rx="4" fill="#EF9F27"/>
+  <text x="272" y="167" font-size="12" fill="#5F5E5A">0.15 s</text>
+
+  <text x="40" y="194" font-size="13" fill="#2C2C2A">采集窗口 BWTH14</text>
+  <rect x="200" y="185" width="150" height="18" rx="4" fill="#378ADD"/>
+  <text x="356" y="199" font-size="12" fill="#5F5E5A">0.34 s</text>
+
+  <text x="40" y="226" font-size="13" fill="#2C2C2A">轮询余量</text>
+  <rect x="200" y="217" width="66" height="18" rx="4" fill="#EF9F27"/>
+  <text x="272" y="231" font-size="12" fill="#5F5E5A">0.15 s</text>
+
+  <text x="40" y="258" font-size="13" fill="#2C2C2A">PAUS 收尾</text>
+  <rect x="200" y="249" width="88" height="18" rx="4" fill="#EF9F27"/>
+  <text x="294" y="263" font-size="12" fill="#5F5E5A">0.20 s</text>
+
+  <text x="40" y="290" font-size="13" fill="#2C2C2A">读数 BINB?</text>
+  <rect x="200" y="281" width="26" height="18" rx="4" fill="#378ADD"/>
+  <text x="232" y="295" font-size="12" fill="#5F5E5A">0.06 s</text>
+</svg>
+</div>
+<p class="cap">图 1 · 每点耗时构成（条形长度 = 耗时，蓝 = 硬成本，橙 = 可压缩）</p>
+
+<h2>二、机械速度与步长：放大步长反而更快</h2>
+<p>机械移动时间 ≈ <b>0.18 s（起步固定开销）+ 步长 ÷ 13.6 nm/s</b>；settle（0.9 s）与步长无关。所以步长 2→5 nm 每点只慢 0.22 s，但点数 301→121，总时间反而从 12.4 分钟降到 5.4 分钟。</p>
+
+<div class="figure">
+<svg viewBox="0 0 680 300" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <line x1="70" y1="250" x2="640" y2="250" stroke="#B4B2A9" stroke-width="0.5"/>
+  <text x="60" y="254" font-size="12" fill="#888780" text-anchor="end">0</text>
+
+  <rect x="90" y="52" width="80" height="198" rx="4" fill="#378ADD"/>
+  <text x="130" y="44" font-size="13" font-weight="600" fill="#185FA5" text-anchor="middle">12.4</text>
+  <text x="130" y="270" font-size="13" fill="#2C2C2A" text-anchor="middle">2 nm</text>
+  <text x="130" y="286" font-size="11" fill="#5F5E5A" text-anchor="middle">301 点 · 2.48 s</text>
+
+  <rect x="240" y="114" width="80" height="136" rx="4" fill="#378ADD"/>
+  <text x="280" y="106" font-size="13" font-weight="600" fill="#185FA5" text-anchor="middle">8.5</text>
+  <text x="280" y="270" font-size="13" fill="#2C2C2A" text-anchor="middle">3 nm</text>
+  <text x="280" y="286" font-size="11" fill="#5F5E5A" text-anchor="middle">201 点 · 2.55 s</text>
+
+  <rect x="390" y="164" width="80" height="86" rx="4" fill="#BA7517"/>
+  <text x="430" y="156" font-size="13" font-weight="600" fill="#854F0B" text-anchor="middle">5.4</text>
+  <text x="430" y="270" font-size="13" fill="#2C2C2A" text-anchor="middle">5 nm</text>
+  <text x="430" y="286" font-size="11" fill="#5F5E5A" text-anchor="middle">121 点 · 2.70 s</text>
+
+  <rect x="540" y="200" width="80" height="50" rx="4" fill="#378ADD"/>
+  <text x="580" y="192" font-size="13" font-weight="600" fill="#185FA5" text-anchor="middle">3.1</text>
+  <text x="580" y="270" font-size="13" fill="#2C2C2A" text-anchor="middle">10 nm</text>
+  <text x="580" y="286" font-size="11" fill="#5F5E5A" text-anchor="middle">61 点 · 3.07 s</text>
+</svg>
+</div>
+<p class="cap">图 2 · 柱高 = 总扫描时间（分钟），柱下 = 步长 / 点数 / 每点耗时。5 nm 是粗扫甜点。</p>
+
+<h2>三、AUX1 触发：为什么面板上一直是 0</h2>
+<p>AUX1（后面板模拟输出，−10~+10 V）用一根 BNC 回环接到 TRIGGER。每次采集程序发 <span class="mono">AUX1 5</span>（+5 V 开门）→ 0.15 s → <span class="mono">AUX1 -5</span>（−5 V，<span class="hl">下降沿穿过 −0.2 V 门限即触发</span>）→ 采满窗口 → <span class="mono">AUX1 0</span> 回静止。触发要的是<b>边沿</b>不是电平；0 是静止值、脉冲是瞬态、采完立即回 0，所以面板恒显 0 是正常态。</p>
+
+<div class="figure">
+<svg viewBox="0 0 680 340" width="100%" xmlns="http://www.w3.org/2000/svg">
+  <text x="40" y="26" font-size="14" font-weight="600" fill="#2C2C2A">AUX1 电压（回环到 TRIGGER 的 BNC 线）</text>
+
+  <line x1="40" y1="170" x2="640" y2="170" stroke="#B4B2A9" stroke-width="0.5"/>
+  <text x="30" y="174" font-size="12" fill="#5F5E5A" text-anchor="end">0 V</text>
+  <text x="30" y="64" font-size="12" fill="#5F5E5A" text-anchor="end">+5 V</text>
+  <text x="30" y="284" font-size="12" fill="#5F5E5A" text-anchor="end">-5 V</text>
+
+  <polyline points="40,170 152,170 152,60 265,60 265,280 517,280 517,170 640,170" fill="none" stroke="#2C2C2A" stroke-width="1.5" stroke-linejoin="round"/>
+
+  <line x1="265" y1="60" x2="265" y2="280" stroke="#E24B4A" stroke-width="2"/>
+  <circle cx="265" cy="174" r="4" fill="#E24B4A"/>
+  <line x1="40" y1="174" x2="640" y2="174" stroke="#E24B4A" stroke-width="0.5" stroke-dasharray="4 3"/>
+
+  <text x="152" y="48" font-size="12" fill="#2C2C2A" text-anchor="middle">AUX1 5（开门）</text>
+  <text x="265" y="310" font-size="12" fill="#A32D2D" text-anchor="middle">下降沿 = 触发（穿过 -0.2V 门限）</text>
+  <text x="391" y="300" font-size="12" fill="#2C2C2A" text-anchor="middle">采满窗口 0.336 s</text>
+  <text x="578" y="156" font-size="12" fill="#2C2C2A" text-anchor="middle">AUX1 0（静止）</text>
+
+  <text x="152" y="190" font-size="12" fill="#5F5E5A" text-anchor="middle">0.15 s</text>
+  <text x="391" y="150" font-size="12" fill="#5F5E5A" text-anchor="middle">门限 -0.2V</text>
+  <text x="640" y="190" font-size="12" fill="#5F5E5A" text-anchor="end">时间 →</text>
+</svg>
+</div>
+<p class="cap">图 3 · AUX1 触发时序：0V 静止 → +5V 开门 → −5V 触发 → 回 0V</p>
+
+<h2>结论</h2>
+<table>
+  <tr><th>问题</th><th>结论</th></tr>
+  <tr><td>还能提速吗</td><td>能，但空间有限。硬成本 ≈0.75 s 压不动；杠杆按收益 = 放大步长 &gt; 降 settle &gt; 降 BWTH</td></tr>
+  <tr><td>外接触发能提速吗</td><td>不能。只省 AUX1 门控 ~0.15 s，采集窗口由光强决定</td></tr>
+  <tr><td>机械速度跟步长有关吗</td><td>有关但平缓：0.18 s + 步长/13.6 nm/s；settle 与步长无关</td></tr>
+  <tr><td>面板 AUX1 为什么恒显 0</td><td>0 是静止值；触发脉冲是瞬态；采完立即回 0，属正常态</td></tr>
+</table>
+
+</body>
+</html>

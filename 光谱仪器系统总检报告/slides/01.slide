@@ -1,0 +1,60 @@
+<Slide style={{ width: '1280px', height: '720px', background: '#FFFFFF' }}>
+    {/* A3 顶条 */}
+    <Box style={{ height: 72, background: '#1E4FA8', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 40, paddingRight: 40 }}>
+        <Text style={{ fontSize: 26, fontWeight: 'bold', color: '#FFFFFF' }}>HiPIMS 时间分辨发射光谱测量系统</Text>
+        <Text style={{ fontSize: 15, color: '#C9D9F2' }}>仪器状态检查 · 组会汇报</Text>
+    </Box>
+
+    {/* 内容区 */}
+    <Box style={{ flex: 1, paddingLeft: 40, paddingRight: 40, paddingTop: 40, paddingBottom: 12, gap: 22 }}>
+        <Text style={{ fontSize: 62, fontWeight: 'bold', color: '#0E3F8C', lineHeight: 1.15 }}>光谱仪器系统总检报告</Text>
+
+        <Text style={{ fontSize: 34, fontWeight: 'bold', color: '#3D7BD9', lineHeight: 1.35 }}>
+            HiPIMS Time-Resolved Optical Emission Spectroscopy
+            <br />
+            — System Inspection Report
+        </Text>
+
+        <Box style={{ height: 3, background: '#1E4FA8', width: 220 }} />
+
+        {/* 元信息四联 */}
+        <Box style={{ flexDirection: 'row', gap: 16 }}>
+            <Box style={{ flex: 1, background: '#F0F5FC', border: '1px solid #D6DCE5', borderRadius: 6, padding: 14, gap: 6 }}>
+                <Text style={{ fontSize: 14, color: '#8B97A8' }}>检查时间</Text>
+                <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#1A2230' }}>2026-09-20</Text>
+            </Box>
+            <Box style={{ flex: 1, background: '#F0F5FC', border: '1px solid #D6DCE5', borderRadius: 6, padding: 14, gap: 6 }}>
+                <Text style={{ fontSize: 14, color: '#8B97A8' }}>检查方式</Text>
+                <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#1A2230' }}>连机只读</Text>
+            </Box>
+            <Box style={{ flex: 1, background: '#F0F5FC', border: '1px solid #D6DCE5', borderRadius: 6, padding: 14, gap: 6 }}>
+                <Text style={{ fontSize: 14, color: '#8B97A8' }}>受检设备</Text>
+                <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#1A2230' }}>单色仪 + SR430</Text>
+            </Box>
+            <Box style={{ flex: 1, background: '#F0F5FC', border: '1px solid #D6DCE5', borderRadius: 6, padding: 14, gap: 6 }}>
+                <Text style={{ fontSize: 14, color: '#8B97A8' }}>调用返回码</Text>
+                <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#1A2230' }}>20202 成功</Text>
+            </Box>
+        </Box>
+
+        {/* 依据条 */}
+        <Box style={{ flexDirection: 'row', gap: 12, alignItems: 'center', background: '#F7F9FC', border: '1px solid #E5E7EB', borderRadius: 6, padding: 12 }}>
+            <Text style={{ fontSize: 15, color: '#4A5568' }}>检查工具：32 位 Python 调用 ShamrockCIF.dll 与 NI-488.2（脚本 full_check.py）</Text>
+            <Text style={{ fontSize: 15, color: '#4A5568' }}>规格依据：仪器软硬件规格总表、SR430 通信与参数实测</Text>
+        </Box>
+
+        {/* 结论强调条 */}
+        <Box style={{ background: '#0E3F8C', borderRadius: 6, padding: 18, gap: 6 }}>
+            <Text style={{ fontSize: 15, color: '#C9D9F2' }}>总检结论</Text>
+            <Text style={{ fontSize: 25, fontWeight: 'bold', color: '#FFFFFF', lineHeight: 1.4 }}>
+                系统链路完整、设备通信正常、工作参数与标准配置一致，可正常投入测量使用。
+            </Text>
+        </Box>
+    </Box>
+
+    {/* 页脚 */}
+    <Box style={{ height: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 40, paddingRight: 40, borderTop: '1px solid #E5E7EB' }}>
+        <Text style={{ fontSize: 14, color: '#8B97A8' }}>全程未发送任何设置类命令，未改变仪器状态</Text>
+        <Text style={{ fontSize: 14, color: '#1E4FA8', fontWeight: 'bold' }}>01 / 09</Text>
+    </Box>
+</Slide>

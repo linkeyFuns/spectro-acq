@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HiPIMS 光谱仪链路 · 设备说明书与速查</title>
+<style>
+  :root { --bg:#fff; --fg:#1c1c1c; --muted:#666; --line:#e3e3e3; --ok:#1a7f37; --warn:#b06a00; --accent:#0b5cab; --chip:#eef4fb; --box:#f6f7f9; }
+  * { box-sizing:border-box; }
+  body { font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif; margin:0; background:var(--bg); color:var(--fg); line-height:1.6; }
+  .wrap { max-width:1120px; margin:0 auto; padding:28px 22px 70px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:13px; margin-bottom:16px; }
+  .note { background:#fff8e6; border:1px solid #f0d99a; border-radius:8px; padding:12px 14px; font-size:13px; margin-bottom:20px; }
+  .note b { color:var(--warn); }
+  h2 { font-size:16px; margin:28px 0 10px; padding-bottom:6px; border-bottom:2px solid var(--line); }
+  h3 { font-size:14px; margin:18px 0 8px; color:#333; }
+  table { width:100%; border-collapse:collapse; font-size:13px; margin-bottom:8px; }
+  th, td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { background:var(--box); font-weight:600; }
+  a { color:var(--accent); text-decoration:none; word-break:break-all; }
+  a:hover { text-decoration:underline; }
+  .tag { display:inline-block; font-size:11px; padding:1px 8px; border-radius:10px; font-weight:600; }
+  .tag.ok { background:#e6f4ea; color:var(--ok); }
+  .tag.warn { background:#fdf0db; color:var(--warn); }
+  .tag.local { background:#e8eefc; color:var(--accent); }
+  .model { font-family:"SFMono-Regular",Consolas,monospace; font-size:12.5px; }
+  code { background:#f2f3f5; padding:1px 5px; border-radius:4px; font-size:12px; }
+  .flow { display:flex; flex-wrap:wrap; align-items:stretch; gap:8px; margin:14px 0 6px; }
+  .flow .node { background:var(--box); border:1px solid var(--line); border-radius:8px; padding:10px 12px; font-size:12.5px; flex:1 1 150px; min-width:140px; }
+  .flow .node b { display:block; font-size:13px; margin-bottom:2px; }
+  .flow .node span { color:var(--muted); font-size:11.5px; }
+  .flow .arrow { align-self:center; color:var(--muted); font-size:18px; }
+  .flow .node.hl { background:#eef4fb; border-color:#c9dcf2; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(330px,1fr)); gap:14px; margin:12px 0; }
+  .card { border:1px solid var(--line); border-radius:10px; padding:14px 15px; }
+  .card h3 { margin:0 0 6px; font-size:14.5px; }
+  .card .v { font-family:"SFMono-Regular",Consolas,monospace; font-size:12px; color:var(--accent); }
+  .card .row { font-size:12.5px; margin:5px 0; }
+  .card .row span.k { color:var(--muted); display:inline-block; min-width:64px; }
+  .card .role { background:var(--chip); border-radius:6px; padding:6px 9px; font-size:12px; margin-top:8px; }
+  .cheat { font-size:12.5px; }
+  .cheat code { background:#eef1f4; }
+  footer { margin-top:30px; color:var(--muted); font-size:12px; border-top:1px solid var(--line); padding-top:14px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>HiPIMS 光谱仪链路 · 设备说明书与速查</h1>
+  <div class="sub">基于本机已盘点设备（主线 D）整理 · 更新于 2026-09-23 · 官方链接均为厂商页面，PDF 已抓到本地 <code>设备说明书/</code>（共 8 份）</div>
+
+  <div class="note">
+    <b>三条重要更正：</b><br>
+    ① <b>SR-ASM-0047 / SR-ASZ-0053 是 Andor（Oxford Instruments）配件，不是 SRS 的</b>。SR430 才是 Stanford Research 的。<br>
+    ② <b>MCC DAQ 数据采集卡系早期误判，已从本链路移除</b>——本系统计数由 SR430 完成，工程源码 MCC/DAQ 依赖数为 0，无需任何 DAQ 卡。<br>
+    ③ <b>ME-OPT-0007 收光镜属 Andor Mechelle 系列</b>（编号前缀 ME-OPT = Mechelle Optical），非 Shamrock 件；本链路中作为<b>独立收光/准直模块</b>用于等离子体收光（F/2 → 光纤 → 单色仪）。其规格载于 Andor Mechelle 用户指南 7.4 节，<b>无独立手册</b>。
+  </div>
+
+  <h2>〇、本链路信号流</h2>
+  <div class="flow">
+    <div class="node"><b>等离子体源</b><span>HiPIMS 放电</span></div>
+    <div class="arrow">→</div>
+    <div class="node hl"><b>ME-OPT-0007</b><span>收光/准直镜 · F/2</span></div>
+    <div class="arrow">→</div>
+    <div class="node hl"><b>SR-OPT-8014 光纤</b><span>100 μm · NA0.22 · 圆转线</span></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>Shamrock SR-500i</b><span>单色仪 · 分光</span></div>
+  </div>
+  <div class="flow">
+    <div class="node"><b>SR-ASM-0047</b><span>PMT · 光→电脉冲</span></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>SR430</b><span>定标器 · 计数+闸门</span></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>NI GPIB-USB-HS</b><span>GPIB→USB</span></div>
+    <div class="arrow">→</div>
+    <div class="node"><b>PC</b><span>LabVIEW 2011 + NI-488.2</span></div>
+  </div>
+  <div class="flow">
+    <div class="node" style="flex:1 1 300px;"><b>SR-ASZ-0053</b><span>PMT 高压电源（−HV）→ 驱动 SR-ASM-0047（旁路供电，不在信号通路）</span></div>
+  </div>
+  <p style="font-size:12px;color:var(--muted);margin:6px 0 0;">无 MCC DAQ / 无 NI-DAQmx。计数与时间闸门由 SR430 自身完成。</p>
+
+  <h2>一、设备卡片（含官方链接 + 本地 PDF）</h2>
+  <div class="cards">
+
+    <div class="card">
+      <h3>ME-OPT-0007 <span class="tag ok">已下载</span></h3>
+      <div class="v">Andor / Oxford Instruments（收光·准直镜）</div>
+      <div class="row"><span class="k">全称</span>UV-NIR light collector / collimator with alignment laser（F/# = 2 collection）</div>
+      <div class="row"><span class="k">类型</span>等离子体收光/准直镜 + 对准激光模块；把 F/2 光锥收集、准直后耦合进光纤</div>
+      <div class="row"><span class="k">规格</span>对准激光 650 nm（640–665 nm）；孔径处光束 25–47 mm；发散可调 0–10.29°（0–180 mrad）；≤0.5 mW（Class 2/3R，IEC 60825-1:2014）</div>
+      <div class="row"><span class="k">铭牌</span>Model <b>ME-OPT-0007</b> · S/N <b>CC-121</b> · Jan 2016 · Made in EU（2026-09-23 实物照片确认）</div>
+      <div class="row"><span class="k">耦合</span>光纤<b>直接收光</b>：收光镜准直后经 SMA 光纤旋入单色仪<b>侧入光纤口</b>，中间无自由空间聚焦段</div>
+      <div class="row"><span class="k">角色</span>本链路<b>最上游</b>——等离子体发光 → ME-OPT-0007 收光准直 → SMA 光纤 → 单色仪侧入光纤口</div>
+      <div class="role"><b><a href="收光镜_ME-OPT-0007_资料与操作.html">→ 收光镜资料与操作专页（规格 / 对准激光步骤 / 安全）</a></b><br>
+        归属说明：产品名 <b>CC52</b>（订单码 ME-OPT-0007），属 Mechelle 系列，作为独立收光模块用于本链路。<br>
+        <a href="设备说明书/Andor_Mechelle_用户指南_含ME-OPT-0007收光镜规格.pdf">Mechelle 用户指南 PDF（§2.4 / §7.4）</a> ·
+        <a href="设备说明书/Andor_Mechelle_5000_规格书.pdf">Mechelle 5000 规格书</a></div>
+    </div>
+
+    <div class="card">
+      <h3>SR-OPT-8014 光纤 <span class="tag ok">已下载</span></h3>
+      <div class="v">Andor / Oxford Instruments（圆转线多芯光纤束）</div>
+      <div class="row"><span class="k">类型</span>1 腿（1 way）圆→线多芯光纤束；SMA 接头 → Ø11 mm Andor ferrule；长 2 m</div>
+      <div class="row"><span class="k">规格</span>芯径 100 μm；<b>UV-VIS 优化（HOH 高羟基/抗紫外）</b>；每腿 19 芯；束高 2.38 mm（线形对准入缝）；<b>NA = 0.22</b></div>
+      <div class="row"><span class="k">匹配</span>NA 0.22 ≈ F/2.27，与上游收光镜 ME-OPT-0007（F/2 收光）<b>配套</b></div>
+      <div class="row"><span class="k">角色</span>收光镜准直后 → 光纤传输 → 单色仪<b>侧入光纤口</b>；把圆形光斑转成线形，匹配单色仪入口</div>
+      <div class="role">实物标签（2026-09-23 照片）：<b>Andor Technology / SR-OPT-8014</b>。<br>
+        <a href="设备说明书/Andor_光纤规格书_SR-OPT系列.pdf">Andor 光纤规格书 PDF（SR-OPT 全系列）</a></div>
+    </div>
+
+    <div class="card">
+      <h3>Shamrock SR-500i <span class="tag ok">已下载</span></h3>
+      <div class="v">Andor / Oxford Instruments</div>
+      <div class="row"><span class="k">类型</span>Czerny-Turner 单色仪，500 mm 焦距，3 位光栅转塔，电动狭缝</div>
+      <div class="row"><span class="k">规格</span>孔径 F/6.5；光栅 1200 l/mm @ 300 nm / 850 nm；入口/出口电动狭缝；FTDI USB（实例名 SR-2357）</div>
+      <div class="row"><span class="k">角色</span>把等离子体发射谱（经收光镜+光纤耦合进入）按波长色散，送到出口狭缝/探测器</div>
+      <div class="role"><a href="设备说明书/Shamrock_SR-500i_用户指南.pdf">用户指南 PDF</a> · <a href="设备说明书/Shamrock_SR-500i_快速入门.pdf">快速入门</a> · <a href="设备说明书/Shamrock_SR-500_规格书.pdf">规格书</a> · <a href="https://andor.oxinst.com/downloads" target="_blank">Andor 下载中心</a></div>
+    </div>
+
+    <div class="card">
+      <h3>ACC-SR-ASM-0047 <span class="tag ok">已下载</span></h3>
+      <div class="v">Andor（PMT 头：Hamamatsu R928）</div>
+      <div class="row"><span class="k">类型</span>光电倍增管探测器，侧窗，非制冷</div>
+      <div class="row"><span class="k">规格</span>R928；185–900 nm；阴极 8×24 mm</div>
+      <div class="row"><span class="k">角色</span>把单色仪出口的光转成电脉冲 → 送 SR430 计数</div>
+      <div class="role">规格集中在本文件：<a href="设备说明书/Andor_单点探测器_规格书(SR-ASM_SR-ASZ).pdf">Andor 单点探测器规格书</a>（含 SR-ASM-0042~0048 全系列）</div>
+    </div>
+
+    <div class="card">
+      <h3>ACC-SR-ASZ-0053 <span class="tag ok">已下载</span></h3>
+      <div class="v">Andor（PMT 高压电源）</div>
+      <div class="row"><span class="k">类型</span>负高压电源，外部 0–10 V 控制</div>
+      <div class="row"><span class="k">规格</span>0–1500 V 负高压；0.6 mA；本系统经 SR430 <code>AUX2</code> 模拟输出驱动</div>
+      <div class="row"><span class="k">角色</span>给 SR-ASM-0047 供高压（旁路供电）</div>
+      <div class="role">同 <a href="设备说明书/Andor_单点探测器_规格书(SR-ASM_SR-ASZ).pdf">Andor 单点探测器规格书</a>（含 SR-ASZ-0053 / 0054）</div>
+    </div>
+
+    <div class="card">
+      <h3>SR430 <span class="tag ok">已下载</span></h3>
+      <div class="v">Stanford Research Systems</div>
+      <div class="row"><span class="k">类型</span>多通道定标器 / 平均器（Multichannel Scaler）</div>
+      <div class="row"><span class="k">接口</span>GPIB（本系统地址 8）；本设定 BWTH=16 / BREC=1 / RSCN=1</div>
+      <div class="row"><span class="k">角色</span>计数 + 时间闸门（MCS 模式），经 GPIB-USB-HS 连 PC——<b>链路里没有独立 DAQ 卡</b></div>
+      <div class="role"><a href="设备说明书/SR430_多通道定标器_操作手册.pdf">操作手册 PDF</a> · <a href="https://thinksrs.com/downloads/man.htm" target="_blank">SRS 手册总目录</a> · <a href="#sr430">↓ GPIB 命令速查</a></div>
+    </div>
+
+    <div class="card">
+      <h3>NI GPIB-USB-HS <span class="tag warn">仅在线</span></h3>
+      <div class="v">National Instruments</div>
+      <div class="row"><span class="k">类型</span>GPIB-USB 控制器（USB VID_3923&PID_709B）</div>
+      <div class="row"><span class="k">角色</span>SR430(GPIB) ↔ PC(USB) 桥梁；依赖 NI-488.2 驱动</div>
+      <div class="role"><a href="https://ni.com/en-us/support/downloads/drivers/download.ni-488-2.html" target="_blank">NI-488.2 下载/文档</a> · <a href="https://ni.com/gpib/zhs/what_is.htm" target="_blank">GPIB 工具(NI-488.2)</a> · <a href="https://ni.com/tutorial/4478/en" target="_blank">NI-VISA 配置教程</a></div>
+    </div>
+
+    <div class="card">
+      <h3>ACC-SR-ASZ-0054 <span class="tag warn">非本链路件</span></h3>
+      <div class="v">Andor（光子计数单元）</div>
+      <div class="row"><span class="k">类型</span>USB 2.0 光子计数单元（4×模拟输入 / 2×模拟输出）</div>
+      <div class="row"><span class="k">规格</span>模拟输入 0–10 V / 16-bit；甄别阈值至 100 Mcps；采样 1 MB/s；可输出 TTL 触发</div>
+      <div class="row"><span class="k">说明</span>Andor 自家"计数+甄别器"盒，是 SR430 的<b>替代方案</b>；本系统未使用</div>
+      <div class="role">参考：<a href="设备说明书/Andor_单点探测器_规格书(SR-ASM_SR-ASZ).pdf">Andor 单点探测器规格书</a></div>
+    </div>
+
+  </div>
+
+  <h2 id="sr430">二、SR430 实际 GPIB 命令速查</h2>
+  <p style="font-size:12.5px;color:var(--muted);">以下命令均为本工程 <code>sp_worker.py</code> 实际发送/查询的 SCPI 指令，可直接在 NI-488.2 Communicator 或 ibic 中验证。</p>
+
+  <h3>2.1 本系统配置设定（开机/复位时下发）</h3>
+  <table class="cheat">
+    <tr><th>命令</th><th>本系统值</th><th>含义</th></tr>
+    <tr><td><code>OUTP 1</code></td><td>1</td><td>数据输出到 GPIB</td></tr>
+    <tr><td><code>BCLK 0</code></td><td>0</td><td>Bin 时钟 = 内部</td></tr>
+    <tr><td><code>BWTH 16</code></td><td>16</td><td>Bin 宽度档（决定时间分辨率）</td></tr>
+    <tr><td><code>BREC 1</code></td><td>1</td><td>每扫描记录数 = 1</td></tr>
+    <tr><td><code>BOFF 0</code></td><td>0</td><td>Bin 偏移</td></tr>
+    <tr><td><code>ACMD 0</code></td><td>0</td><td>采集模式</td></tr>
+    <tr><td><code>DCLV -0.002</code></td><td>-0.002</td><td>鉴别器电平 (V)</td></tr>
+    <tr><td><code>DCSL 1</code></td><td>1</td><td>鉴别器沿</td></tr>
+    <tr><td><code>TRLV -0.2</code></td><td>-0.2</td><td>触发电平 (V)</td></tr>
+    <tr><td><code>TRSL 1</code></td><td>1</td><td>触发沿</td></tr>
+    <tr><td><code>RSCN 1</code></td><td>1</td><td>每记录扫描数</td></tr>
+  </table>
+
+  <h3>2.2 运行与诊断命令</h3>
+  <table class="cheat">
+    <tr><th>命令</th><th>作用</th></tr>
+    <tr><td><code>*IDN?</code></td><td>识别（连接自检；本系统 SN 01108 / ver111）</td></tr>
+    <tr><td><code>*CLS</code></td><td>清状态寄存器（复位前后各一次）</td></tr>
+    <tr><td><code>CLRS</code></td><td>清定标器内存（复位计数，每帧采集前）</td></tr>
+    <tr><td><code>PAUS</code></td><td>暂停采集（复位/停止时）</td></tr>
+    <tr><td><code>SSCN</code></td><td>启动单次扫描（采集开始）</td></tr>
+    <tr><td><code>BINA?</code></td><td>是否有数据可读（轮询数据就绪）</td></tr>
+    <tr><td><code>MCSS?</code></td><td>多通道定标器状态查询</td></tr>
+    <tr><td><code>*ESR?</code> / <code>*STB?</code></td><td>标准事件 / 状态字节寄存器（诊断）</td></tr>
+    <tr><td><code>AUX1 &lt;v&gt;</code></td><td>辅助输出 1：PMT 门控（GATE_ON / GATE_OFF / REST 三态）</td></tr>
+    <tr><td><code>AUX2 &lt;v&gt;</code></td><td>辅助输出 2：PMT 高压控制。换算 <code>HV = −AUX2 × 138.1</code>，上限 ±9.05 V（≈ ±1250 V，低于电源 1500 V 上限，留安全余量）</td></tr>
+  </table>
+
+  <h3>2.3 典型采集流程（本系统）</h3>
+  <p style="font-size:12.5px;">
+    下发 2.1 配置 → <code>*CLS; CLRS; PAUS</code> → 每帧：<code>CLRS</code> → <code>SSCN</code> → 轮询 <code>BINA?</code> → 读计数数据 →（<code>AUX1</code> 控制门控）。<br>
+    ⚠️ 队列管理：被中断的采集会让 SR430 残留未读响应，导致后续查询错位（如问 <code>AUX2?</code> 返回 <code>*IDN?</code> 字符串）。本工程 <code>open_gpib()</code> 已改为「先清队列再问 *IDN?」，失败时再做 device clear 并重试。
+  </p>
+
+  <h2>三、软件与驱动</h2>
+  <table>
+    <tr><th>软件</th><th>用途</th><th>官方文档</th><th>状态</th></tr>
+    <tr>
+      <td><span class="model">LabVIEW 2011 SP1</span><br>(32 位，开发 + Run-Time 11.0)</td>
+      <td>本系统控制程序开发/运行环境</td>
+      <td><a href="https://ni.com/labview/whatis" target="_blank">LabVIEW 用户手册 / 编程参考</a> · <a href="https://ni.com/en/support/documentation/release-notes/product.labview.html" target="_blank">发行说明（含 2011）</a></td>
+      <td><span class="tag warn">在线文档</span></td>
+    </tr>
+    <tr>
+      <td><span class="model">NI-488.2</span></td>
+      <td>GPIB-USB-HS 驱动（SR430 通信底座）</td>
+      <td><a href="https://ni.com/en-us/support/downloads/drivers/download.ni-488-2.html" target="_blank">下载/文档</a> · <a href="https://ni.com/gpib/zhs/what_is.htm" target="_blank">工具介绍(Communicator/ibic/I/O Trace)</a></td>
+      <td><span class="tag warn">在线文档</span></td>
+    </tr>
+    <tr>
+      <td><span class="model">NI-VISA</span></td>
+      <td>仪器通信底座（GPIB/USB/串口）</td>
+      <td><a href="https://ni.com/tutorial/4478/en" target="_blank">用 NI-VISA 配置 USB/GPIB 仪器</a></td>
+      <td><span class="tag warn">在线文档</span></td>
+    </tr>
+    <tr>
+      <td><span class="model">Andor Solis / SDK</span></td>
+      <td>Andor 控制软件（可选，单色仪另控）</td>
+      <td><a href="https://andor.oxinst.com/downloads" target="_blank">Andor 下载中心（需账号+序列号）</a></td>
+      <td><span class="tag ok">已确认入口</span></td>
+    </tr>
+  </table>
+
+  <footer>
+    索引由 WorkBuddy 整理。PDF 已落地于 <code>设备说明书/</code>（共 8 份：SR430 操作手册、Shamrock 用户指南/快速入门/规格书、Andor 单点探测器规格书、Andor Mechelle 用户指南/规格书、Andor 光纤规格书）；设备实物照片（收光镜铭牌、光纤直耦合、跳线）见 <code>设备实物照片/</code>；
+    全部源链接于 2026-09-23 复核为 HTTP 200（application/pdf），本地文件均校验 <code>%PDF-</code> 有效。
+    黄色标注 = 仅在线或需站内搜索；灰色"非本链路件" = 参考用。所有硬件链接均来自厂商官网（andor.oxinst.com / thinksrs.com / ni.com）。
+  </footer>
+</div>
+</body>
+</html>

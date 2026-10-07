@@ -1,0 +1,358 @@
+===== p6 =====
+6
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+Safety and Warning Information
+PLEASE READ THIS INFORMATION FIRST
+1.	
+IMPORTANT: This product may come with the optional CC52 Collector/Collimator with Alignment Laser, which 
+emits laser radiation that is potentially hazardous, so please read the laser safety information following this 
+section very carefully.
+2.	
+IEC Technical Document IEC TR 60825-14 recommends the presence of a Laser Safety Officer (LSO) 
+depending on the laser class. However, national guidelines should be referred to.
+3.	
+Ensure that the ‘Working with Optical Fibres’ guidelines in this user guide is followed as these are easily 
+damaged.
+4.	
+To ensure correct and safe operation of this product, please read this guide before use and keep it in a safe 
+place for future reference.
+5.	
+If the equipment is used in a manner not specified by Andor, the protection provided by the equipment may be 
+impaired.
+6.	
+Before using the system, please follow and adhere to all warnings, safety, manual handling and operating 
+instructions located either on the product or in this guide.
+7.	
+The Mechelle a is a precision scientific instrument containing fragile components. Always handle with care.
+8.	
+This product is not designed to provide protection from ionising radiation. Any customer using this product in 
+such an application should provide their own protection.
+9.	
+The Andor Mechelle is for use in research laboratories and other controlled scientific environments.
+10.	 This equipment has not been designed and manufactured for the medical diagnosis of patients.
+11.	 Do not expose the product to extreme hot or cold temperatures.
+12.	 Do not expose the product to open flames.
+13.	 Do not allow objects to fall on the product.
+14.	 Do not expose the product to moisture, wet, or spill liquids on the product. Do not store or place liquids on the 
+product. If spillage occurs on the product, switch off power immediately and wipe off with dry, lint-free cloth. If 
+any ingress has occurred or is suspected, unplug mains cable, do not use, and contact Andor service.
+15.	 There are no user-serviceable parts in the product. If the enclosure is opened the warranty will be void.
+16.	 Only use accessories that have been specified and approved for use with this product by Andor.
+
+===== p8 =====
+8
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+Special Warnings About Lasers
+CAUTION – USE OF CONTROLS OR ADJUSTMENTS OR PERFORMANCE OF PROCEDURES OTHER THAN 
+THOSE SPECIFIED HEREIN MAY RESULT IN HAZARDOUS RADIATION EXPOSURE
+•	
+This product includes lasers, or is designed to be upgraded with lasers, so you must be aware of the hazards 
+associated with the use of the powerful laser radiation that can be emitted by this product
+•	
+Laser radiation differs from ordinary light primarily because its optical power can be concentrated into a 
+narrow, low-divergence beam, whereas, for example, a standard light bulb diffuses its light in all directions and 
+thus spreads out its power. It’s a bit like the difference between walking outside on a sunny day versus having 
+the sun’s light concentrated on your skin using a magnifying glass
+•	
+Skin damage or deeper injury can be caused by lasers, but the eye is especially susceptible as laser light can 
+be collimated into a narrow beam that can enter the eye and permanently damage the retina with life-changing 
+consequences.
+•	
+Be aware that visible laser light is dangerous as well as invisible, that this laser product is not fully safe as you 
+usually have access to hazardous laser radiation. Laser safety for this type of product is about reducing risk, 
+rather than being able to eliminate it because access is required for the performance of this product
+•	
+Andor strongly recommend that all facilities have an established system for the safe use of lasers as per their 
+national regulations and occupational health and safety legislation. IEC TR 60285-14 Safety of laser products 
+– Part 14: A user’s guide and the American National Standard for the Safe Use of Lasers (ANSI Z136.1) are 
+standard references for good practice
+Use of the Optional CC52 Collector/Collimator with Alignment Laser
+The intended use of this laser product is only when the Laser Module is connected into the CC52 Collector/Collimator 
+(see Section 2.4). The Laser Module should only be powered when fully assembled in this configuration to reduce the 
+exposure to laser radiation. The Laser Module by itself and the Laser Module when connected just to the fibre should 
+not be powered as the laser output in these two scenarios is unnecessary and is greater than that emitted by the CC52 
+Collector/Collimator.
+If cleaning, assembling or disassembling this equipment, ensure that the power is disconnected.
+
+===== p11 =====
+11
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+Class
+Overview*
+Eye
+Diffuse 
+Reflections
+Skin
+Fire
+Hazard Detail †
+3B
+Direct intrabeam 
+viewing 
+normally 
+hazardous, i.e. 
+direct viewing of 
+beam with eye
+Hazardous
+Normally safe
+Lasers which 
+approach 
+the Class 
+3B AEL may 
+produce minor 
+skin injuries. 
+However, this 
+is only likely 
+if the beam 
+has a small 
+diameter or is 
+focussed.
+Risk of igniting 
+flammable 
+materials for 
+same lasers 
+mentioned under 
+“Skin”
+Laser products that are normally hazardous 
+when intrabeam ocular exposure occurs 
+(i.e. within the NOHD) including accidental 
+short time exposure
+4
+High power; 
+diffuse
+reflections may 
+be hazardous
+Hazardous
+May be 
+hazardous
+Hazardous
+Often represent 
+a fire hazard
+Everything above Class 3B
+* See IEC 60825-1 Table F.2              † See IEC 60825-1 Annex C
+‡ CDRH Class IIIa is almost identical to Class 3R and 21CFR § 1040.10 (b) (8) describes the hazard as “depending upon the 
+irradiance, either an acute intrabeam viewing hazard or chronic viewing hazard, and an acute viewing hazard if viewed directly with 
+optical instruments”.
+The following terms are defined as follows:
+•	
+Intrabeam ocular exposure: Getting your eye in the way of a laser beam.
+•	
+Nominal Ocular Hazard Distance (NOHD): Distance from the output aperture beyond which the beam irradiance 
+or radiant exposure remains below the appropriate corneal maximum permissible exposure (MPE).
+•	
+Accessible Emission Limit (AEL): Maximum accessible emission permitted within a particular class, i.e. the limit 
+at which one class transitions into another.
+•	
+Maximum Permissible Exposure (MPE): Level of laser radiation to which, under normal circumstances, persons 
+may be exposed without suffering adverse effects.
+
+===== p13 =====
+13
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+Laser Safety and Product Compliance Labels
+General Symbols
+	 	 	 	
+	
+	
+WARNING: Laser Radiation
+	 	 	 	
+	
+	
+This product meets the requirements of the applicable CE-marking directives of the EU
+ME-OPT-0007 Collimator/Collector Laser Safety Label
+Laser Aperture
+Note that as this is a Class 2 product, the laser aperture isn’t marked as stated in IEC 60825-1 § 7.8; however, it 
+should be clear that the laser is emitted from the large opening to the left of the “starburst” laser safety warning 
+symbol.
+Laser Classification and Warning 
+This is a Class 2 product that will harm your eyes if you stare into it. See section on ‘Laser Class Practical Differences’ 
+above. Do not stare into the beam.
+Radiation Output
+The ‘maximum output’ defined by IEC 60825-1 § 3.58 and § 7.9 is “the maximum accessible emission that is used to 
+determine the class of the laser product”. Note that this is as measured using a 7 mm aperture stop at 100 mm from 
+the accessible aperture of the collimator as per Condition 3, which simulates eye exposure. However, the total optical 
+power right at the output of the collimator is equal to the Classification Radiation Output marked on this product.
+Standards Information
+IEC 60825-1:2014 has been used to determine the classification of the product and to provide the Radiation Output 
+marked on the product.
+
+===== p14 =====
+14
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+ME-OPT-0009 Laser Alignment Module Safety Label
+Laser Aperture
+The indicated position of the Laser Aperture is where the laser is emitted from this product.
+Laser Classification and Warning 
+This is a Class 3R product that could harm your eyes if they are exposed to the beam. See section on ‘Laser Class 
+Practical Differences’ above for more details. Avoid direct eye exposure to the laser beam.
+Radiation Output
+The ‘maximum output’ defined by IEC 60825-1 § 3.58 and § 7.9 is “the maximum accessible emission that is used to 
+determine the class of the laser product”. Note that this is as measured using a 7 mm aperture stop at 100 mm from 
+the accessible aperture of the module as per Condition 3, which simulates eye exposure. However, the total optical 
+power right at the output of the module will be higher, typically 5.35 mW at the closest point of human contact.
+Standards Information
+IEC 60825-1:2014 has been used to determine the classification of the product and to provide the Radiation Output 
+marked on the product.
+
+===== p15 =====
+15
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+ME-OPT-0009 Fibre Output Laser Aperture Safety Label
+As the fibre can be disconnected from the ME-OPT-0007 Collimator/Collector, laser radiation can be emitted from the 
+output, so it is labelled as a ‘Laser Aperture’. Although the output would be classified as Class 2 because it is typically 
+0.15 mW under IEC 60825-1 Condition 3, this is superfluous as it is attached to a Class 3R product, the Laser Module. 
+Note the total optical power right at the output of the fibre is higher, typically 1.65 mW.
+CDRH Certification Label
+This self-certifies that we comply with the U.S. CDRH laser regulations.
+
+===== p22 =====
+22
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+2.3 	Entrance Aperture Slit
+The standard Mechelle is supplied with the SMA connector and brass tool (Figure 3, left). The maximum aperture height 
+recommended to avoid order crosstalk is 50 μm. The entrance aperture can be either, a direct fibre input, a slit or a 
+pinhole.  When a fibre-optic input is used, the best arrangement for maximum throughput is to have the fibre itself as the 
+aperture. In that case the fibre diameter should not exceed 50 μm. 
+In some applications fibre-optics cannot be used, particularly in the UV region, due to the lack of throughput, so a Slit 
+Disc must be used (Figure 3, right).
+Figure 3: (Left) SMA connector and brass insertion tool, (Right) Slit disc and brass insertion tool
+The most common slit size used is a rectangular 25 μm x 50 μm (W x H) slit. Other apertures such as a 50 μm x 50 μm, or 
+50 μm pinhole can also be used. However, these wider slits will provide a lower resolution than the 25μm x 50μm slit, but 
+yield a higher throughput. The maximum recommended slit width is 200 μm. 
+NOTE: If a 10 μm x 50 μm slit is used the resolution of the system will improve but throughput will be reduced.
+The exchange procedure for the SMA and other adapters is shown in Section 6.3.
+2.3.1 Optional ST & FC fibre adapters
+Optional ST and FC fibre adapters can also be used with the Mechelle spectrograph.
+NOTE: After changing slit to fibre, the unit must be recalibrated.
+Figure 4: (left) FC Connector, (right) ST Connector
+
+===== p24 =====
+24
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+2.4 	Optional CC52 Collector/Collimator with Alignment Laser
+NOTE: Please see laser safety advice at beginning of user guide. 
+To increase the light collection efficiency (F/# or N.A.) of the Mechelle, a UV-NIR achromatic collecting/collimating lens/
+mirror system, the CC52, has been designed. It has been optimised to ensure that all photons with wavelengths in the 
+range 200 - 950 nm are collected at a high F/2 aperture and ‘squeezed’ into the Mechelle F/7 aperture.
+Figure 7: The CC52 Collector/Collimator
+Parameter
+Specification
+F/number
+2
+Focal Length
+52 mm
+Aperture
+30 mm
+Object Distance
+200 mm to Infinity
+Wavelength Range
+200 - 950 nm
+Fibre Optics Connector
+Standard SMA
+Items Included
+3V adapter
+An alignment laser is also provided with the CC52. When coupled to the collector / collimator, the user can optimize the 
+light collection from a precise point in the sample/experiment where the laser spot is best focused. After optimization, 
+the fibre is disconnected from the laser and coupled to the Mechelle input. 
+•	
+To focus the CC52 loosen the locking screw and move the fibre coupler in and out inside CC52 to achieve the 
+smallest laser spot at the sample and collection area of interest. If the light source is at 50 cm or more from 
+CC52, remove the front lens from the CC52.
+•	
+Remember to lock the position by tightening the locking screw.
+NOTE: These accessories are not provided as standard with the Mechelle spectrograph and must be ordered 
+separately.
+Figure 8: Laser Alignment Module Fitted to the Collector/Collimator.
+
+===== p26 =====
+26
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+Figure 11: Camera Flange (right side view)
+4.	
+Couple a spectral lamp to the spectrograph (e.g. Mercury-Argon).
+5.	
+Rotate and focus the camera to achieve the smallest spots possible (3 pixels FWHM in CCD and 5 pixels 
+FWHM in ICCD in x-direction).
+6.	
+Also ensure that the 253 nm line from Hg source falls near the following pixels (X = 500, Y = 300) with ±10 
+pixels margin.
+7.	
+Tighten the grub screws (x3) and the cap head screw (x1).
+8.	
+To check the alignment, use a CW source (e.g.Tungsten or desktop lamp) and re-calibrate. The pattern on the 
+image as shown on this example should be as near to horizontal as possible.
+9.	
+To focus the camera, move it forward/backwards in increments. The spot on the image as shown below should 
+be as small as possible (This image is also used to align the slit).
+Camera  Alignment 
+Grub Screw
+Camera  Alignment 
+Grub Screw
+
+===== p34 =====
+34
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+THE APPLICATION MUST THEN BE RESTARTED BEFORE THE MECHELLE SYSTEM CAN BE USED.
+After the system restarts, the Solis splash screen will appear followed by the Main Window again.
+On the Main Window, click the 
+ button and the Setup acquisition dialog box will appear.
+Select the required parameters then click OK.
+Following restart of the Application, select the appropriate detector acquisition parameters in Setup CCD (for iStar 
+CCD or iKon platforms) or on the real-time control interface (for iStar sCMOS). For details on how to setup the different 
+acquisition parameters of detectors that can be coupled to Mechelle, please refer to the relevant user guide for either 
+iStar CCD, iStar sCMOS or iKon CCD.
+NOTE: The CCD should also be cooled at this point. The camera and software guides provide full details of how 
+data can be acquired and manipulated.
+If light coupling configuration to the Mechelle is done through a fibre, please ensure that the fibre optic is 
+secured to the Mechelle SMA/FC adapter (itself securely secured in the Mechelle input housing).
+
+===== p57 =====
+57
+Version 4.2 rev 06 Oct 2020
+8.2 x 8.2 mm / 512 x 512 sensor 
+Lowest Noise Imaging EMCCD
+Mechelle
+6.1 	Purging the Shutter Housing
+Although the main enclosure of the Mechelle is sealed and filled with Dry Nitrogen (or evacuated), air is also present in 
+the small space between the camera and the spectrograph in the shutter housing. This may reduce the throughput of 
+the spectrograph in the UV. This can be flushed out with dry gas to remove the water vapour. Flushing is done via the 
+two ports (1x each side of the camera flange, normally sealed by grub screws).
+6.2 	Exchanging Aperture Slit or Fibre Adapters
+When larger fibre (>50 μm diameter) must be used, a combination of slit and fibre can be used. The slit will determine the 
+resolution of the spectrograph and the large fibre will ensure higher transmission of light. In this case the SMA connector 
+is removed, the slit disk is attached to the Mechelle then the SMA connector attached after the slit disk as shown below.
+Optional FC and ST adapters (see Section 2.3.1) are fitted in the same way.
+NOTE: After changing slit to fibre, the unit must be recalibrated.
+Figure 27: Fitting an SMA connector over the slit disc using the brass insertion tool
+6.3 		Replacement Parts
+There are no user replaceable parts- for assistance please contact your nearest Andor representative (see Section 1.1) if 
+required.

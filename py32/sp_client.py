@@ -1,0 +1,205 @@
+# -*- coding: utf-8 -*-
+"""常驻服务命令行客户端
+
+用法：
+    py32\\python.exe -u py32\\sp_client.py status
+    py32\\python.exe -u py32\\sp_client.py connect
+    py32\\python.exe -u py32\\sp_client.py hv:-1000
+    py32\\python.exe -u py32\\sp_client.py check
+    py32\\python.exe -u py32\\sp_client.py once
+    py32\\python.exe -u py32\\sp_client.py mon:start     （Ctrl+C 退出）
+    py32\\python.exe -u py32\\sp_client.py watch 30      （只看事件 30 秒）
+
+  参数：--port 可换端口；--timeout 秒
+        默认 120（短命令够用）。**长任务必须显式加大**，例如：
+          scan （200→800 / 2nm，BWTH=14）≈ 12 分钟  → --timeout 3600
+          scan （200→800 / 1nm / 3条）  ≈ 32 分钟  → --timeout 7200
+        （★ 2026-09-26 提速后的每点成本：机械 0.35 + settle 0.9 + 固定等待 0.70
+          + 采集窗口 0.336（BWTH=14，按 50000 cps 工作点预算）+ BINB? 读数 0.10
+          ⇒ 约 2.4 s/点。提速前为 6.7 s/点、301 点约 33 分钟。）
+        长命令的"静默阈值"已放宽到 60 秒，收尾以服务端 cmd_end 事件为准，
+        所以不会在扫描中途被误判结束；timeout 仍是最后一道保险。
+"""
+import argparse
+import json
+import os
+import socket
+import sys
+import time
+
+HOST = '127.0.0.1'
+PORT = 47653
+
+# 参数表来自共享模块（工作区根目录），用于把 sr430cfg 事件打印成可读表格
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+try:
+    from sp_optics import SR430_PARAMS      # noqa: E402
+except ImportError:
+    SR430_PARAMS = []
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('cmd', nargs='+')
+    ap.add_argument('--port', type=int, default=PORT)
+    ap.add_argument('--timeout', type=float, default=120)
+    args = ap.parse_args()
+
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(5)
+        s.connect((HOST, args.port))
+        s.settimeout(None)
+    except OSError as e:
+        print('无法连接常驻服务（%s:%d）：%r' % (HOST, args.port, e))
+        print('先启动：py32\\python.exe -u py32\\spectro_daemon.py')
+        sys.exit(2)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    s.settimeout(0.5)          # 带超时的读：这样"静默 3 秒即结束"才真的会生效
+                              # （用 makefile + 永久阻塞的读，会在读完响应后一直挂住）
+
+    _buf = bytearray()
+
+    def read_line():
+        """返回一行（不含换行）；'' 表示这 0.5 秒没有数据；None 表示连接已关闭。"""
+        while True:
+            i = _buf.find(b'\n')
+            if i >= 0:
+                line = bytes(_buf[:i])
+                del _buf[:i + 1]
+                return line.decode('utf-8', 'replace')
+
+    # ★ 长任务保险（2026-09-23）：扫描每点约 2.6 秒，而进度事件每 10 点才发一次
+    #   （约 26 秒）。客户端原来"静默 3 秒即认为命令结束"，会把扫描误判为完成
+    #   并主动断开 —— 断开又会连锁触发服务的"无客户端"逻辑。
+    #   服务端现在逐点发 {'t':'tick'} 心跳，这里收到就刷新 last，
+    #   让"静默 3 秒"这条只对**真正静默**（命令跑完）的情况生效。
+            try:
+                chunk = s.recv(4096)
+            except socket.timeout:
+                return ''
+            except OSError:
+                return None
+            if not chunk:
+                return None
+            _buf.extend(chunk)
+
+    cmd = ' '.join(args.cmd)
+    silent = False
+    if cmd.startswith('watch'):
+        parts = cmd.split()
+        args.timeout = float(parts[1]) if len(parts) > 1 else 30
+        silent = True
+    else:
+        s.sendall((cmd + '\n').encode('utf-8'))
+
+    # ★ 长任务的静默阈值（2026-09-23 修）：扫描每点实测 6.7 秒，比原来的 3 秒长，
+    #   所以按命令类型放宽，避免客户端在扫描中途误判"命令结束"而脱钩。
+    #   真正的收尾依据是服务端的 cmd_end（以及 scan_done 等 *_done 事件）。
+    _LONG = ('scan', 'wlcal', 'base', 'darkbase', 'mon', 'monitor', 'setup')
+    silence_limit = 3.0
+    if any(cmd == c or cmd.startswith(c + ':') or cmd.startswith(c + ' ')
+           for c in _LONG):
+        silence_limit = 60.0
+
+    t0 = time.time()
+    idle = 0.0
+    last = t0
+    try:
+        while time.time() - t0 < args.timeout:
+            line = read_line()
+            if line is None:
+                break
+            if line == '':
+                # 没有新事件：静默超过阈值就认为命令已完成（长任务阈值 60 s）
+                if not silent and time.time() - last > silence_limit:
+                    break
+                continue
+            now = time.time()
+            last = now
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                print(line.rstrip())
+                continue
+            t = ev.get('t')
+            if t == 'log':
+                print('%6.1fs  %s' % (now - t0, ev.get('msg', '')))
+            elif t == 'issue':
+                print('%6.1fs  ⚠ %s' % (now - t0, ev.get('msg', '')))
+            elif t == 'field':
+                print('%6.1fs  %s %-14s %s'
+                      % (now - t0, '  ' if ev.get('ok', True) else '! ',
+                         ev.get('name', ''), ev.get('value', '')))
+            elif t == 'status':
+                print('%6.1fs  SR430=%s 单色仪=%s 高压=%.0f V'
+                      % (now - t0, ev.get('sr430'), ev.get('sham'), ev.get('hv', 0)))
+            elif t == 'sample':
+                extra = ''
+                if 'total' in ev:
+                    extra = '   %d cnts' % ev['total']
+                if 'peak_bin' in ev:
+                    extra += '   单bin峰 %d' % ev['peak_bin']
+                print('%6.1fs  计数率 %.0f cps%s' % (now - t0, ev.get('cps', 0), extra))
+            elif t == 'progress':
+                print('%6.1fs  %s %d/%d %s' % (now - t0, ev.get('what'),
+                                               ev.get('done', 0), ev.get('total', 0),
+                                               ev.get('text', '')))
+            elif t == 'baseline':
+                print('%6.1fs  基线 %.0f ± %.0f cps (CV %.1f%%) → %s'
+                      % (now - t0, ev['mean'], ev['std'], ev['cv'], ev['file']))
+            elif t == 'wlcal':
+                print('%6.1fs  标定 峰位 %.4f nm  Δ=%+.4f nm → %s'
+                      % (now - t0, ev['peak_nm'], ev['delta'], ev['file']))
+            elif t == 'tick':
+                # 长任务心跳：只在日志里以紧凑形式显示，避免刷屏
+                print('%6.1fs  · %s' % (now - t0, ev.get('msg', '...')))
+            elif t == 'scan_done':
+                print('%6.1fs  扫描完成：%d 点（失败 %d，跳过 %d），用时 %.1f 分钟'
+                      % (now - t0, ev.get('points', 0), ev.get('fail', 0),
+                         ev.get('skip', 0), ev.get('elapsed_s', 0) / 60.0))
+                if ev.get('peak_nm'):
+                    print('            峰位 %.2f nm @ %.0f cps（扣本底 %.0f）'
+                          % (ev['peak_nm'], ev.get('peak_cps', 0), ev.get('bg', 0)))
+                print('            数据 → %s' % ev.get('file', ''))
+                break
+            elif t == 'sr430cfg':
+                v = ev.get('vals') or {}
+                print('%6.1fs  SR430 配置:' % (now - t0))
+                for k, cn, _ty, lo, hi, _no in SR430_PARAMS:
+                    print('            %-18s %-12s (%g~%g)'
+                          % (cn, (v.get(k) or '-').strip(), lo, hi))
+                print('            %-18s %s   ← 只读·触发同步(trigger in)'
+                      % ('AUX1', (v.get('AUX1') or '-').strip()))
+                print('            %-18s %s → 高压 %.0f V（上限 %.2f V）'
+                      % ('AUX2', (v.get('AUX2') or '-').strip(),
+                         ev.get('hv', 0), ev.get('aux2_max', 0)))
+            elif t == 'summary':
+                print('%6.1fs  自检 %s' % (now - t0,
+                                          '全绿 ✅' if ev.get('ok') else
+                                          '%d 项告警' % ev.get('n', 0)))
+            elif t == 'done':
+                print('%6.1fs  完成' % (now - t0))
+                break
+            elif t == 'cmd_end':
+                # 服务端明确的"命令结束"信号（比"静默 3 秒"可靠）
+                if not silent:
+                    break
+            # 静默超过阈值且已收到过输出 → 认为命令结束（阈值见上方 silence_limit）
+            if not silent and time.time() - last > silence_limit:
+                break
+    except KeyboardInterrupt:
+        print('\n(中断)')
+    finally:
+        try:
+            s.sendall(b'quit\n')
+        except Exception:
+            pass
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+if __name__ == '__main__':
+    main()

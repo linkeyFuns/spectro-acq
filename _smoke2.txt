@@ -1,0 +1,6 @@
+proc ok=True
+events=['ready', 'log']
+sr430=● SR430 未知
+sham=● 单色仪 未知
+log:/n[09:41:16] 后端已就绪
+[09:41:16] 正在连接仪器…

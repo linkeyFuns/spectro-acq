@@ -1,0 +1,80 @@
+===== 仪器体检 2026-09-20 20:37 =====
+==============================================================================
+光谱仪只读体检
+==============================================================================
+Initialize                    → 20202  OK 
+GetNumberDevices              → 20202  OK    设备数 = 1
+GetSerialNumber               → 20202  OK    序列号 = "SR-2357"
+
+GetNumberGratings             → 20202  OK    光栅数 = 2
+GetGrating(当前)               → 20202  OK    当前光栅 = 3
+  光栅1: 1200 lines/mm  闪耀=300 nm  home=-14926 offset=-5  波长范围=0.0~1414.3 nm    OK  OK 
+  光栅2: 1200 lines/mm  闪耀=850 nm  home=752803 offset=0  波长范围=0.0~1414.5 nm    OK  OK 
+
+GetWavelength(当前)            → 20202  OK    300.00 nm
+GetFlipperMirror(入口)          → 20201 (20201)   port=0 (直通)   在位=0
+GetFlipperMirror(出口)          → 20202  OK    port=0 (直通)   在位=1
+AutoSlit idx1(侧入)         → 20202  OK    宽度=10.0 µm   在位=1
+AutoSlit idx2(直入)         → 20201 (20201)   (在位=0)
+AutoSlit idx3(侧出)         → 20201 (20201)   (在位=0)
+AutoSlit idx4(直出)         → 20201 (20201)   (在位=0)
+
+FilterIsPresent               → 20202  OK    在位=1
+GetFilter(当前)                → 20202  OK    当前滤光片位 = 1
+  滤光片位1: "Filter 1"
+  滤光片位2: "Filter 2"
+  滤光片位3: "Filter 3"
+  滤光片位4: "Filter 4"
+  滤光片位5: "Filter 5"
+  滤光片位6: "Filter 6"
+附件在位=是  状态=?
+快门在位=0  模式=?
+
+EepromGetOpticalParams        → 20202  OK    焦距=0.5 mm  角偏差=-11.486  focal tilt=-3.708
+
+==============================================================================
+体检完成（全程只读，未移动任何机械部件），已调用 Close
+
+===== 9 函数基准 =====
+dll: C:\LabVIEW2011\user.lib\ShamrockCIF\ShamrockCIF.dll (35328 字节)
+
+① ShamrockInitialize(NULL)      → 20202  ✓
+② ShamrockGetNumberDevices      → 20202  ✓  设备数 = 1
+③ ShamrockGetSerialNumber(0)    → 20202  ✓  序列号 = "SR-2357"
+④ ShamrockGetGrating(0)         → 20202  ✓  当前光栅 = 3
+⑤ ShamrockGetWavelength(0)      → 20202  ✓  当前波长 = 300.00 nm
+   [参考] GetAutoSlitWidth(0,1) → 20202 ✓  当前缝宽 = 10.0 µm
+
+--- 以下 Set 全部"设回当前值"，不移动硬件 ---
+⑥ SetWavelength(0,300.00)      → 20201  ✗(20201)
+⑦ SetGrating(0,3)            → 20267  ✗(20267)
+⑧ SetAutoSlitWidth(0,1,10.0)  → 20202  ✓
+⑨ SetFlipperMirror  —— 跳过（读不到当前 port，避免误设）
+
+✓ ShamrockClose 已调用，设备释放
+
+==============================================================
+真机基准值表（重建 VI 的验收标准）
+==============================================================
+函数                                返回码       期望值
+--------------------------------------------------------------
+① Initialize                      20202     —   期望:20202
+② GetNumberDevices                20202     1   期望:1
+③ GetSerialNumber                 20202     SR-2357   期望:"SR-2357"
+④ GetGrating                      20202     3   期望:与界面一致
+⑤ GetWavelength                   20202     300.00   期望:与界面一致(实测 300.00)
+⑥ SetWavelength(当前值)              20201     300.00   期望:20202
+⑦ SetGrating(当前值)                 20267     3   期望:20202
+⑧ SetAutoSlitWidth(index=1,当前值)   20202     10.0   期望:20202
+==============================================================
+全部返回 20202: 否 —— 有函数配置不对，逐条排查
+
+===== 阶段 3 语义疑点实测 2026-09-20 20:45 =====
+【动作前】光栅=3(空位) 波长=300.00
+SetGrating(1)  → 成功(读回 1)
+SetWavelength(500) → 成功(读回 500.00)  ← 证明 20201 是空位所致
+SetWavelength(600) → 成功(读回 600.00)
+SetGrating(2)  → 20202, 耗时 56.0s, 读回 2
+SetGrating(1)  → 20201(!), 耗时 61.6s, 读回 1  ← 返回码错误但动作已生效
+SetWavelength(500.0) → 20202, 耗时 7.5s, 读回 500.00
+【最终状态】光栅=1  波长=500.00 nm（= 参数文件记载配置）

@@ -1,0 +1,50 @@
+==========================================================================
+ 阶段 4 · 光谱仪机械/光学全检 —— Part A 只读
+ 时间: 2026-09-21 15:45:59
+==========================================================================
+ Initialize                 -> 20202  OK
+ 设备数                     = 1
+ 序列号                     = SR-2357   (OK)
+
+ ---- 转塔 / 光栅 ----
+ 转塔位置 GetTurret         = 1   (OK)   [1~3]
+ 当前光栅 GetGrating        = 1   (OK)
+  光栅 1: 1200 线/mm  blaze=300       home=-14926  offset=-5
+  光栅 2: 1200 线/mm  blaze=850       home=752803  offset=0
+  光栅 3: 不在位/未装 (code=20267)
+  光栅 1 offset (GetGratingOffset) = -5  (OK)
+  光栅 2 offset (GetGratingOffset) = 0  (OK)
+
+ ---- 波长与极限 ----
+ 当前波长                   = 500.00 nm   (OK)
+  光栅 1 波长极限          = 0.0 ~ 1414.3 nm  (OK)
+  光栅 2 波长极限          = 0.0 ~ 1414.5 nm  (OK)
+
+ ---- 电动狭缝（index: 1侧入 2直入 3侧出 4直出）----
+  1 侧入 : 在位   宽度 10.0 µm  (OK/OK)
+  2 直入 : 未装 (IsPresent=0, OK)   ← present=0 属正常
+  3 侧出 : 未装 (IsPresent=0, OK)   ← present=0 属正常
+  4 直出 : 未装 (IsPresent=0, OK)   ← present=0 属正常
+
+ ---- 摆镜（flipper 1=入口 2=出口；port 0直通 1侧出）----
+  入口(2=1) : 未装 (IsPresent=0, OK)
+  出口(2=2) : 在位   port=0 (直通)  (OK/OK)
+
+ ---- 滤光片轮（1~6 位）----
+ 当前滤光片 GetFilter       = 1   (OK)
+  位 1: Filter 1         (OK)
+  位 2: Filter 2         (OK)
+  位 3: Filter 3         (OK)
+  位 4: Filter 4         (OK)
+  位 5: Filter 5         (OK)
+  位 6: Filter 6         (OK)
+
+ ---- 附件 / 快门 ----
+  附件 0 状态               = 0  (code=20267)
+  附件 1 状态               = 0  (OK)
+ 快门 GetShutter            = 0  (code=20201)  ← 之前实测：快门不在位
+
+ ---- EEPROM 光学参数 ----
+ 焦距 = 0.5 mm   角偏差 = -11.486   focal tilt = -3.708   (OK)
+
+ Close 完成（只读，未做任何机械动作）

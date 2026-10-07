@@ -1,0 +1,373 @@
+# -*- coding: utf-8 -*-
+"""光谱仪常驻服务（32 位 Python 运行）
+
+作用：**长期持有单色仪 + SR430 的连接**，让任何程序打开即用，不必重新初始化。
+
+为什么需要：单色仪是 USB 设备，空闲数分钟会睡下去，唤醒不可靠（实测要 20~60 秒，
+甚至挂起几分钟）。只要有一个常驻进程握着连接并周期性地轻触它，设备就一直是"热的"。
+
+用法：
+    py32\\python.exe -u py32\\spectro_daemon.py            # 前台运行（调试）
+    py32\\python.exe -u py32\\spectro_daemon.py --detach   # 后台运行
+
+客户端（界面/脚本）连 127.0.0.1:47653，协议与原来完全一致：发一行命令，收 JSON 行事件。
+    connect / check / setup / once / hv:<V> / mon:start / mon:stop
+    darkbase[:n] / wlcal:center,span,step / optics:... / status / ping / shutdown
+
+安全默认：**最后一个客户端断开后 8 秒自动把高压归零**（防呆，避免高压一直挂着）。
+"""
+import argparse
+import datetime
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(BASE, 'py32'))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+
+import sp_lock          # noqa: E402
+import sp_worker as sw  # noqa: E402
+
+HOST = '127.0.0.1'
+PORT = 47653
+KEEPALIVE_S = 60          # 心跳间隔：60 秒足够比"睡下去"更快
+IDLE_HV_OFF_S = 8         # 无客户端后多久把高压归零
+
+
+class Hub:
+    """事件广播 + 命令执行"""
+
+    def __init__(self, w):
+        self.w = w
+        self.clients = []              # [sock, ...]
+        self.lock = threading.Lock()
+        self.cmd_q = threading.Semaphore(0)
+        self.pending = []
+        self.last_client_gone = None
+        self.client_count = 0
+        self.shutdown_event = threading.Event()   # 收到 shutdown 命令时置位
+
+    def request_shutdown(self, why='客户端请求'):
+        """请服务优雅退出：归零高压 → 释放仪器 → 释放锁 → 关端口"""
+        if self.shutdown_event.is_set():
+            return
+        self.emit({'t': 'log', 'msg': '收到停止请求（%s）→ 正在降高压、释放仪器…' % why})
+        self.shutdown_event.set()
+
+    # ---- 事件广播 ----
+    def emit(self, obj):
+        """向所有客户端广播一个事件。
+
+        ★ 关键约束（2026-09-23 现场踩到，务必保持）：
+        这里跑在**命令执行线程**里。任何一个死客户端都不能让 sendall 阻塞，
+        否则整个长任务（扫描）会在第 1 个事件上卡死、且看不出原因。
+        防御三层：
+          1) 发送前探测（MSG_PEEK 非阻塞）—— 半关的连接直接摘掉，不做无谓等待
+          2) **非阻塞发送**：缓冲满 = 对端不读 = 直接摘掉，绝不阻塞
+          3) 任何异常一律当"客户端已死"
+
+        ★★ 反面教训（别重犯）：不要用 `conn.settimeout()` 给连接设超时！
+           这根 socket 同时被 client_thread 用于**阻塞读**命令。设了超时后，
+           客户端只要安静 5 秒（长任务本来就安静），读循环就抛 socket.timeout
+           → 正常客户端被误判断开 → 扫描中途掉线。要限制发送请用非阻塞发送。
+        """
+        line = (json.dumps(obj, ensure_ascii=False) + '\n').encode('utf-8')
+        with self.lock:
+            dead = []
+            for c in list(self.clients):
+                try:
+                    if self._peer_gone(c):
+                        dead.append(c)
+                        continue
+                    # 非阻塞发送：能立刻写完就写完；写不完说明对端不读，摘掉它
+                    c.setblocking(False)
+                    try:
+                        c.sendall(line)
+                    finally:
+                        c.setblocking(True)
+                except Exception:
+                    dead.append(c)
+            for d in dead:
+                if d in self.clients:
+                    self.clients.remove(d)
+                    try:
+                        d.close()
+                    except Exception:
+                        pass
+        # 广播绝不阻塞在日志 I/O 上；失败也静默（不能影响采集）
+        try:
+            self._log_line(line.decode('utf-8').strip())
+        except Exception:
+            pass
+
+    @staticmethod
+    def _peer_gone(c):
+        """非阻塞判断对端是否已关闭。判断不出就返回 False（照常发送）。
+
+        ★ 切非阻塞探测后必须恢复成**阻塞模式（无超时）**：
+          这根 socket 同时被 client_thread 用于阻塞读命令，
+          设了 timeout 会让安静的长任务客户端被误判断开（已踩过，见 emit 注释）。
+        """
+        try:
+            c.setblocking(False)
+            try:
+                d = c.recv(1, socket.MSG_PEEK)
+                gone = (d == b'')          # 读到 b'' = 对端已正常关闭
+            except BlockingIOError:
+                gone = False               # 无数据可读 = 连接正常
+            except (OSError, socket.timeout, TimeoutError):
+                gone = True
+            finally:
+                c.setblocking(True)        # 恢复阻塞（无超时），别设 settimeout
+            return gone
+        except Exception:
+            return False
+
+    def _log_line(self, line):
+        # 同时输出到控制台，方便双击 bat 时看到进展
+        try:
+            print(line, flush=True)
+        except Exception:
+            pass
+        try:
+            path = os.path.join(BASE, '现场验证_SR430快照',
+                                'daemon_%s.log' % time.strftime('%Y%m%d'))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write('%s  %s\n' % (time.strftime('%H:%M:%S'), line))
+        except OSError:
+            pass
+
+    # ---- 客户端 ----
+    def add_client(self, conn, f):
+        with self.lock:
+            self.clients.append(conn)
+        self.emit({'t': 'log', 'msg': '客户端已连接（当前 %d 个）' % len(self.clients)})
+        self.emit({'t': 'ready'})
+        self.status()
+        self.last_client_gone = None
+
+    def drop_client(self, conn, f):
+        with self.lock:
+            if conn in self.clients:
+                self.clients.remove(conn)
+            n = len(self.clients)
+        if n == 0:
+            self.last_client_gone = time.time()
+            self.emit({'t': 'log', 'msg': '客户端已断开（%d 秒后自动归零高压，'
+                                          '新客户端连上则取消）' % IDLE_HV_OFF_S})
+
+    def status(self):
+        self.w.send_status()
+
+    # ---- 命令队列（唯一执行线程，保证串行） ----
+    def push(self, cmd):
+        self.pending.append(cmd)
+        self.cmd_q.release()
+
+    def runner(self):
+        while True:
+            self.cmd_q.acquire()
+            cmd = self.pending.pop(0)
+            try:
+                if cmd == 'ping':
+                    self.emit({'t': 'log', 'msg': 'pong'})
+                else:
+                    sw.dispatch(self.w, cmd)
+            except Exception as e:
+                self.emit({'t': 'issue', 'msg': '命令 %s 异常: %r' % (cmd, e)})
+            finally:
+                # ★ 明确的"命令结束"信号（2026-09-23 加）：
+                #   客户端原来是靠"静默 3 秒"猜命令结束的 —— 但长任务（扫描）
+                #   每点 6.7 秒，第一次心跳就晚于 3 秒，客户端会在扫描中途误判完成
+                #   并断开。有了 cmd_end，收尾有了权威依据，静默阈值退化为纯保险。
+                self.emit({'t': 'cmd_end', 'cmd': cmd})
+
+    # ---- 看门狗：心跳 + 无客户端归零 ----
+    def watchdog(self):
+        """⚠️ 归零高压是"无人值守安全默认"（防 PMT 高压空烧）。
+
+        但它有个危险的副作用（2026-09-23 查实并修复）：
+        **长任务（波长扫描）跑起来可能几小时，客户端一旦超时/重连/关窗断开，
+        8 秒后就触发归零 —— 扫描却还在继续 → 后面所有点都是"无增益"的假数据，
+        且完全不报错。**
+
+        所以：长任务进行中（w.task_running）**绝不归零**，并把断连时间戳清掉，
+        等任务结束后再重新计时。
+        """
+        while True:
+            time.sleep(5)
+            # 无客户端超时 → 高压归零（安全默认，但长任务进行中必须让路）
+            if (self.last_client_gone is not None
+                    and time.time() - self.last_client_gone > IDLE_HV_OFF_S):
+                if getattr(self.w, 'task_running', False):
+                    # 长任务在跑：不归零，并且把计时起点往后推，
+                    # 免得任务结束时"积攒的超时"立刻把高压打掉。
+                    self.last_client_gone = time.time()
+                    continue
+                self.last_client_gone = None
+                try:
+                    if self.w.gpib_ok:
+                        a = self.w.fv('AUX2?')
+                        hv = -abs(a) * sw.HV_SCALE if a is not None else 0.0
+                        if abs(hv) > 20:
+                            self.emit({'t': 'log', 'msg': '无客户端连接 → 自动归零高压'})
+                            self.push('hv:0')
+                except Exception:
+                    pass
+
+
+def client_thread(hub, conn):
+    f = conn.makefile('r', encoding='utf-8', errors='replace')
+    hub.add_client(conn, f)
+    try:
+        for line in f:
+            cmd = line.strip()
+            if not cmd:
+                continue
+            if cmd in ('quit', 'exit'):
+                break                      # 客户端主动断开（服务继续运行）
+            if cmd in ('shutdown', 'daemon:stop', 'stop'):
+                hub.request_shutdown()
+                try:
+                    conn.sendall((json.dumps(
+                        {'t': 'log', 'msg': '服务正在退出，本连接稍后关闭'}) + '\n')
+                        .encode('utf-8'))
+                except Exception:
+                    pass
+                break
+            # ★★ 2026-10-07 修：控制类命令（中止 / 暂停 / 终止）必须【就地】生效，
+            #    绝不能 push 进命令队列 —— 队列只有一条串行执行线程，长任务
+            #    （扫描几十分钟）占着它 ⇒ 这三个命令会一直排在队尾，
+            #    GUI 的按钮点下去毫无反应（实测：只打一行日志就算回过了）。
+            #    apply_control 只是改 Worker 上的计数器/布尔位，必须立刻做。
+            if sw.apply_control(hub.w, cmd):
+                continue
+            hub.push(cmd)
+    except Exception:
+        pass
+    finally:
+        hub.drop_client(conn, f)
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--port', type=int, default=PORT)
+    ap.add_argument('--detach', action='store_true')
+    args = ap.parse_args()
+
+    if args.detach and os.environ.get('SPECTRO_DAEMON_FG') != '1':
+        env = dict(os.environ)
+        env['SPECTRO_DAEMON_FG'] = '1'
+        subprocess.Popen([sys.executable, '-u', os.path.abspath(__file__),
+                          '--port', str(args.port)],
+                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+                         close_fds=True, env=env, cwd=BASE)
+        print('daemon 已在后台启动（端口 %d）' % args.port)
+        return
+
+    ok, holder = sp_lock.acquire('daemon')
+    if not ok:
+        print('=' * 58, flush=True)
+        print('已有常驻服务在运行：pid=%s（owner=%s）' % (holder.get('pid'), holder.get('owner')),
+              flush=True)
+        print('不用再启动一个 —— 直接双击 RUN_SPECTRO_GUI.bat 打开界面即可。', flush=True)
+        print('=' * 58, flush=True)
+        time.sleep(3)
+        sys.exit(3)
+
+    hub = Hub(sw.Worker())
+    sw.emit = hub.emit        # worker 内部所有事件改为广播给客户端
+    w = hub.w
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        srv.bind((HOST, args.port))
+    except OSError as e:
+        hub.emit({'t': 'issue', 'msg': '端口 %d 被占用：%r' % (args.port, e)})
+        print('端口 %d 被占用（可能有残留进程）→ 请重启电脑或换个端口：--port 47654'
+              % args.port, flush=True)
+        sp_lock.release()
+        time.sleep(3)
+        sys.exit(4)
+    srv.listen(8)
+
+    hub.emit({'t': 'ready'})
+    hub.emit({'t': 'log', 'msg': '常驻服务启动：%s 端口 %d（心跳 %d 秒）'
+                                 % (HOST, args.port, KEEPALIVE_S)})
+    # ★ 2026-09-26：记录本次**实际加载**的 sp_worker.py 版本（文件修改时间）。
+    #   改了 py32\sp_worker.py 之后**必须重启本服务**才会生效 —— 这一行就是核对依据。
+    #   踩过的坑（2026-09-26）：改了代码没重启服务，白跑两轮真机测试，耗时全是旧值。
+    try:
+        _wp = os.path.join(BASE, 'py32', 'sp_worker.py')
+        _mt = datetime.datetime.fromtimestamp(os.stat(_wp).st_mtime)
+        _age = (datetime.datetime.now() - _mt).total_seconds()
+        hub.emit({'t': 'log', 'msg': '本次加载的 sp_worker.py 版本：%s（%s前）'
+                                     % (_mt.strftime('%Y-%m-%d %H:%M:%S'),
+                                        ('%.1f 分钟' % (_age / 60.0)) if _age < 3600
+                                        else ('%.1f 小时' % (_age / 3600.0)))})
+    except OSError:
+        pass
+    print('', flush=True)
+    print('  常驻服务运行中 —— 这个窗口可以最小化，但不要关闭。', flush=True)
+    print('  它一直握着仪器；关掉界面也不会断开，仪器保持连接。', flush=True)
+    print('  要停止：在本窗口按 Ctrl+C。', flush=True)
+    print('', flush=True)
+
+    threading.Thread(target=hub.runner, daemon=True).start()
+    threading.Thread(target=hub.watchdog, daemon=True).start()
+
+    # 启动即连接仪器（失败也无妨，客户端可再点"连接/重连"）
+    def bootstrap():
+        time.sleep(0.5)
+        hub.push('connect')
+        # 心跳：每 KEEPALIVE_S 秒轻触设备（保活由 Worker.start_keepalive 负责）
+    threading.Thread(target=bootstrap, daemon=True).start()
+
+    srv.settimeout(1.0)          # 每秒醒一次，检查是否有停止请求
+    try:
+        while not hub.shutdown_event.is_set():
+            try:
+                conn, addr = srv.accept()
+            except (socket.timeout, TimeoutError):
+                continue
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            # ★★ 千万别在这里 conn.settimeout()（2026-09-23 踩到并回退）：
+            #   这根 socket 同时被 client_thread 用于**阻塞读**命令。给它设超时后，
+            #   客户端只要安静 5 秒（长任务本来就安静），读循环就抛 socket.timeout
+            #   → 正常客户端被误判断开 → 扫描中途掉线（现象：客户端刚打印完
+            #   "扫描开始"就退出，而扫描其实在后台正常跑）。
+            #   发送侧的阻塞风险已由 emit() 的"非阻塞发送 + 判活"解决，足够了。
+            threading.Thread(target=client_thread, args=(hub, conn), daemon=True).start()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        hub.emit({'t': 'log', 'msg': '服务退出：归零高压并释放连接'})
+        try:
+            w.quit()
+        except Exception:
+            pass
+        sp_lock.release()
+        try:
+            srv.close()
+        except Exception:
+            pass
+        print('', flush=True)
+        print('  常驻服务已停止（仪器连接已释放）。', flush=True)
+        print('  下次双击 RUN_SPECTRO_GUI.bat 时会重新自动拉起。', flush=True)
+        print('', flush=True)
+        time.sleep(1.5)
+
+
+if __name__ == '__main__':
+    main()
