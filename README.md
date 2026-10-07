@@ -14,7 +14,7 @@
 |---|---|
 | 起界面（最常用） | `sp_gui.bat`（或发布包里的 `START_GUI.bat`） |
 | 跑全部自检（**不接仪器**，约 1 分钟） | `SELFTEST.bat` |
-| 后端离线干跑（24 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
+| 后端离线干跑（28 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
 | 出谱图 | `tools\plot_spectrum.py --latest`（需隔离环境的 numpy/matplotlib） |
 | 重新打包 | `py32\python.exe tools\build_dist.py` |
 | 核对发布包是否为当前源码 | `py32\python.exe tools\check_dist_drift.py` |
@@ -38,16 +38,18 @@
 ## 目录速查
 
 ```
-sp_gui.py            图形界面（3064 行，tkinter）
+sp_gui.py            图形界面（3204 行，tkinter）
 sp_style.py          界面样式唯一来源（字号 5 档 / 颜色常量）—— sp_gui 里禁裸颜色与字号
 sp_optics.py         人工登记项（SDK 读不到的，如出口手动狭缝的螺旋刻度原值）
+sp_config.py         配置打包/解包（导出导入光学条件 + 两份暗本底基线；不含 tkinter,可离线测)
 sp_gui.bat           开发机起界面
-SELFTEST.bat         开发机一键自检（5 项）
+SELFTEST.bat         开发机一键自检（6 项）
 VERSION              版本号（第一行机读）
-py32\                32 位后端：sp_worker.py(核心) / spectro_daemon.py / sp_paths.py ...
-tools\               测试与工具：scan_dry_run.py(主回归,24 组) / gui_smoke_test.py /
+py32\                32 位后端：sp_worker.py(核心) / sp_bins.py / spectro_daemon.py / sp_paths.py ...
+tools\               测试与工具：scan_dry_run.py(主回归,28 组) / gui_smoke_test.py /
                      check_gui_style.py / log_verify.py / check_curve_text.py /
-                     build_dist.py / check_dist_drift.py / plot_spectrum.py
+                     build_dist.py / check_dist_drift.py / plot_spectrum.py /
+                     check_eol.py(行尾守卫，见下)
 文档\ / 光谱仪使用手册.*   使用手册（.html 为交付版，内嵌 SVG 图）
 _tmp_merge\          手册的**源分块**（改手册改这里，再跑 assemble.py 生成成品）
 发布包\SpectroConsole\  可交付包（build_dist.py 生成，不入 git）
@@ -56,15 +58,21 @@ _tmp_merge\          手册的**源分块**（改手册改这里，再跑 assemb
 
 ---
 
-## 改代码前后必须知道的三件事
+## 改代码前后必须知道的四件事
 
 1. **改 `py32\sp_worker.py` 之后必须重启常驻服务**（STOP → START），
    否则跑的还是旧代码。启动时会打印 sp_worker.py 的 mtime，用来核对。
 2. **改完跑自检**：`SELFTEST.bat`。它包含样式收口检查、GUI 无头冒烟、
-   日志分级、后端 24 组干跑用例、发布包完整性 —— 全绿才算没改坏。
-   曲线相关改动再加 `tools\check_curve_text.py`（纯计算，秒级）。
+   日志分级、曲线几何回归、后端 28 组干跑用例、发布包完整性 —— 全绿才算没改坏。
+   曲线相关改动单独跑 `tools\check_curve_text.py`（纯计算，秒级；它**直接 import
+   真实 sp_gui 的几何常量**，不是另抄一份公式再自证）。
 3. **测试不许碰真实数据**：自测的 `sp_worker.BASE` 已整体沙箱到临时目录，
    末尾会断言真实 BASE 下的暗本底基线文件一个字节没动。新写用例请遵守这条。
+4. **用脚本批量改代码时，别把行尾符改掉**。本仓库行尾风格是历史形成、**不统一**的：
+   `.bat` / `py32\spectro_console.py` / `tools\build_dist.py` 是 **CRLF**，其余是 **LF**。
+   脚本若以 `newline='\n'`（或二进制解码后按 LF）写回，被改文件会**整份**翻成 LF ——
+   不影响运行，但 `git diff` 会把 700 行的文件报成"改了 1400 行"，真实改动被淹没。
+   改完跑 `py32\python.exe tools\check_eol.py` 核对（逐文件对比 HEAD 的行尾风格）。
 
 ---
 
@@ -77,6 +85,25 @@ _tmp_merge\          手册的**源分块**（改手册改这里，再跑 assemb
   机制上没测也不会静默按 0 处理（会明确提示"本次不扣背景"，有用例守着）。
 - 出口手动狭缝**没有固定换算**（无电机/编码器），所以界面只登记旋钮刻度原值，
   **禁止显示 µm 换算**。跨次比较必须同刻度。`check_dist_drift.py` 会盯着这条。
+- **配置导出/导入**（「统一管理」页 →「服务与配置」）：把 `光学条件.json` +
+  `暗本底基线.json` + `暗本底扫描基线.csv` 打包成一个 JSON。
+  重装系统 / 换工控机 / 换目录前导出一次，就不必遮光重测十几分钟。
+  导入是白名单机制（只认这三个文件名），并会先把现有文件备份成 `.bak`。
+  逻辑在 `sp_config.py`（不依赖 tkinter，所以能离线自测，见用例 28）。
+
+---
+
+## 存全 bin（3D 矩阵）
+
+「波长扫描」页勾上**「存全 bin（3D）」**后，除常规 `spectrum_*.csv`（每点一行汇总）外，
+再写一份 `spectrum_*_bins.csv`：**每个波长一行、1025 列**（波长 + 1024 个时间切片的计数）——
+就是老 LabVIEW 的「保存原始3D数据.vi」那种 波长×时间 矩阵。
+
+文件头写明时间轴口径：`bin#k 的时刻 = k × T_BIN`（并写出本次档位的 T_BIN 实值）。
+**注意**：相对零点由硬件触发决定，模式 B（内部触发）没有绝对零点，
+这份数据可以拿来做相对时间比较，**不能据此下寿命结论**。
+
+默认关闭（300 点约 3 MB，比汇总 CSV 大两个量级）。
 
 ---
 

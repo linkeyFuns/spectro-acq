@@ -115,7 +115,8 @@ li{margin:5px 0;}
 <li><a href="#5">三、界面 5 个标签页分别干什么</a></li>
 <li><a href="#_47">四、一键自检（改程序后 / 换机器后必跑）</a></li>
 <li><a href="#_48">五、数据落在哪</a></li>
-<li><a href="#_49">六、出图</a></li>
+<li><a href="#_49">六、换机器 / 重装前：先把配置导出来</a></li>
+<li><a href="#_50">七、出图</a></li>
 </ul>
 </li>
 </ul>
@@ -3695,20 +3696,23 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 <p>⚠️ ④ 和 ⑤ <strong>不能同时跑</strong>——SR430 同一时刻只能被一个任务独占，程序会自动拦。</p>
 </blockquote>
 <h3 id="_47">四、一键自检（改程序后 / 换机器后必跑）</h3>
-<p>双击 <strong><code>SELFTEST.bat</code></strong>（发布包内）就行。要在工作区手动跑，命令是：</p>
-<pre><code># ①②③ 用**带 tkinter 的 64 位 Python** 跑（界面同一个解释器）
-&lt;64位Python&gt; tools\check_gui_style.py      # ① 界面样式：有没有裸字体/裸颜色
+<p>双击 <strong><code>SELFTEST.bat</code></strong>（发布包内）就行 —— 它把下面 <strong>6 项</strong>串起来跑，全绿才算没问题。
+要在工作区手动逐条跑，命令是：</p>
+<pre><code># ①②③⑤ 用**带 tkinter 的 64 位 Python** 跑（界面同一个解释器）
+&lt;64位Python&gt; tools\check_gui_style.py      # ① 界面样式：有没有裸字体 / 裸颜色
 &lt;64位Python&gt; tools\gui_smoke_test.py       # ② 界面冒烟：真建一次界面，不连仪器不弹窗
-&lt;64位Python&gt; tools\log_verify.py           # ③ 日志分级配色
+&lt;64位Python&gt; tools\log_verify.py           # ③ 日志分级配色（21 例）
+&lt;64位Python&gt; tools\check_curve_text.py     # ⑤ 曲线刻度/轴标题几何（防叠字、防被框切）
 
-# ④ 用 32 位那个跑（后端同一个解释器）
-py32\python.exe -u tools\scan_dry_run.py   # 后端干跑：15 组用例，假仪器，不碰硬件
+# ④⑥ 用 32 位那个跑（后端同一个解释器）
+py32\python.exe -u tools\scan_dry_run.py        # ④ 后端干跑：28 组用例，假仪器
+py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有没有被改过
 </code></pre>
 <blockquote>
 <p><code>&lt;64位Python&gt;</code> 换成你这台机器 64 位 <code>python.exe</code> 的完整路径。
 发布包里 <code>FIND_PYTHON.bat</code> 会帮你找并记进 <code>runtime_python.txt</code>。</p>
 </blockquote>
-<p><strong>2026-09-29 实测结果（工作区当前代码）</strong>：四套<strong>全绿</strong>——</p>
+<p><strong>实测结果（2026-10-08，工作区当前代码）</strong>：六项<strong>全绿</strong> ——</p>
 <table>
 <thead>
 <tr>
@@ -3722,24 +3726,32 @@ py32\python.exe -u tools\scan_dry_run.py   # 后端干跑：15 组用例，假�
 <td>0 处 / 0 处 ✅</td>
 </tr>
 <tr>
-<td>② 界面冒烟（含时间扫描链 5k 共 19 项）</td>
+<td>② 界面冒烟（含时间扫描链）</td>
 <td>全部通过 ✅</td>
 </tr>
 <tr>
-<td>③ 日志 7 级配色</td>
+<td>③ 日志分级配色</td>
 <td>全部一致 ✅</td>
 </tr>
 <tr>
-<td>④ 后端干跑</td>
-<td>15 组用例全通过 ✅</td>
+<td>④ 后端干跑（28 组，约 300 条断言）</td>
+<td>全通过 ✅</td>
+</tr>
+<tr>
+<td>⑤ 曲线几何回归</td>
+<td>全通过 ✅</td>
+</tr>
+<tr>
+<td>⑥ 发布包漂移核对</td>
+<td>开发机 + 包内 双模式通过 ✅</td>
 </tr>
 </tbody>
 </table>
 <blockquote>
-<p>①②③ 必须用<strong>带 tkinter 的 64 位 Python</strong> 跑（界面同一个解释器）；
-④ 用 <code>py32\python.exe</code>（后端同一个解释器）。用错解释器会报 <code>ModuleNotFoundError</code>。</p>
-<p>✅ <strong>发布包已验证</strong>：整个包搬到 <code>C:\Temp\spectro_dist_test\</code> 后跑 <code>SELFTEST.bat</code>，
-四项全过、输出 <code>[OK] ALL PASSED</code> —— 说明它<strong>不依赖原来那个工作区目录</strong>，拷到哪都能跑。</p>
+<p>⚠️ <strong>自检不会碰你的数据</strong>：后端干跑会把数据目录与两份暗本底基线<strong>整体沙箱到临时目录</strong>，
+结束前断言"真实基线文件一个字节没动"。所以跑自检不用先备份。</p>
+<p>✅ <strong>发布包已验证</strong>：把整个包搬到别的路径后跑里面的 <code>SELFTEST.bat</code>，六项全过、输出
+<code>[OK] ALL PASSED</code> —— 说明它<strong>不依赖原来那个工作区目录</strong>，拷到哪都能跑。</p>
 </blockquote>
 <h3 id="_48">五、数据落在哪</h3>
 <table>
@@ -3755,16 +3767,16 @@ py32\python.exe -u tools\scan_dry_run.py   # 后端干跑：15 组用例，假�
 <td><code>现场验证_SR430快照\spectrum_*.csv</code>、<code>timescan_*.csv</code></td>
 </tr>
 <tr>
-<td>1024 bin 原始分布（勾选才存）</td>
-<td>同目录 <code>*_bins.csv</code></td>
+<td>1024 bin 原始分布（勾选「存全 bin（3D）」才存）</td>
+<td>同目录 <code>spectrum_*_bins.csv</code></td>
 </tr>
 <tr>
-<td>波长标定、暗本底</td>
+<td>波长标定、暗本底测量</td>
 <td>同目录 <code>wlcal_*.csv</code>、<code>darkbase_*.csv</code></td>
 </tr>
 <tr>
 <td>暗本底基线（给扣本底用）</td>
-<td>根目录 <code>暗本底基线.json</code></td>
+<td>根目录 <code>暗本底基线.json</code>、<code>暗本底扫描基线.csv</code></td>
 </tr>
 <tr>
 <td>操作流水</td>
@@ -3774,7 +3786,46 @@ py32\python.exe -u tools\scan_dry_run.py   # 后端干跑：15 组用例，假�
 </table>
 <p>每个 CSV <strong>头部都带完整的元数据</strong>（当时波长/狭缝/光栅/高压/BWTH/累加次数…），
 所以单看文件就能追溯当时是怎么设的，不用另外记本子。</p>
-<h3 id="_49">六、出图</h3>
+<p><strong>「存全 bin（3D）」是什么</strong>：勾上后，每个波长<strong>额外</strong>写一行 1025 列
+（波长 + 1024 个时间切片的计数），也就是老程序那种"波长 × 时间"矩阵，
+适合自己画 3D 图、或者看某条谱线在不同时刻的形状。文件头写明
+<code>bin#k 的时刻 = k × T_BIN</code>，并写出本次档位的 T_BIN 实值。</p>
+<blockquote>
+<p>⚠️ 模式 B（内部触发）没有绝对零点 —— 这份数据可以比较<strong>相对</strong>时间，
+<strong>不能据此下寿命结论</strong>。默认关闭（300 点约 3 MB，比汇总 CSV 大两个量级）。</p>
+</blockquote>
+<h3 id="_49">六、换机器 / 重装前：先把配置导出来</h3>
+<p><strong>「统一管理」页 →「服务与配置」→「导出配置…」</strong></p>
+<p>它把三份<strong>实测产出的本地状态</strong>打包成<strong>一个 JSON 文件</strong>：</p>
+<table>
+<thead>
+<tr>
+<th>文件</th>
+<th>是什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>光学条件.json</code></td>
+<td>出口手动狭缝的螺旋刻度、摆镜/滤光片位置等（SDK 读不到的项）</td>
+</tr>
+<tr>
+<td><code>暗本底基线.json</code></td>
+<td>定波长暗本底（遮光测 30 点取均值）</td>
+</tr>
+<tr>
+<td><code>暗本底扫描基线.csv</code></td>
+<td>逐波长暗本底（遮光扫整段，十几分钟）</td>
+</tr>
+</tbody>
+</table>
+<p>这三份<strong>不随程序包分发</strong>，重装系统 / 换工控机 / 只是把程序挪到别的目录就会丢 ——
+而暗本底得重新遮一次光才能测。所以<strong>搬机器之前先导一次</strong>，到新机器上点
+「导入配置…」选中那个文件即可恢复（现有文件会先备份成同名 <code>.bak</code>）。</p>
+<blockquote>
+<p>导入只认上面这三个文件名；包里出现别的名字会<strong>整包拒绝</strong>，一个字节都不写。</p>
+</blockquote>
+<h3 id="_50">七、出图</h3>
 <pre><code>&lt;隔离环境python&gt; tools\plot_spectrum.py --latest            # 画最近一条谱
 &lt;隔离环境python&gt; tools\plot_spectrum.py --latest --log       # 纵轴取对数（强弱差很大时用）
 </code></pre>
