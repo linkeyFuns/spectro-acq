@@ -48,6 +48,11 @@ try:
 except Exception:
     sp_optics = None
 
+try:
+    import sp_config          # 配置打包 / 解包（纯逻辑，py32 侧也能自测）
+except Exception:
+    sp_config = None
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # 本文件在根目录（推荐）；若被放回 py32\ 下也能工作
 BASE = os.path.dirname(_HERE) if os.path.basename(_HERE).lower() == 'py32' else _HERE
@@ -444,7 +449,7 @@ class App:
         tk.Label(r1, text='',
                  bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left', padx=(6, 0))
 
-        # 次要行：nrec / BWTH —— 默认即可（只有弱信号才需要动），不占主输入的位置
+        # 次要行：nrec / BWTH / 存全 bin —— 默认即可（只有弱信号才需要动），不占主输入的位置
         r2 = tk.Frame(pf, bg=C_BG)
         r2.pack(fill='x', padx=8, pady=(4, 0))
         for label, var, wdt in (('累加 nrec', self.var_nrec, 4),
@@ -454,8 +459,18 @@ class App:
             tk.Entry(r2, textvariable=var, width=wdt, justify='center',
                      font=F_BODY).pack(side='left')
             var.trace_add('write', lambda *a: self._scan_refresh_estimate())
-        tk.Label(r2, text='默认 nrec=1、BWTH 自动；信号弱就加大 nrec',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left', padx=(6, 0))
+        # ★ 2026-10-08（P2-14）：这里以前把 save_bins **写死成 0** ——
+        #   后端早就支持把每点的 1024 个 bin（=1024 个时间切片）全部存下来，
+        #   但界面根本传不到，等于这个能力对用户不存在。
+        #   勾上后每个波长多写一行 1025 列（波长 + 1024 个 bin 计数），
+        #   文件明显变大（300 点约 300×1025 个数 ≈ 3 MB）。
+        self.var_bins = tk.BooleanVar(value=False)
+        tk.Checkbutton(r2, text='存全 bin（3D）', variable=self.var_bins,
+                       bg=C_BG, fg=C_SUB, activebackground=C_BG,
+                       selectcolor=C_CARD, font=F_CAPTION
+                       ).pack(side='left', padx=(12, 0))
+        tk.Label(r2, text='信号弱就加大 nrec',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left', padx=(8, 0))
 
         # ★ 2026-10-07 暗本底与扫描分离：暗本底不再每次扫描都重采。
         #   默认「用已存基线」= 读 暗本底基线.json（点「暗本底基线」测一次即可长期复用）。
@@ -641,8 +656,13 @@ class App:
             bg_sub = str(self.var_bg.get() or 'none')
         except (tk.TclError, AttributeError):
             bg_sub = 'none'
+        # ★ 2026-10-08（P2-14）：存全 bin 由界面勾选框决定（以前这里写死 0）
+        try:
+            save_bins = 1 if self.var_bins.get() else 0
+        except (tk.TclError, AttributeError):
+            save_bins = 0
         return dict(start=start, stop=stop, step=step, nrec=nrec, bwth=bwth,
-                    n=n, bg_sub=bg_sub), None
+                    n=n, bg_sub=bg_sub, save_bins=save_bins), None
 
     def _scan_estimate(self, n, nrec, bwth, bg_sub=2):
         """估算总耗时（秒）。
@@ -857,9 +877,9 @@ class App:
         # ★ 2026-10-07：bg_sub 不再写死 1，改由界面上的「暗本底」单选决定
         #   2=用已存基线（默认）/1=现场重采/0=不扣
         args = ('start=%g,stop=%g,step=%g,nrec=%d,bwth=%d,grating=0,'
-                'bg_sub=%s,save_bins=0,tag=%s'
+                'bg_sub=%s,save_bins=%d,tag=%s'
                 % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth'],
-                   p['bg_sub'], tag))
+                   p['bg_sub'], p['save_bins'], tag))
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0          # ★ 扫描峰值按"本次扫描"重新计（否则会带进扫描前单次读数/监测的旧峰值）
         self.scan_active = True
@@ -871,6 +891,9 @@ class App:
             % (p['start'], p['stop'], p['step'], p['n'], p['nrec'], p['bwth'], gtxt))
         self.lbl_export.config(text='扫描中…', fg=C_SUB)
         self._log('启动扫描：%s' % args, 'scan')
+        if p['save_bins']:
+            self._log('本次额外保存每点的 1024 个 bin（3D 矩阵，含时间轴表头）→ '
+                      '文件较大，扫描完会另行提示文件名', 'scan')
         if g in (1, 2):
             self._log('光栅：%s（若与当前不同，后端会先切光栅并回读校验，需 56~62 s）'
                       % gtxt, 'scan')
@@ -1752,16 +1775,107 @@ class App:
         tk.Label(f2, text='高压 = −AUX2 × 138.1，工作点 −1000 V。',
                  bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(2, 6))
 
-        # 框架③：常驻服务
-        f3 = tk.LabelFrame(box, text=' 常驻服务 ', bg=C_BG, font=F_EMPH_B)
+        # 框架③：常驻服务与配置备份
+        f3 = tk.LabelFrame(box, text=' 服务与配置 ', bg=C_BG, font=F_EMPH_B)
         f3.pack(fill='x', pady=(0, 6))
         bar3 = tk.Frame(f3, bg=C_BG)
         bar3.pack(fill='x', padx=8, pady=(4, 0))
-        tk.Button(bar3, text='停止服务', command=self.do_stop_daemon, width=14,
-                  font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
-                  ).pack(side='left', padx=(0, 5))
-        tk.Label(f3, text='常驻服务握着仪器连接；停掉后需重新「连接 / 重连」。',
+        for text, cb in (('停止服务', self.do_stop_daemon),
+                         ('导出配置…', self.do_export_config),
+                         ('导入配置…', self.do_import_config)):
+            tk.Button(bar3, text=text, command=cb, width=14,
+                      font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
+                      ).pack(side='left', padx=(0, 5))
+        tk.Label(f3, text='常驻服务握着仪器连接；停掉后需重新「连接 / 重连」。'
+                          '「导出配置」把光学条件与两份暗本底基线打包成一个文件'
+                          '（重装系统 / 换机器前先导一次，不然基线要重测）。',
                  bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(4, 6))
+
+    # ---------- 配置导出 / 导入（★ 2026-10-08 P2-15）----------
+    # 为什么要它：光学条件.json、暗本底基线.json、暗本底扫描基线.csv 都是**实测产出的**
+    # 本地状态 —— 重装系统、换工控机、或者只是把程序搬到另一个目录，这三份就没了，
+    # 而暗本底得重新遮光测一遍（扫基线要十几分钟）。打包成一个文件就能随身带走。
+    #
+    # ⚠️ 只在 GUI 侧读写文件即可：GUI 与后端同机同文件系统，这三份都不是仪器状态，
+    #    不需要经过 SR430/单色仪那条通路（走它会白占一次"仪器忙"的机会）。
+    # 打包 / 校验 / 落盘的逻辑在 sp_config.py —— 放那儿是为了**能脱离 tkinter 自测**
+    # （py32 里没有 tkinter，界面代码在 32 位环境下 import 不了）。
+
+    def do_export_config(self):
+        """把三份本地配置打包成一个 JSON（重装 / 换机前先导出）。"""
+        if sp_config is None:
+            messagebox.showerror('无法导出', 'sp_config.py 没加载成功（文件缺失？）')
+            return
+        found, bad = sp_config.collect(BASE)
+        if bad:
+            self._log('有文件读不出来，已跳过：%s' % ' '.join(bad), 'warn')
+        if not found:
+            messagebox.showinfo(
+                '没有可导出的配置',
+                '光学条件与两份暗本底基线都还不存在。\n\n'
+                '· 光学条件：在「单色仪与光路」页登记一次\n'
+                '· 暗本底基线：在「波长扫描」页点「测定波长基线」/「测本波段基线」')
+            return
+        path = filedialog.asksaveasfilename(
+            title='导出配置（光学条件 + 暗本底基线）',
+            defaultextension='.json',
+            initialfile='光谱仪配置_%s.json' % time.strftime('%Y%m%d_%H%M%S'),
+            initialdir=BASE,
+            filetypes=[('配置包', '*.json'), ('全部', '*.*')])
+        if not path:
+            return
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(sp_config.make_payload(found), f,
+                          ensure_ascii=False, indent=1)
+        except (OSError, TypeError, ValueError) as e:
+            messagebox.showerror('导出失败', repr(e))
+            return
+        self._log('已导出 %d 个配置文件 → %s（建议和实验记录放一起）'
+                  % (len(found), path), 'ok')
+
+    def do_import_config(self):
+        """从配置包恢复三份本地配置（覆盖前逐份备份为 .bak）。"""
+        if sp_config is None:
+            messagebox.showerror('无法导入', 'sp_config.py 没加载成功（文件缺失？）')
+            return
+        path = filedialog.askopenfilename(
+            title='导入配置（光学条件 + 暗本底基线）', initialdir=BASE,
+            filetypes=[('配置包', '*.json'), ('全部', '*.*')])
+        if not path:
+            return
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                payload = json.load(f)
+        except (OSError, UnicodeError, ValueError) as e:
+            messagebox.showerror('这个文件读不成配置包', repr(e))
+            return
+        files, err = sp_config.parse_payload(payload)
+        if err:
+            # 白名单 / 结构 / 内容任一不合格 ⇒ 整个包拒绝，一个字节都不落盘
+            messagebox.showerror('配置包不能用',
+                                 '%s\n\n包里应该是：%s'
+                                 % (err, '、'.join(sp_config.CONFIG_FILES)))
+            return
+        if not messagebox.askokcancel(
+                '导入配置',
+                '将用配置包里的 %d 个文件覆盖当前设置：\n\n  %s\n\n'
+                '（导出于 %s）\n\n'
+                '现有文件会先备份成同名 .bak 再覆盖。继续吗？'
+                % (len(files), '\n  '.join(sorted(files)),
+                   payload.get('exported', '未知时间'))):
+            return
+        ok, bad = sp_config.apply_files(BASE, files)
+        if ok:
+            self._log('已导入 %d 个配置：%s（原文件已备份为 .bak）'
+                      % (len(ok), '、'.join(ok)), 'ok')
+        if bad:
+            self._log('有 %d 个没导入：%s' % (len(bad), ' '.join(bad)), 'issue')
+        # 让扫描页的"暗本底基线测于何时 / 有没有"提示立刻跟上
+        try:
+            self._scan_refresh_estimate()
+        except Exception:                     # noqa: BLE001
+            pass
 
     # （原「仪器校准」页已在 R2b 并入「单色仪与光路」，实现见 _build_tab_optics）
 

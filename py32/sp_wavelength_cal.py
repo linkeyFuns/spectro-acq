@@ -33,6 +33,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # 本文件所在目录
 import sp_paths  # noqa: E402  路径唯一来源
+import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（与 sp_worker 共用）
 BASE = sp_paths.BASE                          # ★ 不再写死绝对路径
 DLL_DIR = sp_paths.DLL_DIR
 OUTDIR = sp_paths.SNAP_DIR
@@ -217,34 +218,7 @@ class Rig:
         self.wr('AUX1 5'); time.sleep(0.30)
         self.wr('AUX1 -5'); time.sleep(REC_WINDOW + 0.5)
         self.wr('PAUS'); time.sleep(0.2)
-        import re
-        self.g.ibtmo.argtypes = [ctypes.c_int, ctypes.c_int]
-        self.g.ibtmo(self.ud, 13)
-        if not self.wr('BINA?'):
-            self.g.ibtmo(self.ud, 11)
-            return None
-        chunks = []
-        buf = ctypes.create_string_buffer(8192)
-        for _ in range(60):
-            r = self.g.ibrd(self.ud, buf, 8191)
-            if r & 0x8000:
-                break
-            n = self.g.ThreadIbcntl()
-            if n <= 0:
-                break
-            s = buf.raw[:n].decode('latin1')
-            chunks.append(s)
-            if '\n' in s:
-                break
-        self.g.ibtmo(self.ud, 11)
-        vals = []
-        for tok in re.split(r'[,\r\n]+', ''.join(chunks)):
-            tok = tok.strip()
-            if tok:
-                try:
-                    vals.append(int(round(float(tok))))
-                except ValueError:
-                    pass
+        vals = sp_bins.read_ascii_bins(self.g, self.ud, self.wr) or []
         if len(vals) != NBINS:
             return None
         return sum(vals) / REC_WINDOW

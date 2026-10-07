@@ -30,6 +30,7 @@ DIST = os.path.join(BASE, '发布包', 'SpectroConsole')
 # ---- 32 位侧：只拷这些运行时脚本（其余是一次性诊断，不进包）----
 PY32_PY = [
     'sp_paths.py', 'sp_worker.py', 'sp_lock.py',
+    'sp_bins.py',             # 1024-bin 读数唯一实现（三程序共用）
     'spectro_daemon.py', 'spectro_console.py', 'sp_client.py',
     'sp_daemon_stop.py', 'sp_check.py', 'sp_wavelength_cal.py',
     'sham_probe.py', 'ftdi_kick.py',
@@ -47,6 +48,19 @@ TOOLS_PY = [
     'check_dist_drift.py',      # 现场自校验：包内文件有没有被手改过
     'check_curve_text.py',      # 曲线刻度/文字几何回归（直接 import 真实 sp_gui）
 ]
+
+# ---- 开发残留黑名单：绝不打进发布包 ----
+# 背景（2026-10-08）：py32\ 下"非 .py 一律照搬"（解释器 .dll/.pyd 就是这么进去的），
+# 于是重构脚本留下的 sp_worker.py.p2bak / .p2bak2 也被当成运行时文件打包进现场，
+# 82 文件变 88 文件。这里显式拦掉备份与编辑器临时件。
+SKIP_SUFFIX = ('.p2bak', '.p2bak2', '.bak', '.orig', '.tmp', '.pyc', '.pyo', '.swp')
+SKIP_PREFIX = ('_p2_', '~$', '.~')
+
+
+def _skip(name):
+    """True = 这是开发残留，不进发布包。"""
+    low = name.lower()
+    return low.endswith(SKIP_SUFFIX) or low.startswith(SKIP_PREFIX)
 
 # ---- 文档（《光谱仪使用手册》md + html + 图示）----
 DOCS = ['光谱仪使用手册.md', '光谱仪使用手册.html', '程序说明.md', '文件清单.md']
@@ -364,7 +378,7 @@ echo [4/6] Curve text geometry (tick / label overlap)
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [5/6] Backend dry run (24 cases, fake instrument)
+echo [5/6] Backend dry run (28 cases, fake instrument)
 "%~dp0py32\python.exe" -u "%~dp0tools\scan_dry_run.py"
 if errorlevel 1 set "FAIL=1"
 
@@ -573,6 +587,14 @@ py32\\python.exe tools\\check_dist_drift.py
 | 收工（高压归零、释放仪器） | `STOP_SERVICE.bat` |
 | 换机器 / 改代码后体检 | `SELFTEST.bat` |
 
+> 💡 **搬机器 / 重装系统之前，先做这一件事**：
+> 「统一管理」页 →「服务与配置」→ **「导出配置…」**，把光学条件与两份暗本底基线
+> 打包成一个文件带走。到新机器上点「导入配置…」即可恢复 ——
+> 否则暗本底要重新遮光测一遍（扫基线十几分钟）。
+>
+> 💡 **想看每条谱线在 1024 个时间切片上的形状**（老程序那种"波长 × 时间"矩阵）：
+> 「波长扫描」页勾上 **「存全 bin（3D）」**。默认关闭，勾上后文件约大两个量级。
+
 ---
 
 ## 数据落在哪
@@ -582,11 +604,19 @@ py32\\python.exe tools\\check_dist_drift.py
 | 文件 | 内容 |
 |---|---|
 | `spectrum_*.csv` | 波长扫描谱 |
+| `spectrum_*_bins.csv` | **1024 个时间切片的全 bin 矩阵**（勾了「存全 bin」才有） |
 | `timescan_*.csv` | 单波长时间序列 |
 | `wlcal_*.csv` / `darkbase_*.csv` | 波长标定 / 暗本底 |
 
 每个 CSV **头部都带完整元数据**（当时的波长、狭缝、光栅、高压、门宽、累加次数…），
 单看文件就能追溯当时怎么设的。
+
+> `_bins.csv` 的头部额外写明时间轴口径：`bin#k 的时刻 = k × T_BIN`（并给出本次档位的
+> T_BIN 实值）。⚠️ 模式 B（内部触发）没有绝对零点 —— 可比较相对时间，
+> **不能据此下寿命结论**。
+
+> 暗本底基线（`暗本底基线.json` / `暗本底扫描基线.csv`）落在**程序根目录**，
+> 不在数据目录里；「导出配置…」会连它们一起打包。
 
 ---
 
@@ -598,7 +628,7 @@ SpectroConsole\\
   README.md                         本文件
   BUILD_INFO.txt  MANIFEST.sha256   构建凭据（版本 / 提交 / 源码校验和）
   暗本底基线.json  暗本底扫描基线.csv  首次使用前自测的暗本底基线
-  sp_gui.py sp_style.py sp_optics.py  界面（64 位 Python 跑）
+  sp_gui.py sp_style.py sp_optics.py sp_config.py  界面 + 配置打包（64 位 Python 跑）
   py32\\                               后端 + 自带的 32 位 Python 解释器
   dll\\                                ShamrockCIF.dll + atshamrock.dll
   tools\\                              自检 6 件套 + 出图
@@ -727,7 +757,7 @@ def main():
     os.makedirs(DIST)
 
     # ---------- 1) 64 位侧 ----------
-    for name in ('sp_gui.py', 'sp_style.py', 'sp_optics.py'):
+    for name in ('sp_gui.py', 'sp_style.py', 'sp_optics.py', 'sp_config.py'):
         src = os.path.join(BASE, name)
         if not os.path.isfile(src):
             raise SystemExit('[FAIL] 缺文件：%s' % src)
@@ -743,6 +773,9 @@ def main():
         src = os.path.join(BASE, 'py32', name)
         if not os.path.isfile(src):
             continue                                   # 跳过 __pycache__ 等目录
+        if _skip(name):
+            print('  - py32\\%s  （开发残留，不进包）' % name)
+            continue
         if name.endswith('.py'):
             if name in PY32_PY:
                 shutil.copy2(src, os.path.join(d32, name))

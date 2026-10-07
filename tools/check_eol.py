@@ -1,0 +1,108 @@
+# -*- coding: utf-8 -*-
+"""行尾符守卫：确认工作区文件的行尾风格没有被脚本意外改写。
+
+为什么需要它（2026-10-08 实际踩到）
+-----------------------------------
+本仓库的行尾风格**不统一**且是历史形成的：
+
+    .bat / py32/spectro_console.py / tools/build_dist.py   → CRLF
+    其余 .py / .md                                          → LF
+
+用 Python 脚本批量改代码时，如果写文件时用了 `newline='\\n'`（或走了二进制
+解码再以 LF 写回），被改的文件会**整份**从 CRLF 变成 LF。这不影响运行
+（Python 两种都吃），但 `git diff` 会把 723 行的文件报成"改了 1425 行"，
+真实改动被淹没、`git blame` 也废掉。当天就是这样把
+`py32/spectro_console.py` 与 `tools/build_dist.py` 判成"全文重写"的。
+
+用法（在项目根目录）
+--------------------
+    py32\\python.exe tools\\check_eol.py
+
+退出码 0 = 全部与 HEAD 一致；1 = 有文件被改写（会列出文件名）。
+新增文件（HEAD 里没有的）只打印不判定。
+
+⚠️ 这是**开发机**上的维护工具，不进发布包、也不进 SELFTEST
+（现场没有 git 仓库，跑不了）。
+"""
+import subprocess
+import sys
+
+# 关心的文件：容易被脚本改到的源码与文档
+FILES = [
+    'py32/sp_worker.py',
+    'py32/spectro_console.py',
+    'py32/sp_wavelength_cal.py',
+    'py32/sp_bins.py',
+    'py32/spectro_daemon.py',
+    'py32/sp_paths.py',
+    'sp_gui.py',
+    'sp_style.py',
+    'sp_optics.py',
+    'sp_config.py',
+    'tools/build_dist.py',
+    'tools/scan_dry_run.py',
+    'tools/check_gui_style.py',
+    'tools/check_curve_text.py',
+    'tools/log_verify.py',
+    'SELFTEST.bat',
+    'README.md',
+    'VERSION',
+]
+
+
+def stats(b):
+    """→ (CRLF 个数, 纯 LF 个数, 落单 CR 个数)"""
+    crlf = b.count(b'\r\n')
+    return crlf, b.count(b'\n') - crlf, b.count(b'\r') - crlf
+
+
+def head_bytes(path):
+    r = subprocess.run(['git', 'show', 'HEAD:' + path], capture_output=True)
+    return None if r.returncode != 0 else r.stdout
+
+
+def main():
+    bad = []
+    print('%-30s %-20s %-20s %s'
+          % ('文件', 'HEAD(crlf/lf/cr)', '工作区(crlf/lf/cr)', '判定'))
+    print('-' * 96)
+    for p in FILES:
+        try:
+            with open(p, 'rb') as f:
+                cur = f.read()
+        except OSError:
+            print('%-30s %s' % (p, '(工作区不存在，跳过)'))
+            continue
+        hb = head_bytes(p)
+        cs = stats(cur)
+        if hb is None:
+            verdict, hs = '(HEAD 无此文件，新增)', '-'
+        else:
+            hs = '%d/%d/%d' % stats(hb)
+            h_crlf, h_lf, _ = stats(hb)
+            c_crlf, c_lf, _ = stats(cur)
+            if h_crlf > h_lf and c_crlf < c_lf:
+                verdict = '★ CRLF 被改写成 LF'
+                bad.append(p)
+            elif h_lf > h_crlf and c_lf < c_crlf:
+                verdict = '★ LF 被改写成 CRLF'
+                bad.append(p)
+            else:
+                verdict = 'OK'
+        print('%-30s %-20s %-20s %s'
+              % (p, hs, '%d/%d/%d' % cs, verdict))
+
+    print()
+    if bad:
+        print('✗ %d 个文件的行尾风格与 HEAD 不一致：' % len(bad))
+        for p in bad:
+            print('    ' + p)
+        print()
+        print('修复：把文件内容按 CRLF 重写一遍（二进制读写，不碰其余字节）。')
+        return 1
+    print('✅ 全部文件的换行风格与 HEAD 一致。')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -23,6 +23,7 @@ import sp_paths  # noqa: E402  路径唯一来源：根目录/DLL 目录都由�
 BASE = sp_paths.BASE                          # ★ 不再写死绝对路径
 sys.path.insert(0, os.path.join(BASE, 'py32'))
 import sp_lock  # noqa: E402  单实例锁：同一台仪器只能被一个程序占用
+import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（与 sp_worker 共用）
 DLL_DIR = sp_paths.DLL_DIR
 LOG_PATH = sp_paths.LOG_PATH
 SNAP_DIR = sp_paths.SNAP_DIR
@@ -249,35 +250,13 @@ class Instruments:
         return tot / REC_WINDOW, tot
 
     def _read_bina(self):
-        import re
-        self.g.ibtmo.argtypes = [ctypes.c_int, ctypes.c_int]
-        self.g.ibtmo(self.ud, 13)
-        if not self.wr('BINA?'):
-            self.g.ibtmo(self.ud, 11)
-            return None
-        chunks = []
-        buf = ctypes.create_string_buffer(8192)
-        for _ in range(60):
-            r = self.g.ibrd(self.ud, buf, 8191)
-            if r & 0x8000:
-                break
-            n = self.g.ThreadIbcntl()
-            if n <= 0:
-                break
-            s = buf.raw[:n].decode('latin1')
-            chunks.append(s)
-            if '\n' in s:
-                break
-        self.g.ibtmo(self.ud, 11)
-        vals = []
-        for tok in re.split(r'[,\r\n]+', ''.join(chunks)):
-            tok = tok.strip()
-            if tok:
-                try:
-                    vals.append(int(round(float(tok))))
-                except ValueError:
-                    pass
-        return vals
+        """ASCII 路径（`BINA?`）读 1024 个 bin。
+
+        ★ 2026-10-08：实现收进 `sp_bins.read_ascii_bins`。这里过去是**未修正的
+        旧版本**（先判 ibrd 错误位再取字节数 ⇒ 超时时丢掉已到手的数据）。
+        三个程序共用一份后，不会再出现"修了一处漏了两处"。
+        """
+        return sp_bins.read_ascii_bins(self.g, self.ud, self.wr)
 
     # ---------- 收尾 ----------
     def disconnect(self, hv_to_zero=True):

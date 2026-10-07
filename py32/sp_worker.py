@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(BASE, 'py32'))
 sys.path.insert(0, BASE)          # 根目录：sp_optics（人工登记的光学条件）
 import sp_lock  # noqa: E402  单实例锁：同一台仪器只能被一个程序占用
 import sp_optics  # noqa: E402  人工登记项（SDK 读不到的，如出口手动狭缝）
+import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（三个程序共用，见该文件头注释）
 DLL_DIR = sp_paths.DLL_DIR        # 三级回退：环境变量 → <根>/dll → 开发工作区旧位置
 SNAP_DIR = sp_paths.SNAP_DIR
 LOG_PATH = sp_paths.LOG_PATH
@@ -697,35 +698,16 @@ class Worker:
 
     # ---------- 计数 ----------
     def _read_bina(self):
-        import re
-        self.g.ibtmo.argtypes = [ctypes.c_int, ctypes.c_int]
-        self.g.ibtmo(self.ud, 13)
-        if not self.wr('BINA?'):
-            self.g.ibtmo(self.ud, 11)
-            return None
-        chunks = []
-        buf = ctypes.create_string_buffer(8192)
-        for _ in range(60):
-            r = self.g.ibrd(self.ud, buf, 8191)
-            # ★ 2026-09-26：先取字节数再判错误 —— ibrd 报超时/错误时也可能已经
-            #   收到了数据，先判错误会把已到手的字节丢掉（BINB? 那个 bug 的同类问题）。
-            n = self.g.ThreadIbcntl()
-            if n <= 0:
-                break
-            s = buf.raw[:n].decode('latin1')
-            chunks.append(s)
-            if '\n' in s:
-                break
-        self.g.ibtmo(self.ud, 11)
-        vals = []
-        for tok in re.split(r'[,\r\n]+', ''.join(chunks)):
-            tok = tok.strip()
-            if tok:
-                try:
-                    vals.append(int(round(float(tok))))
-                except ValueError:
-                    pass
-        return vals
+        """ASCII 路径（`BINA?`）读 1024 个 bin，约 2.5 s/次。
+
+        ★ 2026-10-08：实现已收进 `sp_bins.read_ascii_bins` —— 原先这里、
+        `spectro_console.py`、`sp_wavelength_cal.py` 各抄了一份，其中后两份
+        还停在"先判 ibrd 错误位、再取字节数"的旧写法。那个写法的后果是：
+        `ibrd` 报超时时缓冲里往往已经有数据了（实测 BINB? 请求 2049 字节即此现象），
+        先判错就把到手的数据丢掉 —— 表现为"偶尔读不到数"，换个时序才复现。
+        现在三个程序共用一份实现，改一处三处同时生效。
+        """
+        return sp_bins.read_ascii_bins(self.g, self.ud, self.wr)
 
     def _read_binb(self):
         """★ 二进制读数（2026-09-26 新增）：`BINB?` → 1024×2 字节 + 1 个 LF。
@@ -755,72 +737,8 @@ class Worker:
 
         失败返回 None（调用方 `_read_bins` 会回退到 `_read_bina`，不静默）。
         """
-        want = NBINS * 2            # 2048 ★ 见上文：不能请求 2049
-        _t0 = time.time()
-        self.g.ibtmo.argtypes = [ctypes.c_int, ctypes.c_int]
-        self.g.ibtmo(self.ud, 12)   # T3s：正常 0.06 s 就回，超时只是保护
-
-        # EOS 检测（IbcEOSrd = 0x0C）：关掉"读到 0x0A 就终止读"。
-        # 本机实测原值恒为 0（本就关闭），所以这里通常什么都不做；
-        # 保留是为了在"别的机器 EOS 是开着的"这种情形下也能正确工作。
-        eos_prev = None
-        eos_ok = False
-        try:
-            self.g.ibask.argtypes = [ctypes.c_int, ctypes.c_int,
-                                     ctypes.POINTER(ctypes.c_int)]
-            _v = ctypes.c_int(-1)
-            if not (self.g.ibask(self.ud, 0x0C, ctypes.byref(_v)) & 0x8000):
-                eos_prev = _v.value
-            if eos_prev:                    # 只在确实开着时才去改
-                self.g.ibconfig.argtypes = [ctypes.c_int, ctypes.c_int,
-                                            ctypes.c_int]
-                if not (self.g.ibconfig(self.ud, 0x0C, 0) & 0x8000):
-                    eos_ok = True
-        except Exception:
-            eos_ok = False          # 驱动没这个入口也照跑（有循环兜底）
-
-        nloop = 0
-        nbytes = 0
-        try:
-            if not self.wr('BINB?'):
-                return None
-            raw = bytearray()
-            buf = ctypes.create_string_buffer(want + 16)
-            # 正常情况下第一次 ibrd(2048) 就拿到全部数据（实测 0.055 s）。
-            # 循环只是兜底：万一被分片，就继续要"还差的那几个字节"。
-            for _ in range(200):
-                need = want - len(raw)
-                if need <= 0:
-                    break
-                nloop += 1
-                r = self.g.ibrd(self.ud, buf, need)
-                n = self.g.ThreadIbcntl()
-                if n > 0:
-                    raw += buf.raw[:n]  # ★ 先收数据，再判错误（超时也可能已收到部分）
-                if len(raw) >= want:
-                    break
-                if n <= 0:
-                    break               # 确实读不到了，别死等
-            nbytes = len(raw)
-        finally:
-            if eos_ok and eos_prev is not None:
-                try:
-                    self.g.ibconfig(self.ud, 0x0C, eos_prev)
-                except Exception:
-                    pass
-            self.g.ibtmo(self.ud, 11)
-
-        # 诊断留痕（由 _read_bins 在首次校验时打印）
-        self.last_binb_stat = (eos_ok, eos_prev, nloop, time.time() - _t0, nbytes)
-
-        if nbytes < NBINS * 2:
-            return None
-        vals = []
-        for i in range(NBINS):
-            v = raw[2 * i] | (raw[2 * i + 1] << 8)
-            if v >= 0x8000:              # 16 位二进制补码 → 有符号
-                v -= 0x10000
-            vals.append(v)
+        vals, stat = sp_bins.read_binary_bins(self.g, self.ud, self.wr)
+        self.last_binb_stat = stat
         return vals
 
     def _read_bins(self):
@@ -2356,7 +2274,22 @@ class Worker:
             bins_path = csv_path.replace('.csv', '_bins.csv')
             bins_f = open(bins_path, 'a' if not is_new else 'w', encoding='utf-8')
             if is_new:
-                bins_f.write('# %s\n' % self._meta_line('波长扫描（全 bin）'))
+                # ★ 2026-10-08（P2-14）：补**时间轴**表头，让它是一份能直接当
+                #   Z(X,Y) 矩阵用的文件（老 LabVIEW 的「保存原始3D数据.vi」产出的
+                #   就是这种 波长×时间 的矩阵；以前这里只有一行元数据 + 一堆裸数字，
+                #   拿去做 3D 图时"哪一列对应哪个时刻"全靠猜）。
+                bins_f.write('# %s\n' % self._meta_line('波长扫描（全 bin / 3D 矩阵）'))
+                bins_f.write('# Z(X,Y)：X = 波长 nm（每行一个波长）；'
+                             'Y = 时间切片 bin#0..bin#%d（每列一个 bin）\n' % (NBINS - 1))
+                bins_f.write('# 时间轴：bin#k 的时刻 = k × T_BIN = k × %.8f s'
+                             '（本次 BWTH=%s，采样窗 %.4f s = %d × T_BIN）\n'
+                             % (self.t_bin, self.bwth, self.rec_window, NBINS))
+                bins_f.write('# ⚠️ 相对零点由**硬件触发**决定；模式 B（内部触发）'
+                             '没有绝对零点，只能比较相对时间，不要据此下寿命结论\n')
+                bins_f.write('# 值 = 该波长、该时间切片内的累计计数（未扣暗本底）\n')
+                bins_f.write('%s\n' % ','.join(['wl_nm']
+                                               + ['bin%d' % i for i in range(NBINS)]))
+                bins_f.flush()
 
         # ★ seq0 已在函数入口拍好（见上），这里不再重复拍 —— 重复拍会把中止序号吃掉
         self.task_name = '波长扫描'          # task_running 由 @long_task 管（见装饰器注释）
@@ -2498,6 +2431,8 @@ class Worker:
         emit({'t': 'log', 'msg': '扫描结束：成功 %d 点，失败 %d，跳过 %d，用时 %.1f 分钟'
                                  % (ok_pts, fail_pts, skip_pts, el / 60.0)})
         emit({'t': 'log', 'msg': '数据：%s' % csv_path})
+        if bins_path:
+            emit({'t': 'log', 'msg': '全 bin（3D 矩阵，含时间轴表头）：%s' % bins_path})
         emit({'t': 'log', 'msg': '═' * 58})
         # ★ 2026-10-07：回读扫描结束时的真实波长。
         #   界面「单色仪与光路」页的波长框不会自动跟扫描走（它是可编辑输入框），
@@ -3082,150 +3017,306 @@ def apply_control(w, cmd):
     return False
 
 
+# ============ 命令注册表（★ 2026-10-08 P2：从 24 分支 if/elif 改表驱动）============
+# 为什么改：
+#   ① 原来加一条命令要改中间那条 165 行的 if/elif 长链，容易插错位置、容易漏；
+#   ② 命令**无法枚举** —— 想知道"到底支持哪些命令"，只能读源码或猜
+#      （GUI 文案、使用手册、自测用例都吃过这个亏）。
+# 现在每条命令是一个独立小函数，用 @command 登记名字与匹配形式：
+#     'exact'   整条命令必须完全相等
+#     'prefix'  允许 `name` 或 `name:参数…`（冒号后的内容**原样**交给处理函数）
+#   ⚠️ 加新命令只需在下面追加一个函数，**不用动 dispatch 本身**。
+#   ⚠️ 按注册顺序取首个命中，所以不要注册重名的。
+#
+# 与老实现的一处**有意**行为差异：
+#   老代码用裸 `cmd.startswith('scan')`，于是 `scanxyz` 也会被当成 scan 跑起来；
+#   现在要求「完全相等」或「name: 前缀」—— 手抖打错的名字会明确报"未知命令"，
+#   而不是悄悄跑一次真的扫描。
+COMMANDS = []
+
+
+def command(name, form='exact'):
+    """把一个函数登记为命令处理函数（见本段开头的说明）。"""
+    def deco(fn):
+        COMMANDS.append((name, form, fn))
+        return fn
+    return deco
+
+
+def split_cmd(cmd):
+    """`'scan:start=200,stop=800'` → `('scan', 'start=200,stop=800')`。
+
+    只按**第一个**冒号切，所以 `sr430:set:BWTH=14` 的 arg 是 `'set:BWTH=14'`
+    —— 由处理函数自己再切一次（见 _c_sr430）。
+    """
+    cmd = (cmd or '').strip()
+    if ':' in cmd:
+        name, arg = cmd.split(':', 1)
+        return name.strip(), arg.strip()
+    return cmd, ''
+
+
+def parse_kv(arg):
+    """`'start=200,stop=800'` → `{'start': '200', 'stop': '800'}`。
+
+    空段、以及不含 `=` 的段直接跳过（老代码各处就是这个口径），
+    所以 `tscan:wl=cur,n=60,,x` 这类手抖输入不会炸。
+    """
+    d = {}
+    for kv in (arg or '').split(','):
+        kv = kv.strip()
+        if kv and '=' in kv:
+            k, v = kv.split('=', 1)
+            d[k.strip()] = v.strip()
+    return d
+
+
+def describe_commands():
+    """可枚举的命令清单 —— GUI / 文档 / 自测都从这里取，别再各抄一份。"""
+    return [(n, f) for (n, f, _fn) in COMMANDS]
+
+
+# ----------------------------- 连接与检查 -----------------------------
+@command('connect')
+def _c_connect(w, arg):
+    w.do_connect()
+
+
+@command('check')
+def _c_check(w, arg):
+    w.do_check()
+
+
+@command('chain')
+def _c_chain(w, arg):
+    """触发/计数链路自检（只读 + 一次采集，不动单色仪）。"""
+    w.do_chain_check()
+
+
+@command('aux1test', 'prefix')
+def _c_aux1test(w, arg):
+    """AUX1 电平测试（±5 V 慢方波，供万用表量；测完回 0 V）。
+
+    支持 `aux1test` 或 `aux1test:<秒数>`（默认 40 秒）。
+    """
+    secs = 40.0
+    if arg:
+        try:
+            secs = float(arg)
+        except ValueError:
+            secs = 40.0
+    w.do_aux1_test(secs)
+
+
+# ------------------------------- 参数下发 ------------------------------
+@command('setup')
+def _c_setup(w, arg):
+    w.do_setup('all')
+
+
+@command('setup:sr430')
+def _c_setup_sr430(w, arg):
+    """只写 SR430，不碰单色仪（避免独立配置 SR430 时驱动狭缝/摆镜电机）。"""
+    w.do_setup('sr430')
+
+
+@command('setup:mono')
+def _c_setup_mono(w, arg):
+    w.do_setup('mono')
+
+
+@command('mono:state')
+def _c_mono_state(w, arg):
+    w.do_mono_state()
+
+
+@command('status')
+def _c_status(w, arg):
+    w.send_status()
+
+
+# ------------------------------- 读数 ----------------------------------
+@command('once')
+def _c_once(w, arg):
+    res = w.read_once()
+    if res:
+        emit({'t': 'log', 'msg': '单次计数率：%.0f cps（总计数 %d cnts，单 bin 峰值 %d @bin#%d）'
+                                 % (res[0], res[1], w.last_peak_bin, w.last_peak_idx)})
+        emit({'t': 'sample', 'elapsed': 0.0, 'cps': res[0], 'total': res[1],
+              'peak_bin': w.last_peak_bin, 'peak_bin_idx': w.last_peak_idx})
+    else:
+        emit({'t': 'issue', 'msg': '读数失败'})
+
+
+@command('mon:start')
+def _c_mon_start(w, arg):
+    w.mon_start()
+
+
+@command('mon:stop')
+def _c_mon_stop(w, arg):
+    w.mon_stop()
+
+
+# ------------------------------- 基线 ----------------------------------
+@command('darkbase', 'prefix')
+def _c_darkbase(w, arg):
+    """定波长暗本底基线：`darkbase` 或 `darkbase:<点数>`（默认 30 点）。"""
+    n = 30
+    if arg:
+        try:
+            n = int(arg)
+        except ValueError:
+            pass
+    w.do_darkbase(n)
+
+
+@command('darkscan', 'prefix')
+def _c_darkscan(w, arg):
+    """逐波长暗本底基线（fun 2026-10-07）。
+
+        darkscan:start=400,stop=700,step=5,nrec=1,bwth=14
+
+    与 darkbase（定波长、一个数）的区别：这条扫整段，每个波长一个暗值。
+    """
+    pd_ = parse_kv(arg)
+    try:
+        _s, _e = float(pd_.get('start', 400)), float(pd_.get('stop', 700))
+        _st, _nr = float(pd_.get('step', 5)), int(float(pd_.get('nrec', 1)))
+        _bw = int(float(pd_.get('bwth', -1)))
+    except (TypeError, ValueError):
+        emit({'t': 'issue', 'msg': 'darkscan 参数格式错：%s' % ('darkscan:' + arg)})
+        return
+    w.do_darkscan(_s, _e, _st, max(1, _nr), _bw)
+
+
+# ------------------------------- 标定 ----------------------------------
+@command('wlcal', 'prefix')
+def _c_wlcal(w, arg):
+    """Hg 253.65 nm 波长标定。
+
+        wlcal                  → 默认 253.65 / ±2 nm / 0.1 nm
+        wlcal:253.65,2.0,0.1   → 中心, 半宽, 步长（**位置参数**，不是 k=v）
+    """
+    center, span, step = 253.65, 2.0, 0.1
+    if arg:
+        try:
+            ps = [float(x) for x in arg.split(',')]
+            center = ps[0]
+            if len(ps) > 1:
+                span = ps[1]
+            if len(ps) > 2:
+                step = ps[2]
+        except (ValueError, IndexError):
+            pass
+    w.do_wlcal(center, span, step)
+
+
+# ------------------------------- 扫描 ----------------------------------
+@command('tscan', 'prefix')
+def _c_tscan(w, arg):
+    """单波长时间扫描（稳定性 / 漂移）。语法：
+
+        tscan:wl=cur,n=60,dur=0,interval=0,nrec=1,bwth=14,bg_sub=0,tag=drift
+
+    `wl=cur` → 波长不动；`n` 与 `dur` 先到先停（至少给一个正数）。
+    """
+    w.do_tscan(parse_kv(arg))
+
+
+@command('scan', 'prefix')
+def _c_scan(w, arg):
+    """波长扫描。语法：
+
+        scan:start=200,stop=800,step=2,nrec=1,grating=0,bg_sub=1,save_bins=0
+             [,tag=coarse][,resume_from=<绝对路径>]
+
+    纯 `scan` 或 `scan:dry` 走默认 200→800 / 2 nm。
+    """
+    w.do_scan(parse_kv(arg))
+
+
+# ----------------------------- 高压与光路 -------------------------------
+@command('hv', 'prefix')
+def _c_hv(w, arg):
+    """设 PMT 高压：`hv:-1000`。
+
+    ⚠️ 必须带参数 —— 老实现只认 `hv:` 这个前缀，裸 `hv` 会被当未知命令。
+    """
+    if not arg:
+        emit({'t': 'log', 'msg': '未知命令 hv（少了参数，应写成 hv:-1000）'})
+        return
+    w.do_hv(float(arg))
+
+
+@command('optics', 'prefix')
+def _c_optics(w, arg):
+    """光学条件下发：`optics:wl=500,slit=10,grating=1,filter=1,flipper=1`。"""
+    w.do_optics(parse_kv(arg))
+
+
+@command('aux2', 'prefix')
+def _c_aux2(w, arg):
+    """直接写 AUX2 寄存器（调试用）：`aux2:7.24`。"""
+    w.do_aux2(arg)
+
+
+# ----------------------------- SR430 直读 ------------------------------
+@command('sr430', 'prefix')
+def _c_sr430(w, arg):
+    """SR430 参数直读/直写。
+
+        sr430:read              → 面板参数快照
+        sr430:set:BWTH=14,...   → 直写（兼容老写法 `sr430:set KEY=VAL`）
+    """
+    body = (arg or '').strip()
+    if body.startswith('read'):
+        w.do_sr430_read()
+        return
+    if body.startswith('set'):
+        w.do_sr430_set(parse_kv(body[3:].lstrip(':').strip()))
+        return
+    emit({'t': 'log', 'msg': '未知命令 sr430:%s' % body})
+
+
+# ------------------------------- 其它 ----------------------------------
+@command('help', 'prefix')
+def _c_help(w, arg):
+    """列出全部命令 —— 现场核对"某条命令到底叫什么"时用。"""
+    names = ['%s%s' % (n, '…' if f == 'prefix' else '')
+             for (n, f) in describe_commands()]
+    emit({'t': 'log', 'msg': '可用命令（%d 条）：%s' % (len(names), '  '.join(names))})
+
+
+@command('quit')
+def _c_quit(w, arg):
+    emit({'t': 'done', 'cmd': 'quit'})
+    return 'quit'
+
+
+@command('exit')
+def _c_exit(w, arg):
+    return _c_quit(w, arg)
+
+
 def dispatch(w, cmd):
     """执行一条命令。返回 'quit' 表示会话应结束。
-    被 sp_worker 主循环与常驻服务 spectro_daemon 共用，保证行为一致。"""
+
+    被 sp_worker 主循环与常驻服务 spectro_daemon 共用，保证行为一致。
+    命令表见本文件上面的 `COMMANDS`；**新增命令用 @command 注册，不要改这里**。
+    """
     # 控制类命令在这里只是**兜底**：正常路径应该在投进队列之前就被
     # apply_control 消费掉（见该函数注释）。留着是为了将来任何新的入口
     # 直接调 dispatch 时不会退化成"只打一行日志"。
     if apply_control(w, cmd):
         return None
-    if cmd == 'connect':
-        w.do_connect()
-    elif cmd == 'check':
-        w.do_check()
-    elif cmd == 'chain':
-        # 触发/计数链路自检（只读 + 一次采集，不动单色仪）
-        w.do_chain_check()
-    elif cmd.startswith('aux1test'):
-        # AUX1 电平测试（±5 V 慢方波，供万用表量；测完回 0 V）。
-        # 支持 aux1test 或 aux1test:<秒数>（默认 40 秒）
-        secs = 40.0
-        if ':' in cmd:
-            try:
-                secs = float(cmd.split(':', 1)[1])
-            except ValueError:
-                secs = 40.0
-        w.do_aux1_test(secs)
-    elif cmd == 'setup':
-        w.do_setup('all')
-    elif cmd == 'setup:sr430':
-        # ★ 只写 SR430，不碰单色仪（避免独立配置 SR430 时驱动狭缝/摆镜电机）
-        w.do_setup('sr430')
-    elif cmd == 'setup:mono':
-        w.do_setup('mono')
-    elif cmd == 'mono:state':
-        w.do_mono_state()
-    elif cmd == 'once':
-        res = w.read_once()
-        if res:
-            emit({'t': 'log', 'msg': '单次计数率：%.0f cps（总计数 %d cnts，单 bin 峰值 %d @bin#%d）'
-                                     % (res[0], res[1], w.last_peak_bin, w.last_peak_idx)})
-            emit({'t': 'sample', 'elapsed': 0.0, 'cps': res[0], 'total': res[1],
-                  'peak_bin': w.last_peak_bin, 'peak_bin_idx': w.last_peak_idx})
-        else:
-            emit({'t': 'issue', 'msg': '读数失败'})
-    elif cmd == 'mon:start':
-        w.mon_start()
-    elif cmd == 'mon:stop':
-        w.mon_stop()
-    elif cmd.startswith('darkbase'):
-        n = 30
-        if ':' in cmd:
-            try:
-                n = int(cmd.split(':', 1)[1])
-            except ValueError:
-                pass
-        w.do_darkbase(n)
-    elif cmd.startswith('darkscan'):
-        # ★ 逐波长暗本底基线（fun 2026-10-07）：
-        #   darkscan:start=400,stop=700,step=5,nrec=1,bwth=14
-        #   与 darkbase（定波长、一个数）的区别：这条扫整段，每个波长一个暗值。
-        pd_ = {}
-        if ':' in cmd:
-            for kv in cmd.split(':', 1)[1].split(','):
-                kv = kv.strip()
-                if kv and '=' in kv:
-                    k, v = kv.split('=', 1)
-                    pd_[k.strip()] = v.strip()
-        try:
-            _s, _e = float(pd_.get('start', 400)), float(pd_.get('stop', 700))
-            _st, _nr = float(pd_.get('step', 5)), int(float(pd_.get('nrec', 1)))
-            _bw = int(float(pd_.get('bwth', -1)))
-        except (TypeError, ValueError):
-            emit({'t': 'issue', 'msg': 'darkscan 参数格式错：%s' % cmd})
-            return
-        w.do_darkscan(_s, _e, _st, max(1, _nr), _bw)
-    elif cmd.startswith('wlcal'):
-        center, span, step = 253.65, 2.0, 0.1
-        if ':' in cmd:
-            try:
-                ps = [float(x) for x in cmd.split(':', 1)[1].split(',')]
-                center = ps[0]
-                if len(ps) > 1:
-                    span = ps[1]
-                if len(ps) > 2:
-                    step = ps[2]
-            except (ValueError, IndexError):
-                pass
-        w.do_wlcal(center, span, step)
-    elif cmd.startswith('tscan'):
-        # 单波长时间扫描。语法：
-        #   tscan:wl=cur,n=60,dur=0,interval=0,nrec=1,bwth=14,grating=0,bg_sub=0,tag=drift
-        #   wl=cur → 波长不动；n 与 dur 先到先停（至少给一个正数）
-        p = {}
-        if ':' in cmd:
-            for kv in cmd.split(':', 1)[1].split(','):
-                kv = kv.strip()
-                if not kv or '=' not in kv:
-                    continue
-                k, v = kv.split('=', 1)
-                p[k.strip()] = v.strip()
-        w.do_tscan(p)
-    elif cmd.startswith('scan'):
-        # 语法：scan:start=200,stop=800,step=2,nrec=1,grating=0,bg_sub=1,save_bins=0
-        #       可选 tag=coarse  resume_from=<绝对路径>
-        #       纯 'scan' 或 'scan:dry' 走默认 200→800 / 2 nm
-        p = {}
-        if ':' in cmd:
-            for kv in cmd.split(':', 1)[1].split(','):
-                kv = kv.strip()
-                if not kv or '=' not in kv:
-                    continue
-                k, v = kv.split('=', 1)
-                p[k.strip()] = v.strip()
-        w.do_scan(p)
-    elif cmd.startswith('hv:'):
-        w.do_hv(float(cmd.split(':', 1)[1]))
-    elif cmd.startswith('optics:'):
-        p = {}
-        for kv in cmd.split(':', 1)[1].split(','):
-            if '=' in kv:
-                k, v = kv.split('=', 1)
-                p[k.strip()] = v.strip()
-        w.do_optics(p)
-    elif cmd == 'sr430:read':
-        w.do_sr430_read()
-    elif cmd.startswith('sr430:set'):
-        # 兼容两种写法：sr430:set KEY=VAL[,...]  与  sr430:set:KEY=VAL[,...]
-        body = cmd[len('sr430:set'):].lstrip(':').strip()
-        p = {}
-        for kv in body.split(','):
-            if '=' in kv:
-                k, v = kv.split('=', 1)
-                p[k.strip()] = v.strip()
-        w.do_sr430_set(p)
-    elif cmd.startswith('aux2:'):
-        w.do_aux2(cmd.split(':', 1)[1])
-    elif cmd == 'status':
-        w.send_status()
-    elif cmd in ('quit', 'exit'):
-        emit({'t': 'done', 'cmd': 'quit'})
-        return 'quit'
-    else:
-        emit({'t': 'log', 'msg': '未知命令 %s' % cmd})
+    raw = (cmd or '').strip()
+    name, arg = split_cmd(raw)
+    for cname, form, fn in COMMANDS:
+        if (form == 'exact' and raw == cname) or (form == 'prefix' and name == cname):
+            return fn(w, arg)
+    emit({'t': 'log', 'msg': '未知命令 %s' % cmd})
     return None
-
 
 def main():
     import queue as _q

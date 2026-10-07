@@ -13,6 +13,7 @@
 用法: py32\\python.exe tools\\scan_dry_run.py
 """
 import io
+import json
 import os
 import re
 import shutil
@@ -37,6 +38,95 @@ def check(name, cond, detail=''):
                          ('  ← ' + detail) if detail and not cond else ''))
     if not cond:
         FAILS.append(name)
+
+
+class _FakeFn(object):
+    """可设 `argtypes` 的可调用对象 —— 用来伪造 ctypes 载入的 DLL 函数。
+
+    为什么不用真函数：`sp_bins` 里会写 `g.ibtmo.argtypes = [...]`，
+    普通函数对象不支持属性赋值，这里必须是**带 __dict__ 的实例**。
+    """
+
+    def __init__(self, fn):
+        self._fn = fn
+        self.argtypes = None
+
+    def __call__(self, *a):
+        return self._fn(*a)
+
+
+class BinGpib(object):
+    """假 GPIB 卡：按脚本逐次吐出 `ibrd` 的数据，用来驱动 sp_bins 的读取路径。
+
+    chunks = [(bytes, ibsta), ...]：每次 `ibrd` 消费一项；
+    脚本用完后一律返回 (b'', 0xC100)（ERR|TIMO）且字节数 0 —— 模拟"读完了"。
+
+    ⚠️ 名字不叫 FakeGpib：`main()` 里（用例 10）已经有一个**局部**的 FakeGpib，
+    局部定义会遮蔽模块级同名类 —— 2026-10-08 踩过这个坑，表现为
+    "明明传的是新桩，跑的却是用例 10 那个只认 payload 的旧桩"。
+    """
+
+    def __init__(self, chunks, eos=0):
+        self.chunks = list(chunks)
+        self.i = 0
+        self.tmo_hist = []          # 每次 ibtmo 设的超时档，用于验证"读完要还原"
+        self.ibconfig_log = []
+        self.written = []
+        self.eos = eos
+        self._last = 0
+        self.ibtmo = _FakeFn(self._ibtmo)
+        self.ibrd = _FakeFn(self._ibrd)
+        self.ibask = _FakeFn(self._ibask)
+        self.ibconfig = _FakeFn(self._ibconfig)
+        self.ibwrt = _FakeFn(self._ibwrt)
+
+    def _ibtmo(self, ud, t):
+        self.tmo_hist.append(t)
+        return 0
+
+    def ThreadIbcntl(self):
+        return self._last
+
+    def _ibrd(self, ud, buf, n):
+        data, st = (self.chunks[self.i] if self.i < len(self.chunks)
+                    else (b'', 0xC100))
+        self.i += 1
+        take = min(len(data), max(0, n))
+        if take:
+            buf[:take] = data[:take]
+        self._last = take
+        return st
+
+    def _ibask(self, ud, code, ptr):
+        try:
+            ptr._obj.value = self.eos      # byref(c_int) 的宿主对象
+        except Exception:
+            pass
+        return 0
+
+    def _ibconfig(self, ud, code, val):
+        self.ibconfig_log.append((code, val))
+        self.eos = val
+        return 0
+
+    def _ibwrt(self, ud, data, n):
+        self.written.append(data)
+        return 0
+
+
+def mk_ascii_bins(vals):
+    """造一份 `BINA?` 的 ASCII 回应（科学计数法 + 结尾换行）。"""
+    return (','.join('%.6e' % v for v in vals) + '\n').encode('latin1')
+
+
+def mk_binb_raw(vals):
+    """造一份 `BINB?` 的二进制回应（每值 2 字节，低字节在前，结尾 LF）。"""
+    b = bytearray()
+    for v in vals:
+        u = v & 0xFFFF
+        b.append(u & 0xFF)
+        b.append((u >> 8) & 0xFF)
+    return bytes(b) + b'\n'
 
 
 class FakeInstrument:
@@ -1809,6 +1899,335 @@ def main():
         check('24b read_records 源码里确实调用了 _sync_window()（防后人删掉）',
               '_sync_window()' in src_rr24)
 
+        # ---------- 用例 25：1024-bin 读数只有一份实现（sp_bins）----------
+        # 背景（2026-10-08 P2）：这段逻辑原先在三个程序里各抄一份：
+        #     sp_worker._read_bina/_read_binb（2026-09-26 修正过）
+        #     spectro_console._read_bina    （旧版，未修正）
+        #     sp_wavelength_cal.read_once   （旧版，未修正）
+        #   差别只有一行：旧版 `if r & 0x8000: break` 在**取字节数之前**退出。
+        #   而 ibrd 报超时时缓冲里往往已经有数据了 ⇒ 这一行会把到手的数据丢掉。
+        #   现在统一到 sp_bins，这里钉死行为，防后人再抄一份。
+        print()
+        print('[25] 1024-bin 读数统一到 sp_bins（含"超时但有数据"回归）')
+
+        import sp_bins
+
+        ramp25 = list(range(1024))
+        # ★ 一份完整的 ASCII 回应约 15 KB > 单次 ibrd 的 8191 ⇒ 必须切成多块喂，
+        #   否则桩只吐第一块（真机上剩下的仍在仪器缓冲里，下一轮 ibrd 能接着读）。
+        full25 = mk_ascii_bins(ramp25)
+
+        # --- 25a：★核心回归 —— ibsta 报 ERR|TIMO，但缓冲里数据是完整的 ---
+        g25 = BinGpib([(full25[:8191], 0xC100), (full25[8191:], 0xC100)])
+        got25 = sp_bins.read_ascii_bins(g25, 8, lambda c: True)
+        check('25a ASCII：ibrd 报 0xC100(ERR|TIMO) 但缓冲有数据 → 仍读全 1024 个'
+              '（两份旧副本正是在这里把数据丢掉）',
+              got25 is not None and len(got25) == 1024,
+              'len=%s' % (len(got25) if got25 is not None else None))
+        check('25b 解析结果与写入值逐个相等',
+              got25 == ramp25, '首个不等处 %s'
+              % next((i for i, (a, b) in enumerate(zip(got25 or [], ramp25))
+                      if a != b), None))
+        check('25c 读完把超时档还原（13 → 11），不留副作用',
+              g25.tmo_hist == [13, 11], str(g25.tmo_hist))
+
+        # --- 25d：分三块到达（模拟被分片，不靠"一次读完"这个假设）---
+        g25b = BinGpib([(full25[:4000], 0), (full25[4000:8000], 0),
+                        (full25[8000:], 0)])
+        got25b = sp_bins.read_ascii_bins(g25b, 8, lambda c: True)
+        check('25d ASCII 分块到达也能拼回 1024 个（不靠"一次读完"这个假设）',
+              got25b == ramp25, 'len=%s' % (len(got25b) if got25b else None))
+
+        # --- 25e：写命令失败 → 返回 None，且超时档仍要还原 ---
+        g25c = BinGpib([])
+        check('25e 写 BINA? 失败 → 返回 None',
+              sp_bins.read_ascii_bins(g25c, 8, lambda c: False) is None)
+        check('25e2 失败路径同样还原超时档（13 → 11）',
+              g25c.tmo_hist == [13, 11], str(g25c.tmo_hist))
+
+        # --- 25f：二进制补码解析（负数必须正确）---
+        raw25 = [0, 65535, 32768, 1] + list(range(1020))
+        exp25 = [(v - 0x10000) if v >= 0x8000 else v for v in raw25]
+        g25d = BinGpib([(mk_binb_raw(raw25), 0x0100)])
+        got25d, st25d = sp_bins.read_binary_bins(g25d, 8, lambda c: True)
+        check('25f BINB? 二进制补码解析正确（-1 / -32768 这类负数不能错）',
+              got25d == exp25, 'exp[0:4]=%s got[0:4]=%s'
+              % (exp25[:4], (got25d or [])[:4]))
+        check('25g 二进制路径也还原超时档（12 → 11）',
+              g25d.tmo_hist == [12, 11], str(g25d.tmo_hist))
+        check('25h 诊断元组 = (EOS?, EOS原值, 折返次数, 耗时, 字节数)，字节数应为 2048',
+              len(st25d) == 5 and st25d[4] == 2048, str(st25d))
+
+        # --- 25i：字节不足 → None（不能拿半截数据当结果）---
+        g25e = BinGpib([(mk_binb_raw(raw25)[:100], 0xC100)])
+        got25e, st25e = sp_bins.read_binary_bins(g25e, 8, lambda c: True)
+        check('25i 只收到 100 字节 → 返回 None（半截数据不能当结果）',
+              got25e is None and st25e[4] == 100, str(st25e))
+
+        # --- 25j：源码层面钉死"只有一份实现" ---
+        _src25 = {}
+        for _f in ('spectro_console.py', 'sp_wavelength_cal.py'):
+            with io.open(os.path.join(BASE, 'py32', _f), encoding='utf-8') as _fh:
+                _src25[_f] = _fh.read()
+        _inline = "re.split(r'[,\\r\\n]+'"
+        check('25j spectro_console 不再内联读数实现（只剩一行调用 sp_bins）',
+              'sp_bins.read_ascii_bins' in _src25['spectro_console.py']
+              and _inline not in _src25['spectro_console.py'])
+        check('25k sp_wavelength_cal 同上',
+              'sp_bins.read_ascii_bins' in _src25['sp_wavelength_cal.py']
+              and _inline not in _src25['sp_wavelength_cal.py'])
+        check('25l sp_worker 的两个读数方法也都走 sp_bins（不再自带实现）',
+              'sp_bins.read_ascii_bins' in _insp.getsource(sp_worker.Worker._read_bina)
+              and 'sp_bins.read_binary_bins' in _insp.getsource(sp_worker.Worker._read_binb))
+        with io.open(os.path.join(BASE, 'py32', 'sp_bins.py'), encoding='utf-8') as _fh:
+            _src_bins = _fh.read()
+        _sa25 = _insp.getsource(sp_bins.read_ascii_bins)
+        _sb25 = _insp.getsource(sp_bins.read_binary_bins)
+        check('25m sp_bins 两条读数路径都不再出现"先判 ibrd 错误位再取字节数"'
+              '（这个旧写法会丢掉超时时刻已经到手的数据）',
+              all(('if r &' not in _s) and ('ThreadIbcntl' in _s)
+                  for _s in (_sa25, _sb25)),
+              'ASCII 命中 %s / BINB 命中 %s'
+              % ('if r &' in _sa25, 'if r &' in _sb25))
+
+        # ---------- 用例 26：dispatch 表驱动（P2-12）----------
+        # 背景：原实现是 24 分支的 if/elif 长链 —— 加命令要改中间那 144 行，
+        #   而且**无法枚举**。现在改成 @command 注册表，这里钉住两件事：
+        #   ① 命令可枚举；② 每条命令的路由与参数解析跟老实现一模一样。
+        print()
+        print('[26] dispatch 命令注册表（可枚举 + 路由与老 if/elif 等价）')
+
+        _cmds26 = sp_worker.describe_commands()
+        check('26a 命令可枚举（%d 条，含新增 help）' % len(_cmds26),
+              len(_cmds26) == 24 and any(n == 'help' for n, _f in _cmds26),
+              str(len(_cmds26)))
+        check('26b 名字不重复（匹配取首个命中，重名会让后面的永远不生效）',
+              len(set(n for n, _f in _cmds26)) == len(_cmds26),
+              str(sorted(set(n for n, _f in _cmds26
+                             if [x for x, _g in _cmds26].count(n) > 1))))
+
+        class SpyWorker(object):
+            """记录被调用的方法名与参数；未打桩的方法一律返回 None。"""
+
+            def __init__(self):
+                self.calls = []
+
+            def __getattr__(self, name):
+                def _rec(*a, **k):
+                    self.calls.append((name, a))
+                    return None
+                return _rec
+
+        cases26 = [
+            ('connect', 'do_connect', ()),
+            ('check', 'do_check', ()),
+            ('chain', 'do_chain_check', ()),
+            ('setup', 'do_setup', ('all',)),
+            ('setup:sr430', 'do_setup', ('sr430',)),
+            ('setup:mono', 'do_setup', ('mono',)),
+            ('mono:state', 'do_mono_state', ()),
+            ('mon:start', 'mon_start', ()),
+            ('mon:stop', 'mon_stop', ()),
+            ('status', 'send_status', ()),
+            ('darkbase', 'do_darkbase', (30,)),
+            ('darkbase:7', 'do_darkbase', (7,)),
+            ('aux1test', 'do_aux1_test', (40.0,)),
+            ('aux1test:12.5', 'do_aux1_test', (12.5,)),
+            ('hv:-1000', 'do_hv', (-1000.0,)),
+            ('wlcal', 'do_wlcal', (253.65, 2.0, 0.1)),
+            ('wlcal:546.07,1.5,0.05', 'do_wlcal', (546.07, 1.5, 0.05)),
+            ('scan:start=400,stop=410,step=2,nrec=1', 'do_scan',
+             ({'start': '400', 'stop': '410', 'step': '2', 'nrec': '1'},)),
+            ('tscan:wl=cur,n=5', 'do_tscan', ({'wl': 'cur', 'n': '5'},)),
+            ('darkscan:start=400,stop=405,step=5', 'do_darkscan',
+             (400.0, 405.0, 5.0, 1, -1)),
+            ('optics:wl=500,slit=10', 'do_optics',
+             ({'wl': '500', 'slit': '10'},)),
+            ('aux2:7.240', 'do_aux2', ('7.240',)),
+            ('sr430:read', 'do_sr430_read', ()),
+            ('sr430:set:BWTH=14', 'do_sr430_set', ({'BWTH': '14'},)),
+            ('sr430:set BWTH=14', 'do_sr430_set', ({'BWTH': '14'},)),
+        ]
+        _bad26 = []
+        for _cmd, _meth, _want in cases26:
+            _spy = SpyWorker()
+            sp_worker.dispatch(_spy, _cmd)
+            _got = [a for (n, a) in _spy.calls if n == _meth]
+            if not _got or _got[-1] != _want:
+                _bad26.append('%s→%s%s' % (_cmd, _meth, _got))
+        check('26c 全部 %d 条命令都路由到正确的 worker 方法、参数逐个相等'
+              '（含 sr430 的两种老写法）' % len(cases26),
+              not _bad26, ' / '.join(_bad26[:3]))
+
+        check('26d quit / exit 都返回 "quit"（会话结束标志不能被吞掉）',
+              sp_worker.dispatch(SpyWorker(), 'quit') == 'quit'
+              and sp_worker.dispatch(SpyWorker(), 'exit') == 'quit')
+
+        _spy26o = SpyWorker()
+        sp_worker.dispatch(_spy26o, 'once')
+        check('26e once 确实读了数（read_once 被调用）',
+              ('read_once', ()) in _spy26o.calls, str(_spy26o.calls))
+
+        class CtrlSpy(object):
+            abort_seq = 0
+            terminate_seq = 0
+            pause_req = False
+            abort_at = 0.0
+
+        _c26 = CtrlSpy()
+        _r26 = sp_worker.dispatch(_c26, 'cancel')
+        check('26f 控制命令仍在 dispatch 里兜底（不被当未知命令，且立刻改计数器）',
+              _r26 is None and _c26.abort_seq == 1 and _c26.terminate_seq == 0,
+              'abort_seq=%s term_seq=%s' % (_c26.abort_seq, _c26.terminate_seq))
+
+        _e26 = sp_worker.emit
+        _ev26 = []
+        sp_worker.emit = _ev26.append
+        try:
+            sp_worker.dispatch(SpyWorker(), 'no-such-cmd')
+            check('26g 未知命令仍然明确报出来（不静默）',
+                  any('未知命令' in e.get('msg', '') for e in _ev26), str(_ev26))
+            _ev26[:] = []
+            _spy26x = SpyWorker()
+            sp_worker.dispatch(_spy26x, 'scanxyz')
+            check('26h ★ scanxyz 不再被误当 scan 执行（老实现是裸 startswith，'
+                  '手抖打错也会真的跑一次扫描）',
+                  not _spy26x.calls
+                  and any('未知命令' in e.get('msg', '') for e in _ev26),
+                  str(_spy26x.calls))
+            _ev26[:] = []
+            sp_worker.dispatch(SpyWorker(), 'help')
+            check('26i help 列出命令清单（现场核对命令名时用）',
+                  any('可用命令' in e.get('msg', '') and 'scan' in e.get('msg', '')
+                      for e in _ev26), str(_ev26)[:100])
+        finally:
+            sp_worker.emit = _e26
+
+        # ---------- 用例 27：save_bins 打通 + 3D 时间轴表头（P2-14）----------
+        # 背景：后端一直支持把每点 1024 个 bin（=1024 个时间切片）全存下来，
+        #   但 GUI 把 save_bins **写死成 0** ⇒ 这个能力对用户等于不存在。
+        #   而且原来的 _bins.csv 只有一行元数据 + 一堆裸数字，"哪一列是哪个时刻"
+        #   全靠猜（老 LabVIEW 的「保存原始3D数据.vi」产出的正是 波长×时间 矩阵）。
+        print()
+        print('[27] 存全 bin（3D 矩阵）：GUI 传得下去 + 表头带时间轴')
+
+        w27 = make_worker(FakeInstrument(), tmp)
+        w27.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                     'bg_sub': 'none', 'save_bins': 1, 'tag': 'bins27'})
+        bf27 = sorted(f for f in os.listdir(tmp) if f.endswith('_bins27_bins.csv'))
+        check('27a save_bins=1 确实产出了 _bins.csv 文件', len(bf27) == 1, str(bf27))
+
+        txt27 = ''
+        if bf27:
+            with io.open(os.path.join(tmp, bf27[0]), encoding='utf-8') as _f:
+                txt27 = _f.read()
+        _d27 = [l for l in txt27.splitlines() if l and not l.startswith('#')]
+        check('27b 第一行是列名（wl_nm + bin0..bin1023，共 1025 列）',
+              bool(_d27) and _d27[0].startswith('wl_nm,bin0,bin1,')
+              and len(_d27[0].split(',')) == 1025,
+              '列数=%s' % (len(_d27[0].split(',')) if _d27 else None))
+        check('27c 表头给出时间轴口径（bin#k 的时刻 = k × T_BIN，并写出本档 T_BIN）',
+              'T_BIN' in txt27 and u'的时刻' in txt27
+              and ('%.8f' % w27.t_bin) in txt27)
+        check('27d 表头声明这是 Z(X,Y) 矩阵，并提醒模式 B 无绝对零点'
+              '（避免有人拿它去当寿命曲线）',
+              'Z(X,Y)' in txt27 and u'模式 B' in txt27)
+        check('27e 数据行数 = 扫描点数（3 点）', len(_d27) - 1 == 3, str(len(_d27) - 1))
+        check('27f 每个数据行都是 1025 列（波长 + 1024 个 bin 计数）',
+              all(len(l.split(',')) == 1025 for l in _d27[1:]))
+
+        w27b = make_worker(FakeInstrument(), tmp)
+        w27b.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
+                      'bg_sub': 'none', 'tag': 'nobins27'})
+        check('27g save_bins 不勾时**不产生** _bins.csv（默认行为不变）',
+              not [f for f in os.listdir(tmp) if f.endswith('_nobins27_bins.csv')])
+
+        with io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8') as _f:
+            _gui27 = _f.read()
+        check('27h GUI 不再把 save_bins 写死为 0（这个 bug 让能力对用户不存在）',
+              'save_bins=0,' not in _gui27)
+        check('27i GUI 有勾选框 var_bins，且把 p[\'save_bins\'] 拼进命令',
+              'var_bins' in _gui27 and "p['save_bins']" in _gui27)
+
+        # ---------- 用例 28：配置导出 / 导入（P2-15）----------
+        # 背景：光学条件 + 两份暗本底基线都是**实测产出的本地状态**，
+        #   重装 / 换机 / 换目录就没了，而重测要遮一次光 + 十几分钟。
+        #   打包逻辑抽在 sp_config.py（不依赖 tkinter）⇒ 这里能离线测全路径。
+        print()
+        print('[28] 配置导出 / 导入（重装不丢基线）')
+
+        import sp_config
+
+        base28 = os.path.join(tmp, 'cfg28')
+        os.makedirs(base28, exist_ok=True)
+        with io.open(os.path.join(base28, u'光学条件.json'), 'w',
+                     encoding='utf-8') as _f:
+            _f.write(u'{"exit_slit": "6.5 格", "updated": "2026-10-07 09:00:00"}')
+        with io.open(os.path.join(base28, u'暗本底基线.json'), 'w',
+                     encoding='utf-8') as _f:
+            _f.write(u'{"n": 30, "mean": 946.9, "ts": "2026-10-07 10:51:40"}')
+
+        found28, bad28 = sp_config.collect(base28)
+        check('28a 收齐已存在的两份；不存在的那份不算错误（用户可能没测过基线）',
+              len(found28) == 2 and not bad28
+              and u'暗本底扫描基线.csv' not in found28,
+              '%s / %s' % (sorted(found28), bad28))
+
+        pack28 = os.path.join(tmp, 'pack28.json')
+        with io.open(pack28, 'w', encoding='utf-8') as _f:
+            json.dump(sp_config.make_payload(found28, when='2026-10-08 00:00:00'),
+                      _f, ensure_ascii=False, indent=1)
+        with io.open(pack28, encoding='utf-8') as _f:
+            back28 = json.load(_f)
+        files28, err28 = sp_config.parse_payload(back28)
+        check('28b 导出 → 落盘 → 读回 → 校验，往返内容一字不差',
+              not err28 and files28 == found28, str(err28))
+        check('28c 配置包带 kind / version / exported（识别与追溯用）',
+              back28.get('kind') == 'spectro-console-config'
+              and back28.get('version') == 1
+              and back28.get('exported') == '2026-10-08 00:00:00')
+
+        _b28d, _e28d = sp_config.parse_payload(
+            dict(back28, files=dict(found28, **{u'../../x.py': u'print(1)'})))
+        check('28d ★ 包里出现白名单外的文件名 → 整包拒绝'
+              '（配置包来自外部，不能凭它往任意路径写）',
+              _b28d is None and u'不认识' in _e28d, str(_e28d))
+
+        _b28e, _e28e = sp_config.parse_payload({'kind': 'something-else',
+                                                'files': found28})
+        check('28e kind 不对 → 拒绝（别人的 JSON 不会被当成配置包导入）',
+              _b28e is None and u'kind' in _e28e, str(_e28e))
+
+        _b28f, _e28f = sp_config.parse_payload(
+            dict(back28, files={u'暗本底基线.json': u'{坏掉的 JSON'}))
+        check('28f 内容不是合法 JSON → 拒绝（半截文件不许落盘）',
+              _b28f is None and u'JSON' in _e28f, str(_e28f))
+
+        ok28, bad28b = sp_config.apply_files(base28, {
+            u'暗本底基线.json': u'{"n": 30, "mean": 111.1, "ts": "2026-10-08"}',
+            u'暗本底扫描基线.csv': u'400.0,10.0\n'})
+        _cur28 = io.open(os.path.join(base28, u'暗本底基线.json'),
+                         encoding='utf-8').read()
+        _bak28 = io.open(os.path.join(base28, u'暗本底基线.json.bak'),
+                         encoding='utf-8').read()
+        check('28g 覆盖导入前先备份成 .bak（旧基线还能找回来）',
+              not bad28b and u'946.9' in _bak28 and u'111.1' in _cur28,
+              'bad=%s' % bad28b)
+        check('28h 原先没有的那份能新建（扫描基线）',
+              os.path.isfile(os.path.join(base28, u'暗本底扫描基线.csv')))
+        check('28i 拒绝时**一个字节都不写**（parse 失败后没调用 apply）',
+              not os.path.isfile(os.path.join(tmp, 'x.py')))
+
+        with io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8') as _f:
+            _gui28 = _f.read()
+        check('28j GUI 有「导出配置…」「导入配置…」两个按钮并接到对应函数',
+              u'导出配置…' in _gui28 and u'导入配置…' in _gui28
+              and 'do_export_config' in _gui28 and 'do_import_config' in _gui28)
+        check('28k GUI 的配置逻辑走 sp_config（不在界面里另写一套，避免两处漂移）',
+              'sp_config.collect' in _gui28
+              and 'sp_config.parse_payload' in _gui28
+              and 'sp_config.apply_files' in _gui28)
+
         sp_worker.emit = _emit16
     finally:
         sp_worker.time.sleep = real_sleep
@@ -1826,7 +2245,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（24 组用例）')
+    print(' ✓ 全部通过（28 组用例）')
     print('=' * 64)
     return 0
 
