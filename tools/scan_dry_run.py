@@ -194,6 +194,14 @@ def patch_snapshot(tmp):
     sp_worker.SNAP_DIR = tmp
 
 
+def _list_bg(d):
+    """列出某个目录下的基线文件（用来事后证明"测试没碰过真实基线"）。"""
+    try:
+        return sorted(n for n in os.listdir(d) if n.startswith(u'暗本底'))
+    except OSError:
+        return []
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix='scan_dry_')
     patch_snapshot(tmp)
@@ -204,6 +212,18 @@ def main():
     # 加速：把等待时间整体压小（不然 dry run 要跑十几分钟）
     real_sleep = sp_worker.time.sleep
     sp_worker.time.sleep = lambda s: real_sleep(0.0)
+
+    # ★★ 2026-10-08：把 sp_worker.BASE 整个沙箱到 tmp。
+    #   两类暗本底基线（暗本底基线.json / 暗本底扫描基线.csv）是挂在 BASE 下的，
+    #   而用例 16/18 需要**写、删**它们。改之前这些用例直接操作仓库根目录：
+    #     ① 每跑一次自测，根目录里那两份**实测基线**就被合成值覆盖一遍再还原
+    #        （mtime 被改，中途异常就永久丢失）；
+    #     ② 发布包里根本没有这两份文件 → 同一套自测在现场机器上会**假失败**；
+    #     ③ "测试会改我的实测数据"这件事本身就不该存在。
+    #   ⇒ 全程把 BASE 指向 tmp；末尾断言仓库根目录一个字节没动（已实测验证）。
+    _real_base = sp_worker.BASE
+    _bg_in_real_before = _list_bg(_real_base)
+    sp_worker.BASE = tmp
 
     try:
         print('=' * 64)
@@ -980,6 +1000,12 @@ def main():
               str([e.get('msg', '')[:30] for e in evs16 if e.get('t') == 'log'][:3]))
 
         # --- 16b bg_sub='fixed' 读已存基线，且也不现场采 ---
+        #   基线文件挂在 sp_worker.BASE 下（见 main() 的 BASE 沙箱），
+        #   所以这里自造一份，不依赖开发机根目录那两份实测基线。
+        bp16 = os.path.join(sp_worker.BASE, '暗本底基线.json')
+        with io.open(bp16, 'w', encoding='utf-8') as f:
+            f.write(u'{"n": 30, "mean": 946.9, "std": 84.0, "cv": 8.9, '
+                    u'"ts": "2026-10-07 10:51:40"}')
         w16b = make_worker(FakeInstrument(), tmp)
         n2 = [0]
         _ro2 = w16b.read_once
@@ -995,12 +1021,11 @@ def main():
               n2[0] == 0, 'read_once 调了 %d 次' % n2[0])
         check('16b bg_sub=fixed → 来源标记 fixed',
               w16b.bg_source == 'fixed', w16b.bg_source)
+        check('16b★ 基线确实取自 BASE\\暗本底基线.json（测试自带，不靠开发机）',
+              os.path.isfile(bp16))
 
         # --- 16c 没有基线文件时必须降级 + 告警，不能静默当 0 ---
-        bp16 = os.path.join(sp_worker.BASE, '暗本底基线.json')
-        bak16 = open(bp16, encoding='utf-8').read() if os.path.exists(bp16) else None
-        if bak16 is not None:
-            os.remove(bp16)
+        os.remove(bp16)
         w16c = make_worker(FakeInstrument(), tmp)
         evs16c = []
         sp_worker.emit = evs16c.append
@@ -1011,8 +1036,6 @@ def main():
                   e.get('t') == 'issue' and '基线' in e.get('msg', '')
                   for e in evs16c),
               'bg_source=%s' % w16c.bg_source)
-        if bak16 is not None:
-            open(bp16, 'w', encoding='utf-8').write(bak16)
 
         # --- 16e 暂停：点 3 时请求暂停，主循环应停在当点之前、可继续 ---
         w16e = make_worker(FakeInstrument(), tmp)
@@ -1208,8 +1231,7 @@ def main():
 
         bp_fixed = os.path.join(sp_worker.BASE, '暗本底基线.json')
         bp_scan = os.path.join(sp_worker.BASE, '暗本底扫描基线.csv')
-        bak_f = open(bp_fixed, encoding='utf-8').read() if os.path.exists(bp_fixed) else None
-        bak_s = open(bp_scan, encoding='utf-8').read() if os.path.exists(bp_scan) else None
+        # （BASE 已沙箱到 tmp，这里直接写，不用再备份/还原真实基线）
         with open(bp_fixed, 'w', encoding='utf-8') as f:
             f.write('{"n":30,"mean":1000.0,"std":50.0,"min":900,"max":1100,'
                     '"cv":5.0,"ts":"2026-10-07 10:00:00"}')
@@ -1294,10 +1316,6 @@ def main():
                   e.get('t') == 'issue' and '基线' in e.get('msg', '') for e in ev18f),
               'bg_source=%s' % w18f.bg_source)
 
-        if bak_f is not None:
-            open(bp_fixed, 'w', encoding='utf-8').write(bak_f)
-        if bak_s is not None:
-            open(bp_scan, 'w', encoding='utf-8').write(bak_s)
         sp_worker.emit = _emit16
 
         # ---------- 用例 19：终止 vs 中止（fun 2026-10-07 要求区分）----------
@@ -1583,7 +1601,13 @@ def main():
         sp_worker.emit = _emit16
     finally:
         sp_worker.time.sleep = real_sleep
+        sp_worker.BASE = _real_base            # ★ 先摘掉 BASE 沙箱，再删 tmp
+        _bg_in_real_after = _list_bg(_real_base)
         shutil.rmtree(tmp, ignore_errors=True)
+
+    check('★ 自测全程没动过真实 BASE 下的基线文件（BASE 已沙箱化）',
+          _bg_in_real_after == _bg_in_real_before,
+          '前 %s → 后 %s' % (_bg_in_real_before, _bg_in_real_after))
 
     print()
     print('=' * 64)

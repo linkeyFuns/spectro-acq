@@ -15,10 +15,13 @@ DLL 要在 dll\\ 而不是原来那个 LabVIEW 目录里……），而且拷错
 - 只拷 11 个运行时 .py，那 ~30 个一次性诊断脚本不进包（它们写死了开发机路径）。
 - .bat 一律 **纯 ASCII + CRLF**（cmd 会把 UTF-8 的中文解成乱码），写完立刻断言。
 """
+import datetime
+import hashlib
 import io
 import os
 import shutil
 import stat
+import subprocess
 import sys
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,6 +44,7 @@ TOOLS_PY = [
     'scan_dry_run.py', 'plot_spectrum.py',
     'grating_filter_check.py', 'repeat_test.py',
     'pe_imports.py',            # 读 PE 导入表：现场判断"缺哪个系统 DLL"
+    'check_dist_drift.py',      # 现场自校验：包内文件有没有被手改过
 ]
 
 # ---- 文档（《光谱仪使用手册》md + html + 图示）----
@@ -339,23 +343,28 @@ echo  Self test (offline - no instrument touched)
 echo ============================================================
 echo.
 
-echo [1/4] GUI style (no hardcoded fonts / colors)
+echo [1/5] GUI style (no hardcoded fonts / colors)
 "%PY%" "%~dp0tools\check_gui_style.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [2/4] GUI smoke test (builds the real UI headless)
+echo [2/5] GUI smoke test (builds the real UI headless)
 "%PY%" "%~dp0tools\gui_smoke_test.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [3/4] Log levels and colors
+echo [3/5] Log levels and colors
 "%PY%" "%~dp0tools\log_verify.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [4/4] Backend dry run (15 cases, fake instrument)
+echo [4/5] Backend dry run (20 cases, fake instrument)
 "%~dp0py32\python.exe" -u "%~dp0tools\scan_dry_run.py"
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo [5/5] Package integrity (files vs build manifest)
+"%~dp0py32\python.exe" -u "%~dp0tools\check_dist_drift.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
@@ -510,7 +519,39 @@ README = u"""# 光谱仪控制台 SpectroConsole
 
 ### 3. 双击 `SELFTEST.bat`
 
-四项自检应该**全绿**（不需要连仪器）。全绿之后就可以用了。
+五项自检应该**全绿**（不需要连仪器）。全绿之后就可以用了。
+
+### 4. 首次使用前：各测一次暗本底基线
+
+暗本底（遮光时的计数）是**随波长变的**，所以程序不带现成基线。要扣本底就先自己测：
+
+| 场景 | 测什么 | 存在哪 |
+|---|---|---|
+| 要扫波长（谱图） | 「暗本底扫描基线」——遮光扫整段 | `暗本底扫描基线.csv` |
+| 只固定一个波长（时间扫描） | 「暗本底基线」——该波长遮光测 30 点 | `暗本底基线.json` |
+
+这两个文件就放在程序根目录（和本 README 同级）。
+**没测也不会报错**——程序会明确提示"没有基线，本次不扣背景"，
+不会偷偷按 0 处理（这点有自检用例守着）。
+
+---
+
+## 这个包是哪份源码编出来的
+
+包内 `BUILD_INFO.txt` 写着**版本号 + git 提交 + 构建时间**，
+`MANIFEST.sha256` 是包内每个源码文件的 SHA256。
+
+随时可以核对，防止"包里的其实是旧代码"：
+
+```
+py32\\python.exe tools\\check_dist_drift.py
+```
+
+在开发机上跑，它比「包 vs 当前源码」；在包内跑，它比「包内文件 vs 自己的清单」。
+任何不一致都会明确告诉你"这个包不要交付"。
+
+> 为什么要有这个：2026-09-29 打的包，到 10-07 还在被当成最新版 —— 期间代码改了 13 处，
+> 而包里那份**还在显示早已判定错误的狭缝 µm 换算**。当时没有任何凭据能发现它。
 
 ---
 
@@ -549,10 +590,12 @@ README = u"""# 光谱仪控制台 SpectroConsole
 SpectroConsole\\
   START_GUI.bat  SELFTEST.bat  ...   启动器
   README.md                         本文件
+  BUILD_INFO.txt  MANIFEST.sha256   构建凭据（版本 / 提交 / 源码校验和）
+  暗本底基线.json  暗本底扫描基线.csv  首次使用前自测的暗本底基线
   sp_gui.py sp_style.py sp_optics.py  界面（64 位 Python 跑）
   py32\\                               后端 + 自带的 32 位 Python 解释器
   dll\\                                ShamrockCIF.dll + atshamrock.dll
-  tools\\                              自检 4 件套 + 出图
+  tools\\                              自检 5 件套 + 出图
   文档\\                               使用手册（.md + **.html**）+ 图示\\ + 程序说明 + 文件清单
   现场验证_SR430快照\\                  数据输出（程序自动建）
 ```
@@ -575,6 +618,100 @@ SpectroConsole\\
 2. **AUX1 与 AUX2 绝不能互换** —— AUX1 是触发线，AUX2 是 PMT 高压控制线，**接反会烧 PMT**。
 3. **单色仪断电后必查出口摆镜** —— 会回落位置 0，必须回到位置 1（→PMT），否则永远没计数。
 """
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while True:
+            chunk = f.read(1 << 16)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _git(*args):
+    """读 git 信息；任何失败都返回空串（没装 git / 不是仓库时不该挡住打包）。"""
+    try:
+        out = subprocess.check_output(['git'] + list(args), cwd=BASE,
+                                      stderr=subprocess.STDOUT)
+        return out.decode('utf-8', 'replace').strip()
+    except Exception:
+        return ''
+
+
+def _read_version():
+    p = os.path.join(BASE, 'VERSION')
+    if not os.path.isfile(p):
+        return 'dev'
+    with io.open(p, encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                return line
+    return 'dev'
+
+
+def write_build_info():
+    """把「这个包是哪份源码编出来的」钉进包里。
+
+    为什么要有这一步
+    ----------------
+    2026-09-29～10-07 发布包与开发版漂移了 8 天（少 13 个方法，而且还在
+    显示早已判定错误的"小格数×10 µm"换算），对外发的是错的物理量，
+    却因为没有任何凭据比对而无人察觉。没有凭据，漂移就是隐形的。
+    这里写下版本号 + git 提交 + 每个源码文件的 SHA256；
+    tools/check_dist_drift.py 用同一份清单反查"包里的是不是当前源码"。
+    """
+    ver = _read_version()
+    commit = _git('rev-parse', 'HEAD') or '(无 git 记录)'
+    short = commit[:10] if len(commit) >= 10 else commit
+    dirty = _git('status', '--porcelain')
+    dirty_n = len([x for x in dirty.splitlines() if x.strip()]) if dirty else 0
+    now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+    # 清单：包内每个 .py 的 sha256（相对包根，正斜杠，便于跨平台比对）
+    entries = []
+    for root, dirs, files in os.walk(DIST):
+        for fn in sorted(files):
+            if not fn.endswith('.py'):
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, DIST).replace('\\', '/')
+            entries.append((rel, _sha256(full)))
+    entries.sort()
+
+    body = [
+        u'HiPIMS 光谱采集系统 —— 构建凭据',
+        u'=' * 46,
+        u'版本号    : %s' % ver,
+        u'构建时间  : %s' % now,
+        u'git 提交  : %s' % short,
+        u'构建时工作区未提交改动: %d 个文件%s'
+        % (dirty_n, u'（★ 本包含未提交改动，源码快照与提交 %s 不一致）'
+           % short if dirty_n else u'（干净，与提交一致）'),
+        u'',
+        u'这个文件是自动生成的，不要手改。',
+        u'核对方法：在项目根目录跑  tools\\check_dist_drift.py',
+        u'它会把包里每个源码文件的 SHA256 与开发版逐一比对，',
+        u'列出多出来的、少了的、内容不一致的，并给出结论。',
+        u'',
+        u'源码清单（SHA256）见同目录 MANIFEST.sha256，共 %d 个 .py' % len(entries),
+    ]
+    with io.open(os.path.join(DIST, 'BUILD_INFO.txt'), 'w',
+                 encoding='utf-8', newline='\r\n') as f:
+        f.write(u'\n'.join(body) + u'\n')
+
+    with io.open(os.path.join(DIST, 'MANIFEST.sha256'), 'w',
+                 encoding='utf-8', newline='\r\n') as f:
+        for rel, dig in entries:
+            f.write(u'%s  %s\n' % (dig, rel))
+
+    print('  + BUILD_INFO.txt  版本 %s / 提交 %s / 源码 %d 个'
+          % (ver, short, len(entries)))
+    print('  + MANIFEST.sha256')
+    return ver, short, len(entries)
 
 
 def main():
@@ -683,6 +820,9 @@ def main():
         f.write(README)
     print('  + README.md')
 
+    # ---------- 8b) 构建凭据（版本号 / git 提交 / 源码 SHA256 清单）----------
+    ver, short, n_src = write_build_info()
+
     # ---------- 9) 体积 ----------
     total = 0
     nfile = 0
@@ -691,7 +831,8 @@ def main():
             total += os.path.getsize(os.path.join(root, fn))
             nfile += 1
     print('\n完成：%s' % DIST)
-    print('  %d 个文件，%.1f MB' % (nfile, total / 1048576.0))
+    print('  版本 %s（git %s）  %d 个文件，%.1f MB'
+          % (ver, short, nfile, total / 1048576.0))
     return 0
 
 
