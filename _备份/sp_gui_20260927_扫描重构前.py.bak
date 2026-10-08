@@ -1,0 +1,2091 @@
+# -*- coding: utf-8 -*-
+r"""光谱仪图形控制台（64 位 Python 运行，UI 层）
+
+★ 重要：本文件必须放在工作区根目录，**不要放回 py32\**。
+   py32\ 是 32 位 Python 的安装目录，里面直接放着 32 位的 _socket.pyd 等模块；
+   64 位 Python 运行"位于 py32 里的脚本"时会把该目录加入搜索路径，
+   从而加载 32 位模块并报错：
+     ImportError: DLL load failed while importing _socket: %1 不是有效的 Win32 应用程序
+
+   下面是运行前的防御：把任何位于 py32\ 下的搜索路径全部剔除。
+"""
+import os as _os
+import sys as _sys
+
+_ROOT = _os.path.dirname(_os.path.abspath(__file__))
+_PY32 = _os.path.join(_ROOT, 'py32').lower()
+_kept = []
+for _p in _sys.path:
+    try:
+        if _p and _os.path.abspath(_p).lower().startswith(_PY32):
+            continue                      # 丢弃 32 位 Python 目录及其子目录
+    except Exception:
+        pass
+    _kept.append(_p)
+if len(_kept) != len(_sys.path):
+    _sys.path[:] = _kept
+
+# 本机 Python 禁用了「cwd / 脚本目录自动进搜索路径」，这里显式补回本文件所在目录，
+# 否则下面 import sp_optics（同目录模块）会失败。
+if _ROOT not in _sys.path:
+    _sys.path.insert(0, _ROOT)
+
+import json
+import math
+import os
+import queue
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+try:
+    import sp_optics          # 人工登记的光学条件（与界面同目录）
+except Exception:
+    sp_optics = None
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# 本文件在根目录（推荐）；若被放回 py32\ 下也能工作
+BASE = os.path.dirname(_HERE) if os.path.basename(_HERE).lower() == 'py32' else _HERE
+PY32 = os.path.join(BASE, 'py32', 'python.exe')
+WORKER = os.path.join(BASE, 'py32', 'sp_worker.py')
+
+DAEMON_HOST = '127.0.0.1'
+DAEMON_PORT = 47653
+
+# 采集常量（与 py32/sp_worker.py 一致；界面只用来显示，不参与任何硬件操作）
+NBINS = 1024                 # 记录长度（BWTH=16、BREC=1 时的 bin 数）
+BIN_WIDTH_MS = 1.31072       # BWTH=16 → 每个 bin 的宽度（ms）
+REC_WINDOW = NBINS * BIN_WIDTH_MS / 1000.0    # 窗口（活时间）≈ 1.34218 s = cps 的分母
+# 样式统一从 sp_style.py 取：字号只有 5 档 + 等宽，颜色全部 C_* 常量。
+# 规则与验收见 sp_style.py 头部注释；残留检查用 tools/check_gui_style.py。
+from sp_style import (  # noqa: E402
+    F_CAPTION, F_BODY, F_EMPH, F_TITLE, F_READING, F_MONO,
+    F_CAPTION_B, F_BODY_B, F_EMPH_B, F_TITLE_B, F_READING_B,
+    C_BG, C_CARD, C_LINE, C_TEXT, C_TEXT2, C_MUTED, C_SUB, C_IDLE,
+    C_OK, C_WARN, C_ERR, C_BAD, C_BAD_DOWN,
+    C_PRIMARY, C_PRIMARY_DOWN, C_HOVER, C_DISABLED, C_DANGER_BG, C_HL,
+)
+
+# ---- 日志分级：(级别, 中文名, 颜色, 默认是否显示) ----
+# 顺序即日志工具条里的排列顺序。颜色全部取自 sp_style 的 C_* 常量（验收脚本会查残留）。
+# 'dev' = 仪器细节报文（field / sr430cfg / status），**默认关闭** ——
+#         否则一次「读取配置」就刷十几行，会把真正要看的信息冲走。
+LOG_LEVELS = (
+    ('info', '常规', C_TEXT, True),
+    ('ok', '成功', C_OK, True),
+    ('warn', '警告', C_WARN, True),
+    ('err', '错误', C_BAD, True),
+    ('scan', '扫描', C_PRIMARY, True),
+    ('dev', '细节', C_MUTED, False),
+)
+LOG_MAX_LINES = 3000        # 超过就丢最旧的，防长时间运行后内存/滚动卡顿
+LOG_LEVEL_NAMES = tuple(_lv for _lv, _n, _c, _d in LOG_LEVELS)
+
+# ---- 窗口与分栏尺寸（R2 左右分栏）----
+# 工控机是 1366×768 ⇒ 窗口取 1280×678；开发机更高时最高 880。
+# ★ 这几个数同时被 tools/gui_smoke_test.py 用来做"窄屏下会不会被切掉"的宽度检查，
+#   所以集中放这里，改布局就改这里，别在测试里另写一份。
+WIN_MAX_W = 1280
+WIN_MAX_H = 880
+PAD_X = 12                  # 主窗口左右外边距
+PANE_PAD = 8                # 分栏内部左右外边距
+LEFT_PANE_W = 812           # 左栏（模块标签页）
+RIGHT_PANE_W = 436          # 右栏（日志），可用 drag 调
+CURVE_MIN_H = 180           # 曲线画布**最小**高；实际高度 = 窗口剩余空间（工控机上约 340 px）
+                            # ⚠️ 它同时是"固定部分的垂直余量"来源：调到 200 会让 678 窗口只剩
+                            #    16 px 余量（R4 加了光栅行之后），180 换回约 36 px 安全垫。
+
+# ---- 扫描预设（「类别」下拉）: (显示名, 起始 nm, 终止 nm, 步长 nm) ----
+SCAN_PRESETS = (
+    ('全谱粗扫 200→800 / 5 nm', 200.0, 800.0, 5.0),
+    ('全谱常规 200→800 / 2 nm', 200.0, 800.0, 2.0),
+    ('600-700 粗扫 / 5 nm', 600.0, 700.0, 5.0),
+    ('600-700 常规 / 2 nm', 600.0, 700.0, 2.0),
+    ('600-700 中分辨 / 1 nm', 600.0, 700.0, 1.0),
+    ('600-700 高分辨 / 0.5 nm', 600.0, 700.0, 0.5),
+)
+
+# ★ 耗时估算用：SR430 各档 bin 宽（秒），索引 = BWTH(0~19)，窗口 = 1024 × bin 宽。
+#   与 py32/sp_worker.py 的 BIN_WIDTH **同源**（两侧解释器不同，没法 import）。
+#   冒烟测试会读 sp_worker.py 原文比对，防止两边漂移。
+BWTH_BIN_S = (5e-9, 40e-9, 80e-9, 160e-9, 320e-9, 640e-9, 1.28e-6, 2.56e-6,
+              5.12e-6, 10.24e-6, 20.48e-6, 40.96e-6, 81.92e-6, 163.84e-6,
+              327.68e-6, 655.36e-6, 1.31072e-3, 2.62144e-3, 5.24288e-3, 10.48576e-3)
+BWTH_WINDOW = tuple(1024 * b for b in BWTH_BIN_S)
+DEFAULT_BWTH = 14
+# 每点固定成本（秒）：机械定位 + 稳定 + 命令往返 + 二进制读数。
+# ★ 由实测反推：nrec=1 / BWTH=14 实测 2.48 s/点，窗口 0.3355 s，
+#   固定 = 2.48 − (0.3355 + 0.5) = 1.6445 ⇒ 取 1.64。
+SCAN_FIX_S = 1.64
+SCAN_POLL_OVERHEAD_S = 0.5  # 采集窗之外的轮询/收尾余量
+CSV_DIR = os.path.join(BASE, '现场验证_SR430快照')   # 扫描数据落盘目录（与后端一致）
+PRECHECK_N = 5              # 进光预检连采次数
+PRECHECK_CV_LIMIT = 5.0     # 预检 CV 上限（%）——超过就是"进光不稳"
+
+# ---- 光栅闪耀波长（★ 硬件实测值，2026-09-17/18 用 ShamrockGetGratingInfo 连机读出）----
+#   G1 = 1200 lines/mm，闪耀 300 nm（UV 段最优）
+#   G2 = 1200 lines/mm，闪耀 850 nm（可见-近红外段最优）
+#   转塔 3 位只装了 2 片（第 3 位空）。切换耗时 56~62 s。
+GRATING_BLAZE = {1: 300.0, 2: 850.0}
+GRATING_NAMES = {1: '光栅 1（闪耀 300 nm）', 2: '光栅 2（闪耀 850 nm）'}
+GRATING_MODES = ('自动（按波段选）', '光栅 1（闪耀 300 nm）',
+                 '光栅 2（闪耀 850 nm）', '不动（沿用当前光栅）')
+
+
+def grating_cross_nm():
+    """两片光栅效率相等的分界波长 = 两个闪耀波长的**算术中值**。
+
+    推导（一级效率标量近似 η = sinc²(π(1 − λ_b/λ))，sinc² 是偶函数）：
+        令 |1 − 300/λ| = |850/λ − 1|，在 300 < λ < 850 内两者同号 ⇒
+        1 − 300/λ = 850/λ − 1 ⇒ λ = (300 + 850)/2 = 575 nm。
+    ⚠️ 这是**模型估算**，真机效率还受镀层、刻槽形状、异常（Wood anomaly）影响 ——
+       该用哪片最终要靠实测（见 波长扫描 文档的"双光栅对比"建议）。
+    """
+    return (GRATING_BLAZE[1] + GRATING_BLAZE[2]) / 2.0
+
+
+def suggest_grating(nm0, nm1):
+    """按波段建议光栅号 → (号 或 None, 说明文字)。
+
+    返回 None 表示**波段跨过分界**：没有单一最优片，两端都会掉效率，建议分段扫。
+    """
+    lo, hi = (nm0, nm1) if nm0 <= nm1 else (nm1, nm0)
+    cross = grating_cross_nm()
+    if hi <= cross:
+        return 1, ('%.0f~%.0f nm 落在光栅 1（闪耀 300 nm）高效区' % (lo, hi))
+    if lo >= cross:
+        return 2, ('%.0f~%.0f nm 落在光栅 2（闪耀 850 nm）高效区' % (lo, hi))
+    return None, ('%.0f~%.0f nm 跨过 %.0f nm 分界：单一光栅两端都会掉效率 —— '
+                  '建议分段扫（≤%.0f nm 用光栅 1，≥%.0f nm 用光栅 2）'
+                  % (lo, hi, cross, cross, cross))
+
+
+def grating_fit_note(g, nm0, nm1):
+    """手选的光栅配不配这个波段 → (是否匹配, 说明)。"""
+    lo, hi = (nm0, nm1) if nm0 <= nm1 else (nm1, nm0)
+    want, why = suggest_grating(lo, hi)
+    if want is None:
+        return True, why                    # 跨段本身无解，不再额外告警
+    if g == want:
+        return True, why
+    return False, ('⚠ 光栅 %d（闪耀 %g nm）与 %.0f~%.0f nm 不匹配：%s'
+                   % (g, GRATING_BLAZE.get(g, 0), lo, hi, why))
+
+
+def _nice_step(span, target):
+    """给坐标轴挑一个好看的刻度间隔（1/2/2.5/5 × 10^n）。"""
+    if span <= 0:
+        return 1.0
+    raw = span / float(target)
+    mag = 10.0 ** math.floor(math.log10(raw))
+    for m in (1.0, 2.0, 2.5, 5.0, 10.0):
+        if raw <= m * mag:
+            return m * mag
+    return 10.0 * mag
+
+
+def _fmt_dur(sec):
+    """把秒数说成人话。"""
+    if sec < 90:
+        return '%.0f 秒' % sec
+    m = sec / 60.0
+    return '%.1f 分钟' % m if m < 60 else '%.1f 小时' % (m / 60.0)
+
+
+def calc_window_size(sw, sh):
+    """按屏幕分辨率算窗口尺寸：预留 40/90 px 给边框、标题栏与任务栏。"""
+    return (min(WIN_MAX_W, max(760, sw - 40)),
+            min(WIN_MAX_H, max(560, sh - 90)))
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.q = queue.Queue()
+        self.sock = None
+        self.proc = None
+        self.closing = False
+        self.logf = None
+        self.monitoring = False
+        self.samples = []
+        self.peak = 0.0
+        self.last_peak_bin = 0          # 单 bin 峰值计数（后端每次采样带回）
+        self.last_peak_idx = 0          # 峰值所在 bin 号（1 起数，便于和面板对照）
+        self.cursor_txt = '—'           # 光标所在 bin 的计数文本（读配置时刷新）
+        self.last_elapsed = None        # 上一次采样的时间计数（算采样间隔/采样率用）
+        self.intervals = []             # 本次监测各次采样间隔（s）
+        # SR430 配置面板状态
+        self.sr_vars = {}        # 参数命令 → StringVar（可编辑项）
+        self.sr_shown = {}       # 参数命令 → 仪器读回值字符串（用于判断"已改动"）
+        self.sr_rows = {}        # 参数命令 → (当前值标签, 输入框)
+        self.var_aux1 = tk.StringVar(value='—')
+        self.var_aux2 = tk.StringVar(value='')
+        self.sr_dirty = False
+        # 日志缓冲：(时间戳, 级别, 消息)。分级过滤 / 搜索 / 导出全部基于它 ——
+        # 采用"内存缓冲 + 按需重画"，而不是直接往 Text 里塞，这样过滤时才不会丢内容。
+        self.log_lines = []
+        # ---- 扫描与曲线状态（R4）----
+        self.scan_pts = []              # [(nm, 扣本底 cps), ...] 波长递增
+        self.scan_range = (600.0, 700.0)  # 曲线 x 轴范围（= 本次扫描起止）
+        self.scan_active = False        # 扫描进行中（决定按钮态与能否再启动）
+        self.scan_file = None           # 最近一次扫描的 CSV 完整路径
+        self.scan_meta = {}             # 最近一次 scan_done 的全部字段
+        self._curve_hover_ids = ()      # 悬停十字线的 canvas item id
+        self._curve_rendered = 0        # 已画出的点数（避免同一帧重复重画）
+        self.pre = {'on': False, 'left': 0, 'vals': []}   # 进光预检状态机
+        self.pre_last_bad = False       # 上次预检不合格 → 启动扫描前要确认一次
+        self._write_heartbeat()
+        self._build_ui()
+        self._spawn_worker()
+        self.root.after(100, self._drain)
+        self.root.protocol('WM_DELETE_WINDOW', self.on_close)
+
+    # ---------- 布局 ----------
+    def _write_heartbeat(self):
+        """启动心跳：让 bat 判断"界面是否真的起来了"，失败时好显示错误"""
+        try:
+            path = os.path.join(BASE, 'gui_heartbeat.txt')
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(time.strftime('%Y-%m-%d %H:%M:%S'))
+        except OSError:
+            pass
+
+    def _build_ui(self):
+        """总装：顶部全局条 / 中部左右分栏 / 底部进度条。
+
+        左右分栏（R2）：
+          左 = 仪器 5 个模块（标签页） + 扫描曲线（常驻，切标签页时也看得见）
+          右 = 日志（可拖拽宽度）
+        「配置类进模块 / 状态类上顶部 / 过程类下底部」是这次收纳的总原则。
+        """
+        self.root.title('光谱仪控制台')
+        _sw = self.root.winfo_screenwidth()
+        _sh = self.root.winfo_screenheight()
+        self.root.geometry('%dx%d' % calc_window_size(_sw, _sh))
+        self.root.configure(bg=C_BG)
+
+        # ① 顶部：全局状态 + 主读数（常显）
+        self._build_topbar()
+
+        # ② 中部：左（模块 + 曲线）｜右（日志），分隔条可拖
+        mid = tk.PanedWindow(self.root, orient='horizontal', bg=C_BG,
+                             sashwidth=6, bd=0)
+        mid.pack(fill='both', expand=True, padx=PAD_X, pady=(2, 2))
+        self.paned = mid
+        self.pane_left = tk.Frame(mid, bg=C_BG)
+        self.pane_right = tk.Frame(mid, bg=C_BG)
+        mid.add(self.pane_left, minsize=560, width=LEFT_PANE_W)
+        mid.add(self.pane_right, minsize=340, width=RIGHT_PANE_W)
+        self._build_modules(self.pane_left)
+        self._build_log(self.pane_right)
+
+        # ③ 底部：进度 + 中止（过程类信息集中在这一条）
+        self._build_bottombar()
+
+    # ---------- 标签页容器：仪器 5 个模块 ----------
+    def _build_modules(self, parent):
+        """仪器 4 个模块（方案 A，2026-09-27 由 5 页并成 4 页）：
+
+        ① 统一管理      连接 / 例行检查 / PMT 高压 / 常驻服务
+        ② SR430 配置    采集时序 · 触发与鉴别 · AUX 输出（380 px 最占地方，且是防呆核心）
+        ③ 单色仪与光路   光学参数 + 出口缝  ＋  光路监测 / 波长标定 / 暗本底
+        ④ 扫描模式      扫描参数（R4 接线）+ 扫描曲线（本页独占，画布 320 px）
+
+        合并依据（实测高度，单页内容上限 638 px）：
+          原「单色仪配置」85 + 「仪器校准」177 = 286 px —— 两者服务的**是同一条光路**，合并最自然；
+          「统一管理」是开机例行、「SR430 配置」有 380 px，各自独立更清楚。
+        每页内部一律用 LabelFrame 分组（框架式），不再是一堆控件平铺。
+        """
+        st = ttk.Style()
+        try:
+            st.configure('TNotebook.Tab', font=F_EMPH, padding=(12, 5))
+        except Exception:                    # noqa: BLE001
+            pass
+        nb = ttk.Notebook(parent)
+        nb.pack(fill='both', expand=True)
+        self.nb = nb
+        self.tab_mgr = tk.Frame(nb, bg=C_BG)
+        self.tab_sr = tk.Frame(nb, bg=C_BG)
+        self.tab_opt = tk.Frame(nb, bg=C_BG)
+        self.tab_scan = tk.Frame(nb, bg=C_BG)
+        for frame, title in ((self.tab_mgr, ' 统一管理 '),
+                             (self.tab_sr, ' SR430 配置 '),
+                             (self.tab_opt, ' 单色仪与光路 '),
+                             (self.tab_scan, ' 扫描模式 ')):
+            nb.add(frame, text=title)
+
+        self._build_tab_manager()
+        self._build_sr430_panel(self.tab_sr)
+        self._build_tab_optics()
+        self._build_tab_scan()
+
+    # ---------- 标签页④：扫描模式 ----------
+    def _build_tab_scan(self):
+        """扫描参数 + 实时曲线 + 数据导出。
+
+        R2b：曲线从「左栏常驻」改为「扫描页内」。
+        R4：接上后端扫描（do_scan 参数齐全），曲线随 tick 事件逐点长出来。
+        代价：扫描中切到别的标签页看不到谱形（顶部 cps 与底部进度仍常显兜底）。
+        """
+        box = tk.Frame(self.tab_scan, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
+
+        # ---- 框架①：扫描参数 ----
+        pf = tk.LabelFrame(box, text=' 扫描参数 ', bg=C_BG, font=F_EMPH_B)
+        pf.pack(fill='x', pady=(0, 5))
+
+        r1 = tk.Frame(pf, bg=C_BG)
+        r1.pack(fill='x', padx=8, pady=(4, 0))
+        tk.Label(r1, text='类别', bg=C_BG, font=F_BODY).pack(side='left', padx=(0, 4))
+        self.var_preset = tk.StringVar(value=SCAN_PRESETS[3][0])
+        cbo = ttk.Combobox(r1, textvariable=self.var_preset, width=22,
+                           state='readonly', values=[p[0] for p in SCAN_PRESETS])
+        cbo.pack(side='left')
+        cbo.bind('<<ComboboxSelected>>', lambda _e: self._scan_apply_preset())
+        self.cbo_preset = cbo
+        tk.Label(r1, text='（选中即填下面三个值，也可自己改）', bg=C_BG, fg=C_SUB,
+                 font=F_CAPTION).pack(side='left', padx=(6, 0))
+
+        r2 = tk.Frame(pf, bg=C_BG)
+        r2.pack(fill='x', padx=8, pady=(4, 0))
+        self.var_start = tk.StringVar(value='600')
+        self.var_stop = tk.StringVar(value='700')
+        self.var_step = tk.StringVar(value='2')
+        self.var_nrec = tk.StringVar(value='1')
+        self.var_bwth = tk.StringVar(value=str(DEFAULT_BWTH))
+        for label, var, wdt in (('起始 nm', self.var_start, 7), ('终止 nm', self.var_stop, 7),
+                                ('步长 nm', self.var_step, 6), ('nrec', self.var_nrec, 4),
+                                ('BWTH', self.var_bwth, 4)):
+            tk.Label(r2, text=label, bg=C_BG, font=F_BODY).pack(side='left', padx=(6, 2))
+            tk.Entry(r2, textvariable=var, width=wdt, justify='center',
+                     font=F_BODY).pack(side='left')
+            var.trace_add('write', lambda *a: self._scan_refresh_estimate())
+        tk.Label(r2, text='-1 = 按光强自动选档', bg=C_BG, fg=C_SUB,
+                 font=F_CAPTION).pack(side='left', padx=(6, 0))
+
+        # ---- 光栅匹配行：扫描波段要和光栅闪耀区对上，否则白白丢信号 ----
+        r2b = tk.Frame(pf, bg=C_BG)
+        r2b.pack(fill='x', padx=8, pady=(4, 0))
+        tk.Label(r2b, text='光栅', bg=C_BG, font=F_BODY).pack(side='left', padx=(6, 2))
+        self.var_gr_mode = tk.StringVar(value=GRATING_MODES[0])
+        cbo2 = ttk.Combobox(r2b, textvariable=self.var_gr_mode, width=20,
+                            state='readonly', values=list(GRATING_MODES))
+        cbo2.pack(side='left')
+        cbo2.bind('<<ComboboxSelected>>', lambda _e: self._scan_refresh_grating())
+        self.cbo_gr = cbo2
+        self.lbl_gr_note = tk.Label(r2b, text='', bg=C_BG, fg=C_SUB, font=F_CAPTION)
+        self.lbl_gr_note.pack(side='left', padx=(8, 0))
+
+        r3 = tk.Frame(pf, bg=C_BG)
+        r3.pack(fill='x', padx=8, pady=(5, 0))
+        self.btn_scan = tk.Button(r3, text='▶ 开始扫描', command=self.do_scan_start,
+                                  width=14, font=F_EMPH, bg=C_PRIMARY, fg=C_CARD,
+                                  activebackground=C_PRIMARY_DOWN)
+        self.btn_scan.pack(side='left', padx=(0, 5))
+        tk.Button(r3, text='中止扫描', command=self.do_scan_cancel, width=10,
+                  font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
+                  ).pack(side='left', padx=(0, 8))
+        tk.Button(r3, text='进光预检（连采 5 次）', command=self.do_precheck,
+                  font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
+                  ).pack(side='left', padx=(0, 8))
+        self.lbl_scan_est = tk.Label(r3, text='', bg=C_BG, fg=C_SUB, font=F_BODY)
+        self.lbl_scan_est.pack(side='left')
+
+        r4 = tk.Frame(pf, bg=C_BG)
+        r4.pack(fill='x', padx=8, pady=(3, 6))
+        self.var_scan_state = tk.StringVar(
+            value='未扫描。先「进光预检」确认进光稳（光纤必须固定，不能手持），再开始扫描。')
+        tk.Label(r4, textvariable=self.var_scan_state, bg=C_BG, fg=C_SUB,
+                 font=F_CAPTION, justify='left').pack(anchor='w')
+
+        # ---- 框架②：扫描曲线（占满剩余空间）----
+        self._build_curve(box)
+
+        # ---- 框架③：数据导出 ----
+        ef = tk.LabelFrame(box, text=' 数据导出 ', bg=C_BG, font=F_EMPH_B)
+        ef.pack(fill='x', pady=(4, 2))
+        re_ = tk.Frame(ef, bg=C_BG)
+        re_.pack(fill='x', padx=8, pady=5)
+        for text, cb in (('曲线图 (SVG)', self.do_export_svg),
+                         ('另存数据 (CSV)', self.do_export_csv),
+                         ('导出摘要 (TXT)', self.do_export_summary),
+                         ('打开输出目录', self.do_open_outdir)):
+            tk.Button(re_, text=text, command=cb, font=F_BODY, bg=C_CARD,
+                      activebackground=C_HOVER).pack(side='left', padx=(0, 6))
+        self.lbl_export = tk.Label(re_, text='扫描完成后可导出', bg=C_BG, fg=C_SUB,
+                                   font=F_CAPTION)
+        self.lbl_export.pack(side='left', padx=(6, 0))
+
+    # ---------- 扫描页内的曲线框（R2b 由「左栏常驻」移入） ----------
+    def _build_curve(self, parent):
+        """曲线框：画布**填满本页剩余空间**（最小 CURVE_MIN_H）。
+
+        ★ 用 height=最小高 + expand=True，而不是固定高：固定高会把"扫描页自然高度"顶起来，
+          窗口 678 px 时反而装不下（实测固定 320 会让 root 需求高到 720 px）。
+          改成弹性后，工控机上曲线实际能拿到约 340 px。
+        """
+        box = tk.LabelFrame(parent, text=' 扫描曲线 ', bg=C_BG, font=F_EMPH_B)
+        box.pack(fill='both', expand=True, pady=(0, 2))
+        self.curve_box = box
+        cv = tk.Canvas(box, height=CURVE_MIN_H, bg=C_CARD, bd=1, relief='solid',
+                       highlightthickness=0)
+        cv.pack(fill='both', expand=True, padx=6, pady=(4, 2))
+        self.curve_canvas = cv
+        # 占位提示：画第一帧时删掉
+        self.curve_placeholder = cv.create_text(
+            10, CURVE_MIN_H // 2 - 10, anchor='w', fill=C_SUB, font=F_CAPTION,
+            text='暂无数据 —— 点「开始扫描」后在此逐点绘制')
+        cv.bind('<Configure>', lambda _e: self._curve_configured())
+        cv.bind('<Motion>', self._curve_motion)
+        cv.bind('<Leave>', lambda _e: self._curve_hover_off())
+
+        # 曲线下方一行：最近点 / 峰值 / 进度
+        self.var_curve_info = tk.StringVar(
+            value='最近点 —　峰值 —　进度 —　（曲线为扣暗本底后的计数率）')
+        tk.Label(box, textvariable=self.var_curve_info, bg=C_BG, fg=C_SUB,
+                 font=F_CAPTION, anchor='w').pack(fill='x', padx=8, pady=(0, 4))
+
+    def _curve_configured(self):
+        """画布尺寸变化 → 重画（占位文字也在这里居中）。"""
+        try:
+            if self.curve_placeholder is not None:
+                w = self.curve_canvas.winfo_width()
+                self.curve_canvas.coords(self.curve_placeholder, max(10, w // 2),
+                                         max(20, self.curve_canvas.winfo_height() // 2))
+            self._curve_redraw()
+        except Exception:                    # noqa: BLE001
+            pass
+
+    # ================= 扫描：参数与启动 =================
+    def _scan_apply_preset(self):
+        """类别下拉 → 填起始/终止/步长（nrec / BWTH 不动，那是"信噪比/速度"的旋钮）。"""
+        name = self.var_preset.get()
+        for nm, a, b, s in SCAN_PRESETS:
+            if nm == name:
+                self.var_start.set('%g' % a)
+                self.var_stop.set('%g' % b)
+                self.var_step.set('%g' % s)
+                self._log('扫描范围设为 %g→%g nm，步长 %g nm' % (a, b, s))
+                break
+        self._scan_refresh_estimate()
+
+    def _scan_params(self):
+        """从界面读参数并校验。返回 (dict, 错误串)；dict 里含算好的点数 n。"""
+        try:
+            start = float(self.var_start.get())
+            stop = float(self.var_stop.get())
+            step = float(self.var_step.get())
+            nrec = int(float(self.var_nrec.get()))
+            bwth = int(float(self.var_bwth.get()))
+        except (ValueError, tk.TclError):
+            return None, '参数必须都是数字'
+        if step <= 0:
+            return None, '步长必须 > 0'
+        if stop <= start:
+            return None, '终止波长必须大于起始波长'
+        if nrec < 1:
+            return None, 'nrec 必须 ≥ 1'
+        if not (-1 <= bwth <= 19):
+            return None, 'BWTH 必须在 0~19（-1 = 自动选档）'
+        n = int(round((stop - start) / step)) + 1
+        if n < 2:
+            return None, '点数太少（检查起止与步长）'
+        return dict(start=start, stop=stop, step=step, nrec=nrec, bwth=bwth, n=n), None
+
+    def _scan_estimate(self, n, nrec, bwth):
+        """估算总耗时（秒）。
+
+        ★ 不硬编码总时间：按 `固定成本 + nrec × (采集窗 + 轮询余量)` 算出来。
+          固定成本 1.64 s 是**实测反推值**（nrec=1 / BWTH=14 实测 2.48 s/点，
+          窗口 0.3355 s ⇒ 固定 = 2.48 − 0.3355 − 0.5）；BWTH=-1 时按默认档估。
+        """
+        b = BWTH_WINDOW[bwth if bwth >= 0 else DEFAULT_BWTH]
+        return n * (SCAN_FIX_S + nrec * (b + SCAN_POLL_OVERHEAD_S))
+
+    def _scan_refresh_estimate(self):
+        """参数变化 → 更新「点数 · 估算耗时」+ 光栅匹配提示（每敲一个字符都会调，必须容错）。"""
+        self._scan_refresh_grating()
+        try:
+            p, err = self._scan_params()
+        except Exception:                    # noqa: BLE001
+            p, err = None, '参数无法解析'
+        if err:
+            self.lbl_scan_est.config(text='参数：%s' % err, fg=C_WARN)
+            return
+        sec = self._scan_estimate(p['n'], p['nrec'], p['bwth'])
+        self.lbl_scan_est.config(
+            text='%d 点 · 估算 %s（首点含长行程会略多）' % (p['n'], _fmt_dur(sec)),
+            fg=C_SUB)
+
+    def _scan_grating_pick(self):
+        """把「光栅」下拉解析成具体光栅号 → (号, 说明, 是否匹配)。
+
+        号：1 / 2 = 切到该片；0 = 沿用当前光栅（后端会自己判断要不要切）。
+        """
+        mode = self.var_gr_mode.get()
+        if mode.startswith('光栅 1'):
+            return 1, '', True
+        if mode.startswith('光栅 2'):
+            return 2, '', True
+        if mode.startswith('不动'):
+            return 0, '', True
+        # 自动：按波段算
+        try:
+            p, err = self._scan_params()
+        except Exception:                    # noqa: BLE001
+            p, err = None, 'err'
+        if err:
+            return 0, '', True
+        g, why = suggest_grating(p['start'], p['stop'])
+        return (g if g else 0), why, (g is not None)
+
+    def _scan_refresh_grating(self):
+        """刷新光栅匹配提示：不匹配就黄字明说（不硬拦，但要让操作者看见）。"""
+        lbl = getattr(self, 'lbl_gr_note', None)
+        if lbl is None:
+            return
+        mode = self.var_gr_mode.get()
+        try:
+            p, err = self._scan_params()
+        except Exception:                    # noqa: BLE001
+            p, err = None, 'err'
+        if err:
+            lbl.config(text='', fg=C_SUB)
+            return
+        if mode.startswith('不动'):
+            lbl.config(text='沿用当前光栅（不动转塔）—— 需自行确认它是哪一片',
+                       fg=C_SUB)
+            return
+        g, why, ok = self._scan_grating_pick()
+        if not ok:
+            lbl.config(text=why, fg=C_WARN)
+            return
+        if g == 0:
+            lbl.config(text=why, fg=C_WARN)
+            return
+        note = '→ %s：%s' % (GRATING_NAMES[g], why)
+        # 自动模式且需切换时，提醒耗时
+        if mode.startswith('自动'):
+            note = '自动 ' + note
+        if not mode.startswith('不动'):
+            note += '；若与当前不同需切光栅（56~62 s）'
+        lbl.config(text=note, fg=C_OK if ok else C_WARN)
+
+
+    def _scan_busy(self, on):
+        """扫描中禁用「开始」、置灰相关输入，避免中途改参数。"""
+        try:
+            self.btn_scan.config(
+                state='disabled' if on else 'normal',
+                bg=C_DISABLED if on else C_PRIMARY)
+            self.cbo_preset.config(state='disabled' if on else 'readonly')
+        except Exception:                    # noqa: BLE001
+            pass
+
+    def do_scan_start(self):
+        p, err = self._scan_params()
+        if err:
+            self._log('启动扫描被拒：%s' % err, 'issue')
+            messagebox.showwarning('参数有误', err)
+            return
+        if self.scan_active:
+            self._log('已有扫描在跑，等它结束或点「中止扫描」', 'warn')
+            return
+        if self.pre_last_bad:
+            if not messagebox.askokcancel(
+                    '进光稳定性未通过',
+                    '上次进光预检的 CV 偏大（>%.0f%%），常见原因是光纤未固定/手持。\n\n'
+                    '现在扫描拿到的强度数据不可跨扫描比较（峰位仍然可用）。\n\n仍要开始吗？'
+                    % PRECHECK_CV_LIMIT):
+                self._log('已取消（进光预检未通过）', 'warn')
+                return
+        # ★ 光栅匹配：扫描波段要和光栅闪耀区对上，否则白丢信号（实测数据头已证实
+        #   过去 600~700 nm 一直跑在光栅 1「闪耀 300 nm」上，效率只有光栅 2 的 1/2 左右）
+        g, gwhy, gok = self._scan_grating_pick()
+        if not gok or g == 0:
+            self._log('⚠ 光栅：%s' % (gwhy or '沿用当前光栅'), 'warn')
+        if not gok and g == 0:
+            # 自动模式判不出单一最优片（跨分界）→ 不拦，只提醒
+            self._log('  本次沿用当前光栅；要速度就分段扫', 'warn')
+        if g in (1, 2):
+            fit, fwhy = grating_fit_note(g, p['start'], p['stop'])
+            if not fit:
+                if not messagebox.askokcancel(
+                        '光栅与波段不匹配',
+                        '%s\n\n用错光栅不会损坏仪器，但信号会明显变弱'
+                        '（600~700 nm 上光栅 2 约为光栅 1 的 2 倍）。\n\n'
+                        '仍要用这片光栅扫吗？' % fwhy):
+                    self._log('已取消（光栅与波段不匹配）', 'warn')
+                    return
+        tag = time.strftime('gui%H%M%S')
+        args = ('start=%g,stop=%g,step=%g,nrec=%d,bwth=%d,grating=%d,'
+                'bg_sub=1,save_bins=0,tag=%s'
+                % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth'], g, tag))
+        self._curve_reset(p['start'], p['stop'])
+        self.peak = 0.0          # ★ 扫描峰值按"本次扫描"重新计（否则会带进扫描前单次读数/监测的旧峰值）
+        self.scan_active = True
+        self._scan_busy(True)
+        gtxt = (GRATING_NAMES.get(g) if g in (1, 2) else '沿用当前光栅')
+        self.var_scan_state.set(
+            '扫描中：%g→%g nm / %g nm / %d 点 / nrec=%d / BWTH=%d ｜ %s'
+            % (p['start'], p['stop'], p['step'], p['n'], p['nrec'], p['bwth'], gtxt))
+        self.lbl_export.config(text='扫描中…', fg=C_SUB)
+        self._log('启动扫描：%s' % args, 'scan')
+        if g in (1, 2):
+            self._log('光栅：%s（若与当前不同，后端会先切光栅并回读校验，需 56~62 s）'
+                      % gtxt, 'scan')
+        self.send('scan:' + args)
+
+    def do_scan_cancel(self):
+        if not self.scan_active:
+            self._log('当前没有扫描在跑', 'warn')
+            return
+        self._log('已请求中止扫描（后端在当前点结束后停）', 'warn')
+        self.send('cancel')
+
+    # ================= 进光稳定性预检 =================
+    def do_precheck(self):
+        """在当前波长连采 PRECHECK_N 次，算 CV —— 用来区分"进光不稳"还是"仪器不稳"。
+
+        ★ 为什么需要：手持光纤时 660 nm 峰在五次扫描间差过 3.5 倍，
+          而一次扫描要跑好几分钟。预检能在开跑前把"白跑一趟"挡掉。
+        """
+        if self.pre['on']:
+            self._log('预检已在跑，稍等', 'warn')
+            return
+        if self.scan_active:
+            self._log('扫描进行中，别同时预检', 'warn')
+            return
+        self.pre = {'on': True, 'left': PRECHECK_N, 'vals': []}
+        self.var_scan_state.set('进光预检中：连采 %d 次…' % PRECHECK_N)
+        self._log('进光预检：当前波长连采 %d 次（先确认已升压、光路已通）' % PRECHECK_N,
+                  'scan')
+        self.send('once')
+
+    def _precheck_feed(self, cps):
+        """收到一次 sample 就喂进来；采满 PRECHECK_N 次出结论。"""
+        self.pre['vals'].append(cps)
+        self.pre['left'] -= 1
+        if self.pre['left'] > 0:
+            self.send('once')
+            return
+        vals = self.pre['vals']
+        self.pre['on'] = False
+        n = len(vals)
+        mean = sum(vals) / n if n else 0.0
+        var = sum((v - mean) ** 2 for v in vals) / n if n else 0.0
+        std = math.sqrt(var)
+        cv = (std / mean * 100.0) if mean > 0 else 999.0
+        ok = cv <= PRECHECK_CV_LIMIT
+        self.pre_last_bad = not ok
+        detail = '均值 %.0f ± %.0f cps（CV %.1f%%，%d 次）' % (mean, std, cv, n)
+        if ok:
+            self._log('✅ 进光预检通过：%s —— 计数链路稳定，可以扫描' % detail, 'ok')
+            self.var_scan_state.set('进光预检通过：%s' % detail)
+        else:
+            hint = ('光太弱' if mean < 100 else '进光不稳 —— 光纤必须夹持固定，别手持；'
+                                             '手抖/角度偏移会让耦合效率随机变化')
+            self._log('⚠ 进光预检未通过：%s → 可能原因：%s' % (detail, hint), 'issue')
+            self.var_scan_state.set('⚠ 进光预检未通过：%s（%s）' % (detail, hint))
+
+    # ================= 曲线：几何 / 绘制 / 悬停 / SVG =================
+    def _curve_reset(self, nm0, nm1):
+        """开始新扫描：清空曲线、设定 x 轴范围。"""
+        self.scan_pts = []
+        self.scan_range = (float(nm0), float(nm1))
+        self._curve_rendered = -1
+        self._curve_hover_ids = ()
+        self._curve_redraw()
+
+    def _curve_add(self, nm, cps):
+        """追一个点（同波长覆盖）。"""
+        nm = float(nm)
+        if self.scan_pts and abs(self.scan_pts[-1][0] - nm) < 1e-9:
+            self.scan_pts[-1] = (nm, float(cps))
+        elif self.scan_pts and nm < self.scan_pts[-1][0]:
+            pass                              # 逆序（不该出现）→ 忽略，别把折线画乱
+        else:
+            self.scan_pts.append((nm, float(cps)))
+        self._curve_redraw()
+
+    def _curve_layout(self, w=None, h=None):
+        """算一次绘图几何：画布尺寸 + 数据→像素映射 + 刻度间隔。
+
+        Canvas 绘制与 SVG 导出**共用这一份**，保证屏幕看到的和导出的一致。
+        """
+        cv = self.curve_canvas
+        if w is None:
+            w = max(cv.winfo_width(), 200)
+        if h is None:
+            h = max(cv.winfo_height(), 100)
+        pad_l, pad_r, pad_t, pad_b = 68, 16, 12, 26
+        x0, y0, x1, y1 = pad_l, pad_t, w - pad_r, h - pad_b
+        nm0, nm1 = self.scan_range
+        if nm1 <= nm0:
+            nm1 = nm0 + 1.0
+        vmax = max([v for _n, v in self.scan_pts], default=0.0)
+        vtop = max(vmax * 1.12, 1.0)
+
+        def sx(nm):
+            return x0 + (nm - nm0) / (nm1 - nm0) * (x1 - x0)
+
+        def sy(v):
+            return y1 - max(min(v, vtop), 0.0) / vtop * (y1 - y0)
+
+        return dict(w=w, h=h, x0=x0, y0=y0, x1=x1, y1=y1, nm0=nm0, nm1=nm1,
+                    vtop=vtop, sx=sx, sy=sy,
+                    xstep=_nice_step(nm1 - nm0, 8),
+                    ystep=_nice_step(vtop, 5))
+
+    def _curve_redraw(self):
+        """重画曲线（坐标轴 + 网格 + 折线 + 峰值标注）。点数少，整幅重画最简单也最稳。"""
+        cv = getattr(self, 'curve_canvas', None)
+        if cv is None:
+            return
+        cv.delete('all')
+        self.curve_placeholder = None
+        self._curve_hover_ids = ()
+        L = self._curve_layout()
+        # 网格 + 刻度
+        nm = math.ceil(L['nm0'] / L['xstep']) * L['xstep']
+        while nm <= L['nm1'] + 1e-9:
+            x = L['sx'](nm)
+            cv.create_line(x, L['y0'], x, L['y1'], fill=C_LINE)
+            cv.create_text(x, L['y1'] + 6, anchor='n', fill=C_SUB, font=F_CAPTION,
+                           text='%g' % round(nm, 6))
+            nm += L['xstep']
+        v = 0.0
+        while v <= L['vtop'] + 1e-9:
+            y = L['sy'](v)
+            cv.create_line(L['x0'], y, L['x1'], y,
+                           fill=C_LINE, dash=None if v == 0 else (2, 3))
+            cv.create_text(L['x0'] - 6, y, anchor='e', fill=C_SUB, font=F_CAPTION,
+                           text='%g' % round(v, 6))
+            v += L['ystep']
+        # 轴
+        cv.create_line(L['x0'], L['y0'], L['x0'], L['y1'], fill=C_TEXT)
+        cv.create_line(L['x0'], L['y1'], L['x1'], L['y1'], fill=C_TEXT)
+        cv.create_text(L['x1'], L['y1'] + 6, anchor='ne', fill=C_SUB,
+                       font=F_CAPTION, text='波长 nm')
+        cv.create_text(L['x0'] - 6, L['y0'] - 2, anchor='se', fill=C_SUB,
+                       font=F_CAPTION, text='cps')
+        # 折线 + 数据点
+        if self.scan_pts:
+            flat = []
+            for _nm, _v in self.scan_pts:
+                flat += [L['sx'](_nm), L['sy'](_v)]
+            if len(flat) >= 4:
+                cv.create_line(*flat, fill=C_PRIMARY, width=2, smooth=False)
+            for _nm, _v in self.scan_pts:
+                x, y = L['sx'](_nm), L['sy'](_v)
+                cv.create_oval(x - 2, y - 2, x + 2, y + 2,
+                               fill=C_PRIMARY, outline=C_PRIMARY)
+            # 峰值标注
+            pnm, pv = max(self.scan_pts, key=lambda t: t[1])
+            x, y = L['sx'](pnm), L['sy'](pv)
+            cv.create_oval(x - 3, y - 3, x + 3, y + 3, outline=C_ERR, width=2)
+            cv.create_text(x + 6, y - 6, anchor='sw', fill=C_ERR, font=F_CAPTION,
+                           text='峰 %.2f nm\n%.0f cps' % (pnm, pv))
+        self._curve_rendered = len(self.scan_pts)
+        self._curve_info()
+
+    def _curve_info(self):
+        """曲线下方那行：最近点 / 峰值 / 进度。"""
+        if not self.scan_pts:
+            return
+        nm, v = self.scan_pts[-1]
+        pnm, pv = max(self.scan_pts, key=lambda t: t[1])
+        try:
+            self.var_curve_info.set(
+                '最近点 %.2f nm = %.0f cps　｜　峰值 %.2f nm @ %.0f cps　｜　'
+                '已画 %d 点（扣暗本底后）' % (nm, v, pnm, pv, len(self.scan_pts)))
+        except Exception:                    # noqa: BLE001
+            pass
+
+    def _curve_motion(self, ev):
+        """鼠标悬停：找最近的数据点，画一根竖线 + 数值。"""
+        if not self.scan_pts:
+            return
+        L = self._curve_layout()
+        best, bd = None, 1e9
+        for nm, v in self.scan_pts:
+            d = abs(L['sx'](nm) - ev.x)
+            if d < bd:
+                bd, best = d, (nm, v)
+        if best is None or bd > 30:
+            self._curve_hover_off()
+            return
+        cv = self.curve_canvas
+        x, y = L['sx'](best[0]), L['sy'](best[1])
+        if not self._curve_hover_ids:
+            ln = cv.create_line(x, L['y0'], x, L['y1'], fill=C_SUB, dash=(2, 3))
+            tx = cv.create_text(x, y - 10, anchor='s', fill=C_TEXT, font=F_CAPTION,
+                                text='')
+            self._curve_hover_ids = (ln, tx)
+        ln, tx = self._curve_hover_ids
+        cv.coords(ln, x, L['y0'], x, L['y1'])
+        cv.coords(tx, x, y - 10)
+        cv.itemconfig(tx, text='%.2f nm  %.0f cps' % (best[0], best[1]))
+
+    def _curve_hover_off(self):
+        cv = getattr(self, 'curve_canvas', None)
+        if cv is None or not self._curve_hover_ids:
+            return
+        for i in self._curve_hover_ids:
+            cv.delete(i)
+        self._curve_hover_ids = ()
+
+    def _curve_plot_svg(self, w=900, h=420):
+        """把当前曲线画成独立 SVG（矢量，可直接插进报告 / 浏览器打印成 PDF）。
+
+        ★ 用 _curve_layout 的**同一份几何**，所以导出的图和屏幕上看到的一致。
+          颜色全部取 sp_style 常量，不写字面量（样式验收会查）。
+        """
+        L = self._curve_layout(w, h)
+        o = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" '
+             'viewBox="0 0 %d %d">' % (w, h, w, h),
+             '<rect x="0" y="0" width="%d" height="%d" fill="%s"/>' % (w, h, C_CARD)]
+        nm = math.ceil(L['nm0'] / L['xstep']) * L['xstep']
+        while nm <= L['nm1'] + 1e-9:
+            x = L['sx'](nm)
+            o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" '
+                     'stroke-width="0.5"/>' % (x, L['y0'], x, L['y1'], C_LINE))
+            o.append('<text x="%.1f" y="%.1f" font-size="11" fill="%s" '
+                     'text-anchor="middle">%g</text>' % (x, L['y1'] + 14, C_SUB,
+                                                         round(nm, 6)))
+            nm += L['xstep']
+        v = 0.0
+        while v <= L['vtop'] + 1e-9:
+            y = L['sy'](v)
+            o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" '
+                     'stroke-width="0.5"/>' % (L['x0'], y, L['x1'], y, C_LINE))
+            o.append('<text x="%.1f" y="%.1f" font-size="11" fill="%s" '
+                     'text-anchor="end">%g</text>' % (L['x0'] - 8, y + 4, C_SUB,
+                                                      round(v, 6)))
+            v += L['ystep']
+        o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" '
+                 'stroke-width="1"/>' % (L['x0'], L['y0'], L['x0'], L['y1'], C_TEXT))
+        o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" '
+                 'stroke-width="1"/>' % (L['x0'], L['y1'], L['x1'], L['y1'], C_TEXT))
+        o.append('<text x="%.1f" y="%.1f" font-size="12" fill="%s" '
+                 'text-anchor="end">波长 nm</text>' % (L['x1'], L['y1'] + 16, C_SUB))
+        o.append('<text x="%.1f" y="%.1f" font-size="12" fill="%s" '
+                 'text-anchor="end">cps</text>' % (L['x0'] - 8, L['y0'] - 4, C_SUB))
+        if self.scan_pts:
+            pts = ' '.join('%.2f,%.2f' % (L['sx'](a), L['sy'](b))
+                           for a, b in self.scan_pts)
+            o.append('<polyline fill="none" stroke="%s" stroke-width="1.8" '
+                     'points="%s"/>' % (C_PRIMARY, pts))
+            pnm, pv = max(self.scan_pts, key=lambda t: t[1])
+            x, y = L['sx'](pnm), L['sy'](pv)
+            o.append('<circle cx="%.2f" cy="%.2f" r="4" fill="none" stroke="%s" '
+                     'stroke-width="1.5"/>' % (x, y, C_ERR))
+            o.append('<text x="%.1f" y="%.1f" font-size="12" fill="%s">'
+                     '峰 %.2f nm / %.0f cps</text>' % (x + 8, y - 8, C_ERR, pnm, pv))
+        o.append('</svg>')
+        return '\n'.join(o)
+
+    # ================= 数据导出 =================
+    def _need_data(self):
+        if not self.scan_file or not os.path.exists(self.scan_file):
+            messagebox.showinfo('还没有数据', '先完整跑一次扫描，再来导出。')
+            return False
+        return True
+
+    def do_export_svg(self):
+        if not self.scan_pts:
+            messagebox.showinfo('还没有曲线', '先跑一次扫描，曲线上有点了再导出。')
+            return
+        name = time.strftime('spectrum_%Y%m%d_%H%M%S_curve.svg')
+        base = os.path.splitext(os.path.basename(self.scan_file or ''))[0]
+        if base:
+            name = base + '_curve.svg'
+        path = filedialog.asksaveasfilename(
+            title='导出曲线图（SVG）', defaultextension='.svg', initialfile=name,
+            initialdir=CSV_DIR if os.path.isdir(CSV_DIR) else BASE,
+            filetypes=[('SVG 矢量图', '*.svg'), ('全部', '*.*')])
+        if not path:
+            return
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(self._curve_plot_svg())
+        except OSError as e:
+            messagebox.showerror('导出失败', repr(e))
+            return
+        self._log('曲线图已导出：%s（矢量 SVG，可插进报告）' % path, 'ok')
+        self.lbl_export.config(text='已导出曲线图', fg=C_OK)
+
+    def do_export_csv(self):
+        if not self._need_data():
+            return
+        path = filedialog.asksaveasfilename(
+            title='另存扫描数据', defaultextension='.csv',
+            initialfile=os.path.basename(self.scan_file),
+            initialdir=CSV_DIR if os.path.isdir(CSV_DIR) else BASE,
+            filetypes=[('CSV', '*.csv'), ('全部', '*.*')])
+        if not path:
+            return
+        try:
+            with open(self.scan_file, 'rb') as f:
+                data = f.read()
+            if not data.startswith(b'\xef\xbb\xbf'):
+                data = b'\xef\xbb\xbf' + data   # 补 BOM，Excel 双击不乱码
+            with open(path, 'wb') as f:
+                f.write(data)
+        except OSError as e:
+            messagebox.showerror('另存失败', repr(e))
+            return
+        self._log('数据已另存：%s（带 BOM，Excel 直接打开）' % path, 'ok')
+        self.lbl_export.config(text='已另存数据', fg=C_OK)
+
+    def do_export_summary(self):
+        if not self.scan_meta:
+            messagebox.showinfo('还没有摘要', '先完整跑一次扫描。')
+            return
+        m = self.scan_meta
+        path = filedialog.asksaveasfilename(
+            title='导出扫描摘要', defaultextension='.txt',
+            initialfile=os.path.splitext(os.path.basename(self.scan_file or 'scan'))[0]
+                        + '_摘要.txt',
+            initialdir=CSV_DIR if os.path.isdir(CSV_DIR) else BASE,
+            filetypes=[('文本', '*.txt'), ('全部', '*.*')])
+        if not path:
+            return
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(self._summary_text(m))
+        except OSError as e:
+            messagebox.showerror('导出失败', repr(e))
+            return
+        self._log('摘要已导出：%s（可直接贴进实验记录本）' % path, 'ok')
+        self.lbl_export.config(text='已导出摘要', fg=C_OK)
+
+    def _summary_text(self, m):
+        """摘要正文：参数 + 结果 + 口径说明（数据来源要写清楚）。"""
+        nm0, nm1 = self.scan_range
+        lines = [
+            '波长扫描摘要',
+            '生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'),
+            '',
+            '— 扫描参数 —',
+            '波长范围：%g → %g nm' % (nm0, nm1),
+            '步长    ：%g nm' % (m.get('step', 0) or 0),
+            '点数    ：%s' % m.get('points', '?'),
+            'nrec    ：%s' % (m.get('nrec', '?') if m.get('nrec') else '（未记录）'),
+            'BWTH    ：%s' % (m.get('bwth', '?') if m.get('bwth') else '（未记录）'),
+            '',
+            '— 结果 —',
+            '成功点数：%s' % m.get('points', '?'),
+            '失败/跳过：%s / %s' % (m.get('fail', '?'), m.get('skip', '?')),
+            '用时    ：%s' % _fmt_dur(m.get('elapsed_s', 0) or 0),
+            '峰位    ：%.2f nm' % (m.get('peak_nm') or 0),
+            '峰值    ：%.0f cps（扣暗本底后）' % (m.get('peak_cps') or 0),
+            '暗本底  ：%.0f cps' % (m.get('bg') or 0),
+            '',
+            '— 口径说明 —',
+            '· 曲线与峰值均为**扣暗本底后**的计数率；cps = 全部 1024 个 bin 之和 ÷ 活时间。',
+            '· 活时间 = 1024 × T_BIN；BWTH=14 时窗口 0.33554 s。',
+            '· 触发为内部 AUX1（模式 B）⇒ **时间轴无物理意义，不可用于寿命结论**。',
+            '· 强度只在进光固定的前提下可跨扫描比较（光纤必须夹持，不能手持）。',
+            '',
+            '— 数据文件 —',
+            '%s' % (self.scan_file or '（无）'),
+        ]
+        return '\n'.join(lines) + '\n'
+
+    def do_open_outdir(self):
+        d = CSV_DIR
+        if not os.path.isdir(d):
+            messagebox.showinfo('目录还不存在', '还没有扫描数据落盘：\n%s' % d)
+            return
+        try:
+            os.startfile(d)                  # noqa: S606  （Windows 资源管理器）
+        except Exception as e:               # noqa: BLE001
+            messagebox.showerror('打不开目录', repr(e))
+
+    # ---------- 顶部：全局状态 + 主读数 ----------
+    def _build_topbar(self):
+        """一条**常显**状态行：连接状态灯 + 主读数 cps + 峰值/采样 + 物理量小字。
+
+        R2：原来状态灯单独占一行（27 px + 外边距），而工控机只有 678 px 高 ——
+        合并成一行后省掉约 37 px，且"状态 + 读数"本来就是一类信息，放一起更顺。
+        """
+        card = tk.Frame(self.root, bg=C_CARD, bd=1, relief='solid')
+        card.pack(fill='x', padx=PAD_X, pady=(4, 2))
+        row_cps = tk.Frame(card, bg=C_CARD)
+        row_cps.pack(fill='x', padx=10, pady=4)
+
+        self.lbl_sr430 = tk.Label(row_cps, text='● SR430 未知', fg=C_IDLE, bg=C_CARD,
+                                  font=F_TITLE)
+        self.lbl_sham = tk.Label(row_cps, text='● 单色仪 未知', fg=C_IDLE, bg=C_CARD,
+                                 font=F_TITLE)
+        self.lbl_hv = tk.Label(row_cps, text='高压 —', fg=C_IDLE, bg=C_CARD,
+                               font=F_TITLE)
+        for wdg in (self.lbl_sr430, self.lbl_sham, self.lbl_hv):
+            wdg.pack(side='left', padx=(0, 14))
+
+        self.lbl_cps = tk.Label(row_cps, text='— cps', fg=C_TEXT, bg=C_CARD,
+                                font=F_READING)
+        self.lbl_cps.pack(side='left', padx=(4, 0))
+        self.lbl_sub = tk.Label(row_cps, text='峰值 —    采样 0 点', fg=C_MUTED, bg=C_CARD,
+                                font=F_CAPTION)
+        self.lbl_sub.pack(side='left', padx=(12, 0), pady=(8, 0))
+        # 物理量小字：
+        # CNTS = 全部 1024 个 bin 的计数总和（= SR430 面板那些柱子的总和）
+        # 单 bin 均/峰 = 面板上一根柱子的平均与最高值（面板 y 轴就是 cnts/Div）
+        # 窗口 = 1024 × 每 bin 宽度 = cps 的分母；换算详见说明书 §5.5
+        self.var_read = tk.StringVar(
+            value='CNTS —  ·  单 bin 均 — / 峰 —  ·  窗口 1.342 s（1024 × 1.31072 ms）'
+                  '  ·  累计活时间 — s')
+        self.lbl_read = tk.Label(row_cps, textvariable=self.var_read, fg=C_SUB,
+                                 bg=C_CARD, font=F_CAPTION)
+        self.lbl_read.pack(side='left', padx=(16, 0), pady=(8, 0))
+
+    # ---------- 标签页①：统一管理 ----------
+    def _build_tab_manager(self):
+        """连接 / 例行检查 / PMT 高压 / 常驻服务 —— 每类各用一个框架分开。
+
+        状态在顶部常显、进度在底部常显，所以本页只放「动作」，不放状态 —— 避免同一信息两处显示。
+        """
+        box = tk.Frame(self.tab_mgr, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
+
+        # 框架①：连接与例行检查
+        f1 = tk.LabelFrame(box, text=' 连接与例行检查 ', bg=C_BG, font=F_EMPH_B)
+        f1.pack(fill='x', pady=(0, 6))
+        for row_def in ([('连接 / 重连', self.do_connect), ('一键自检', self.do_check),
+                         ('触发链路自检', self.do_chain_check)],
+                        [('单次读数', self.do_once), ('标准配置（全套）', self.do_setup)]):
+            bar = tk.Frame(f1, bg=C_BG)
+            bar.pack(fill='x', padx=8, pady=(4, 0))
+            for text, cb in row_def:
+                tk.Button(bar, text=text, command=cb, width=14, font=F_EMPH,
+                          bg=C_CARD, activebackground=C_HOVER
+                          ).pack(side='left', padx=(0, 5))
+        tk.Label(f1, text='「标准配置（全套）」= SR430 + 单色仪（会动狭缝/摆镜，有声响）；'
+                          '只想配 SR430 请去「SR430 配置」页点「只恢复 SR430 标准值」。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(2, 0))
+        tk.Label(f1, text='「触发链路自检」会采一次样，用来判断"为什么一点计数都没有"；'
+                          '自检为只读，不改仪器状态。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(2, 6))
+
+        # 框架②：PMT 高压
+        f2 = tk.LabelFrame(box, text=' PMT 高压 ', bg=C_BG, font=F_EMPH_B)
+        f2.pack(fill='x', pady=(0, 6))
+        bar2 = tk.Frame(f2, bg=C_BG)
+        bar2.pack(fill='x', padx=8, pady=(4, 0))
+        for text, cb in (('升到 −1000 V', lambda: self.do_hv(-1000)),
+                         ('高压归零', lambda: self.do_hv(0))):
+            tk.Button(bar2, text=text, command=cb, width=14, font=F_EMPH,
+                      bg=C_CARD, activebackground=C_HOVER
+                      ).pack(side='left', padx=(0, 5))
+        tk.Label(f2, text='高压 = −AUX2 × 138.1；工作点 −1000 V。看顶部状态灯确认实际值。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(4, 6))
+
+        # 框架③：常驻服务
+        f3 = tk.LabelFrame(box, text=' 常驻服务 ', bg=C_BG, font=F_EMPH_B)
+        f3.pack(fill='x', pady=(0, 6))
+        bar3 = tk.Frame(f3, bg=C_BG)
+        bar3.pack(fill='x', padx=8, pady=(4, 0))
+        tk.Button(bar3, text='停止服务', command=self.do_stop_daemon, width=14,
+                  font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
+                  ).pack(side='left', padx=(0, 5))
+        tk.Label(f3, text='常驻服务握着仪器连接；停掉后需重新「连接 / 重连」。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(4, 6))
+
+    # （原「仪器校准」页已在 R2b 并入「单色仪与光路」，实现见 _build_tab_optics）
+
+    # ---------- 底部：进度 + 中止 ----------
+    def _build_bottombar(self):
+        row3 = tk.Frame(self.root, bg=C_BG)
+        row3.pack(fill='x', padx=PAD_X, pady=(0, 6))
+        tk.Button(row3, text='中止当前任务', command=lambda: self.send('cancel'),
+                  font=F_EMPH, bg=C_CARD
+                  ).pack(side='left', padx=(0, 6))
+        self.pbar = ttk.Progressbar(row3, length=150, mode='determinate')
+        self.pbar.pack(side='left', padx=6)
+        self.lbl_prog = tk.Label(row3, text='', bg=C_BG, font=F_BODY)
+        self.lbl_prog.pack(side='left')
+
+
+    # ---------- 标签页③：单色仪与光路（原「单色仪配置」+「仪器校准」合并） ----------
+    def _build_tab_optics(self):
+        """三个框架：① 光学参数（要写进仪器的值）② 出口狭缝（手动登记）
+        ③ 光路与校准（光路监测 / 波长标定 / 暗本底）。
+
+        为什么把「配置」和「校准」并在一页：两者服务的**是同一条光路** ——
+        调完波长/狭缝顺手就能做光路监测，不必来回切页（R2b 合并依据，实测 85+177 px 放得下）。
+        """
+        box = tk.Frame(self.tab_opt, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
+
+        opt = tk.LabelFrame(box, text=' 单色仪光学参数 ', bg=C_BG, font=F_EMPH_B)
+        opt.pack(fill='x', pady=(0, 6))
+
+        self.var_wl = tk.StringVar(value='500')
+        self.var_slit = tk.StringVar(value='10')
+        self.var_gr = tk.StringVar(value='1')
+        self.var_fl = tk.StringVar(value='1')
+        r_par = tk.Frame(opt, bg=C_BG)
+        r_par.pack(fill='x', padx=8, pady=(4, 0))
+        for label, var, wdt in (('波长 nm', self.var_wl, 8), ('入缝 µm', self.var_slit, 8),
+                                ('光栅', self.var_gr, 5), ('滤光片位', self.var_fl, 5)):
+            tk.Label(r_par, text=label, bg=C_BG, font=F_BODY).pack(
+                side='left', padx=(8, 2))
+            tk.Entry(r_par, textvariable=var, width=wdt,
+                     justify='center').pack(side='left')
+        r_btn = tk.Frame(opt, bg=C_BG)
+        r_btn.pack(fill='x', padx=8, pady=(4, 6))
+        tk.Button(r_btn, text='应用光学参数', command=self.do_optics, bg=C_CARD,
+                  font=F_BODY).pack(side='left', padx=(0, 6))
+        tk.Button(r_btn, text='恢复常用值', command=self.reset_optics, bg=C_CARD,
+                  font=F_BODY).pack(side='left', padx=(0, 6))
+        tk.Label(r_btn, text='切光栅要 56~62 s（超时须 ≥120 s）', bg=C_BG, fg=C_SUB,
+                 font=F_CAPTION).pack(side='left', padx=(6, 0))
+        # 闪耀波长实测值（2026-09-17/18 连机读出）—— 写在这里，免得再选错光栅
+        tk.Label(opt, text='光栅：1 = 闪耀 300 nm（UV 段最优）　2 = 闪耀 850 nm（可见-近红外最优）'
+                           '　·　两片效率分界约 %.0f nm　·　第 3 位空置'
+                 % grating_cross_nm(),
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(0, 6))
+
+        # 出口手动狭缝：程序读不到（无电机/无编码器），只能人工读刻度后登记
+        opt2 = tk.LabelFrame(box, text=' 出口狭缝（手动 · 程序读不到） ',
+                             bg=C_BG, font=F_EMPH_B)
+        opt2.pack(fill='x', pady=(0, 6))
+        r_exit = tk.Frame(opt2, bg=C_BG)
+        r_exit.pack(fill='x', padx=8, pady=(4, 0))
+        tk.Label(r_exit, text='登记读数', bg=C_BG, font=F_BODY).pack(
+            side='left', padx=(0, 4))
+        self.var_exit = tk.StringVar(value='')
+        tk.Entry(r_exit, textvariable=self.var_exit, width=10,
+                 justify='center').pack(side='left')
+        tk.Button(r_exit, text='登记', command=self.save_exit_slit, bg=C_CARD,
+                  font=F_BODY).pack(side='left', padx=6)
+        self.lbl_exit_calc = tk.Label(r_exit, text='', bg=C_BG, fg=C_SUB,
+                                      font=F_BODY)
+        self.lbl_exit_calc.pack(side='left')
+        tk.Label(opt2, text='出口摆镜应在位置 1（侧出）；登记值只记录，不参与换算。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(4, 6))
+        if sp_optics is not None:
+            try:
+                self.var_exit.set(sp_optics.exit_slit_text())
+            except Exception:
+                pass
+        self.var_exit.trace_add('write', lambda *a: self.update_exit_calc())
+        self.update_exit_calc()
+
+        # 光路与校准：三个动作 + 说明
+        cal = tk.LabelFrame(box, text=' 光路与校准 ', bg=C_BG, font=F_EMPH_B)
+        cal.pack(fill='x', pady=(0, 4))
+        r_mon = tk.Frame(cal, bg=C_BG)
+        r_mon.pack(fill='x', padx=8, pady=(4, 0))
+        self.btn_mon = tk.Button(r_mon, text='▶ 光路监测', command=self.toggle_monitor,
+                                 width=14, font=F_EMPH, bg=C_PRIMARY, fg=C_CARD,
+                                 activebackground=C_PRIMARY_DOWN)
+        self.btn_mon.pack(side='left', padx=(0, 8))
+        tk.Label(r_mon, text='连续采样看稳定性；再点一次停止。采样率/波动/峰值显示在顶部读数区。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left')
+        r_cal = tk.Frame(cal, bg=C_BG)
+        r_cal.pack(fill='x', padx=8, pady=(4, 0))
+        tk.Button(r_cal, text='波长标定（Hg 253.65）', command=self.do_wlcal,
+                  font=F_EMPH, bg=C_CARD
+                  ).pack(side='left', padx=(0, 6))
+        tk.Button(r_cal, text='暗本底基线（30 点）', command=self.do_darkbase,
+                  font=F_EMPH, bg=C_CARD
+                  ).pack(side='left', padx=(0, 6))
+        tk.Button(r_cal, text='恢复单色仪标准值', command=self.do_setup_mono,
+                  font=F_EMPH, bg=C_CARD
+                  ).pack(side='left', padx=(0, 6))
+        tk.Label(cal, text='「恢复单色仪标准值」会把入缝设为 10 µm、出口摆镜设为位置 1'
+                           '（**有电机声响属正常**）；它不碰 SR430。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(4, 0))
+        tk.Label(cal, text='暗本底为独立基线，不参与常规读数扣除；标定结果写入波长标定 CSV。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(4, 6))
+
+    # ---------- 右栏：日志 ----------
+    def _build_log(self, parent):
+        """分级着色 + 级别过滤 + 搜索 + 行数上限 + 导出。
+
+        右栏只有 436 px 宽，所以工具条**必须分两行**：
+          第 1 行 = 显示级别复选框；第 2 行 = 搜索 / 清空 / 导出 / 自动滚动。
+        （试过挤一行：实测约需 630 px > 可用 ~420 px，必然被右边缘切掉。）
+        """
+        logbox = tk.LabelFrame(parent, text=' 日志 ', bg=C_BG, font=F_EMPH_B)
+        logbox.pack(fill='both', expand=True)
+        self.logbox = logbox
+
+        # 工具条第 1 行：级别复选框（用该级别自己的颜色写，一眼知道勾的是哪一级）
+        bar = tk.Frame(logbox, bg=C_BG)
+        bar.pack(fill='x', padx=8, pady=(4, 2))
+        tk.Label(bar, text='显示', bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(
+            side='left', padx=(0, 4))
+        self.log_filter = {}
+        for lv, lname, lcolor, ldefault in LOG_LEVELS:
+            lvar = tk.BooleanVar(value=ldefault)
+            tk.Checkbutton(bar, text=lname, variable=lvar,
+                           command=self._log_apply_filter,
+                           bg=C_BG, fg=lcolor, font=F_CAPTION,
+                           activebackground=C_BG, activeforeground=lcolor,
+                           selectcolor=C_CARD, bd=0,
+                           highlightthickness=0).pack(side='left', padx=(0, 2))
+            self.log_filter[lv] = lvar
+
+        # 工具条第 2 行：搜索 / 清空 / 导出 / 自动滚动
+        bar2 = tk.Frame(logbox, bg=C_BG)
+        bar2.pack(fill='x', padx=8, pady=(0, 2))
+        tk.Label(bar2, text='搜索', bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(
+            side='left', padx=(0, 4))
+        self.var_search = tk.StringVar()
+        ent = tk.Entry(bar2, textvariable=self.var_search, width=12, font=F_CAPTION)
+        ent.pack(side='left', padx=(0, 4))
+        ent.bind('<KeyRelease>', lambda _e: self._log_search())
+        tk.Button(bar2, text='导出', command=self._log_export, bg=C_CARD,
+                  font=F_CAPTION).pack(side='left', padx=2)
+        tk.Button(bar2, text='清空', command=self._log_clear, bg=C_CARD,
+                  font=F_CAPTION).pack(side='left', padx=2)
+        self.var_autoscroll = tk.BooleanVar(value=True)
+        tk.Checkbutton(bar2, text='自动滚动', variable=self.var_autoscroll,
+                       bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                       activebackground=C_BG, selectcolor=C_CARD, bd=0,
+                       highlightthickness=0).pack(side='left', padx=(8, 0))
+
+        # 正文区
+        logbody = tk.Frame(logbox, bg=C_BG)
+        logbody.pack(fill='both', expand=True, padx=8, pady=(0, 6))
+        # ★ 右栏只有 436 px 宽，必须 wrap='word'：原来的 wrap='none' 会把长报文
+        #   横向切掉、又没有横向滚动条 ⇒ 内容直接看不见。
+        self.text = tk.Text(logbody, height=12, font=F_MONO, wrap='word',
+                            bd=1, relief='solid')
+        sb = ttk.Scrollbar(logbody, command=self.text.yview)
+        self.text.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.text.pack(side='left', fill='both', expand=True)
+        self.text.tag_config('ts', foreground=C_SUB)      # 时间戳：浅灰，与正文分开
+        for _lv, _ln, _lc, _ld in LOG_LEVELS:
+            self.text.tag_config(_lv, foreground=_lc)
+        self.text.tag_config('hl', background=C_HL)       # 搜索命中高亮
+
+    # ---------- worker ----------
+    def _spawn_worker(self):
+        """连接 32 位常驻服务；服务未运行时自动拉起它。
+
+        服务一直握着仪器（心跳保活），所以界面打开即用、不必重新初始化单色仪。
+        """
+        self._connect_daemon()
+
+    @staticmethod
+    def _tcp_connect(timeout=3):
+        """直连数字 IP：不用 create_connection/getaddrinfo，避免 idna 编解码依赖问题"""
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            s.connect((DAEMON_HOST, DAEMON_PORT))
+        except OSError:
+            try:
+                s.close()
+            except Exception:
+                pass
+            raise
+        s.settimeout(None)
+        return s
+
+    def _connect_daemon(self):
+        for attempt in (0, 1):
+            try:
+                self.sock = self._tcp_connect()
+                break
+            except OSError:
+                if attempt:
+                    break
+                self._log('常驻服务未运行 → 正在拉起（py32/spectro_daemon.py）…')
+                try:
+                    env = dict(os.environ)
+                    env['PYTHONIOENCODING'] = 'utf-8'
+                    subprocess.Popen(
+                        [PY32, '-u', os.path.join(BASE, 'py32', 'spectro_daemon.py')],
+                        env=env, cwd=BASE,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                except Exception as e:
+                    messagebox.showerror('启动失败', '无法启动常驻服务：%r' % e)
+                    return
+                t0 = time.time()
+                while time.time() - t0 < 30:      # 首次启动要连仪器，给足时间
+                    time.sleep(0.5)
+                    try:
+                        self.sock = self._tcp_connect()
+                        break
+                    except OSError:
+                        continue
+        if self.sock is None:
+            messagebox.showerror(
+                '连接失败',
+                '常驻服务未能启动。\n\n请手动运行：\n'
+                'py32\\python.exe -u py32\\spectro_daemon.py\n\n'
+                '看到"常驻服务启动"后再打开本程序。')
+            return
+        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        threading.Thread(target=self._reader, daemon=True).start()
+        self._log('已连接到常驻服务（仪器连接由服务保持）')
+
+    # ---------- 标签页②：SR430 配置面板 ----------
+    def _build_sr430_panel(self, parent):
+        """SR430 配置面板，分三个子模块：采集时序 / 触发与鉴别 / AUX 输出
+
+        设计要点：
+        · 每项都同时显示「仪器当前值」和「待写入值」，一眼看出是否一致
+        · 任何编辑都会让状态灯转黄（有改动·未应用）；应用后后端会读回核对
+        · AUX1（触发）与 AUX2（高压）单独成组并写明物理用途 —— 防呆核心
+
+        R2：改为挂到「SR430 配置」标签页下（原来是直接挂在主窗口上，与别的区块抢垂直空间）。
+        """
+        box = tk.Frame(parent, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
+
+        params = list(sp_optics.SR430_PARAMS) if sp_optics else []
+        if not params:
+            tk.Label(box, text='（sp_optics 未载入，参数表不可用）',
+                     bg=C_BG, fg=C_BAD).pack(padx=10, pady=6)
+            return
+        table = dict((p[0], p) for p in params)
+        aux_max = sp_optics.AUX2_MAX_V
+
+        # 框架①：读取与状态（读回值 + 仪器状态 + 与面板对表）
+        head = tk.LabelFrame(box, text=' 读取与状态 ', bg=C_BG, font=F_EMPH_B)
+        head.pack(fill='x', pady=(0, 5))
+        r_head = tk.Frame(head, bg=C_BG)
+        r_head.pack(fill='x', padx=8, pady=(4, 0))
+        tk.Button(r_head, text='读取配置', command=self.do_sr430_read, bg=C_CARD,
+                  font=F_BODY).pack(side='left', padx=(0, 6))
+        self.lbl_sr_state = tk.Label(r_head, text='● 未读取', fg=C_IDLE, bg=C_BG,
+                                     font=F_BODY_B)
+        self.lbl_sr_state.pack(side='left')
+        # 仪器状态一行（原程序从来没读过这些字段）：
+        #   SCAN? = 已累加记录条数（0 = 已清/未采）· LOCL? = 本地/远程 · ERRS? = 错误字节
+        #   MCSS? = MCS 状态字节 · *STB? = 状态字；字段含义见 SR430_通信与参数实测.md
+        self.var_dev = tk.StringVar(value='仪器状态：点「读取配置」刷新')
+        tk.Label(r_head, textvariable=self.var_dev, bg=C_BG, fg=C_SUB,
+                 font=F_CAPTION).pack(side='left', padx=10)
+        tk.Button(r_head, text='只恢复 SR430 标准值', command=self.do_setup_sr430,
+                  bg=C_CARD, font=F_BODY).pack(side='right', padx=0)
+
+        # 一行小字：列说明 + 「与 SR430 面板对表」的读数
+        #   面板上 "Y = .. cnts" 就是光标那根柱子的计数；峰值那根按下 [PEAK] 后 Y 应等于我们的峰值
+        row_hint = tk.Frame(head, bg=C_BG)
+        row_hint.pack(fill='x', padx=10, pady=(4, 6))
+        tk.Label(row_hint, text='每项：仪器值 ｜ 待写入 ｜ 范围', bg=C_BG, fg=C_SUB,
+                 font=F_CAPTION).pack(side='left')
+        self.var_panel = tk.StringVar(
+            value='　｜　面板对表：Y(光标 bin) = —　峰值 bin = —（采一次样或点「读取配置」后显示）')
+        tk.Label(row_hint, textvariable=self.var_panel, bg=C_BG, fg=C_SUB,
+                 font=F_CAPTION).pack(side='left')
+
+        row = tk.Frame(box, bg=C_BG)
+        row.pack(fill='x', padx=6)
+        for gname, keys in (('采集时序', ['BWTH', 'BREC', 'RSCN', 'BCLK',
+                                         'BOFF', 'ACMD', 'OUTP']),
+                            ('触发与鉴别', ['TRLV', 'TRSL', 'DCLV', 'DCSL'])):
+            g = tk.LabelFrame(row, text=' %s ' % gname, bg=C_BG,
+                              font=F_BODY)
+            g.pack(side='left', fill='both', expand=True, padx=4, pady=1)
+            for k in keys:
+                _k, cn, _typ, lo, hi, _note = table[k]
+                line = tk.Frame(g, bg=C_BG)
+                line.pack(fill='x', pady=0)
+                tk.Label(line, text=cn, bg=C_BG, width=16, anchor='w',
+                         font=F_BODY).pack(side='left', padx=(6, 2))
+                cur = tk.Label(line, text='—', bg=C_CARD, width=9, anchor='center',
+                               relief='sunken', font=F_BODY)
+                cur.pack(side='left')
+                var = tk.StringVar()
+                e = tk.Entry(line, textvariable=var, width=9, justify='center',
+                             font=F_BODY)
+                e.pack(side='left', padx=(6, 0))
+                tk.Label(line, text='%g~%g' % (lo, hi), bg=C_BG, fg=C_SUB,
+                         font=F_CAPTION).pack(side='left', padx=(6, 0))
+                var.trace_add('write', lambda *a: self._sr_mark_dirty())
+                self.sr_vars[k] = var
+                self.sr_rows[k] = (cur, e)
+
+        # ---- AUX 输出：AUX1（触发）与 AUX2（高压）必须分开标明 ----
+        aux = tk.LabelFrame(box, text=' AUX 输出：两路用途完全不同，改错会出事故 ',
+                            bg=C_BG, fg=C_ERR,
+                            font=F_BODY_B)
+        aux.pack(fill='x', padx=8, pady=(4, 3))
+
+        r1 = tk.Frame(aux, bg=C_BG)
+        r1.pack(fill='x', pady=1)
+        tk.Label(r1, text='AUX1', bg=C_BG, width=6, anchor='w',
+                 font=F_BODY_B).pack(side='left', padx=(6, 4))
+        tk.Label(r1, text='触发同步输出 → 已接 trigger in', bg=C_BG,
+                 font=F_BODY).pack(side='left')
+        tk.Entry(r1, textvariable=self.var_aux1, width=10, justify='center',
+                 state='readonly', readonlybackground=C_DISABLED,
+                 font=F_BODY).pack(side='left', padx=(10, 4))
+        tk.Label(r1, text='V   只读 · 采集时序内部使用，禁止手动改', bg=C_BG,
+                 fg=C_ERR, font=F_BODY_B).pack(side='left')
+
+        tk.Frame(aux, bg=C_LINE, height=1).pack(fill='x', padx=6, pady=2)
+
+        r2 = tk.Frame(aux, bg=C_BG)
+        r2.pack(fill='x', pady=1)
+        tk.Label(r2, text='AUX2', bg=C_BG, width=6, anchor='w',
+                 font=F_BODY_B).pack(side='left', padx=(6, 4))
+        tk.Label(r2, text='PMT 高压控制（HV = −AUX2 × 138.1）', bg=C_BG,
+                 font=F_BODY).pack(side='left')
+        self.lbl_aux2 = tk.Label(r2, text='—', bg=C_CARD, width=22, anchor='center',
+                                 relief='sunken', font=F_BODY)
+        self.lbl_aux2.pack(side='left', padx=(10, 6))
+        tk.Entry(r2, textvariable=self.var_aux2, width=8, justify='center',
+                 font=F_BODY).pack(side='left')
+        tk.Label(r2, text='V（上限 ±%.2f）' % aux_max, bg=C_BG, fg=C_SUB,
+                 font=F_BODY).pack(side='left', padx=(4, 8))
+        tk.Button(r2, text='设定 AUX2', command=self.do_aux2, bg=C_DANGER_BG,
+                  font=F_BODY).pack(side='left')
+
+        # 框架④：写入（改动集中在这里提交，写后自动回读核对）
+        foot = tk.LabelFrame(box, text=' 写入 ', bg=C_BG, font=F_EMPH_B)
+        foot.pack(fill='x', pady=(0, 2))
+        tk.Label(foot, text='只写「待写入」与仪器当前值不同的项；写入后自动回读核对，不一致会报错。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left', padx=8, pady=6)
+        tk.Button(foot, text='应用修改（写后自动读回核对）', command=self.do_sr430_set,
+                  bg=C_CARD, font=F_BODY_B
+                  ).pack(side='right', padx=8, pady=6)
+
+    def _sr_mark_dirty(self):
+        self.sr_dirty = True
+        try:
+            self.lbl_sr_state.config(text='● 有改动（未应用）', fg=C_WARN)
+        except Exception:
+            pass
+
+    def do_sr430_read(self):
+        self.send('sr430:read')
+
+    def do_sr430_set(self):
+        parts = []
+        for k, var in self.sr_vars.items():
+            v = var.get().strip()
+            if not v or v == (self.sr_shown.get(k) or '').strip():
+                continue                      # 空 或 与仪器一致 → 不用写
+            parts.append('%s=%s' % (k, v))
+        if not parts:
+            self._log('没有需要写入的改动（各项与仪器当前值一致）')
+            return
+        self._log('写入配置：%s' % ', '.join(parts))
+        self.send('sr430:set:' + ','.join(parts))
+
+    def do_aux2(self):
+        v = self.var_aux2.get().strip()
+        lim = sp_optics.AUX2_MAX_V if sp_optics else 9.05
+        if not v:
+            self._log('请先填 AUX2 电压（V），上限 ±%.2f' % lim, 'issue')
+            return
+        try:
+            fv = float(v)
+        except ValueError:
+            self._log('AUX2 电压 %r 不是数字' % v, 'issue')
+            return
+        if abs(fv) > lim:
+            self._log('AUX2 %.3f V 超过上限 ±%.2f V（PMT 供电上限 1250 V），已拒绝'
+                      % (fv, lim), 'issue')
+            return
+        hv = -abs(fv) * (sp_optics.HV_SCALE if sp_optics else 138.1)
+        if abs(hv) > 200 and not messagebox.askokcancel(
+                '确认高压', '即将把 AUX2 设为 %.3f V → PMT 高压约 %.0f V。\n\n'
+                            '确认继续？' % (fv, hv)):
+            self._log('已取消 AUX2 设定')
+            return
+        self.send('aux2:%.3f' % fv)
+
+    def _fill_sr430(self, ev):
+        """用仪器读回值刷新面板"""
+        vals = ev.get('vals') or {}
+        for k, (cur, _e) in self.sr_rows.items():
+            v = (vals.get(k) or '').strip()
+            cur.config(text=v if v else '—')
+            self.sr_shown[k] = v
+            if v and not self.sr_vars[k].get().strip():
+                self.sr_vars[k].set(v)        # 首次读取时回填输入框
+        a1 = (vals.get('AUX1') or '').strip()
+        if a1:
+            self.var_aux1.set(a1)
+        a2 = (vals.get('AUX2') or '').strip()
+        hv = ev.get('hv')
+        self.lbl_aux2.config(text='%s V → 高压 %.0f V' % (a2 or '—', hv or 0))
+        # 仪器状态行（点「读取配置」时刷新；字段含义见 SR430_通信与参数实测.md）
+        scan = (vals.get('SCAN') or '').strip()
+        locl = (vals.get('LOCL') or '').strip()
+        errs = (vals.get('ERRS') or '').strip()
+        mcss = (vals.get('MCSS') or '').strip()
+        stb = (vals.get('STB') or '').strip()
+        loc_txt = {'0': '本地', '1': '远程', '2': '本地锁定'}.get(locl, locl or '?')
+        try:
+            scan_n = int(float(scan))
+            scan_txt = ('已清/未采（0 条）' if scan_n == 0 else '已累加 %d 条' % scan_n)
+        except (TypeError, ValueError):
+            scan_txt = '?'
+        err_txt = '无错误' if errs in ('0', '') else '有错误(%s)' % errs
+        self.var_dev.set('仪器状态：%s ｜ %s ｜ %s ｜ MCS %s ｜ 状态字 %s'
+                         % (scan_txt, loc_txt, err_txt, mcss or '?', stb or '?'))
+        if errs not in ('0', ''):
+            self.var_dev.set(self.var_dev.get() + '   ⚠ 检查错误字节')
+        # 面板对表：光标那根柱子的计数（= 面板此刻的 "Y = .. cnts"）
+        curw = (vals.get('CURW') or '').strip()
+        cb = ev.get('cursor_cnts')
+        if curw:
+            self.cursor_txt = ('bin #%s = %s cnts' % (curw, cb)) if cb is not None \
+                else ('bin #%s（计数未采到）' % curw)
+        self.var_panel.set('　｜　面板对表：Y(光标 bin) = %s　峰值 bin #%s = %d cnts'
+                           % (self.cursor_txt,
+                              self.last_peak_idx or '?', self.last_peak_bin))
+        self.sr_dirty = False
+        try:
+            self.lbl_sr_state.config(text='● 已与仪器同步', fg=C_OK)
+        except Exception:
+            pass
+
+    def _reader(self):
+        try:
+            f = self.sock.makefile('r', encoding='utf-8', errors='replace')
+            for line in f:
+                if not line:
+                    break
+                try:
+                    self.q.put(json.loads(line))
+                except ValueError:
+                    self.q.put({'t': 'log', 'msg': line.strip()})
+        except (OSError, ValueError, AttributeError):
+            pass
+        self.q.put({'t': 'log', 'msg': '(与服务断开) — 重开本程序即可重新连上'})
+
+    def send(self, cmd):
+        if self.sock is None:
+            messagebox.showwarning('未连接', '常驻服务不在运行，请重启本程序')
+            return
+        try:
+            self.sock.sendall((cmd + '\n').encode('utf-8'))
+        except Exception as e:
+            messagebox.showerror('发送失败', '%r' % e)
+
+    def _drain(self):
+        if self.closing:
+            return
+        try:
+            while True:
+                ev = self.q.get_nowait()
+                self._handle(ev)
+        except queue.Empty:
+            pass
+        except tk.TclError:
+            return
+        try:
+            self.root.after(120, self._drain)
+        except tk.TclError:
+            pass
+
+    def _session_log(self, ev):
+        """把后端事件追加到会话日志（诊断用）"""
+        try:
+            if self.logf is None:
+                os.makedirs(os.path.join(BASE, '现场验证_SR430快照'), exist_ok=True)
+                path = os.path.join(BASE, '现场验证_SR430快照',
+                                    'gui_session_%s.log'
+                                    % time.strftime('%Y%m%d'))
+                self.logf = open(path, 'a', encoding='utf-8')
+                self.logf.write('\n===== 会话开始 %s =====\n' % time.strftime('%H:%M:%S'))
+            self.logf.write('%s  %s\n' % (time.strftime('%H:%M:%S'),
+                                           json.dumps(ev, ensure_ascii=False)))
+            self.logf.flush()
+        except Exception:
+            pass
+
+    def _handle(self, ev):
+        self._session_log(ev)
+        t = ev.get('t')
+        if t == 'ready':
+            self._log('后端已就绪')
+        elif t == 'log':
+            self._log(ev['msg'])
+        elif t == 'issue':
+            self._log('⚠ ' + ev['msg'], 'issue')
+        elif t == 'field':
+            name, val, ok = ev['name'], ev['value'], ev.get('ok', True)
+            # 自检逐项明细属于"仪器细节" → dev 级（默认隐藏）；
+            # 自检有异常时 summary 会自动把 dev 展开，所以红字不会被藏起来。
+            self._log('  %-8s %s  %s' % (name, val, '✅' if ok else '← 异常'), 'dev')
+        elif t == 'summary':
+            if ev['ok']:
+                self._log('✅ 自检全绿，可以开工', 'ok')
+            else:
+                # 异常项是 dev 级、默认隐藏 → 这里自动展开，否则用户只看到
+                # "发现 N 项问题"却看不到是哪几项（见异常项就藏在明细里）。
+                self._log_show_dev()
+                self._log('⚠ 自检发现 %d 项问题（见上方红字）' % ev['n'], 'issue')
+        elif t == 'sr430cfg':
+            self._fill_sr430(ev)
+        elif t == 'sample':
+            cps = ev.get('cps', 0)
+            el = ev.get('elapsed', 0.0)
+            # 进光预检：把单次读数依次喂进去（连采 N 次后出 CV 结论）
+            if self.pre['on']:
+                self._precheck_feed(cps)
+            self.peak = max(self.peak, cps)
+            self.samples.append((el, cps))
+            self.lbl_cps.config(text='%.0f cps' % cps,
+                                fg=C_BAD if cps > 1e7 else (C_TEXT2))
+            # 采样节奏：时间计数 + 采样点数 + 采样间隔/采样率 + 累计活时间
+            if self.monitoring:
+                if self.last_elapsed is not None and el > self.last_elapsed:
+                    self.intervals.append(el - self.last_elapsed)
+                self.last_elapsed = el
+                n = len(self.samples)
+                live = n * REC_WINDOW                       # 累计活时间 = 点数 × 窗口
+                sub = '峰值 %.0f · 采样 %d 点 · 用时 %.0f s' % (self.peak, n, el)
+                if self.intervals:
+                    iv = sum(self.intervals) / len(self.intervals)
+                    sub += ' · 间隔 %.1f s（%.2f 点/s）' % (iv, 1.0 / iv if iv else 0)
+                self.lbl_sub.config(text=sub)
+            else:
+                self.lbl_sub.config(text='单次读数 · 峰值 %.0f · 采样 %d 点'
+                                         % (self.peak, len(self.samples)))
+            tot = ev.get('total', 0)
+            self.last_peak_bin = ev.get('peak_bin', self.last_peak_bin)
+            self.last_peak_idx = ev.get('peak_bin_idx', self.last_peak_idx)
+            n = len(self.samples)
+            self.var_read.set(
+                'CNTS %d  ·  单 bin 均 %.3f / 峰 %d  ·  窗口 %.3f s（1024 × %.5f ms）'
+                '  ·  累计活时间 %.1f s（%d × %.3f s）'
+                % (tot, tot / float(NBINS), self.last_peak_bin,
+                   REC_WINDOW, BIN_WIDTH_MS, n * REC_WINDOW, n, REC_WINDOW))
+            self.var_panel.set('　｜　面板对表：Y(光标 bin) = %s　峰值 bin #%s = %d cnts'
+                               % (self.cursor_txt,
+                                  self.last_peak_idx or '?', self.last_peak_bin))
+        elif t == 'tick':
+            # 扫描逐点心跳。优先用结构化字段（2026-09-27 起后端会带）；
+            # 老后端只有 msg（'12/51  622.00 nm  16901 cps'）→ 退回解析文本，
+            # 这样界面不强依赖后端版本。
+            nm, cps = ev.get('nm'), ev.get('cps_net')     # cps_net = 扣本底后（画曲线）
+            raw = ev.get('cps')                            # 未扣本底（顶部显示，与单次读数同口径）
+            if nm is None or cps is None:
+                mt = re.match(r'\s*\d+/\d+\s+([\d.]+)\s+nm\s+(-?[\d.]+)\s+cps',
+                              ev.get('msg', ''))
+                if mt:
+                    nm, cps = float(mt.group(1)), float(mt.group(2))
+                    raw = cps
+            if nm is not None and cps is not None:
+                self._curve_add(nm, cps)
+                # ★ 顶部 cps 也要随扫描实时跳（R4 当时只画了曲线、忘了更新顶部，
+                #   结果扫描全程顶部 cps 停在 0，只有曲线在动 —— 2026-09-27 现场发现）。
+                show = raw if raw is not None else cps
+                self.peak = max(self.peak, show)
+                i, n = ev.get('i'), ev.get('n')
+                pos = (' · 第 %d/%d 点' % (i, n)) if (i is not None and n is not None) else ''
+                self.lbl_cps.config(text='%.0f cps' % show,
+                                    fg=C_BAD if show > 1e7 else C_TEXT2)
+                self.lbl_sub.config(text='扫描中%s · 峰值 %.0f' % (pos, self.peak))
+            self.var_scan_state.set('扫描中：%s' % ev.get('msg', ''))
+        elif t == 'scan_done':
+            self.scan_active = False
+            self._scan_busy(False)
+            self.scan_file = ev.get('file')
+            self.scan_meta = dict(ev)
+            self.pbar['value'] = 0
+            self.lbl_prog.config(text='')
+            el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
+            self._log('═' * 46, 'scan')
+            self._log('扫描完成：成功 %s 点，失败 %s，跳过 %s，用时 %s'
+                      % (ev.get('points'), ev.get('fail'), ev.get('skip'), el), 'ok')
+            if ev.get('peak_nm'):
+                self._log('峰位 %.2f nm，峰值 %.0f cps（扣暗本底后）'
+                          % (ev['peak_nm'], ev.get('peak_cps') or 0), 'ok')
+            self._log('数据：%s' % (ev.get('file') or '?'), 'scan')
+            self._log('═' * 46, 'scan')
+            self.var_scan_state.set('扫描完成：%s 点，峰位 %.2f nm，用时 %s'
+                                    % (ev.get('points'), ev.get('peak_nm') or 0, el))
+            self.lbl_export.config(text='可导出（曲线图 / 数据 / 摘要）', fg=C_OK)
+            self._curve_redraw()
+        elif t == 'progress':
+            done, total = ev.get('done', 0), max(1, ev.get('total', 1))
+            self.pbar['maximum'] = total
+            self.pbar['value'] = done
+            self.lbl_prog.config(text='%s  %d/%d  %s'
+                                 % (ev.get('what', ''), done, total, ev.get('text', '')))
+        elif t == 'baseline':
+            self.lbl_prog.config(text='')
+            self.pbar['value'] = 0
+            self._log('暗本底基线：%.0f ± %.0f cps（CV %.1f%%，%d 点）'
+                      % (ev['mean'], ev['std'], ev['cv'], ev['n']), 'ok')
+            messagebox.showinfo('暗本底基线',
+                                '均值 %.0f cps\n标准差 %.0f（CV %.1f%%）\n点数 %d\n\n已存 %s，'
+                                '并写入 暗本底基线.json'
+                                % (ev['mean'], ev['std'], ev['cv'], ev['n'], ev['file']))
+        elif t == 'wlcal':
+            self.lbl_prog.config(text='')
+            self.pbar['value'] = 0
+            msg = ('标称 %.4f nm\n实测峰位 %.4f nm\n峰计数 %.0f cps（背景 %.0f）\n'
+                   '偏差 Δ = %+.4f nm\n\n修正：要测 %.2f nm 就设 %.2f nm\n\n数据 %s'
+                   % (ev['nominal'], ev['peak_nm'], ev['peak_cps'], ev['bg'],
+                      ev['delta'], ev['nominal'], ev['nominal'] - ev['delta'], ev['file']))
+            if not ev.get('trusted'):
+                msg = '⚠ 峰位落在扫描边界，可信度低，建议加宽范围重扫\n\n' + msg
+            self._log('波长标定：峰位 %.4f nm，Δ = %+.4f nm'
+                      % (ev['peak_nm'], ev['delta']), 'ok' if ev.get('trusted') else 'issue')
+            messagebox.showinfo('波长标定结果', msg)
+        elif t == 'status':
+            self.lbl_sr430.config(text='● SR430 %s' % ('已连接' if ev['sr430'] else '未连接'),
+                                  fg=C_OK if ev['sr430'] else C_BAD)
+            self.lbl_sham.config(text='● 单色仪 %s' % ('已连接' if ev['sham'] else '未连接'),
+                                 fg=C_OK if ev['sham'] else C_BAD)
+            if not ev['sham'] and ev.get('sham_err') == 'timeout':
+                self.lbl_sham.config(text='● 单色仪 USB 假死（重插 USB）')
+            hv = ev.get('hv', 0)
+            self.lbl_hv.config(text='高压 %s' % ('已归零' if abs(hv) < 20 else '%.0f V' % hv),
+                               fg=C_TEXT2 if abs(hv) >= 20 else C_IDLE)
+            # 连上后自动读一次 SR430 配置，让面板直接显示真实值（只做一次）
+            if ev['sr430'] and not self.sr_shown and not self.closing:
+                self.root.after(300, lambda: self.send('sr430:read'))
+        elif t == 'done':
+            if ev.get('cmd') == 'lock-busy':
+                self._log('后端因"已有实例在运行"退出 —— 关掉刚才那个窗口后再启动', 'issue')
+                messagebox.showwarning(
+                    '仪器已被占用',
+                    '检测到另一个程序正在使用这台仪器。\n\n'
+                    '同一台仪器只能被一个程序连接，请：\n'
+                    '1. 先关闭另一个图形界面 / 控制台窗口\n'
+                    '2. 再重新启动本程序\n\n'
+                    '（另一个程序若已异常退出，直接重启本程序即可，失效锁会自动清理）')
+
+    # ---------- 日志（分级 / 过滤 / 搜索 / 上限 / 导出）----------
+    @staticmethod
+    def _log_guess_level(msg):
+        """按内容推断日志级别，避免给每个调用点都加参数。"""
+        if '⚠' in msg:
+            return 'warn'
+        if '✅' in msg:
+            return 'ok'
+        if '✗' in msg or '失败' in msg:
+            return 'err'
+        if '▶' in msg or msg.startswith('  '):
+            return 'scan'
+        return 'info'
+
+    def _log_pass(self, level):
+        """该级别当前是否显示（控件尚未建好时默认放行）。"""
+        lf = getattr(self, 'log_filter', None)
+        if not lf or level not in lf:
+            return True
+        return bool(lf[level].get())
+
+    def _log(self, msg, tag=None):
+        """写一行日志，格式 `[HH:MM:SS] 消息`，时间戳单独浅灰着色。
+
+        tag 兼容旧调用：'issue' → err；也可直接传级别名（info/ok/warn/err/scan/dev）。
+        其它情况按内容自动分级。
+        """
+        if tag in LOG_LEVEL_NAMES:
+            level = tag
+        elif tag == 'issue':
+            level = 'err'
+        else:
+            level = self._log_guess_level(msg)
+        ts = time.strftime('%H:%M:%S')
+        self.log_lines.append((ts, level, msg))
+        if len(self.log_lines) > LOG_MAX_LINES:
+            del self.log_lines[:len(self.log_lines) - LOG_MAX_LINES]
+            self._log_render()            # 丢过行 → 整体重画
+            return
+        if not self._log_pass(level):
+            return                        # 该级别被过滤：只留缓冲，不上屏
+        self.text.insert('end', '[%s] ' % ts, ('ts',))
+        self.text.insert('end', '%s\n' % msg, (level,))
+        if self.var_search.get().strip():
+            self._log_search()
+        if self.var_autoscroll.get():
+            self.text.see('end')
+
+    def _log_render(self):
+        """按当前过滤条件重画全部日志（级别勾选变化 / 丢行时调用）。"""
+        self.text.delete('1.0', 'end')
+        for ts, level, msg in self.log_lines:
+            if not self._log_pass(level):
+                continue
+            self.text.insert('end', '[%s] ' % ts, ('ts',))
+            self.text.insert('end', '%s\n' % msg, (level,))
+        self._log_search()
+        if self.var_autoscroll.get():
+            self.text.see('end')
+
+    def _log_apply_filter(self):
+        """级别复选框变化 → 重画。"""
+        self._log_render()
+
+    def _log_show_dev(self):
+        """把"细节"级临时展开（自检报错时用，否则异常明细被过滤掉看不见）。"""
+        lf = getattr(self, 'log_filter', None)
+        if lf and 'dev' in lf and not lf['dev'].get():
+            lf['dev'].set(True)
+            self._log_render()
+
+    def _log_search(self):
+        """关键字搜索：命中处加 'hl' 底色，并跳到第一个命中。"""
+        self.text.tag_remove('hl', '1.0', 'end')
+        kw = self.var_search.get().strip()
+        if not kw:
+            return
+        pos, first = '1.0', None
+        while True:
+            pos = self.text.search(kw, pos, stopindex='end', nocase=True)
+            if not pos:
+                break
+            end = '%s+%dc' % (pos, len(kw))
+            self.text.tag_add('hl', pos, end)
+            if first is None:
+                first = pos
+            pos = end
+        if first:
+            self.text.see(first)
+
+    def _log_clear(self):
+        """清空日志（内存缓冲一并清掉）。"""
+        self.log_lines = []
+        self.text.delete('1.0', 'end')
+
+    def _log_export(self):
+        """导出日志（UTF-8，含被过滤隐藏的级别，带级别标签）。"""
+        default = 'spectro_log_%s.txt' % time.strftime('%Y%m%d_%H%M')
+        path = filedialog.asksaveasfilename(
+            title='导出日志', defaultextension='.txt', initialfile=default,
+            filetypes=[('文本文件', '*.txt'), ('日志文件', '*.log'),
+                       ('所有文件', '*.*')])
+        if not path:
+            return
+        try:
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write('# 光谱仪控制台日志\n')
+                f.write('# 导出时间 %s\n' % time.strftime('%Y-%m-%d %H:%M:%S'))
+                f.write('# 共 %d 行（含当前被过滤隐藏的级别）\n\n'
+                        % len(self.log_lines))
+                for ts, level, msg in self.log_lines:
+                    f.write('[%s] %-5s %s\n' % (ts, level, msg))
+        except OSError as e:
+            messagebox.showerror('导出失败', '%r' % e)
+            return
+        self._log('日志已导出：%s（%d 行）' % (path, len(self.log_lines)), 'ok')
+
+    # ---------- 按钮回调 ----------
+    def do_connect(self):
+        self.send('connect')
+
+    def do_check(self):
+        self.send('check')
+
+    def do_setup(self):
+        """全套标准配置（SR430 + 单色仪狭缝/摆镜）—— 会动电机。"""
+        self.send('setup')
+
+    def do_setup_sr430(self):
+        """★ 只写 SR430 参数，**不碰单色仪**（独立配置 SR430 时不该有电机声响）。"""
+        self.send('setup:sr430')
+
+    def do_setup_mono(self):
+        """只写单色仪（入缝 10 µm + 出口摆镜位置 1）—— 会有电机声响，属正常。"""
+        self.send('setup:mono')
+
+    def do_chain_check(self):
+        """触发/计数链路自检：判断"为什么一点计数都没有"。"""
+        self._log('触发链路自检：读高压与触发参数，再采一次样看 SCAN? 是否增长', 'scan')
+        self.send('chain')
+
+    def do_hv(self, v):
+        self.send('hv:%s' % v)
+
+    def do_once(self):
+        self.send('once')
+
+    def do_stop_daemon(self):
+        """停止常驻服务（服务会自己归零高压、释放仪器连接后退出），并关闭本界面。
+
+        需要在 LabVIEW 等程序里独占仪器时，先点这个。
+        """
+        if not messagebox.askokcancel(
+                '停止常驻服务',
+                '将停止后台常驻服务，它会：\n'
+                '  · 把高压归零\n'
+                '  · 释放单色仪与 SR430 的连接\n'
+                '  · 然后退出，本界面也随之关闭\n\n'
+                '（需要让 LabVIEW 或其他程序独占仪器时，先做这一步）\n\n'
+                '确定停止吗？'):
+            return
+        self._log('正在停止常驻服务（归零高压 → 释放仪器 → 退出）…', 'issue')
+        self.closing = True
+        try:
+            if self.sock is not None:
+                self.sock.sendall(b'shutdown\n')
+        except Exception as e:
+            self._log('发送停止请求失败：%r' % e, 'issue')
+        # 给服务 3 秒做收尾（降高压 + 释放单色仪句柄 + 软复位，实测约 3 秒）
+        self.root.after(3000, self._finish_stop)
+
+    def _finish_stop(self):
+        self._log('常驻服务已停止（仪器连接已释放）。下次双击 RUN_SPECTRO_GUI.bat 会自动重新拉起。')
+        self.root.after(600, self.on_close)
+
+    def do_wlcal(self):
+        if not messagebox.askokcancel(
+                '波长标定',
+                '将用 Hg 灯 253.65 nm 谱线做波长标定，约 2 分钟。\n\n'
+                '开始前请确认：\n'
+                '· Hg 灯已稳定点亮，光纤对准灯\n'
+                '· 室内荧光灯已关闭（它有 253.7 nm 线，会干扰）\n'
+                '· 高压已在 −1000 V、狭缝 10 µm、光栅 1\n\n'
+                '继续？'):
+            return
+        self.pbar['value'] = 0
+        self.send('wlcal:253.65,2.0,0.1')
+
+    def do_darkbase(self):
+        if not messagebox.askokcancel(
+                '暗本底基线',
+                '将采 30 点（约 70 秒）暗本底。\n\n开始前请遮光：关灯、遮住光纤收光端。\n'
+                '建议高压保持工作点 −1000 V，这样基线可与实测数据直接相减。\n\n继续？'):
+            return
+        self.pbar['value'] = 0
+        self.send('darkbase:30')
+
+    def toggle_monitor(self):
+        if not self.monitoring:
+            self.peak = 0.0
+            self.samples = []
+            self.last_elapsed = None        # 时间计数与采样间隔按"每次监测"重新计
+            self.intervals = []
+            self.monitoring = True
+            self.btn_mon.config(text='■ 停止监测', bg=C_BAD, activebackground=C_BAD_DOWN)
+            self.send('mon:start')
+            self._log('提示：想验证光路，用手电正对光纤纤芯照（不是照缝口），隔 5 秒连照 3 次')
+        else:
+            self.monitoring = False
+            self.btn_mon.config(text='▶ 光路监测', bg=C_PRIMARY, activebackground=C_PRIMARY_DOWN)
+            self.send('mon:stop')
+
+    def reset_optics(self):
+        """恢复常用工作值。
+
+        ★ 2026-09-27：光栅由 1 改为 **2** —— 常用波段（600~700 nm）在光栅 2
+          （闪耀 850 nm）的高效区，用光栅 1（闪耀 300 nm）会白丢约一倍信号。
+        """
+        self.var_wl.set('500'); self.var_slit.set('10')
+        self.var_gr.set('2'); self.var_fl.set('1')
+
+    def update_exit_calc(self):
+        """根据登记值实时显示换算（旋钮小格数 → 缝宽）"""
+        if sp_optics is None:
+            return
+        v = self.var_exit.get().strip()
+        if not v:
+            self.lbl_exit_calc.config(text='（填旋钮小格数，1 格 = 10 µm）', fg=C_SUB)
+            return
+        um = sp_optics.slots_to_um(v)
+        if um is None:
+            self.lbl_exit_calc.config(text='（按描述记录）', fg=C_SUB)
+        else:
+            self.lbl_exit_calc.config(text='= %.0f µm' % um, fg=C_PRIMARY)
+
+    def save_exit_slit(self):
+        """登记出口手动狭缝的值。
+
+        这只狭缝没有电机、没有编码器，Andor SDK 完全读不到——所以值只能人填。
+        登记后：① 自检会把它列为核对项 ② 数据文件头会带上它（保证数据可追溯）。
+        """
+        if sp_optics is None:
+            messagebox.showerror('不可用', '登记模块（sp_optics.py）未载入，'
+                                           '请确认它和工作区根目录的 sp_gui.py 在一起')
+            return
+        v = self.var_exit.get().strip()
+        try:
+            sp_optics.save(exit_slit_manual=v)
+        except Exception as e:
+            messagebox.showerror('保存失败', '%r' % e)
+            return
+        if v:
+            um = sp_optics.slots_to_um(v)
+            if um is not None:
+                self._log('已登记：出口手动狭缝 = %s 小格 → 缝宽 %.0f µm' % (v, um))
+            else:
+                self._log('已登记：出口手动狭缝 = %s' % v)
+            self._log('  → 自检会核对这一项；之后的数据文件头也会带上它')
+        else:
+            self._log('已清空出口手动狭缝的登记值（自检会提示"未登记"）', 'issue')
+
+    def do_optics(self):
+        wl, sl = self.var_wl.get().strip(), self.var_slit.get().strip()
+        gr, fl = self.var_gr.get().strip(), self.var_fl.get().strip()
+        parts = []
+        if wl:
+            parts.append('wl=%s' % wl)
+        if sl:
+            parts.append('slit=%s' % sl)
+        if gr:
+            parts.append('grating=%s' % gr)
+        if fl:
+            parts.append('filter=%s' % fl)
+        if parts:
+            self.send('optics:' + ','.join(parts))
+            self._log('光学参数已下发：%s' % ','.join(parts))
+
+    def on_close(self):
+        """关窗即可 —— **常驻服务继续运行，仪器保持连接**，下次打开秒连。
+        离开前把高压归零（安全默认）；服务在无客户端 8 秒后也会自动归零。"""
+        self.closing = True
+        try:
+            if self.sock is not None:
+                try:
+                    self.sock.sendall(b'hv:0\n')
+                    time.sleep(0.4)
+                    self.sock.sendall(b'quit\n')    # 只断开本客户端，服务不退出
+                    time.sleep(0.4)
+                except Exception:
+                    pass
+                try:
+                    self.sock.close()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        self.root.destroy()
+
+
+def main():
+    try:
+        root = tk.Tk()
+        App(root)
+        root.mainloop()
+    except Exception:
+        import traceback
+        tb = traceback.format_exc()
+        try:
+            path = os.path.join(BASE, '现场验证_SR430快照', 'gui_fatal.log')
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'a', encoding='utf-8') as f:
+                f.write('\n===== %s =====\n%s' % (time.strftime('%Y-%m-%d %H:%M:%S'), tb))
+        except Exception:
+            pass
+        try:
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showerror('光谱仪控制台启动失败',
+                                 '程序出错了，详情已写入：\n'
+                                 '现场验证_SR430快照\\gui_fatal.log\n\n'
+                                 + tb[-800:])
+            r.destroy()
+        except Exception:
+            pass
+        raise
+
+
+if __name__ == '__main__':
+    main()
