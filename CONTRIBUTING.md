@@ -67,6 +67,7 @@ py32\python.exe tools\audit_silent_except.py   :: 全仓 except: pass 清单（�
 | 13 | 硬件动作前**先看 `AUX2_MAX_V` 之类的上限校验** | 高压写错会烧 PMT，不是"报个错"就完事 |
 | 14 | 新增"会连续采集"的任务必须过**「仪器忙」统一门禁**（`_instr_busy`） | 一套 SR430 只能有一个连续采集任务。漏了不会报错，只会"命令排队、界面却已改状态"。要加状态位 → 入口拦 → 置位 → **三条收尾路径都复位** → `_reg_busy_btn` 登记按钮，清单见 `docs/contract/仪器占用与按钮状态约定.md` |
 | 15 | 界面文案里**不许写 Markdown 记号 `**`**；控件字号只走 `F_BTN` / `F_BTN_PRIMARY` | tk.Label / tk.Text / messagebox **都不渲染 Markdown** —— 现场看到的是两颗星号；按钮字号原来按页面乱跳（同一个「导出」在一页 8 号、另一页 9 号）。规矩见 `docs/contract/界面文字与控件风格规范.md` §六 §七，守卫 = `check_gui_style.py` ⑥⑦ + `gui_smoke_test.py` 第 8 节 |
+| 16 | 新增**运行时模块**必须同步 `tools\build_dist.py` 的三份拷贝清单（`ROOT_PY` / `PY32_PY` / `TOOLS_PY`） | 清单是硬编码的；老守卫只查**单向**（"清单里的文件在不在包里"）—— 漏加一个被 `sp_worker` / `sp_gui` import 的模块，发布包会**静静地少一个文件**，`check_dist_drift` 也发现不了（它的清单是从包内生成的，缺的文件压根不在清单上），要等现场 import 失败才暴露。反向守卫 = `build_dist.check_manifest()`（import 闭包 ⊆ 清单）：打包前硬拦 + `scan_dry_run.py` 用例 36 日常拦 |
 
 ---
 
@@ -81,7 +82,7 @@ py32\python.exe tools\audit_silent_except.py   :: 全仓 except: pass 清单（�
    起点终点相等被前置检查先拦下。
 3. **打桩会遮蔽源码检查。** `scan_dry_run` 把 `emit` / `log_to_file` / `_meta_line`
    打了桩，用 `inspect.getsource` 会拿到**桩**而不是真函数 —— 要查源码就读文件文本。
-4. **用例编号连续**（现 **31 组**，都在 `tools\scan_dry_run.py`）。
+4. **用例编号连续**（现 **36 组**，都在 `tools\scan_dry_run.py`）。
    加用例请顺手把 `SELFTEST.bat` / `README.md` / `文件清单.md` 里的组数一起改。
 
 ---

@@ -14,7 +14,7 @@
 |---|---|
 | 起界面（最常用） | `sp_gui.bat`（或发布包里的 `START_GUI.bat`） |
 | 跑全部自检（**不接仪器**，约 1 分钟） | `SELFTEST.bat` |
-| 后端离线干跑（35 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
+| 后端离线干跑（36 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
 | 出谱图 | `tools\plot_spectrum.py --latest`（需隔离环境的 numpy/matplotlib） |
 | 重新打包 | `py32\python.exe tools\build_dist.py` |
 | 核对发布包是否为当前源码 | `py32\python.exe tools\check_dist_drift.py` |
@@ -51,7 +51,7 @@ CHANGELOG.md         人读版变更史（改 VERSION 必须同步追加）
 CONTRIBUTING.md      改代码前必读：架构约束 / 自检清单 / 15 条铁律 / 行尾纪律
 THIRD_PARTY_NOTICES.md  第三方组件与再分发边界（Andor DLL / NI-488.2 / 内嵌 Python）
 py32\                32 位后端：sp_worker.py(核心) / sp_bins.py / spectro_daemon.py / sp_paths.py ...
-tools\               测试与工具：scan_dry_run.py(主回归,35 组) / gui_smoke_test.py /
+tools\               测试与工具：scan_dry_run.py(主回归,36 组) / gui_smoke_test.py /
                      check_gui_style.py / log_verify.py / check_curve_text.py /
                      build_dist.py / check_dist_drift.py / plot_spectrum.py /
                      audit_silent_except.py(静默异常审计) / check_eol.py(行尾守卫，见下)
@@ -77,7 +77,7 @@ _归档\               打包留档的压缩包（不入 git）
 1. **改 `py32\sp_worker.py` 之后必须重启常驻服务**（STOP → START），
    否则跑的还是旧代码。启动时会打印 sp_worker.py 的 mtime，用来核对。
 2. **改完跑自检**：`SELFTEST.bat`。它包含样式收口检查、GUI 无头冒烟、
-   日志分级、曲线几何回归、后端 35 组干跑用例、发布包完整性 —— 全绿才算没改坏。
+   日志分级、曲线几何回归、后端 36 组干跑用例、发布包完整性 —— 全绿才算没改坏。
    曲线相关改动单独跑 `tools\check_curve_text.py`（纯计算，秒级；它**直接 import
    真实 sp_gui 的几何常量**，不是另抄一份公式再自证）。
 3. **测试不许碰真实数据**：自测的 `sp_worker.BASE` 已整体沙箱到临时目录，

@@ -2858,6 +2858,39 @@ def main():
         _bg_in_real_after = _list_bg(_real_base)
         shutil.rmtree(tmp, ignore_errors=True)
 
+    # ---------- 用例 36：发布包清单完整性（import 闭包 ⊆ 拷贝清单）（2026-10-09）----------
+    # 用例 32 查的是"清单里声明的东西在不在"（**单向**）。它查不出**反向**的漏：
+    # 新写一个模块、被 sp_worker / sp_gui import，却忘了加进 build_dist 的拷贝清单 ——
+    # 发布包会**静静地少一个文件**，而 check_dist_drift 也发现不了（它的清单是从包内
+    # 生成的，缺的文件压根不在清单上），要等现场 import 失败才暴露。
+    # 这里把 build_dist.check_manifest()（唯一实现写在打包脚本里，与打包共用一份）跑一遍。
+    print('[36] 发布包清单完整性：import 闭包里的项目内模块都在拷贝清单上')
+    _bd36 = os.path.join(BASE, 'tools', 'build_dist.py')
+    if not os.path.isfile(_bd36):
+        print('  ⚠ 跳过 36a~36c：本目录没有 tools\\build_dist.py'
+              '（跑的是发布包；打包脚本是开发机专用，不进包）')
+    else:
+        _td36 = os.path.join(BASE, 'tools')
+        sys.path.insert(0, _td36)
+        try:
+            import importlib
+            _BD36 = importlib.import_module('build_dist')
+            _ok36, _msg36 = _BD36.check_manifest()
+            check('36a 三份清单声明的文件都存在，且闭包里的项目内模块都在清单上',
+                  _ok36, '；'.join(_msg36) or '全绿')
+            check('36b 守卫覆盖三类入口（GUI 根模块 / 32 位后端 / tools 工具）',
+                  len(_BD36.ROOT_PY) >= 5 and len(_BD36.PY32_PY) >= 12
+                  and len(_BD36.TOOLS_PY) >= 11)
+            # 反证：故意把 sp_bins 从白名单摘掉，守卫必须立刻报错（否则它是摆设）
+            _saved36 = list(_BD36.PY32_PY)
+            _BD36.PY32_PY.remove('sp_bins.py')
+            _ok36c, _ = _BD36.check_manifest()
+            _BD36.PY32_PY[:] = _saved36
+            check('36c 守卫不是摆设：摘掉 sp_bins.py 后立刻报"没进清单"', not _ok36c)
+        finally:
+            if _td36 in sys.path:
+                sys.path.remove(_td36)
+
     check('★ 自测全程没动过真实 BASE 下的基线文件（BASE 已沙箱化）',
           _bg_in_real_after == _bg_in_real_before,
           '前 %s → 后 %s' % (_bg_in_real_before, _bg_in_real_after))
@@ -2868,7 +2901,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（35 组用例）')
+    print(' ✓ 全部通过（36 组用例）')
     print('=' * 64)
     return 0
 
