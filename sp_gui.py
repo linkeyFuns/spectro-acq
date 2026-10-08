@@ -53,6 +53,11 @@ try:
 except Exception:
     sp_config = None
 
+try:
+    import sp_log             # 统一日志落盘（<根>/日志/），见该文件头注释
+except Exception:
+    sp_log = None
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # 本文件在根目录（推荐）；若被放回 py32\ 下也能工作
 BASE = os.path.dirname(_HERE) if os.path.basename(_HERE).lower() == 'py32' else _HERE
@@ -273,7 +278,7 @@ class App:
         self.sock = None
         self.proc = None
         self.closing = False
-        self.logf = None
+        self._log_started = False       # 诊断日志是否已写过"会话开始"标头（见 _session_log）
         self.monitoring = False
         self.samples = []
         self.peak = 0.0
@@ -2459,20 +2464,20 @@ class App:
             pass
 
     def _session_log(self, ev):
-        """把后端事件追加到会话日志（诊断用）"""
+        """把后端事件追加到诊断日志（<根>/日志/gui_YYYYMMDD.log，诊断用）
+
+        ★ 2026-10-08：从 `现场验证_SR430快照\\gui_session_*.log` 改为走 `sp_log` ——
+          与**测量数据**分目录，并带上保留策略（以前只增不减、失败还静默）。
+        """
+        if sp_log is None:
+            return
         try:
-            if self.logf is None:
-                os.makedirs(os.path.join(BASE, '现场验证_SR430快照'), exist_ok=True)
-                path = os.path.join(BASE, '现场验证_SR430快照',
-                                    'gui_session_%s.log'
-                                    % time.strftime('%Y%m%d'))
-                self.logf = open(path, 'a', encoding='utf-8')
-                self.logf.write('\n===== 会话开始 %s =====\n' % time.strftime('%H:%M:%S'))
-            self.logf.write('%s  %s\n' % (time.strftime('%H:%M:%S'),
-                                           json.dumps(ev, ensure_ascii=False)))
-            self.logf.flush()
-        except Exception:
-            pass
+            if not self._log_started:
+                self._log_started = True
+                sp_log.write('gui', '===== 会话开始 =====')
+            sp_log.write('gui', json.dumps(ev, ensure_ascii=False))
+        except Exception as e:          # json 里混进不可序列化对象时别让界面挂
+            sp_log.write('gui', '日志序列化失败：%s' % type(e).__name__)
 
     def _handle(self, ev):
         self._session_log(ev)
@@ -3173,6 +3178,12 @@ class App:
 
 
 def main():
+    if sp_log:
+        # 启动清理：<根>/日志/ 只保留近 sp_log.KEEP_DAYS 天（以前只增不减）
+        _del, _kept = sp_log.prune()
+        if _del:
+            sp_log.write('gui', '日志清理：删除 %d 个超过 %d 天的旧日志（保留 %d 个）'
+                                % (_del, sp_log.KEEP_DAYS, _kept))
     try:
         root = tk.Tk()
         App(root)
@@ -3180,19 +3191,16 @@ def main():
     except Exception:
         import traceback
         tb = traceback.format_exc()
-        try:
-            path = os.path.join(BASE, '现场验证_SR430快照', 'gui_fatal.log')
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, 'a', encoding='utf-8') as f:
-                f.write('\n===== %s =====\n%s' % (time.strftime('%Y-%m-%d %H:%M:%S'), tb))
-        except Exception:
-            pass
+        # ★ 2026-10-08：崩溃日志也统一到 <根>/日志/fatal_YYYYMMDD.log
+        #   （以前写 现场验证_SR430快照\gui_fatal.log，且失败静默吞掉）
+        if sp_log:
+            sp_log.write('fatal', '启动失败：\n%s' % tb)
         try:
             r = tk.Tk()
             r.withdraw()
             messagebox.showerror('光谱仪控制台启动失败',
                                  '程序出错了，详情已写入：\n'
-                                 '现场验证_SR430快照\\gui_fatal.log\n\n'
+                                 '日志\\fatal_%s.log\n\n' % time.strftime('%Y%m%d')
                                  + tb[-800:])
             r.destroy()
         except Exception:

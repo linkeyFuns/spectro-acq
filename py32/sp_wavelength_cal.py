@@ -386,8 +386,10 @@ def main():
             f.write('- %s  波长标定 %.2f nm：峰位 %.4f，Δ=%+.4f nm\n'
                     % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
                        args.center, peak_nm, delta))
-    except OSError:
-        pass
+    except OSError as e:
+        # ★ 2026-10-08：原来静默 —— 数据存了却没记流水，事后对不上账也不知道
+        print('  ⚠ 操作日志写入失败（%s）：%s'
+              % (e, os.path.join(BASE, '操作日志.md')))
 
 
 if __name__ == '__main__':

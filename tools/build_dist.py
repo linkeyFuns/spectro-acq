@@ -47,6 +47,7 @@ TOOLS_PY = [
     'pe_imports.py',            # 读 PE 导入表：现场判断"缺哪个系统 DLL"
     'check_dist_drift.py',      # 现场自校验：包内文件有没有被手改过
     'check_curve_text.py',      # 曲线刻度/文字几何回归（直接 import 真实 sp_gui）
+    'audit_silent_except.py',   # 把所有 except: pass 列出来（不给结论，供人判断）
 ]
 
 # ---- 开发残留黑名单：绝不打进发布包 ----
@@ -63,7 +64,11 @@ def _skip(name):
     return low.endswith(SKIP_SUFFIX) or low.startswith(SKIP_PREFIX)
 
 # ---- 文档（《光谱仪使用手册》md + html + 图示）----
-DOCS = ['光谱仪使用手册.md', '光谱仪使用手册.html', '程序说明.md', '文件清单.md']
+# ★ 许可类文件必须随包分发 —— 内嵌 Python 是 PSF 许可、Andor DLL 有再分发限制，
+#   THIRD_PARTY_NOTICES.md 是说明"哪些能跟着这个包走、哪些不能"的唯一凭据。
+#   CHANGELOG.md 让现场能看"这个版本和上一个差在哪"（更新/回滚时用得上）。
+DOCS = ['光谱仪使用手册.md', '光谱仪使用手册.html', '程序说明.md', '文件清单.md',
+        'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']
 
 # ---- DLL（开发布局：LAB_work\\LAB\\2011andorSR430积分）----
 DLL_SRC = os.path.join(BASE, 'LAB_work', 'LAB', '2011andorSR430积分')
@@ -217,7 +222,7 @@ echo ============================================================
 echo.
 "%PY%" -u "%~dp0sp_gui.py"
 echo.
-echo  log file: gui_fatal.log
+echo  log file: fatal_YYYYMMDD.log (in the log folder)
 echo.
 pause
 exit /b 1
@@ -310,7 +315,7 @@ set "RC=%ERRORLEVEL%"
 echo.
 echo  Service exited (code %RC%)
 echo   - "already running" means it is fine: just open the GUI
-echo   - log: daemon_YYYYMMDD.log in the snapshot folder
+echo   - log: daemon_YYYYMMDD.log (in the log folder; kept 180 days)
 echo.
 pause
 exit /b %RC%
@@ -329,6 +334,83 @@ echo.
 echo.
 echo  Press any key to close.
 pause >nul
+"""
+
+UNINSTALL_BAT = r"""@echo off
+rem ============================================================
+rem  UNINSTALL - SpectroConsole
+rem
+rem  This is "green" software: no registry entries, no Windows
+rem  service, no Start Menu shortcut, nothing written outside
+rem  this folder.  So "uninstalling" really means
+rem    (1) stop the resident service  -> release the instruments,
+rem        drop the PMT high voltage to zero,
+rem    (2) save the small config/baseline files,
+rem    (3) delete this folder.
+rem
+rem  THIS SCRIPT NEVER DELETES ANYTHING.  It stops the service,
+rem  copies every *.json / *.csv that sits in the package root to
+rem  a folder NEXT TO this one, then opens the folder for you.
+rem  Measured data (spectrum_*.csv, timescan_*.csv ...) lives in a
+rem  SUBFOLDER and is left alone - move it out yourself if needed.
+rem
+rem  ASCII only + CRLF.  No  if...(...)else(...)  blocks
+rem  (a literal like "(x86)" closes the block early - see CHECK_ENV).
+rem ============================================================
+chcp 437 >nul
+setlocal
+pushd "%~dp0."
+set "PKG=%CD%"
+popd
+set "KEEP=%PKG%\..\SpectroConsole_keep"
+
+echo ============================================================
+echo  SpectroConsole - uninstall
+echo ============================================================
+echo.
+echo  Package folder:
+echo    %PKG%
+echo.
+
+echo [1/3] Stopping the resident service
+echo       (releases the instruments, drops the PMT HV to zero)
+if exist "%PKG%\py32\python.exe" goto stop_service
+echo       py32\python.exe not found - skipped.
+goto after_stop
+:stop_service
+"%PKG%\py32\python.exe" -u "%PKG%\py32\sp_daemon_stop.py"
+:after_stop
+echo.
+
+echo [2/3] Copying the small files worth keeping:
+echo       *.json  *.csv  in the package root
+echo       (optics settings + dark-background baselines)
+echo       to:  %KEEP%
+if not exist "%KEEP%" mkdir "%KEEP%"
+copy /y "%PKG%\*.json" "%KEEP%\" >nul 2>nul
+copy /y "%PKG%\*.csv" "%KEEP%\" >nul 2>nul
+dir /b "%KEEP%" 2>nul
+echo.
+
+echo [3/3] What to do next
+echo.
+echo   a) Measured data and logs sit in SUBFOLDERS of the package.
+echo      They are listed below - move out anything you still need:
+echo.
+dir /b /ad "%PKG%"
+echo.
+echo   b) Delete the whole package folder when you are done.
+echo      Nothing else has to be cleaned up.
+echo.
+echo   KEEP INSTALLED (they are NOT part of this program):
+echo     - NI-488.2            (SR430 over GPIB)
+echo     - FTDI USB driver     (monochromator over USB)
+echo     - 64-bit Python 3.13  (only remove it if you uninstall it too)
+echo.
+echo  Press any key to open the package folder...
+pause >nul
+start "" explorer "%PKG%"
+exit /b 0
 """
 
 SELFTEST_BAT = r"""@echo off
@@ -378,7 +460,7 @@ echo [4/6] Curve text geometry (tick / label overlap)
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [5/6] Backend dry run (29 cases, fake instrument)
+echo [5/6] Backend dry run (32 cases, fake instrument)
 "%~dp0py32\python.exe" -u "%~dp0tools\scan_dry_run.py"
 if errorlevel 1 set "FAIL=1"
 
@@ -586,6 +668,7 @@ py32\\python.exe tools\\check_dist_drift.py
 | 让仪器一直连着 | `START_SERVICE.bat`（**窗口别关**） |
 | 收工（高压归零、释放仪器） | `STOP_SERVICE.bat` |
 | 换机器 / 改代码后体检 | `SELFTEST.bat` |
+| 不再用这台机器了（卸载） | `UNINSTALL.bat`（见下节） |
 
 > 💡 **搬机器 / 重装系统之前，先做这一件事**：
 > 「统一管理」页 →「服务与配置」→ **「导出配置…」**，把光学条件与两份暗本底基线
@@ -611,6 +694,10 @@ py32\\python.exe tools\\check_dist_drift.py
 每个 CSV **头部都带完整元数据**（当时的波长、狭缝、光栅、高压、门宽、累加次数…），
 单看文件就能追溯当时怎么设的。
 
+> 诊断日志（谁在什么时候连过仪器、报了什么错、跑了什么命令）在 **`日志\\`** 目录，
+> 按天分文件、**保留 180 天**，与上面的**测量数据分开**存放 ——
+> 想清空间时不必担心误删数据。
+
 > `_bins.csv` 的头部额外写明时间轴口径：`bin#k 的时刻 = k × T_BIN`（并给出本次档位的
 > T_BIN 实值）。⚠️ 模式 B（内部触发）没有绝对零点 —— 可比较相对时间，
 > **不能据此下寿命结论**。
@@ -624,16 +711,18 @@ py32\\python.exe tools\\check_dist_drift.py
 
 ```
 SpectroConsole\\
-  START_GUI.bat  SELFTEST.bat  ...   启动器
+  START_GUI.bat  SELFTEST.bat  ...   启动器（含 STOP_SERVICE.bat / UNINSTALL.bat）
   README.md                         本文件
   BUILD_INFO.txt  MANIFEST.sha256   构建凭据（版本 / 提交 / 源码校验和）
   暗本底基线.json  暗本底扫描基线.csv  首次使用前自测的暗本底基线
-  sp_gui.py sp_style.py sp_optics.py sp_config.py  界面 + 配置打包（64 位 Python 跑）
+  sp_gui.py sp_style.py sp_optics.py sp_config.py sp_log.py  界面 + 配置打包 + 统一日志
   py32\\                               后端 + 自带的 32 位 Python 解释器
   dll\\                                ShamrockCIF.dll + atshamrock.dll
-  tools\\                              自检 6 件套 + 出图
+  tools\\                              自检 6 件套 + 出图 + 静默异常审计
   文档\\                               使用手册（.md + **.html**）+ 图示\\ + 程序说明 + 文件清单
+                                      + LICENSE + THIRD_PARTY_NOTICES.md + CHANGELOG.md
   现场验证_SR430快照\\                  数据输出（程序自动建）
+  日志\\                               诊断日志（程序自动建，保留 180 天）
 ```
 
 > 📖 **手册有两份**：`文档\\光谱仪使用手册.html` 是给人看的 —— 6 张彩色 SVG 图**内嵌**在文件里，
@@ -642,11 +731,40 @@ SpectroConsole\\
 
 ---
 
+## 卸载 / 换机器
+
+这套程序是**绿色软件**：不写注册表、不装 Windows 服务、不建开始菜单快捷方式、
+不往本目录之外放任何文件。所以"卸载"就是**把整个文件夹删掉**。
+
+换机器或彻底不用了，双击 **`UNINSTALL.bat`**，它按顺序做三件事（**它自己不删任何东西**）：
+
+1. **停掉常驻服务** —— 释放仪器、把 PMT 高压归零（**不先做这步就直接删文件夹，
+   仪器可能被锁住，界面上什么也连不上**）。
+2. **备份根目录下的 `*.json` / `*.csv`** —— 也就是「光学条件」与两份暗本底基线，
+   复制到**同级目录**的 `SpectroConsole_keep\\`。重装时把这两个文件拷回去即可，
+   免得重新遮光测十几分钟。
+3. **列出包里的子目录**（测量数据、日志在其中）并打开文件夹，你自己决定删不删。
+
+> ⚠️ **删之前请确认**：`现场验证_SR430快照\\` 里的 `spectrum_*.csv` / `timescan_*.csv`
+> 是你的**测量结果**，`UNINSTALL.bat` **不会**替你搬走；`日志\\` 是诊断日志（可以不管）。
+>
+> ✅ **不用卸的**：NI-488.2、FTDI 驱动、64 位 Python 3.13 —— 它们是系统级的，
+> 不是这个程序装的，留着不影响，别的软件可能也要用。
+>
+> 🔁 **更新到新版本**（而不是卸载）的正确顺序见包内 `文档\\CHANGELOG.md` 与开发仓库的
+> `docs\\contract\\版本更新与回滚流程.md`：**先导出配置 → 停服务 → 旧目录改名留档 →
+> 放新包 → `CHECK_ENV.bat` → `SELFTEST.bat` → 导入配置 → 空跑一次**。
+
+---
+
 ## 出问题先看这三处
 
 1. **`文档\\光谱仪使用手册.html`** —— 第一部分 §九是故障速查（浏览器打开，有目录）
 2. **`文档\\程序说明.md`** —— 第十节列了已知限制
-3. `gui_fatal.log` —— 界面起不来时，报错写在这儿
+3. **`日志\\fatal_*.log`** —— 界面点开就崩时，报错写在这儿（程序启动时会告诉你文件名）
+
+> 还有两处日志：`日志\\daemon_*.log`（后端）与 `日志\\gui_*.log`（界面），
+> 都在 `日志\\` 目录、按天分文件、保留 180 天。想看清空策略见上面「数据落在哪」。
 
 ## 三条安全红线（贴墙上）
 
@@ -757,7 +875,8 @@ def main():
     os.makedirs(DIST)
 
     # ---------- 1) 64 位侧 ----------
-    for name in ('sp_gui.py', 'sp_style.py', 'sp_optics.py', 'sp_config.py'):
+    for name in ('sp_gui.py', 'sp_style.py', 'sp_optics.py', 'sp_config.py',
+                 'sp_log.py'):
         src = os.path.join(BASE, name)
         if not os.path.isfile(src):
             raise SystemExit('[FAIL] 缺文件：%s' % src)
@@ -841,6 +960,14 @@ def main():
                 u'程序会自动建这个目录；这里的 _说明.txt 只是为了方便拷包时目录不丢。\n')
     print('  + 现场验证_SR430快照\\')
 
+    # 诊断日志目录（sp_log.py 会按需自动建；这里预建一个，拷包时目录不会丢）
+    logd = os.path.join(DIST, '日志')
+    os.makedirs(logd, exist_ok=True)
+    with io.open(os.path.join(logd, '_说明.txt'), 'w', encoding='utf-8') as f:
+        f.write(u'诊断日志落在这一层：sp_log.py 自动写，按天分文件，保留 180 天。\n'
+                u'与上一层的测量数据分开存放，清空间时不必担心误删数据。\n')
+    print('  + 日志\\')
+
     # ---------- 7) .bat ----------
     w('_find_python.bat', FIND_PY_HOOK)
     w('FIND_PYTHON.bat', FIND_PY_BAT)
@@ -850,6 +977,7 @@ def main():
     w('START_CONSOLE.bat', START_CONSOLE_BAT)
     w('START_SERVICE.bat', START_SERVICE_BAT)
     w('STOP_SERVICE.bat', STOP_SERVICE_BAT)
+    w('UNINSTALL.bat', UNINSTALL_BAT)
     w('SELFTEST.bat', SELFTEST_BAT)
     for b in WRITTEN:
         print('  + %s' % b)

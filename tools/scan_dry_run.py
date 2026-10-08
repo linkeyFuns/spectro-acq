@@ -17,6 +17,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import inspect
 import tempfile
@@ -29,6 +30,7 @@ sys.path.insert(0, BASE)
 
 # ★ 必须在 import sp_worker 之前重定向快照目录，避免污染真实数据
 import sp_worker  # noqa: E402
+import sp_log     # noqa: E402  统一日志落盘（用例 30）
 
 FAILS = []
 
@@ -2350,6 +2352,184 @@ def main():
         check('29s 界面把"刻度无固定换算"这句话写出来（现场才有依据讲清楚）',
               u'无固定换算' in _gui29)
 
+        # ---------- 用例 30：统一日志 sp_log（2026-10-08）----------
+        print('[30] 统一日志：路径 / 按天分文件 / 保留策略 / 失败不静默')
+        import datetime as _dt30
+        _log30 = tempfile.mkdtemp(prefix='splog30_')
+        try:
+            check('30a 日志落在 <根>/日志/ 下（与测量数据分目录，清空间不误删）',
+                  os.path.basename(sp_log.log_dir(_log30)) == u'日志')
+            check('30b 文件名为 <tag>_YYYYMMDD.log（按天分文件 = 天然轮转）',
+                  os.path.basename(sp_log.log_path('gui', _log30,
+                                                   _dt30.date(2026, 1, 2)))
+                  == 'gui_20260102.log')
+
+            _p30 = sp_log.log_path('worker', _log30, _dt30.date(2026, 3, 4))
+            check('30c 目录不存在时 write 自动创建',
+                  not os.path.isdir(sp_log.log_dir(_log30)))
+            _ok30 = sp_log.write('worker', u'第一行', _log30, _dt30.date(2026, 3, 4))
+            sp_log.write('worker', u'第二行', _log30, _dt30.date(2026, 3, 4))
+            _l30 = [x for x in io.open(_p30, encoding='utf-8').read().split('\n')
+                    if x.strip()]
+            check('30d write 返回 True 且是**追加**（两次写 → 两行）',
+                  _ok30 is True and len(_l30) == 2, repr(_l30))
+            check('30e 每行带时分秒前缀',
+                  bool(_l30) and re.match(r'^\d\d:\d\d:\d\d  ', _l30[0]) is not None,
+                  repr(_l30[0]) if _l30 else u'(无)')
+
+            # 保留策略：判据 = **文件名里的日期**（不是 mtime —— 整目录拷贝后
+            # mtime 会全变成拷贝时间，按 mtime 判断会误删真正有记录的日志）
+            _d30 = _dt30.date(2026, 6, 1)
+            for _i in (0, 30, 179, 180, 181, 400):
+                sp_log.write('daemon', u'%d 天前' % _i, _log30,
+                             _d30 - _dt30.timedelta(days=_i))
+            _ld30 = sp_log.log_dir(_log30)
+            io.open(os.path.join(_ld30, 'notes.log'), 'w',
+                    encoding='utf-8').write(u'别删我')
+            io.open(os.path.join(_ld30, 'keep.txt'), 'w',
+                    encoding='utf-8').write(u'别删我')
+            _now30 = time.time()
+            os.utime(os.path.join(_ld30, 'daemon_20251202.log'), (_now30, _now30))
+            _old30 = _now30 - 400 * 86400
+            os.utime(os.path.join(_ld30, 'daemon_20260601.log'), (_old30, _old30))
+
+            _del30, _kept30 = sp_log.prune(_log30, 180, _d30)
+            _after30 = sorted(os.listdir(_ld30))
+            check('30f 删掉超过保留期的（181 / 400 天前）',
+                  'daemon_20251202.log' not in _after30
+                  and 'daemon_20250427.log' not in _after30, repr(_after30))
+            check('30g 边界：恰好 180 天**不删**（只有 age > keep 才删）',
+                  'daemon_20251203.log' in _after30
+                  and 'daemon_20251204.log' in _after30)
+            check('30h ★ 判据是「文件名里的日期」而不是 mtime'
+                  '（整目录拷贝后 mtime 全会变，按 mtime 会误删）',
+                  'daemon_20251202.log' not in _after30
+                  and 'daemon_20260601.log' in _after30)
+            check('30i 不认识的文件名一律保留（宁可留着，不可误删）',
+                  'notes.log' in _after30 and 'keep.txt' in _after30, repr(_after30))
+            check('30j prune 返回值 = (删除数, 保留数)',
+                  _del30 == 2 and _kept30 == 7, '%r' % ((_del30, _kept30),))
+            check('30l 保留期 = 180 天（现场可能隔几个月才用一次，别随手改小）',
+                  sp_log.KEEP_DAYS == 180)
+
+            # 写入失败：不抛异常、返回 False（采集不能被日志打断），但必须喊一声
+            _bad30 = os.path.join(_log30, 'not_a_dir')
+            io.open(_bad30, 'w', encoding='utf-8').write(u'x')
+            sp_log._ERR_ONCE[:] = []
+            check('30k 写入失败不抛异常、返回 False（不能因日志写不出而中断采集）',
+                  sp_log.write('t', u'x', _bad30) is False)
+            sp_log._ERR_ONCE[:] = []
+
+            # 源码守卫：旧的三套各写各的已收拢到唯一实现
+            def _rd30(p):
+                with io.open(os.path.join(BASE, p), encoding='utf-8') as f:
+                    return f.read()
+            _sd30 = _rd30('py32/spectro_daemon.py')
+            _sg30 = _rd30('sp_gui.py')
+            _sw30 = _rd30('py32/sp_worker.py')
+            check('30m daemon 不再自己拼日志路径（改走 sp_log）',
+                  "sp_log.write('daemon'" in _sd30
+                  and "'daemon_%s.log'" not in _sd30)
+            check('30n 界面会话日志改走 sp_log（不再写 gui_session_*.log）',
+                  "sp_log.write('gui'" in _sg30
+                  and 'gui_session_%s.log' not in _sg30)
+            # ⚠ 不能用 inspect.getsource —— dry run 早先把 log_to_file 打桩成了
+            #   lambda（见本文件顶部的打桩段），getsource 只会拿到那一行桩。
+            #   所以这里直接查**源文件文本**里的函数体（与用例 29f 同一类坑）。
+            _i30 = _sw30.find('def log_to_file(msg):')
+            _b30 = _sw30[_i30:_i30 + 900] if _i30 >= 0 else ''
+            check('30o worker 的业务流水写入失败不再静默（不再裸 except: pass）',
+                  _i30 >= 0 and '_LOG_ERR_ONCE' in _b30 and 'stderr' in _b30)
+            check('30p 三个程序都走同一个 sp_log（不再各自实现一套）',
+                  'import sp_log' in _sd30 and 'import sp_log' in _sg30
+                  and 'import sp_log' in _sw30)
+        finally:
+            shutil.rmtree(_log30, ignore_errors=True)
+
+        # ---------- 用例 31：静默吞异常治理（2026-10-08）----------
+        print('[31] 静默吞异常：关键路径不再无声')
+        _r31 = subprocess.run(
+            [sys.executable, os.path.join(BASE, 'tools', 'audit_silent_except.py')],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        _o31 = _r31.stdout.decode('utf-8', 'replace')
+        check('31a 审计工具能跑通（把 except: pass 连"在哪个函数里"一起列出来）',
+              _r31.returncode == 0 and u'静默吞异常审计' in _o31 and u'合计' in _o31,
+              _o31[-200:])
+
+        def _rd31(p):
+            with io.open(os.path.join(BASE, p), encoding='utf-8') as f:
+                return f.read()
+        _sw31 = _rd31('py32/sp_worker.py')
+        _sc31 = _rd31('py32/spectro_console.py')
+        _sd31 = _rd31('py32/spectro_daemon.py')
+        check('31b do_scan 参数无法识别时**报出来**'
+              '（原来静默改用默认值，人以为按自己说的扫了）',
+              u'扫描参数 %s=%r 无法识别' in _sw31)
+        check('31c do_tscan 同上', u'时间扫描参数 %s=%r 无法识别' in _sw31)
+        check('31d 控制台业务日志写失败不再静默', '_LOG_ERR_ONCE' in _sc31)
+        check('31e ★ 写基线失败不再照样报「已存 …与 暗本底基线.json」'
+              '（数据没落盘却报成功，是最坏的一种静默）',
+              u'暗本底基线.json 写入失败' in _sc31)
+        check('31f daemon 客户端命令循环异常会记一行（原来整段静默，掉线无迹可查）',
+              u'客户端命令循环异常' in _sd31)
+        check('31g 波长标定写完流水失败会提示',
+              u'操作日志写入失败' in _rd31('py32/sp_wavelength_cal.py'))
+
+        # ---------- 用例 32：发布包该带的东西带齐了（2026-10-08）----------
+        # 分两半，因为**开发树与发布包长得不一样**：
+        #   ① 产物检查（32a~32c）：许可/第三方声明/变更记录文件到底在不在。
+        #      开发树在根目录，发布包在 `文档\` 下 —— 两处都找，找着就算过。
+        #   ② 打包脚本检查（32d~32f）：看 tools\build_dist.py 的**源码文本**。
+        #      ⚠ build_dist.py **不进发布包**（它是开发机专用），所以在包内跑本用例
+        #      时必须跳过 —— 第一版直接 open() 它，导致包内干跑报 FileNotFoundError
+        #      （与用例 28 那个"发布包里没有这两份文件→现场假失败"是同一类坑）。
+        # 为什么值得测：这些清单掉一项，打包照样成功、包看上去也正常，
+        # 但现场就少了许可/卸载器 —— 属于"没人会发现"的回归。
+        print('[32] 发布包内容：许可 / 卸载器 / 变更记录 都在清单里')
+
+        def _find32(name):
+            for cand in (os.path.join(BASE, name), os.path.join(BASE, '文档', name)):
+                if os.path.isfile(cand):
+                    return cand
+            return None
+        check('32a LICENSE 随包分发（内部许可，分发时必须有）',
+              _find32('LICENSE') is not None)
+        check('32b THIRD_PARTY_NOTICES.md 随包分发'
+              '（Andor DLL / 内嵌 Python 的再分发边界，唯一凭据）',
+              _find32('THIRD_PARTY_NOTICES.md') is not None)
+        check('32c CHANGELOG.md 随包分发（现场看得见"这版和上版差在哪"）',
+              _find32('CHANGELOG.md') is not None)
+
+        _bd32p = os.path.join(BASE, 'tools', 'build_dist.py')
+        if not os.path.isfile(_bd32p):
+            print('  ⚠ 跳过 32d~32g：本目录没有 tools\\build_dist.py（说明跑的是发布包，'
+                  '打包脚本是开发机专用的）')
+        else:
+            with io.open(_bd32p, encoding='utf-8') as f:
+                _bd32 = f.read()
+            _k32 = _bd32.find('DOCS = [')
+            _docs32 = _bd32[_k32:][:_bd32[_k32:].find(']') + 1]
+            check('32d LICENSE / 第三方声明 / 变更记录都在打包白名单里',
+                  u"'LICENSE'" in _docs32
+                  and u"'THIRD_PARTY_NOTICES.md'" in _docs32
+                  and u"'CHANGELOG.md'" in _docs32)
+            check('32e UNINSTALL.bat 已定义且已登记写包',
+                  'UNINSTALL_BAT = r"""' in _bd32
+                  and u"w('UNINSTALL.bat', UNINSTALL_BAT)" in _bd32)
+            # 卸载器是 .bat ⇒ w() 里对 .bat 有"纯 ASCII"硬断言；这里再守一次构成，
+            # 因为它自己不删任何东西是**设计承诺**，不该被后来人悄悄改成自动删除。
+            # ⚠ 切片要跳过开头的 """ 定界符本身，否则切片长度只剩 0（第一版就栽在这）。
+            _i32 = _bd32.find('UNINSTALL_BAT = r"""')
+            _un32 = _bd32[_i32 + len('UNINSTALL_BAT = r"""'):]
+            _un32 = _un32[:_un32.find('"""')]
+            check('32f 卸载器自己不删任何东西（只停服务 + 备份 + 打开文件夹）',
+                  u'rd /s /q' not in _un32 and u'del ' not in _un32
+                  and u'sp_daemon_stop.py' in _un32,
+                  'len=%d' % len(_un32))
+            _rd32 = _bd32[_bd32.find('README = u"""'):]
+            check('32g 包内 README 不再把人指向老路径 gui_fatal.log',
+                  u'gui_fatal.log' not in _rd32)
+
         sp_worker.emit = _emit16
     finally:
         sp_worker.time.sleep = real_sleep
@@ -2367,7 +2547,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（29 组用例）')
+    print(' ✓ 全部通过（32 组用例）')
     print('=' * 64)
     return 0
 

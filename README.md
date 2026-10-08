@@ -14,7 +14,7 @@
 |---|---|
 | 起界面（最常用） | `sp_gui.bat`（或发布包里的 `START_GUI.bat`） |
 | 跑全部自检（**不接仪器**，约 1 分钟） | `SELFTEST.bat` |
-| 后端离线干跑（29 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
+| 后端离线干跑（32 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
 | 出谱图 | `tools\plot_spectrum.py --latest`（需隔离环境的 numpy/matplotlib） |
 | 重新打包 | `py32\python.exe tools\build_dist.py` |
 | 核对发布包是否为当前源码 | `py32\python.exe tools\check_dist_drift.py` |
@@ -30,7 +30,7 @@
 | 图形界面 `sp_gui.py` | 64 位 Python 3.13（**目标机自装**，须带 tkinter） | 界面 + 绘图 |
 | 后端采集 `py32\*.py` | **32 位** Python 3.13.1（随包内嵌，`py32\`） | 厂商 DLL（`ShamrockCIF.dll` / `gpib-32.dll`）只有 32 位版本 |
 
-两者通过**本机 socket**通信（默认端口 47699），协议是"一行一条 JSON"。
+两者通过**本机 socket**通信（默认端口 47653；后端可用 `--port` 改），协议是"一行一条 JSON"。
 所以：**两侧解释器不同，不要互相 import**；64 位侧没有 numpy/matplotlib/pandas（也不许装）。
 
 ---
@@ -38,26 +38,32 @@
 ## 目录速查
 
 ```
-sp_gui.py            图形界面（3204 行，tkinter）
+sp_gui.py            图形界面（3212 行，tkinter）
 sp_style.py          界面样式唯一来源（字号 5 档 / 颜色常量）—— sp_gui 里禁裸颜色与字号
 sp_optics.py         人工登记项（SDK 读不到的，如出口手动狭缝的螺旋刻度原值）
 sp_config.py         配置打包/解包（导出导入光学条件 + 两份暗本底基线；不含 tkinter,可离线测)
+sp_log.py            统一日志落盘（32/64 位共用）—— 写 <根>\日志\<tag>_YYYYMMDD.log，保留 180 天
 sp_gui.bat           开发机起界面
 SELFTEST.bat         开发机一键自检（6 项）
 VERSION              版本号（第一行机读）
+README.md            本文件（维护者视角）
+CHANGELOG.md         人读版变更史（改 VERSION 必须同步追加）
+CONTRIBUTING.md      改代码前必读：架构约束 / 自检清单 / 13 条铁律 / 行尾纪律
+THIRD_PARTY_NOTICES.md  第三方组件与再分发边界（Andor DLL / NI-488.2 / 内嵌 Python）
 py32\                32 位后端：sp_worker.py(核心) / sp_bins.py / spectro_daemon.py / sp_paths.py ...
-tools\               测试与工具：scan_dry_run.py(主回归,29 组) / gui_smoke_test.py /
+tools\               测试与工具：scan_dry_run.py(主回归,32 组) / gui_smoke_test.py /
                      check_gui_style.py / log_verify.py / check_curve_text.py /
                      build_dist.py / check_dist_drift.py / plot_spectrum.py /
-                     check_eol.py(行尾守卫，见下)
+                     audit_silent_except.py(静默异常审计) / check_eol.py(行尾守卫，见下)
 tools\onetime\       一次性脚本 36 个（不被产品代码引用）。其中 make_ni_junction.py /
                      restore_desktop_com.py 仍被 repair-ni-paths.bat 调用，不可删
-docs\contract\       长期有效的仪器事实与设计约束 12 篇（改代码时回头查）
+docs\contract\       长期有效的仪器事实与设计约束（含 版本更新与回滚流程 / 工程化取舍与豁免清单）
 docs\archive\        已完成的过程产物 43 篇（留痕，不删）
 光谱仪使用手册.*      使用手册（.html 为交付版，内嵌 SVG 图）
 _tmp_merge\          手册的**源分块**（改手册改这里，再跑 assemble.py 生成成品）
 发布包\SpectroConsole\  可交付包（build_dist.py 生成，不入 git）
-现场验证_SR430快照\    测量数据输出目录（程序自动建）
+日志\                诊断日志输出目录（sp_log.py 管理，程序自动建，保留 180 天，不入 git）
+现场验证_SR430快照\    测量数据输出目录（程序自动建）—— **只放数据，不放日志**
 _归档\               打包留档的压缩包（不入 git）
 ```
 
@@ -65,10 +71,13 @@ _归档\               打包留档的压缩包（不入 git）
 
 ## 改代码前后必须知道的四件事
 
+> 完整的改代码规矩（架构约束 / 13 条铁律 / 测试纪律 / 提交方式）见 `CONTRIBUTING.md`。
+> 这里只放最容易被忽略的四条。
+
 1. **改 `py32\sp_worker.py` 之后必须重启常驻服务**（STOP → START），
    否则跑的还是旧代码。启动时会打印 sp_worker.py 的 mtime，用来核对。
 2. **改完跑自检**：`SELFTEST.bat`。它包含样式收口检查、GUI 无头冒烟、
-   日志分级、曲线几何回归、后端 29 组干跑用例、发布包完整性 —— 全绿才算没改坏。
+   日志分级、曲线几何回归、后端 32 组干跑用例、发布包完整性 —— 全绿才算没改坏。
    曲线相关改动单独跑 `tools\check_curve_text.py`（纯计算，秒级；它**直接 import
    真实 sp_gui 的几何常量**，不是另抄一份公式再自证）。
 3. **测试不许碰真实数据**：自测的 `sp_worker.BASE` 已整体沙箱到临时目录，
@@ -78,6 +87,17 @@ _归档\               打包留档的压缩包（不入 git）
    脚本若以 `newline='\n'`（或二进制解码后按 LF）写回，被改文件会**整份**翻成 LF ——
    不影响运行，但 `git diff` 会把 700 行的文件报成"改了 1400 行"，真实改动被淹没。
    改完跑 `py32\python.exe tools\check_eol.py` 核对（逐文件对比 HEAD 的行尾风格）。
+
+---
+
+## 日志在哪 / 怎么清
+
+- 诊断日志统一落在 **`<根>\日志\`**，按天分文件：`daemon_YYYYMMDD.log`（后端）、
+  `gui_YYYYMMDD.log`（界面）。实现是 `sp_log.py`，程序启动时自动清理 **180 天**前的
+  旧日志（判据是**文件名里的日期**，不是文件时间 —— 现场整目录拷贝会把时间全刷成拷贝时间）。
+- **日志与测量数据分目录**：`现场验证_SR430快照\` 只放测量数据，想清空间时整目录放心清。
+- 另有 `操作日志.md`（业务流水："几点几分测了什么、结果如何"，给人看的），
+  与上面的诊断日志是**两件事**，不参与自动清理。
 
 ---
 
@@ -114,17 +134,19 @@ _归档\               打包留档的压缩包（不入 git）
 
 ## 版本与交付
 
-- 版本号写在 `VERSION` 第一行（现 `1.0.0-rc1`）。加功能 +次版本，修 bug +修订，
-  现场验证通过转正式时去掉 `-rcN`。
+- 版本号写在 `VERSION` 第一行（现 `1.4.0-rc1`）。加功能 +次版本，修 bug +修订，
+  现场验证通过转正式时去掉 `-rcN`。**改这个号必须同步 `CHANGELOG.md`**。
 - 打包时 `tools\build_dist.py` 会把**版本号 + git 提交 + 构建时间 + 每个 .py 的 SHA256**
   写进包内 `BUILD_INFO.txt` / `MANIFEST.sha256`。
 - 交付前跑 `py32\python.exe tools\check_dist_drift.py`：
   在开发机比「包内文件 + 当前源码」，在包内比「包内文件 vs 自己的清单」。
   **这不是形式主义** —— 2026-09 打的包曾漂移 8 天、还在对外显示已判定错误的物理量。
+- 现场更新 / 回滚的步骤见 `docs\contract\版本更新与回滚流程.md`
+  （**先导出配置 → 停服务 → 旧目录整个改名留档 → 替换 → 自检 → 导入配置 → 空跑**）。
 
 ---
 
 ## 许可
 
-内部科研软件，未公开发行。第三方组件（含内嵌 Python 的 PSF 许可）见 `LICENSE`。
-`py32\LICENSE.txt` 是内嵌 Python 的许可全文，**分发时不要删**。
+内部科研软件，未公开发行。第三方组件（含内嵌 Python 的 PSF 许可）见 `LICENSE`
+与 `THIRD_PARTY_NOTICES.md`。`py32\LICENSE.txt` 是内嵌 Python 的许可全文，**分发时不要删**。

@@ -39,6 +39,7 @@ FILES = [
     'sp_style.py',
     'sp_optics.py',
     'sp_config.py',
+    'sp_log.py',
     'tools/build_dist.py',
     'tools/scan_dry_run.py',
     'tools/check_gui_style.py',

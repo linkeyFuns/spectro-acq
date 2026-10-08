@@ -48,18 +48,25 @@ os.add_dll_directory(DLL_DIR)
 # ---------- 基础 IO ----------
 _busy = threading.Lock()
 _busy_flag = {'on': False}
+_LOG_ERR_ONCE = []          # 业务日志写入失败只喊一次，避免刷屏
 
 
 def log(msg):
-    """打日志：屏幕 + 操作日志.md"""
+    """打日志：屏幕 + 操作日志.md
+
+    ★ 2026-10-08：写失败不再静默。磁盘满 / 目录只读时日志会凭空消失，
+      而"日志写不出来"恰恰是最需要知道的事。
+    """
     stamp = datetime.datetime.now().strftime('%H:%M:%S')
     print('[%s] %s' % (stamp, msg))
     try:
         line = '- %s  %s\n' % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), msg)
         with open(LOG_PATH, 'a', encoding='utf-8') as f:
             f.write(line)
-    except OSError:
-        pass
+    except OSError as e:
+        if not _LOG_ERR_ONCE:
+            _LOG_ERR_ONCE.append(1)
+            print('  ⚠ 操作日志写入失败（%s）：%s' % (e, LOG_PATH))
 
 
 def info(msg):
@@ -559,14 +566,17 @@ def do_darkbase(n=30):
         f.write('index,cps\n')
         for i, v in enumerate(vals):
             f.write('%d,%.0f\n' % (i, v))
+    # ★ 2026-10-08：原来写失败是 pass，紧接着照样打印"已存 … 与 暗本底基线.json"
+    #   —— **数据没落盘却报成功**，是最坏的一种静默。
     try:
         with open(os.path.join(BASE, '暗本底基线.json'), 'w', encoding='utf-8') as f:
             json.dump({'n': len(vals), 'mean': mean, 'std': std, 'cv': cv,
                        'ts': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')},
                       f, ensure_ascii=False, indent=1)
-    except OSError:
-        pass
-    info('   已存 %s 与 暗本底基线.json' % os.path.basename(path))
+        info('   已存 %s 与 暗本底基线.json' % os.path.basename(path))
+    except OSError as e:
+        info('   已存 %s' % os.path.basename(path))
+        info('   ⚠ 暗本底基线.json 写入失败：%s（下次扫描将无基线可用）' % e)
     log('暗本底基线 %.0f cps (CV %.1f%%)' % (mean, cv))
 
 

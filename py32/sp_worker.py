@@ -27,6 +27,7 @@ sys.path.insert(0, BASE)          # 根目录：sp_optics（人工登记的光�
 import sp_lock  # noqa: E402  单实例锁：同一台仪器只能被一个程序占用
 import sp_optics  # noqa: E402  人工登记项（SDK 读不到的，如出口手动狭缝）
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（三个程序共用，见该文件头注释）
+import sp_log  # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
 DLL_DIR = sp_paths.DLL_DIR        # 三级回退：环境变量 → <根>/dll → 开发工作区旧位置
 SNAP_DIR = sp_paths.SNAP_DIR
 LOG_PATH = sp_paths.LOG_PATH
@@ -195,13 +196,29 @@ def emit(obj):
     sys.stdout.flush()
 
 
+_LOG_ERR_ONCE = []          # 业务日志写入失败只喊一次，避免刷屏
+
+
 def log_to_file(msg):
+    """业务流水 —— 写 `操作日志.md`（给人看的"几点几分测了什么、结果如何"）。
+
+    ⚠ 它与 `sp_log`（诊断日志，`<根>/日志/`）是**两件事**：这里是**结果**（人读、
+      长期留存），sp_log 是**过程**（排障）。刻意不合并 —— 合并只会让两边都变难读。
+    ★ 2026-10-08：写失败不再静默。磁盘满 / 目录只读时日志会凭空消失，
+      而"日志写不出来"恰恰是最需要知道的事。
+    """
     try:
         with open(LOG_PATH, 'a', encoding='utf-8') as f:
             f.write('- %s  %s\n'
                     % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), msg))
-    except OSError:
-        pass
+    except OSError as e:
+        if not _LOG_ERR_ONCE:
+            _LOG_ERR_ONCE.append(1)
+            try:
+                sys.stderr.write('sp_worker: 操作日志写入失败（%s）：%s\n' % (e, LOG_PATH))
+                sys.stderr.flush()
+            except Exception:
+                pass
 
 
 def _stamp():
@@ -2147,7 +2164,10 @@ class Worker:
                 try:
                     c[k] = type(c[k])(v)
                 except (TypeError, ValueError):
-                    pass
+                    # ★ 2026-10-08：原来这里是 pass —— 传 step=abc 这种进去，
+                    #   程序会**静默改用默认值**扫描，而人以为按自己说的扫了。
+                    emit({'t': 'issue', 'msg': '扫描参数 %s=%r 无法识别，该项已改用默认值 %r'
+                                               % (k, v, c[k])})
         start, stop, step = c['start'], c['stop'], c['step']
         nrec = max(1, int(c['nrec']))
 
@@ -2713,7 +2733,9 @@ class Worker:
                 try:
                     c[k] = type(c[k])(v)
                 except (TypeError, ValueError):
-                    pass
+                    # ★ 2026-10-08：与 do_scan 同 —— 静默回退默认值 = 静默跑错参数
+                    emit({'t': 'issue', 'msg': '时间扫描参数 %s=%r 无法识别，该项已改用默认值 %r'
+                                               % (k, v, c[k])})
 
         # ---- 参数解析与合法性 ----
         wl_req = c['wl']
@@ -3520,7 +3542,13 @@ def main():
                                    '关掉多余的再启动' % (holder.get('pid'), holder.get('owner'))})
         emit({'t': 'done', 'cmd': 'lock-busy'})
         sys.exit(3)
+    # 启动清理：<根>/日志/ 只保留近 sp_log.KEEP_DAYS 天（以前只增不减）
+    _del, _kept = sp_log.prune()
     w = Worker()
+    # 注意：本进程 stdout 是 JSON 协议，**不能 print** —— 诊断走 sp_log 写文件
+    sp_log.write('worker', 'worker 启动 pid=%d%s'
+                 % (os.getpid(),
+                    '，清理日志 %d 个（保留 %d 个）' % (_del, _kept) if _del else ''))
     emit({'t': 'ready'})
     cmds = _q.Queue()
 

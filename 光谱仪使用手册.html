@@ -448,7 +448,7 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 </tr>
 <tr>
 <td>界面起不来</td>
-<td>换 <code>RUN_SPECTRO_GUI_DEBUG.bat</code>，黑窗口保留报错；或看 <code>gui_fatal.log</code></td>
+<td>换 <code>RUN_SPECTRO_GUI_DEBUG.bat</code>，黑窗口保留报错；或看 <code>日志\fatal_&lt;日期&gt;.log</code></td>
 </tr>
 <tr>
 <td>单色仪连不上 / 卡住</td>
@@ -1967,7 +1967,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <p>关掉之后，双击 <code>RUN_SPECTRO_GUI.bat</code> 会自动重新拉起服务。
 另外：即使服务异常残留，程序也会自动清理失效的锁，不会卡住下次启动。</p>
 <blockquote>
-<p>出错排查顺序：① 用 <code>RUN_SPECTRO_GUI_DEBUG.bat</code> 启动看报错 → ② 看 <code>现场验证_SR430快照\gui_fatal.log</code> → ③ 仪器卡住时跑 <code>fix_mono_usb_admin.bat</code>（管理员，软拔插）→ ④ 把报错截图发阿七。</p>
+<p>出错排查顺序：① 用 <code>RUN_SPECTRO_GUI_DEBUG.bat</code> 启动看报错 → ② 看 <code>日志\fatal_&lt;日期&gt;.log</code> → ③ 仪器卡住时跑 <code>fix_mono_usb_admin.bat</code>（管理员，软拔插）→ ④ 把报错截图发阿七。</p>
 </blockquote>
 <hr />
 <h3 id="_36">十一、控制台小程序与图形界面</h3>
@@ -2049,7 +2049,8 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <p>⚠️ <strong><code>sp_gui.py</code> 必须留在工作区根目录</strong>，不要放回 <code>py32\</code>：<code>py32\</code> 是 32 位 Python 的安装目录，里面直接放着 32 位的 <code>_socket.pyd</code>，64 位 Python 运行"位于 py32 里的脚本"会加载到 32 位模块并报 <code>DLL load failed while importing _socket</code>。</p>
 <p>界面和控制台<strong>别同时开</strong>——程序已内置<strong>单实例锁</strong>：后启动的那个会直接拒绝并提示，不会出现"两个都连不上"的怪现象。</p>
 <p><strong>连不上时的排查顺序</strong>：① 看界面提示是否"被占用"（关掉多余窗口）→ ② 等程序自己重试（它会等 20 秒再试、再软复位）→ ③ 跑 <code>fix_mono_usb_admin.bat</code>（管理员软拔插）→ ④ 拔插 USB 线 → ⑤ 查摆镜位置。
-诊断材料：<code>sham_probe.log</code>（每次探测各阶段耗时）、<code>现场验证_SR430快照\gui_session_&lt;日期&gt;.log</code>（界面全部事件）。
+诊断材料：<code>sham_probe.log</code>（每次探测各阶段耗时）、<code>日志\gui_&lt;日期&gt;.log</code>（界面全部事件）、
+<code>日志\daemon_&lt;日期&gt;.log</code>（后端命令与报错）。诊断日志按天分文件、保留 180 天。
 程序每次探测都会写 <code>sham_probe.log</code>（含各阶段耗时），失败后把这份日志发我即可定位。</p>
 </blockquote>
 <hr />
@@ -2130,7 +2131,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 </tr>
 <tr>
 <td><code>tools\scan_dry_run.py</code></td>
-<td>扫描<strong>离线自测</strong>（不连仪器，15 组用例）</td>
+<td>扫描<strong>离线自测</strong>（不连仪器，用假仪器跑全套用例）</td>
 <td><code>py32\python.exe tools\scan_dry_run.py</code></td>
 </tr>
 <tr>
@@ -3773,7 +3774,7 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 &lt;64位Python&gt; tools\check_curve_text.py     # ⑤ 曲线刻度/轴标题几何（防叠字、防被框切）
 
 # ④⑥ 用 32 位那个跑（后端同一个解释器）
-py32\python.exe -u tools\scan_dry_run.py        # ④ 后端干跑：29 组用例，假仪器
+py32\python.exe -u tools\scan_dry_run.py        # ④ 后端干跑：32 组用例，假仪器
 py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有没有被改过
 </code></pre>
 <blockquote>
@@ -3802,7 +3803,7 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <td>全部一致 ✅</td>
 </tr>
 <tr>
-<td>④ 后端干跑（29 组，约 300 条断言）</td>
+<td>④ 后端干跑（32 组，约 300 条断言）</td>
 <td>全通过 ✅</td>
 </tr>
 <tr>
@@ -3851,11 +3852,22 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <td>根目录 <code>光学条件.json</code></td>
 </tr>
 <tr>
-<td>操作流水</td>
+<td>操作流水（几点几分测了什么、结果如何）</td>
 <td>根目录 <code>操作日志.md</code></td>
+</tr>
+<tr>
+<td><strong>诊断日志</strong>（谁连过仪器、报了什么错、跑了什么命令）</td>
+<td><code>日志\daemon_YYYYMMDD.log</code>、<code>日志\gui_YYYYMMDD.log</code></td>
 </tr>
 </tbody>
 </table>
+<blockquote>
+<p><strong>测量数据与诊断日志是分开的两个目录</strong>（2026-10-08 起）：<code>现场验证_SR430快照\</code>
+里只有测量结果，<code>日志\</code> 里只有诊断日志。诊断日志按天分文件、<strong>保留 180 天</strong>后
+程序启动时自动清理（判据是文件名里的日期，不是文件时间——整目录拷贝会把时间全刷新），
+所以想清空间时整目录放心清，不必逐个辨认。
+另有一个 <code>日志\fatal_*.log</code>：<strong>界面一点开就崩</strong>时才生成，报错在里面。</p>
+</blockquote>
 <p>每个 CSV <strong>头部都带完整的元数据</strong>（当时波长/狭缝/光栅/高压/BWTH/累加次数…），
 所以单看文件就能追溯当时是怎么设的，不用另外记本子。</p>
 <p><strong>★ 暗本底基线会连"测量条件"一起存</strong>（2026-10-08 起）：高压、光栅位、入缝、
@@ -3901,6 +3913,13 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <blockquote>
 <p>导入只认上面这三个文件名；包里出现别的名字会<strong>整包拒绝</strong>，一个字节都不写。</p>
 </blockquote>
+<p><strong>不再用这台机器了（卸载）</strong>：本程序是<strong>绿色软件</strong>（不写注册表、不装服务、不建快捷方式），
+"卸载"就是<strong>删掉整个文件夹</strong>。删之前双击 <strong><code>UNINSTALL.bat</code></strong>，它会：
+①停掉常驻服务（释放仪器、<strong>PMT 高压归零</strong>）→ ②把根目录的 <code>*.json</code>/<code>*.csv</code>
+（光学条件 + 两份暗本底基线）复制到<strong>同级目录</strong>的 <code>SpectroConsole_keep\</code> →
+③列出包内子目录并打开文件夹。<strong>它自己不删任何东西</strong> ——
+<code>现场验证_SR430快照\</code> 里的测量结果要你自己决定留不留。
+NI-488.2 / FTDI 驱动 / 64 位 Python 是系统级的，<strong>不用卸</strong>。</p>
 <h3 id="_50">七、出图</h3>
 <pre><code>&lt;隔离环境python&gt; tools\plot_spectrum.py --latest            # 画最近一条谱
 &lt;隔离环境python&gt; tools\plot_spectrum.py --latest --log       # 纵轴取对数（强弱差很大时用）

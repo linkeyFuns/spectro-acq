@@ -29,8 +29,10 @@ import time
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(BASE, 'py32'))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, BASE)                       # 根目录：sp_log（统一日志）
 
 import sp_lock          # noqa: E402
+import sp_log           # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
 import sp_worker as sw  # noqa: E402
 
 HOST = '127.0.0.1'
@@ -134,14 +136,9 @@ class Hub:
             print(line, flush=True)
         except Exception:
             pass
-        try:
-            path = os.path.join(BASE, '现场验证_SR430快照',
-                                'daemon_%s.log' % time.strftime('%Y%m%d'))
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, 'a', encoding='utf-8') as f:
-                f.write('%s  %s\n' % (time.strftime('%H:%M:%S'), line))
-        except OSError:
-            pass
+        # ★ 2026-10-08：统一到 <根>/日志/daemon_YYYYMMDD.log —— 与**测量数据**
+        #   分目录（以前混在 现场验证_SR430快照\ 里），且写入失败不再静默。
+        sp_log.write('daemon', line)
 
     # ---- 客户端 ----
     def add_client(self, conn, f):
@@ -259,8 +256,10 @@ def client_thread(hub, conn):
             if sw.apply_control(hub.w, cmd):
                 continue
             hub.push(cmd)
-    except Exception:
-        pass
+    except Exception as e:
+        # ★ 2026-10-08：原来整段静默 —— 客户端"莫名掉线"时没有任何线索可查。
+        sp_log.write('daemon', '客户端命令循环异常（本连接将关闭）：%s: %s'
+                     % (type(e).__name__, e))
     finally:
         hub.drop_client(conn, f)
         try:
@@ -294,6 +293,12 @@ def main():
         print('=' * 58, flush=True)
         time.sleep(3)
         sys.exit(3)
+
+    # 启动时清理过期日志（<根>/日志/，默认保留 sp_log.KEEP_DAYS 天）
+    _del, _kept = sp_log.prune()
+    if _del:
+        print('日志清理：删除 %d 个超过 %d 天的旧日志（保留 %d 个）'
+              % (_del, sp_log.KEEP_DAYS, _kept), flush=True)
 
     hub = Hub(sw.Worker())
     sw.emit = hub.emit        # worker 内部所有事件改为广播给客户端

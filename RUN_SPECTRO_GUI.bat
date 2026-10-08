@@ -35,7 +35,7 @@ echo ===========================================================
 echo.
 "%PY%" -u "%~dp0sp_gui.py"
 echo.
-echo (send a screenshot of this window; log: gui_fatal.log)
+echo (send a screenshot of this window; log: fatal_YYYYMMDD.log in the log folder)
 pause
 exit /b 1
 

@@ -29,7 +29,7 @@ echo ===========================================================
 echo  Service exited (code %RC%)
 echo   - "already running" above means it is fine: just open the GUI
 echo   - otherwise send a screenshot of this window
-echo     log: daemon_YYYYMMDD.log inside the snapshot folder
+echo     log: daemon_YYYYMMDD.log in the log folder
 echo ===========================================================
 pause
 exit /b %RC%
