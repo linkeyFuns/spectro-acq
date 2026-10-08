@@ -100,7 +100,38 @@ def exit_slit_text():
 #   必须靠"同一刻度 + 同一组数据"才能自洽比较。
 #   ⇒ 保留 slit_from_slots / slots_to_um 仅为兼容旧数据，**界面不再展示换算结果**。
 SLOT_UM = 10.0            # 【已废弃】仅用于解读历史登记值，不要在界面上展示
-SLOT_MAX = 300            # 满量程 300 小格 = 3 mm（历史值）
+SLOT_MAX = 300            # 满量程 300 小格（= EXIT_SLOT_FULL_SCALE 的历史别名，新代码别用）
+
+# ---- 出口手动狭缝：螺旋刻度满量程（现场规格，**不是**缝宽换算）----
+# ★ 2026-10-08（fun 现场提供，写入程序）：这把出口手动狭缝的螺旋刻度
+#   满量程 = 300 小格；当天实测登记值 = 25 小格。
+#   ⚠ 它只是**刻度域的边界**，唯一用途是校验人工登记值有没有填错。
+#     **不是**刻度→缝宽的换算关系 —— 那条关系至今没有定论：手册里能查到的
+#     只有 Andor 原厂**电动**狭缝组件（Shamrock 500i 用户指南 §4.6：
+#     缝宽 10~2500 µm、步进 2.5 µm），而现场这只出口狭缝是**手动件、SDK 读不到**，
+#     手册没有它的规格；刻度与缝宽的对应随装配深度变（2026-09-23 实测拧 33 小格
+#     cps 不升，r=0.336）。⇒ 界面/数据/文档一律只登记刻度原值。
+EXIT_SLOT_FULL_SCALE = 300
+
+
+def exit_slot_validate(text):
+    """校验人工登记的出口狭缝刻度 → (状态, 提示文本)。
+
+    状态：'empty' 未登记 | 'ok' 在量程内 | 'out' 超量程 | 'text' 自由文本
+    ★ 只判"刻度域"，**绝不换算 µm**（刻度与缝宽没有确定关系，fun 2026-10-07）。
+    """
+    s = (text or '').strip()
+    if not s:
+        return 'empty', '未登记'
+    try:
+        n = float(s)
+    except (TypeError, ValueError):
+        return 'text', '自由文本登记（非纯刻度值）'
+    if n < 0 or n > EXIT_SLOT_FULL_SCALE:
+        return 'out', '刻度 %g 超出满量程 %d 格，请核对旋钮读数' % (n, EXIT_SLOT_FULL_SCALE)
+    if abs(n - round(n)) > 1e-9:
+        return 'ok', '刻度 %.1f / %d 格' % (n, EXIT_SLOT_FULL_SCALE)
+    return 'ok', '刻度 %d / %d 格' % (int(round(n)), EXIT_SLOT_FULL_SCALE)
 
 
 def slit_from_slots(slots):

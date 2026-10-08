@@ -1717,13 +1717,18 @@ class Worker:
 
     # ---------- 随波长扫描的暗本底基线（fun 2026-10-07 提的设计）----------
     @long_task
-    def do_darkscan(self, start=400.0, stop=700.0, step=5.0, nrec=1, bwth=-1):
+    def do_darkscan(self, start=400.0, stop=700.0, step=5.0, nrec=1, bwth=-1, tag=''):
         """★ 逐波长测暗本底 → 暗本底扫描基线.csv（每个波长一个暗值）。
 
         为什么需要（fun 的设计是对的）：暗计数**本身依赖波长**
         （PMT 量子效率、滤光片透过率、光栅闪耀都随 λ 变）。
         拿"一个固定波长的暗值"去扣 400~700 整段，物理上是错的。
         这个函数扫一遍整段遮光，得到真正能逐点扣的基线。
+
+        ★ 2026-10-08（fun）：正式件仍写固定名 `暗本底扫描基线.csv`（扫描扣减按
+          固定名取），但**同时**在 `现场验证_SR430快照/` 另存一份带时间戳 + tag 的副本。
+          原因：排查时常常连跑好几遍（换高压 / 换狭缝 / 换参数），固定名会被后一遍
+          **静默覆盖** —— 10-08 实测丢过一次 HV=0 的整条曲线，只剩日志里一个均值。
         """
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线'})
@@ -1799,17 +1804,40 @@ class Worker:
 
         vals = [r[1] for r in rows]
         mean = statistics.mean(vals)
+
+        def _write_csv(path, role):
+            """把这份基线写成一个 CSV。role 只进注释头，用来区分正式件/归档件。"""
+            with open(path, 'w', encoding='utf-8', newline='') as f:
+                f.write('# 暗本底扫描基线（逐波长）  %s\n' % self._meta_line('').strip())
+                f.write('# ts=%s  n=%d  mean=%.1f  min=%.1f  max=%.1f  BWTH=%d window=%.4f\n'
+                        % (time.strftime('%Y-%m-%d %H:%M:%S'), len(rows), mean,
+                           min(vals), max(vals), want, self.rec_window))
+                f.write('# hv=%.0f\n' % (self.current_hv() or 0.0))
+                if tag:
+                    f.write('# tag=%s\n' % tag)
+                f.write('# 文件角色=%s\n' % role)
+                f.write('# ★ 配合 scan:bg_sub=scan 使用：扫描时按波长插值取此表做扣减\n')
+                f.write('wavelength_nm,cps\n')
+                for w, cps in rows:
+                    f.write('%.4f,%.1f\n' % (w, cps))
+
+        # ① 正式基线：固定名（扫描扣减按这个名字取）。**会被下一次 darkscan 覆盖**，
+        #    这是有意为之 —— 它表达的是"当前条件下该扣的那张表"。
         csv_path = os.path.join(BASE, '暗本底扫描基线.csv')
-        with open(csv_path, 'w', encoding='utf-8', newline='') as f:
-            f.write('# 暗本底扫描基线（逐波长）  %s\n' % self._meta_line('').strip())
-            f.write('# ts=%s  n=%d  mean=%.1f  min=%.1f  max=%.1f  BWTH=%d window=%.4f\n'
-                    % (time.strftime('%Y-%m-%d %H:%M:%S'), len(rows), mean,
-                       min(vals), max(vals), want, self.rec_window))
-            f.write('# hv=%.0f\n' % (self.current_hv() or 0.0))
-            f.write('# ★ 配合 scan:bg_sub=scan 使用：扫描时按波长插值取此表做扣减\n')
-            f.write('wavelength_nm,cps\n')
-            for w, cps in rows:
-                f.write('%.4f,%.1f\n' % (w, cps))
+        _write_csv(csv_path, '正式基线（固定名，会被下一次 darkscan 覆盖）')
+        # ② 归档副本：秒级时间戳 + tag，`unique_path` 兜底，**绝不覆盖**。
+        #    排查时长任务要连跑多遍（换高压/狭缝/参数），靠它留证。
+        arch_path = None
+        try:
+            os.makedirs(SNAP_DIR, exist_ok=True)
+            _sfx = ('_%s' % tag) if tag else ''
+            arch_path = unique_path(os.path.join(
+                SNAP_DIR, 'darkscan%s_%s.csv' % (_sfx, _stamp())))
+            _write_csv(arch_path, '归档副本（不受后续 darkscan 影响）')
+        except Exception as _e:
+            arch_path = None      # ★ 必须清掉：否则下面会照样报"已另存副本"（数据没落盘却报成功）
+            emit({'t': 'issue', 'msg': '归档副本写入失败（正式基线已写好，不影响扣减）：%r'
+                                       % _e})
         emit({'t': 'log', 'msg': '══' * 29})
         # ★★ 2026-10-07 加"基线平直度自检"：遮光基线**物理上应该是平的**
         #   （PMT 暗计数与波长无关）。实测发现 400~700 nm 从 188 到 12609 cps
@@ -1854,6 +1882,9 @@ class Worker:
               'tag': 'ok'})
         emit({'t': 'log', 'msg': '已写入 暗本底扫描基线.csv（用时 %.0f 秒）'
                                  % (time.time() - t0), 'tag': 'ok'})
+        if arch_path:
+            emit({'t': 'log', 'msg': '已另存带时间戳的副本 %s —— 不会被下次 darkscan 覆盖'
+                                     % os.path.basename(arch_path), 'tag': 'ok'})
         emit({'t': 'log', 'msg': '之后波长扫描把「暗本底」选成「扣扫描基线」就会逐点扣它',
               'tag': 'ok'})
         emit({'t': 'log', 'msg': '══' * 29})
@@ -1861,9 +1892,12 @@ class Worker:
               time.strftime('%Y-%m-%d %H:%M:%S'), 'wl_min': rows[0][0], 'wl_max': rows[-1][0],
               'flat': flat, 'ratio': round(ratio, 1), 'seg_ratio': round(seg_ratio, 1),
               'median': round(med, 1), 'min': round(vmin, 1), 'max': round(vmax, 1),
-              'outliers': [(round(w, 1), round(c, 1)) for w, c in outliers[:12]]})
-        log_to_file('暗本底扫描基线 %d 点 %.0f→%.0f nm 均值 %.0f cps'
-                    % (len(rows), rows[0][0], rows[-1][0], mean))
+              'outliers': [(round(w, 1), round(c, 1)) for w, c in outliers[:12]],
+              'tag': tag,
+              'arch': (os.path.basename(arch_path) if arch_path else '')})
+        log_to_file('暗本底扫描基线 %d 点 %.0f→%.0f nm 均值 %.0f cps%s'
+                    % (len(rows), rows[0][0], rows[-1][0], mean,
+                       ('（tag=%s）' % tag) if tag else ''))
 
     def _meta_line(self, title):
         """测量条件快照，写进数据文件头"""
@@ -3390,9 +3424,13 @@ def _c_darkbase(w, arg):
 def _c_darkscan(w, arg):
     """逐波长暗本底基线（fun 2026-10-07）。
 
-        darkscan:start=400,stop=700,step=5,nrec=1,bwth=14
+        darkscan:start=400,stop=700,step=5,nrec=1,bwth=14[,tag=hv0_shut25]
 
     与 darkbase（定波长、一个数）的区别：这条扫整段，每个波长一个暗值。
+
+    ★ 正式基线固定写 `暗本底扫描基线.csv`，**会被下一次 darkscan 覆盖**（有意为之）；
+      要留证就传 `tag=`，会在 `现场验证_SR430快照/` 另存一份带时间戳的副本。
+      tag 只保留字母/数字/中文与 `_-`；最长 24 字符（它要进文件名）。
     """
     pd_ = parse_kv(arg)
     try:
@@ -3402,7 +3440,9 @@ def _c_darkscan(w, arg):
     except (TypeError, ValueError):
         emit({'t': 'issue', 'msg': 'darkscan 参数格式错：%s' % ('darkscan:' + arg)})
         return
-    w.do_darkscan(_s, _e, _st, max(1, _nr), _bw)
+    _tag = ''.join(ch for ch in str(pd_.get('tag', '') or '')
+                   if ch.isalnum() or ch in '_-')[:24]
+    w.do_darkscan(_s, _e, _st, max(1, _nr), _bw, _tag)
 
 
 # ------------------------------- 标定 ----------------------------------

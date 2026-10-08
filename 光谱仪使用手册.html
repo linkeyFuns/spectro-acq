@@ -1263,9 +1263,18 @@ py32\python.exe -u py32\sp_client.py &quot;darkbase:30&quot;
 # 扫描基线（逐波长；参数与 scan: 一样）
 py32\python.exe -u py32\sp_client.py --timeout 1800 \
   &quot;darkscan:start=400,stop=700,step=5,nrec=1,bwth=14&quot;
+
+# 排查时要连跑多遍：加 tag= 标出这一遍的条件，会另存一份带时间戳的副本
+py32\python.exe -u py32\sp_client.py --timeout 1800 \
+  &quot;darkscan:start=400,stop=700,step=5,nrec=1,bwth=14,tag=hv0_shut25&quot;
 </code></pre>
 <ul>
 <li>扫描基线<strong>必须与正式扫描同档位</strong>（BWTH 一致），否则 cps 不可比。</li>
+<li>★ <strong>正式基线的文件名是固定的</strong>：<code>暗本底扫描基线.csv</code>（扫描扣减就按这个名字取），
+  ⇒ 因此<strong>跑第二遍会覆盖第一遍</strong>。这是有意为之，它表示"当前条件下该扣的那张表"。
+  但<strong>排查时常常要连跑好几遍</strong>（换高压 / 换狭缝 / 换参数），这时传 <code>tag=</code>：
+  除正式件外，还会在 <code>现场验证_SR430快照\</code> 另存一份
+  <code>darkscan_&lt;tag&gt;_&lt;时间戳&gt;.csv</code>，<strong>不会被后面的覆盖</strong>（2026-10-08 加）。</li>
 <li>★★ <strong>基线必须与本次测量"同条件"</strong>（2026-10-08 起程序自动核对）：
   程序会把<strong>基线里记下的条件</strong>与<strong>当前实际条件</strong>逐项比对 ——
   <strong>高压</strong>（PMT 增益随它变）、<strong>光路</strong>（光栅位 / 入缝 / 滤光片位 / 出口摆镜）、

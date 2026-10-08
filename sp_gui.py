@@ -2013,7 +2013,8 @@ class App:
                                       font=F_CAPTION)
         self.lbl_exit_calc.pack(side='left')
         # ★ 说明只留必要的操作信息：不讲换算历史，只讲"必须每次登记"这件事
-        tk.Label(opt2, text='程序读不到（无电机/编码器）—— 每次测量前请读旋钮刻度并登记；'
+        tk.Label(opt2, text='程序读不到（无电机/编码器）—— 每次测量前请读旋钮刻度并登记'
+                            '（螺旋刻度满量程 300 小格，填超范围会红字提示）；'
                             '刻度无固定换算，不要当缝宽 µm 用；数据文件会连登记时间一起记下。',
                  bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(4, 6))
         if sp_optics is not None:
@@ -3098,9 +3099,12 @@ class App:
         self.var_gr.set('2'); self.var_fl.set('1')
 
     def update_exit_calc(self):
-        """登记框旁的提示。★ 只显示"是否已登记/何时登记"，**不显示 µm 换算** ——
+        """登记框旁的提示。★ 只显示"刻度 / 满量程"与登记时间，**不显示 µm 换算** ——
         出口狭缝没有固定换算关系（fun 2026-10-07 明确），显示换算值会让人
         误以为刻度 = 缝宽 µm，进而拿它做跨次定量比较。
+
+        2026-10-08 补：按 fun 给的现场规格（满量程 300 小格）做**刻度域校验**，
+        填了超范围的值就红字提示"请核对旋钮读数"。判的始终是**刻度**，仍不换算。
         """
         if sp_optics is None:
             return
@@ -3109,12 +3113,18 @@ class App:
             ts = (sp_optics.load().get('updated') or '')
         except Exception:
             ts = ''
-        if not v:
+        try:
+            st, hint = sp_optics.exit_slot_validate(v)
+        except Exception:
+            st, hint = ('empty', '未登记') if not v else ('ok', v)
+        if st == 'empty':
             self.lbl_exit_calc.config(text='未登记', fg=C_WARN)
-        elif ts:
-            self.lbl_exit_calc.config(text='（上次登记 %s）' % ts, fg=C_SUB)
-        else:
-            self.lbl_exit_calc.config(text='', fg=C_SUB)
+            return
+        if st == 'out':
+            self.lbl_exit_calc.config(text=hint, fg=C_ERR)
+            return
+        tail = ('（上次登记 %s）' % ts) if ts else ''
+        self.lbl_exit_calc.config(text=hint + tail, fg=C_SUB)
 
     def save_exit_slit(self):
         """登记出口手动狭缝的值。
