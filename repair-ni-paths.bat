@@ -27,11 +27,11 @@ if not exist "%PY%" (
 )
 
 echo [1/2] junction  C:\National Instruments
-"%PY%" "%DIR%\make_ni_junction.py"
+"%PY%" "%DIR%\tools\onetime\make_ni_junction.py"
 echo.
 
 echo [2/2] desktop COM files
-"%PY%" "%DIR%\restore_desktop_com.py"
+"%PY%" "%DIR%\tools\onetime\restore_desktop_com.py"
 echo.
 
 echo ============================================================
