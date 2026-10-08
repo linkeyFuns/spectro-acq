@@ -16,8 +16,22 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = os.path.join(BASE, '_tmp_merge')
 os.makedirs(TMP, exist_ok=True)
 
-SRC_OP = os.path.join(BASE, '光谱仪标准使用说明书.md')
-SRC_SP = os.path.join(BASE, '仪器软硬件规格总表.md')
+def _find_src(name):
+    """找源文档：先根目录，再 docs/contract/。
+
+    ★ 2026-10-08：文档分层后，《仪器软硬件规格总表》这类**长期约束文档**
+      搬到了 docs/contract/ —— 原来写死根目录，搬完手册就再也生不成了
+      （脚本会直接报"缺少源文档"）。这里按位置找，两处都支持。
+    """
+    for d in (BASE, os.path.join(BASE, 'docs', 'contract')):
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            return p
+    return os.path.join(BASE, name)
+
+
+SRC_OP = _find_src('光谱仪标准使用说明书.md')
+SRC_SP = _find_src('仪器软硬件规格总表.md')
 
 
 def demote(text, new_h2, src_note):

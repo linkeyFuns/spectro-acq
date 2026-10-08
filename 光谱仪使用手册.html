@@ -85,7 +85,7 @@ li{margin:5px 0;}
 <li><a href="#hg">七、每次实验前：Hg 灯波长标定（必做）</a></li>
 <li><a href="#_17">七之一、波长扫描（采谱）：扫出一整条光谱曲线</a></li>
 <li><a href="#2026-10-07">扫描的前置条件：只提醒，不拦（2026-10-07）</a></li>
-<li><a href="#_23">七之二、出口手动狭缝：登记一次，之后靠自检核对</a></li>
+<li><a href="#_23">七之二、出口手动狭缝：每次测量前登记刻度，之后靠自检核对</a></li>
 <li><a href="#sr430-aux">七之三、SR430 配置面板与 AUX 输出（改错会出事故）</a></li>
 <li><a href="#_26">七之四、单波长时间扫描：看光强随时间怎么变（稳定性 / 漂移）</a></li>
 <li><a href="#_32">八、数据管理</a></li>
@@ -1266,9 +1266,15 @@ py32\python.exe -u py32\sp_client.py --timeout 1800 \
 </code></pre>
 <ul>
 <li>扫描基线<strong>必须与正式扫描同档位</strong>（BWTH 一致），否则 cps 不可比。</li>
-<li>★ <strong>基线与扫描必须同高压</strong>（2026-10-07）：PMT 增益随高压变，不同高压下测的
-  基线与当前数据<strong>不可相减</strong>。两条基线文件都记录了测时的HV，
-  扫描时自动比对，不一致会<strong>红色告警并自动改为不扣</strong>（不会让你拿到错数据）。</li>
+<li>★★ <strong>基线必须与本次测量"同条件"</strong>（2026-10-08 起程序自动核对）：
+  程序会把<strong>基线里记下的条件</strong>与<strong>当前实际条件</strong>逐项比对 ——
+  <strong>高压</strong>（PMT 增益随它变）、<strong>光路</strong>（光栅位 / 入缝 / 滤光片位 / 出口摆镜）、
+  <strong>出口手动狭缝刻度</strong>（人工登记值）、<strong>BWTH</strong> —— 任一项不同就<strong>红色告警</strong>，
+  并点名是哪一项不同（例如"出口缝刻度 25 → 现在 33"）。</li>
+<li>高压严重不符（相差 &gt;150 V，或一侧未加高压）→ 除告警外还会<strong>自动改为不扣</strong>，
+    不让你拿着扣错的数据走；<strong>其余各项只告警，不拦扫描</strong>。</li>
+<li>2026-10-08 之前生成的老基线<strong>没有记录条件</strong> → 程序会明说"<strong>无法核对</strong>"，
+    而不是默默放行（静默放行正是这次要修的问题）。</li>
 <li>扫描范围超出基线范围时自动退回定波长基线，并在日志里说明。</li>
 <li>基线超 12 小时会提示重测；读不到基线文件按"不扣"处理并明确告警，不静默当 0。</li>
 <li><strong>扫描前不再采任何暗本底</strong>（旧版每次白采 5 点、约 10 秒，还和基线口径打架）。</li>
@@ -1377,31 +1383,46 @@ tools\plot_spectrum.py &lt;csv&gt; --log              # 纵轴对数（弱信号
 <p>但这对波长扫描<strong>完全没问题</strong> —— 我们关心的是"每个波长处的稳态光强"，
 本来就是时间维积分掉的量。<strong>只是别拿扫描数据去做时间分辨/寿命结论</strong>，
 那种分析必须用外部 HiPIMS 触发（模式 A）。数据文件头已写明这一点。</p>
-<h3 id="_23">七之二、出口手动狭缝：登记一次，之后靠自检核对</h3>
+<h3 id="_23">七之二、出口手动狭缝：每次测量前登记刻度，之后靠自检核对</h3>
 <p><strong>它是什么</strong>：单色仪出口法兰与 PMT 外壳之间有一只<strong>手动</strong>狭缝（<strong>已由实物照片确认位置</strong>），
 驱动形式是<strong>自上方垂直顶入的螺杆式千分尺</strong>。它没有电机、没有编码器，
 <strong>Andor SDK 完全读不到它</strong>——程序不知道它的开度，只能人管。</p>
 <p><strong>为什么要登记</strong>：它和电动的入口缝串联，两者一起决定进入 PMT 的光通量与波长范围。
-如果不记录，不同日期的 cps 就不可比。
-<strong>刻度与缝宽的换算关系</strong>见《仪器软硬件规格总表.md》第三章（<strong>1 小格 = 10 µm</strong>）。</p>
+不记录的话，不同日期的 cps 不可比 —— 你没法判断"这次信号弱"是光源变了，
+还是<strong>这个旋钮被人动过</strong>。</p>
+<p><strong>★ 刻度 ↔ 缝宽：没有确定的换算关系</strong>（2026-10-07 定口径，2026-10-08 落到代码）</p>
+<ul>
+<li><strong>刻度 → 螺杆位移</strong>有换算：1 小格 = 10 µm 位移（机械量，见
+  《仪器软硬件规格总表.md》第三章）。
+  <strong>但这是"螺杆走了多远"，不是"缝开了多宽"。</strong></li>
+<li><strong>刻度 → 缝宽 µm</strong> 没有换算：零点取决于螺杆拧进螺孔的深度，读数不含绝对缝宽；
+  而且 <strong>2026-09-23 实测：拧动 33 小格，cps 并不上升</strong>
+  （r = 0.336、斜率 +11 cps/小格，而同期噪声 std 就有 13%）
+  ⇒ 连"拧刻度到底动没动缝宽"这件事本身都还没证实。</li>
+<li>⇒ <strong>程序只登记刻度原值，任何地方都不换算成 µm</strong>（界面上也不显示 µm）。
+  想知道它到底动不动缝宽，判别方法（看光斑 / 比 Hg 谱线 FWHM）见规格总表第三章。</li>
+</ul>
 <blockquote>
-<p>⚠️ <strong>先看这一条</strong>：这只千分尺<strong>没有内部限位</strong>（拧过头会整体脱出），
-所以<strong>刻度读数里不含绝对缝宽</strong>——零点取决于它拧进去多深。
-<strong>必须先现场标定零点</strong>（流程见《手动狭缝标定作业单.md》），
-之后填"<strong>相对零点的小格数</strong>"，而不是表盘上的绝对读数。
-零点未标定前，填进来的数一律视为"原样记录"，不代表真实缝宽。</p>
+<p>⚠️ <strong>先看这一条</strong>：这只千分尺<strong>没有内部限位</strong>——往"关"的方向拧过头会<strong>整体脱出</strong>、
+装回深度一变之前所有刻度记录就作废；往"开"的方向拧死会顶坏刀口。
+<strong>不要往两头拧到死点。</strong></p>
 </blockquote>
-<p><strong>怎么登记（一次即可）</strong>：</p>
+<p><strong>怎么登记（每次测量前都做）</strong>：</p>
 <ol>
-<li>读<strong>相对零点的小格数</strong>（如 <code>25</code>）填进去 —— 程序会即时换算成缝宽；
-   若没有精确刻度，也可以填描述（如 <code>全开</code>）</li>
-<li>打开界面 → <strong>光学参数</strong> 区 → 找到 <strong>「出口缝(手动·程序读不到)」</strong> → 填入 → 点 <strong>「登记」</strong></li>
+<li>读<strong>旋钮上的螺旋刻度原值</strong>（如 <code>25</code>、<code>33.5</code>）—— <strong>不换算、不减零点</strong>，
+   原样填进去；没有精确刻度时也可以填描述（如 <code>全开</code>）</li>
+<li>打开界面 → <strong>单色仪与光路</strong>页 → <strong>「出口狭缝（手动 · 程序读不到）」</strong> 框
+   → 在 <strong>螺旋刻度</strong> 里填值 → 点 <strong>「登记本次」</strong></li>
 <li>之后：
    - <strong>一键自检</strong>会多出一行 <code>出口缝(手动·人工登记)</code>，提醒你核对它有没有被动过
-   - <strong>数据文件头</strong>（暗本底、波长标定的 CSV）会自动带上这个值，日后可追溯</li>
+   - <strong>数据文件头</strong>（波长扫描 / 时间扫描 / 暗本底 / 波长标定的 CSV）会自动带上
+     刻度值与登记时间，日后可追溯
+   - <strong>暗本底基线</strong>（定波长 JSON 与扫描 CSV）里也会记下这个刻度；
+     下次扫描时如果刻度与基线不同，会<strong>红色提示"两套数据不可相减"</strong></li>
 </ol>
 <blockquote>
-<p>登记值存在工作区根目录的 <code>光学条件.json</code>，随便什么时候都能改。
+<p>登记值存在工作区根目录的 <code>光学条件.json</code>，随便什么时候都能改；
+它也在「统一管理 → 服务与配置」的导出白名单里（换机 / 重装不丢）。
 不填的话，自检会一直提示"未登记"——这是有意的，提醒你这是个未知条件。</p>
 </blockquote>
 <hr />
@@ -1767,15 +1788,15 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <li>判读：<strong>看 cps 随条件的变化趋势</strong>，绝对值受当日暗本底影响</li>
 <li>建议每次实验同时存一份"当日暗本底"（不开光采 30 点）作为扣除基线</li>
 </ul>
-<h4 id="2026-10-07_4">出口手动狭缝（★ 2026-10-07 更正）</h4>
-<p><strong>没有固定的"刻度 → 缝宽 µm"换算关系。</strong> 程序读不到它（无电机、无编码器），
-只能人工读<strong>旋钮上的螺旋刻度</strong>并登记。</p>
+<h4 id="2026-10-07-2026-10-08">出口手动狭缝（★ 2026-10-07 更正，2026-10-08 落到代码）</h4>
+<p><strong>没有确定的"刻度 → 缝宽 µm"换算关系</strong>（只登记旋钮螺旋刻度原值）。
+完整口径与判别方法见 <strong>§七之二</strong>。要点：</p>
 <ul>
-<li><strong>每次测量前都要重新登记</strong>（按钮是「登记本次」），因为它可能被手动动过。</li>
-<li>登记后，<strong>CSV 文件头会连刻度值和登记时间一起写下</strong>，日后可回溯。</li>
-<li>⚠️ 不要再把刻度当成缝宽 µm 用——历史上界面显示过"= xxx µm"，
-  那是个<strong>错误假设</strong>（曾按 1 小格 = 10 µm 换算），已去掉。
-  跨次比较必须<strong>同刻度</strong>，否则缝宽不同、强度不可比。</li>
+<li><strong>每次测量前重新登记</strong>（界面上是「登记本次」）——它可能被人手动动过。</li>
+<li>登记值会进 <strong>CSV 文件头</strong>（连登记时间）、<strong>暗本底基线</strong>，并参与
+  <strong>扫描启动时的基线条件核对</strong>（刻度与基线不同 → 红色告警"不可相减"）。</li>
+<li>⚠️ 别再把刻度当缝宽 µm 用 —— 历史上界面显示过"= xxx µm"，那是<strong>错误假设</strong>。
+  <strong>跨次比较必须同刻度。</strong></li>
 </ul>
 <hr />
 <h3 id="_33">九、故障速查</h3>
@@ -2370,18 +2391,25 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <p>⚠️ <strong>表面状况（记录备查）</strong>：该组件与 PMT 外壳表面覆盖明显的<strong>白色斑块/积尘</strong>
 （疑似霉斑或氧化产物），说明环境湿度偏高。
 <strong>不要用压缩空气或刷子对着缝隙吹扫</strong>——会把灰带进刀口。要清洁先确认方法再动手。</p>
-<p><strong>★★ 旋钮刻度 ↔ 缝宽（2026-09-22 由机械参数确定）</strong></p>
-<p>机械参数（用户实测）：
-- 量程 <strong>3 = 300 小格</strong>；2~3 之间 <strong>4 大格</strong> ⇒ 1 大格 = 0.25
-- 螺旋 <strong>25 小格转一圈 = 进 1 大格</strong> ⇒ 1 小格 = 0.25 / 25 = <strong>0.01</strong></p>
+<p><strong>★★ 旋钮刻度 ↔ 缝宽：没有确定的换算关系（2026-10-07 定的口径）</strong></p>
+<blockquote>
+<p><strong>一句话</strong>：刻度 → <strong>螺杆位移</strong>有换算（机械量，见下）；
+刻度 → <strong>缝宽 µm</strong> 没有换算 —— 零点未知，而且实测也没测出"拧刻度会改变光通量"。
+<strong>程序只登记刻度原值，任何地方都不换算成 µm。</strong></p>
+</blockquote>
+<p><strong>第一层：刻度 → 螺杆位移（机械量，可换算）</strong>【用户实测机械参数】</p>
+<ul>
+<li>量程 <strong>3 = 300 小格</strong>；2~3 之间 <strong>4 大格</strong> ⇒ 1 大格 = 0.25</li>
+<li>螺旋 <strong>25 小格转一圈 = 进 1 大格</strong> ⇒ 1 小格 = 0.25 / 25 = <strong>0.01</strong></li>
+</ul>
 <p>三处自洽：25 × 0.01 = 0.25；12 大格 × 0.25 = 3；300 格 × 0.01 = 3。
-满量程 = <strong>3 mm</strong>、最小格 = <strong>10 µm</strong>，与 Andor 官方"手动可调狭缝 10 µm ~ 3 mm"吻合。</p>
-<p>⇒ <strong>换算：缝宽(µm) = 小格数 × 10</strong></p>
+满量程 = <strong>3 mm 位移</strong>、最小格 = <strong>10 µm 位移</strong> —— 与 Andor 官方
+"手动可调狭缝 10 µm ~ 3 mm"在<strong>数值上</strong>吻合，但<strong>那只是量程吻合，不等于标定</strong>。</p>
 <table>
 <thead>
 <tr>
 <th>小格数</th>
-<th>缝宽</th>
+<th>螺杆位移</th>
 </tr>
 </thead>
 <tbody>
@@ -2398,12 +2426,8 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <td>100 µm</td>
 </tr>
 <tr>
-<td><strong>25</strong></td>
-<td><strong>250 µm</strong>（2026-09-22 曾登记的读数；因零点尚未标定，实际缝宽待确认）</td>
-</tr>
-<tr>
-<td>50</td>
-<td>500 µm</td>
+<td>25</td>
+<td>250 µm（2026-09-22 曾登记过这个读数）</td>
 </tr>
 <tr>
 <td>100</td>
@@ -2415,8 +2439,56 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 </tr>
 </tbody>
 </table>
-<p>程序支持：界面「光学参数」区填<strong>小格数</strong>，即时显示换算出的缝宽；
-该值同时进入自检核对项与数据文件头（见说明书 §七之二）。</p>
+<p>⚠️ <strong>上表是"螺杆走了多远"，不是"缝开了多宽"</strong> —— 零点取决于螺杆拧进螺孔的深度
+（见下面的「刻度 0」说明）。<strong>不要把位移当缝宽用。</strong></p>
+<p><strong>第二层：刻度 → 缝宽（没有确定换算）</strong></p>
+<p>三条事实：</p>
+<ol>
+<li><strong>零点未知</strong> ⇒ 同一个刻度读数，装深装浅对应的缝宽完全不同；
+   刻度读数本身<strong>不携带绝对缝宽信息</strong>。</li>
+<li><strong>实测：拧动 33 小格，cps 不随刻度上升</strong>（2026-09-23，56 个采样点）。
+   相关系数 r = 0.336、线性斜率仅 <strong>+11 cps/小格</strong>，而同期总体均值 2382 ± 319（13%）
+   —— 刻度带来的变化被噪声淹没。按"1 小格 = 10 µm"的假设，
+   0 → 33 小格本应让缝宽从 ~0 开到 330 µm，光通量理应上升一到两个数量级，<strong>实际没有</strong>。</li>
+<li>⇒ <strong>"1 小格 = 10 µm"没有得到任何实测支持</strong>。该换算只是从机械量程<strong>推断</strong>出来的
+   （2026-09-22 曾据此在界面显示 "= xxx µm"），<strong>2026-10-07 已撤销</strong>。</li>
+</ol>
+<p>三种可能（<strong>尚无结论，按判别顺序验证</strong>）：</p>
+<table>
+<thead>
+<tr>
+<th>可能</th>
+<th>说明</th>
+<th>怎么判</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>A</strong> 它根本不是出口缝宽度调节（是别的机构：粗调 / 锁紧 / 光阑）</td>
+<td>09-23 实测最支持这一条</td>
+<td>开灯，肉眼或手机对着出口缝看：拧动时光斑<strong>收窄吗</strong>？不收窄 ⇒ A 成立</td>
+</tr>
+<tr>
+<td><strong>B</strong> 它是缝宽调节，但当时刀口已完全张开（再拧不再变化）</td>
+<td>只有"从关到开"完整走一遍才能排除</td>
+<td>先按零点标定法拧到 cps 刚离开 0，再从那里<strong>逐级</strong>拧并记录 cps</td>
+</tr>
+<tr>
+<td><strong>C</strong> 真正起作用的出口缝在别处（另有调节件），这一只只是粗调</td>
+<td>09-23 当时也列为可能</td>
+<td>用 <code>sp_wavelength_cal.py</code> 扫 Hg 谱线算 FWHM：<strong>两个差别很大的刻度</strong>下 FWHM 若相同 ⇒ C 成立</td>
+</tr>
+</tbody>
+</table>
+<p><strong>成本最低、判别力最强的两步</strong>：
+① 肉眼 / 手机看光斑（几秒，判 A）；
+② 用 <code>sp_wavelength_cal.py</code> 在<strong>两个明显不同的刻度</strong>下各扫一次 Hg 253.65 或 546.07 谱线，
+   比较 FWHM（几分钟，判 B/C —— 该脚本已内置「FWHM → 倒线色散 → 推算出口缝宽」）。</p>
+<p><strong>程序怎么处理（2026-10-08 起）</strong>：
+- 界面「光学参数 → 出口狭缝」只登记<strong>刻度原值</strong>，旁注"是否已登记 / 何时登记"，<strong>不显示 µm</strong>；
+- 该值会写进<strong>数据文件头</strong>、<strong>暗本底基线</strong>与<strong>扫描基线</strong>，扫描启动时
+  <strong>与其余条件一起比对</strong>（刻度变了 → 红色提示"两套数据不可相减"）；
+- 一键自检把它列为核对项（未登记会提示）。</p>
 <p><strong>⚠️ 「刻度 0」不能当作"全关"参考（2026-09-22 实测修正）</strong></p>
 <p>早先据 Andor 手册（狭缝工作值 10 ~ 2500 µm、"reset 后 default to 10 microns"）
 推断"0 刻度 = 刀口完全闭合"。<strong>照片确认本件是螺杆式千分尺、且无内部限位后，此推断须修正</strong>：</p>
@@ -2427,43 +2499,38 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <p>已实测确认的两件事（不受此修正影响，仍然成立）：
 - <strong>存在一个能完全关断的机械位置</strong>：2026-09-22 20:36 连续 7 个采样窗口（各 1.34 s）计数全为 0
 - <strong>完全关断时 PMT + SR430 暗本底 &lt; 1 cps</strong> ⇒ 探测器本身极干净，之前的本底全是光</p>
-<p>⇒ 正确做法：<strong>先现场标定零点，再按"1 小格 = 10 µm"折算缝宽。</strong></p>
-<p><strong>刻度对应关系（标定零点后使用）</strong></p>
+<p>⇒ 正确做法：<strong>先现场标定零点</strong> —— 但标定的目的已经变了：
+原来是为了"按 1 小格 = 10 µm 折算缝宽"，现在是为了<strong>确认刻度到底动不动缝宽</strong>
+（见上一节的三条事实与 A/B/C 判别）。<strong>标定完仍然只登记刻度原值，不折算 µm。</strong></p>
+<p><strong>零点位置的意义（标定后）</strong></p>
 <table>
 <thead>
 <tr>
 <th>相对零点的位置</th>
-<th>缝宽</th>
+<th>光的状态</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>零点（刚好关断）</td>
-<td>0（光全断）</td>
+<td>光全断（实测 cps = 0）</td>
 </tr>
 <tr>
-<td>零点 + 1 小格</td>
-<td>10 µm</td>
+<td>零点 + 1 小格起</td>
+<td>光开始泄漏，cps 离开 0</td>
 </tr>
 <tr>
-<td>零点 + 5 小格</td>
-<td>50 µm</td>
-</tr>
-<tr>
-<td>零点 + 25 小格</td>
-<td>250 µm</td>
-</tr>
-<tr>
-<td>零点 + 300 小格</td>
-<td>3 mm（满量程）</td>
+<td>再往上</td>
+<td><strong>缝宽是否随之变化，尚未证实</strong>（见上一节三条事实）</td>
 </tr>
 </tbody>
 </table>
 <p>⚠️ <strong>不要往两头拧到死点</strong>：往关的方向拧死会<strong>整体脱出</strong>（掉件、进灰、装回深度改变，
 之前所有刻度记录随之作废）；往开的方向拧死会顶坏刀口。
 需要"关光"时拧到零点略开（10~20 µm，泄漏极小）即可，或直接遮光/关光源。</p>
-<p><strong>零点标定法（用 cps 当"缝宽探针"，约 5 分钟）</strong></p>
-<p>原理：完全关断时 cps = 0（已实测）；缝一开，cps 立刻离开 0 ⇒ <strong>cps 起升的那一刻就是零点</strong>。</p>
+<p><strong>零点标定与判别（用 cps 当探针，约 5 分钟）</strong></p>
+<p>原理：完全关断时 cps = 0（已实测）；缝一开，cps 立刻离开 0 ⇒ <strong>cps 起升的那一刻就是零点</strong>。
+<strong>这一步同时就是上一节判别法的前半段。</strong></p>
 <table>
 <thead>
 <tr>
@@ -2490,17 +2557,18 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 </tr>
 <tr>
 <td>4</td>
-<td>从零点起每拧 1 小格 = +10 µm</td>
-<td>之后即可按刻度算缝宽</td>
+<td>从零点起<strong>每 5 小格</strong>记一次 cps（一直记到 50 小格）</td>
+<td>单调上升 ⇒ 它确实是通光调节；<strong>基本不变 ⇒ 见上一节"可能 A/B/C"</strong></td>
 </tr>
 <tr>
 <td>5</td>
-<td>逐级测 1 / 2 / 5 / 10 / 25 小格</td>
-<td>得 cps–缝宽 关系曲线</td>
+<td>在<strong>两个差别很大的刻度</strong>下各扫一次 Hg 谱线，比 FWHM</td>
+<td>FWHM 变 ⇒ 它调缝宽；不变 ⇒ 真正起作用的在别处</td>
 </tr>
 </tbody>
 </table>
-<p>第 2 步同时能定出<strong>旋向</strong>（哪个方向是把缝开大）——这一步必须实测，不能靠猜。</p>
+<p>第 2 步同时能定出<strong>旋向</strong>（哪个方向是把缝开大）——这一步必须实测，不能靠猜。
+⚠️ <strong>不要</strong>再按"1 小格 = 10 µm"把刻度折算成缝宽写进任何记录（2026-10-07 已废止）。</p>
 <h3 id="a-4">A-4、探测器与数据采集</h3>
 <table>
 <thead>
@@ -3705,7 +3773,7 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 &lt;64位Python&gt; tools\check_curve_text.py     # ⑤ 曲线刻度/轴标题几何（防叠字、防被框切）
 
 # ④⑥ 用 32 位那个跑（后端同一个解释器）
-py32\python.exe -u tools\scan_dry_run.py        # ④ 后端干跑：28 组用例，假仪器
+py32\python.exe -u tools\scan_dry_run.py        # ④ 后端干跑：29 组用例，假仪器
 py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有没有被改过
 </code></pre>
 <blockquote>
@@ -3734,7 +3802,7 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <td>全部一致 ✅</td>
 </tr>
 <tr>
-<td>④ 后端干跑（28 组，约 300 条断言）</td>
+<td>④ 后端干跑（29 组，约 300 条断言）</td>
 <td>全通过 ✅</td>
 </tr>
 <tr>
@@ -3779,6 +3847,10 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <td>根目录 <code>暗本底基线.json</code>、<code>暗本底扫描基线.csv</code></td>
 </tr>
 <tr>
+<td>人工登记的光学条件（含出口手动狭缝<strong>刻度</strong>）</td>
+<td>根目录 <code>光学条件.json</code></td>
+</tr>
+<tr>
 <td>操作流水</td>
 <td>根目录 <code>操作日志.md</code></td>
 </tr>
@@ -3786,6 +3858,10 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 </table>
 <p>每个 CSV <strong>头部都带完整的元数据</strong>（当时波长/狭缝/光栅/高压/BWTH/累加次数…），
 所以单看文件就能追溯当时是怎么设的，不用另外记本子。</p>
+<p><strong>★ 暗本底基线会连"测量条件"一起存</strong>（2026-10-08 起）：高压、光栅位、入缝、
+滤光片位、出口摆镜、<strong>出口手动狭缝刻度</strong>、BWTH。扫描启动时程序把这些
+与<strong>当前实际条件</strong>逐项比对 —— 不同就红色提示"两套数据不可相减"（点名哪一项不同），
+2026-10-08 之前生成的<strong>老基线</strong>会明说"无法核对"，不静默放行。</p>
 <p><strong>「存全 bin（3D）」是什么</strong>：勾上后，每个波长<strong>额外</strong>写一行 1025 列
 （波长 + 1024 个时间切片的计数），也就是老程序那种"波长 × 时间"矩阵，
 适合自己画 3D 图、或者看某条谱线在不同时刻的形状。文件头写明
