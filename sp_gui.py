@@ -2543,8 +2543,8 @@ class App:
         #   SCAN? = 已累加记录条数（0 = 已清/未采）· LOCL? = 本地/远程 · ERRS? = 错误字节
         #   MCSS? = MCS 状态字节 · *STB? = 状态字；字段含义见 SR430_通信与参数实测.md
         self.var_dev = tk.StringVar(value='仪器状态：点「读取配置」刷新')
-        tk.Label(r_head, textvariable=self.var_dev, bg=C_BG, fg=C_SUB,
-                 font=F_CAPTION).pack(side='left', padx=10)
+        tk.Label(r_head, textvariable=self.var_dev, bg=C_BG, fg=sem_fg('readout'),
+                 font=sem_font('readout')).pack(side='left', padx=10)
         tk.Button(r_head, text='只恢复 SR430 标准值', command=self.do_setup_sr430,
                   bg=C_CARD, font=F_BODY).pack(side='right', padx=0)
 
@@ -2576,15 +2576,19 @@ class App:
                 line.pack(fill='x', pady=0)
                 tk.Label(line, text=cn, bg=C_BG, width=16, anchor='w',
                          font=F_BODY).pack(side='left', padx=(6, 2))
+                # ① readout：仪器当前值 ⇒ **等宽 + 凹陷**，与右边的输入框（待写入）一眼分开。
+                #   原来用 F_BODY，和输入框字号一样 ⇒ 容易把"仪器值"当成"我要写的值"。
                 cur = tk.Label(line, text='—', bg=C_CARD, width=9, anchor='center',
-                               relief='sunken', font=F_BODY)
+                               relief='sunken', font=sem_font('readout'),
+                               fg=sem_fg('readout'))
                 cur.pack(side='left')
                 var = tk.StringVar()
                 e = tk.Entry(line, textvariable=var, width=9, justify='center',
                              font=F_BODY)
                 e.pack(side='left', padx=(6, 0))
-                tk.Label(line, text='%g~%g' % (lo, hi), bg=C_BG, fg=C_SUB,
-                         font=F_CAPTION).pack(side='left', padx=(6, 0))
+                # ④ const：硬件规格范围（改不了）⇒ 灰小字，与"仪器值/待写入"都不同
+                tk.Label(line, text='%g~%g' % (lo, hi), bg=C_BG, fg=sem_fg('const'),
+                         font=sem_font('const')).pack(side='left', padx=(6, 0))
                 var.trace_add('write', lambda *a: self._sr_mark_dirty())
                 self.sr_vars[k] = var
                 self.sr_rows[k] = (cur, e)
@@ -2615,8 +2619,10 @@ class App:
                  font=F_BODY_B).pack(side='left', padx=(6, 4))
         tk.Label(r2, text='PMT 高压控制（HV = −AUX2 × 138.1）', bg=C_BG,
                  font=F_BODY).pack(side='left')
+        # ① readout：AUX2 读回值 + 算出高压，都是仪器给的 ⇒ 等宽 + 凹陷
         self.lbl_aux2 = tk.Label(r2, text='—', bg=C_CARD, width=22, anchor='center',
-                                 relief='sunken', font=F_BODY)
+                                 relief='sunken', font=sem_font('readout'),
+                                 fg=sem_fg('readout'))
         self.lbl_aux2.pack(side='left', padx=(10, 6))
         tk.Entry(r2, textvariable=self.var_aux2, width=8, justify='center',
                  font=F_BODY).pack(side='left')
