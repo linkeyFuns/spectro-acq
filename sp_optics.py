@@ -54,8 +54,40 @@ SR430_READONLY = {
 }
 FILE = os.path.join(BASE, '光学条件.json')
 
+# ============================================================
+#  采集模式（接线方式）—— 人工登记，程序读不到
+#
+#  为什么必须登记：同一套仪器能接成好几种线，而**接法决定数据能怎么用**：
+#
+#    · 触发方式
+#        模式 B = AUX1 内部自触发。t=0 由程序制造，**没有物理意义** ⇒
+#                 只能看相对时间（秒~小时级漂移/稳定性），**不能据此下寿命结论**。
+#        模式 A = 外部 TTL 边沿触发（如放电同步信号）。才有真实 t=0。
+#        ⚠ 截至 2026-10-08 代码只实现了模式 B；模式 A 仅登记，采集路径未上机验证。
+#
+#    · 增压方式
+#        remote = Remote 控压：程序经 AUX2 设定并可读回（HV = −AUX2 × 138.1）。
+#        local  = Local：靠电源面板电位器手动升压，程序**既读不到也设不动**，
+#                 此时数据头里的 HV 只是 AUX2 的残留值，**不可信**。
+#
+#  不写进数据的后果：三个月后拿到 CSV，根本不知道当时是哪种接法 ——
+#  而这个信息直接决定"这份数据能不能拿来做时间分辨"。
+# ============================================================
+TRIG_MODES = (
+    ('B', '模式 B · 内部自触发（AUX1）'),
+    ('A', '模式 A · 外部 TTL 触发'),
+)
+HV_MODES = (
+    ('remote', 'Remote · 程序控压（AUX2）'),
+    ('local', 'Local · 面板电位器手动'),
+)
+TRIG_DEFAULT = 'B'
+HV_DEFAULT = 'remote'
+
 DEFAULTS = {
     'exit_slit_manual': '',   # 出口手动狭缝：登记值（自由文本，可为 '全开' 等）
+    'trig_mode': TRIG_DEFAULT,  # 触发方式（人工登记）
+    'hv_mode': HV_DEFAULT,      # 增压方式（人工登记）
     'updated': '',
     'note': '',
 }
@@ -150,11 +182,60 @@ def slots_to_um(text):
     return slit_from_slots(n)
 
 
+def _mode_label(table, key, default, unknown):
+    for k, label in table:
+        if k == key:
+            return label
+    for k, label in table:
+        if k == default:
+            return label
+    return unknown
+
+
+def acq_mode():
+    """返回 (trig_mode, hv_mode)；读到非法值回退默认（旧文件没有这两个字段时也一样）。"""
+    d = load()
+    t = d.get('trig_mode') or TRIG_DEFAULT
+    h = d.get('hv_mode') or HV_DEFAULT
+    if t not in [k for k, _ in TRIG_MODES]:
+        t = TRIG_DEFAULT
+    if h not in [k for k, _ in HV_MODES]:
+        h = HV_DEFAULT
+    return t, h
+
+
+def trig_mode_text():
+    t, _h = acq_mode()
+    return _mode_label(TRIG_MODES, t, TRIG_DEFAULT, '模式 B · 内部自触发（AUX1）')
+
+
+def hv_mode_text():
+    _t, h = acq_mode()
+    return _mode_label(HV_MODES, h, HV_DEFAULT, 'Remote · 程序控压（AUX2）')
+
+
+def acq_mode_lines():
+    """给 CSV 注释头用的两行（接线方式）。
+
+    ★ 这两行是"这份数据能怎么用"的依据：模式 B 无物理零点，Remote/Local
+      决定头里的 HV 可不可信。少了它们，事后看文件无法判断。
+    """
+    t, h = acq_mode()
+    out = ['# 触发方式(人工登记): %s' % trig_mode_text(),
+           '# 增压方式(人工登记): %s' % hv_mode_text()]
+    if t == 'B':
+        out.append('# 时间轴口径: 模式 B 无物理零点，只能比较相对时间，不能据此下寿命结论')
+    if h == 'local':
+        out.append('# 高压口径: Local 手动增压，程序读不到实际高压，本文件头里的 HV 不可信')
+    return out
+
+
 def csv_header_lines():
     """给 CSV 注释头用的几行（记录人工条件，便于日后追溯）。
 
     ★ 2026-10-07：把**登记时间**也带上，且说明"刻度无固定换算"。
       这样每份数据都能回溯"当时旋钮刻度读到多少、什么时候读的"。
+    ★ 2026-10-08：再把**接线方式**（触发 / 增压）带上 —— 接法决定数据能怎么用。
     """
     d = load()
     v = (d.get('exit_slit_manual') or '').strip()
@@ -162,4 +243,5 @@ def csv_header_lines():
              '# 出口狭缝说明: 无固定换算关系，只登记刻度原值；跨次比较须同刻度']
     if d.get('updated'):
         lines.append('# 出口狭缝登记时间: %s' % d['updated'])
+    lines.extend(acq_mode_lines())
     return lines

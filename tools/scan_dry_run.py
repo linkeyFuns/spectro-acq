@@ -31,6 +31,7 @@ sys.path.insert(0, BASE)
 # ★ 必须在 import sp_worker 之前重定向快照目录，避免污染真实数据
 import sp_worker  # noqa: E402
 import sp_log     # noqa: E402  统一日志落盘（用例 30）
+import sp_optics  # noqa: E402  人工登记项（出口缝刻度 + 采集模式，用例 29 / 34）
 
 FAILS = []
 
@@ -1161,7 +1162,9 @@ def main():
             one_shot_resume()
             return r
         # 直接在 paused 分支里模拟：第一次触发暂停→立刻清标志→返回未中止
-        def fake_wait(seq0):
+        # ⚠️ 2026-10-08：闸门签名多了 term0（终止也要能打断暂停）。
+        #   打桩必须跟着改，否则 TypeError（真跑时踩过一次）。
+        def fake_wait(seq0, term0=None):
             if w16e.pause_req:
                 w16e.emit_paused_waiting()
                 w16e.pause_req = False
@@ -1182,11 +1185,11 @@ def main():
         sp_worker.emit = evs16f.append
         w16f.pause_req = False
 
-        def stuck_pause(seq0):
+        def stuck_pause(seq0, term0=None):
             # 模拟"一直暂停"，但同时给中止 → wait_if_paused 必须返回 True
             w16f.pause_req = True
             w16f.abort_seq += 1
-            return sp_worker.Worker.wait_if_paused(w16f, seq0)
+            return sp_worker.Worker.wait_if_paused(w16f, seq0, term0)
         w16f.wait_if_paused = stuck_pause
         w16f.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
                       'bg_sub': 0, 'tag': 'pabort'})
@@ -2534,6 +2537,260 @@ def main():
             check('32g 包内 README 不再把人指向老路径 gui_fatal.log',
                   u'gui_fatal.log' not in _rd32)
 
+        # ---------- 用例 33：终止必须真的终止（2026-10-08 fun 现场反馈）----------
+        # 现场报的两条现象：
+        #   ① "扫描里点终止，结果只是停在给定波长上不动，像被当成了暂停"
+        #      → `wait_if_paused` 暂停闸门原来**只判 abort_seq**，
+        #        暂停中点「终止」被永久吞掉 ⇒ 扫描卡死在暂停里；
+        #        另外 do_darkscan / do_darkbase / do_wlcal 连 terminate 都不读，
+        #        在那里点终止是**静默无效**的。
+        #   ② "程序开着的时候把仪器程序（常驻服务）关掉，一直没检测到、状态也不变"
+        #      → 接收线程读到 EOF 时只写一行日志，状态位一个都不改。
+        print()
+        print('[33] 终止 vs 中止：暂停闸门 / 各长任务 / GUI 断连')
+
+        _emit33 = sp_worker.emit
+
+        # ---- 33a 暂停闸门必须同时认终止与中止（用 emit 钩子确定性触发，不开线程）----
+        def _gate_case(kind):
+            """跑到闸门里，在第 2 次 tick 心跳时按下 kind；返回 (闸门返回值, tick 数)。"""
+            w = sp_worker.Worker()
+            w.pause_req = True
+            n = [0]
+
+            def _hook(obj):
+                if obj.get('t') == 'tick':
+                    n[0] += 1
+                    if n[0] == 2:
+                        if kind == 'abort':
+                            w.abort_seq += 1
+                        else:
+                            w.terminate_seq += 1
+                        w.abort_at = time.time()
+
+            sp_worker.emit = _hook
+            try:
+                r = w.wait_if_paused(0, 0)          # seq0=0, term0=0
+            finally:
+                sp_worker.emit = _emit33
+            return r, n[0]
+
+        _r33t, _n33t = _gate_case('terminate')
+        check('33a ★ 暂停中点「终止」能立刻打断闸门'
+              '（原来会被永久吞掉 → 现象就是"卡在某个波长上，终止没反应"）',
+              _r33t is True and _n33t >= 2, '返回=%r tick=%d' % (_r33t, _n33t))
+        _r33a, _n33a = _gate_case('abort')
+        check('33a 暂停中点「中止」同样能打断（原有行为不能退步）',
+              _r33a is True and _n33a >= 2, '返回=%r tick=%d' % (_r33a, _n33a))
+        check('33a 没暂停时闸门立即返回 False（不阻塞主循环）',
+              sp_worker.Worker().wait_if_paused(0, 0) is False)
+        _src33w = inspect.getsource(sp_worker.Worker)
+        _miss33 = re.findall(r'wait_if_paused\(seq0\)(?!\s*,)', _src33w)
+        check('33a★ 全仓没有"漏传 term0"的闸门调用点（漏一个就会重现本 bug）',
+              not _miss33, '仍在：%r' % _miss33)
+
+        # ---- 33b/33c 波长扫描 / 时间扫描：终止≠中止，且终止让当前点作废 ----
+        def _run_stop33(kind, tag):
+            """跑一次长任务，在第 3 次读数（= 已采完、还没落盘）时按下 kind。"""
+            ev = []
+            sp_worker.emit = ev.append
+            w = make_worker(FakeInstrument(), tmp)
+            c = [0]
+            _rr = w.read_records
+
+            def hook(nrec):
+                got = _rr(nrec)
+                c[0] += 1
+                if c[0] == 3:
+                    if kind == 'abort':
+                        w.abort_seq += 1
+                    else:
+                        w.terminate_seq += 1
+                    w.abort_at = time.time()
+                return got
+
+            w.read_records = hook
+            if tag.startswith('d'):
+                w.do_darkscan(start=400, stop=410, step=1, nrec=1, bwth=14, tag=tag)
+            else:
+                w.do_tscan({'wl': 'cur', 'n': 6, 'nrec': 1, 'bwth': 14})
+            return ev
+
+        _ev33t = _run_stop33('terminate', 't33term')
+        _ev33a = _run_stop33('abort', 't33abort')
+        _dt33 = [e for e in _ev33t if e.get('t') == 'tscan_done']
+        _da33 = [e for e in _ev33a if e.get('t') == 'tscan_done']
+        check('33b tscan 被终止：tscan_done 带 terminated=True（原来只会记成 aborted）',
+              bool(_dt33) and _dt33[-1].get('terminated') is True
+              and _dt33[-1].get('aborted') is False,
+              'terminated=%s aborted=%s' % (_dt33[-1].get('terminated') if _dt33 else None,
+                                            _dt33[-1].get('aborted') if _dt33 else None))
+        check('33b★ tscan 终止比中止少一个点（当前点作废不落盘）',
+              bool(_dt33) and bool(_da33)
+              and _dt33[-1].get('points') is not None
+              and _da33[-1].get('points') is not None
+              and _dt33[-1]['points'] < _da33[-1]['points'],
+              '终止 %s 点 / 中止 %s 点'
+              % (_dt33[-1].get('points') if _dt33 else None,
+                 _da33[-1].get('points') if _da33 else None))
+        check('33b tscan 中止仍是 aborted=True、terminated=False',
+              bool(_da33) and _da33[-1].get('aborted') is True
+              and _da33[-1].get('terminated') is False)
+
+        # ---- 33d 逐波长暗本底扫描基线：认终止，且终止时**不写正式基线** ----
+        _off33 = os.path.join(tmp, '暗本底扫描基线.csv')
+        _b433 = (io.open(_off33, encoding='utf-8').read()
+                 if os.path.exists(_off33) else None)
+        _ev33dt = _run_stop33('terminate', 'd33term')
+        _bs33t = [e for e in _ev33dt if e.get('t') == 'baseline_scan']
+        _af33 = (io.open(_off33, encoding='utf-8').read()
+                 if os.path.exists(_off33) else None)
+        check('33d darkscan 认终止：发出 baseline_scan 且 terminated=True'
+              '（原来 terminate_seq 都没读 → 点终止等于没点）',
+              bool(_bs33t) and _bs33t[-1].get('terminated') is True,
+              '事件 %r' % (_bs33t[-1] if _bs33t else None))
+        check('33d★ darkscan 被终止时不写正式基线（file=None）',
+              bool(_bs33t) and _bs33t[-1].get('file') is None)
+        check('33d★ darkscan 被终止后 暗本底扫描基线.csv 一个字节没动'
+              '（半条曲线覆盖掉上次的基线会让后续扫描静默扣错）',
+              _b433 == _af33)
+        # 中止：照旧保留已采点并落盘（两条路径必须真的不同）
+        _ev33da = _run_stop33('abort', 'd33abort')
+        _bs33a = [e for e in _ev33da if e.get('t') == 'baseline_scan']
+        check('33d darkscan 中止仍保留已采点并落盘（aborted=True、有 file）',
+              bool(_bs33a) and _bs33a[-1].get('aborted') is True
+              and bool(_bs33a[-1].get('file')),
+              '事件 %r' % (_bs33a[-1] if _bs33a else None))
+
+        # ---- 33e 定波长暗本底基线：认终止（原来只有裸 abort_seq 判断）----
+        _w33db = sp_worker.Worker()
+        _w33db.gpib_ok = True
+        _ev33db = []
+        sp_worker.emit = _ev33db.append
+        _cdb = [0]
+
+        def _ronce33(**kw):
+            _cdb[0] += 1
+            if _cdb[0] == 3:
+                _w33db.terminate_seq += 1
+            return (123.0, 123)
+
+        _w33db.read_once = _ronce33
+        try:
+            _w33db.do_darkbase(n=8)
+        finally:
+            sp_worker.emit = _emit33
+        _m33db = '\n'.join(e.get('msg', '') for e in _ev33db
+                           if e.get('t') in ('log', 'issue'))
+        check('33e darkbase 认终止（原来只用裸 abort_seq 比对 → 点终止静默无效）',
+              u'终止' in _m33db and u'未生成基线数据' in _m33db)
+
+        # ---- 33g 单色仪离线：保活连续失败必须**当场推 status** ----
+        # 界面上那盏「● 单色仪 已连接」是上一次 status 事件留下的文字；
+        # 只把内部 sham_ok 置 False 而不推新事件，灯会一直是绿的
+        # —— 现场就是"仪器都没了，界面还显示已连接"。
+        class _BadCif(object):
+            @staticmethod
+            def ShamrockGetWavelength(dev, ref):
+                return 0x2022                 # 非 SHAMROCK_OK
+
+        _w33k = sp_worker.Worker()
+        _w33k.gpib_ok = True
+        _w33k.sham_ok = True
+        _w33k.cif = _BadCif()
+        _w33k.fv = lambda c: 7.24
+        _ev33k = []
+        sp_worker.emit = _ev33k.append
+        try:
+            _w33k.start_keepalive(interval=0.01)
+            real_sleep(0.4)                   # 让它连续失败 3 次
+            _w33k.keepalive_stop.set()
+        finally:
+            sp_worker.emit = _emit33
+        check('33g 保活连续失败 → 立刻推 status(sham=False)'
+              '（只置内部标志的话，界面那盏"已连接"永远不变）',
+              any(e.get('t') == 'status' and e.get('sham') is False for e in _ev33k),
+              '收到事件 %r' % [e.get('t') for e in _ev33k][:12])
+
+        # ---- 33f GUI：常驻服务消失必须被检测到并切换状态 ----
+        _srcg33 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+        check('33f GUI 有断连收口 _disconnected（清 socket + 状态灯转红 + 复位任务态）',
+              'def _disconnected(' in _srcg33 and '_sock_lost' in _srcg33
+              and '_set_link_state(False' in _srcg33)
+        check('33f GUI 顶栏有"服务在不在"的指示灯（原来界面上根本没这个信息）',
+              'lbl_link' in _srcg33 and u'服务 已断开' in _srcg33)
+        check('33f★ 断连时不再只写一行日志（必须显式切换 SR430/单色仪/高压 状态）',
+              u'高压 —（服务已断开，实际值未知）' in _srcg33
+              and u'● SR430 未连接' in _srcg33)
+        check('33f GUI 兜底探测接收线程存活（_reader_th.is_alive()）',
+              '_reader_th' in _srcg33 and 'is_alive()' in _srcg33)
+        check('33f GUI 处理 cmd_end（后端提前 return 不发 *_done 时复位"扫描中"）',
+              "t == 'cmd_end'" in _srcg33 and 'def _on_cmd_end(' in _srcg33)
+        check('33f GUI「连接 / 重连」在服务已停止时会把它重新拉起来',
+              '_connect_daemon()' in _srcg33.split('def do_connect(')[-1][:400])
+
+        # ---------- 用例 34：采集模式（接线方式）登记入数据（2026-10-08 fun）----------
+        # 背景：同一套仪器能接成几种线 —— 内部/外部触发、程序(remote)/手动(local)增压。
+        #   **接法决定这份数据能怎么用**：模式 B 无物理零点 ⇒ 不能据此下寿命结论；
+        #   Local 时高压读不到 ⇒ 数据头里的 HV 不可信。
+        #   这两项程序都读不到（一个是时序内部选择、一个是机械拨杆）⇒ 人工登记，
+        #   并**必须写进数据文件头**，否则三个月后拿到 CSV 不知道当时怎么接的线。
+        # ⚠ 只用**只读**的 load/acq_mode，绝不调 save —— 那会改真实的 光学条件.json。
+        print('[34] 采集模式登记：触发 / 增压 进数据头 + Local 联动')
+
+        _load34 = sp_optics.load
+
+        def _with34(trig, hv):
+            """临时替换 load 注入指定模式（**不落盘**），返回 (acq_mode, 头注释行)。"""
+            sp_optics.load = lambda: {'trig_mode': trig, 'hv_mode': hv,
+                                      'exit_slit_manual': '25', 'updated': ''}
+            try:
+                return sp_optics.acq_mode(), sp_optics.acq_mode_lines()
+            finally:
+                sp_optics.load = _load34
+
+        check('34a 默认 = 模式 B（内部自触发）+ Remote（程序控压）',
+              sp_optics.TRIG_DEFAULT == 'B' and sp_optics.HV_DEFAULT == 'remote')
+        sp_optics.load = lambda: {}
+        try:
+            check('34b 旧配置没有这两个字段 → 回退默认，不报错',
+                  sp_optics.acq_mode() == ('B', 'remote'))
+        finally:
+            sp_optics.load = _load34
+        _m34, _l34 = _with34('B', 'remote')
+        check('34c 触发方式与增压方式都写进 CSV 头注释',
+              any(u'触发方式' in x for x in _l34)
+              and any(u'增压方式' in x for x in _l34))
+        check('34d 模式 B 时**明确写**"不能据此下寿命结论"',
+              any(u'寿命结论' in x for x in _l34))
+        _m34l, _l34l = _with34('B', 'local')
+        check('34e Local 时**明确写**"HV 不可信"',
+              any(u'不可信' in x for x in _l34l))
+        _m34a, _l34a = _with34('A', 'remote')
+        check('34f 模式 A 时不写"无物理零点"（别把 B 的帽子扣到 A 头上）',
+              not any(u'无物理零点' in x for x in _l34a))
+        check('34g 接线方式进**条件比对**（换接法测的不是同一个物理量）',
+              any(k == 'trig_mode' for k, _n, _u in sp_worker.COND_FIELDS)
+              and any(k == 'hv_mode' for k, _n, _u in sp_worker.COND_FIELDS))
+
+        # 源码守卫：后端元数据与 Local 提醒
+        with io.open(os.path.join(BASE, 'py32', 'sp_worker.py'), encoding='utf-8') as f:
+            _w34 = f.read()
+        check('34h 数据头带上触发/增压（_meta_line 写进 parts）',
+              u"'触发=%s 增压=%s'" in _w34)
+        check('34i Local 时说"读不到真实高压"（不再拿残留值报"未达工作点"）',
+              u'增压方式登记为' in _w34 and u'读不到真实高压' in _w34)
+
+        # 界面侧：sp_gui 在 32 位里 import 不了（没有 tkinter）⇒ 只能查源码文本
+        with io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8') as f:
+            _g34 = f.read()
+        check('34j 页签按**用途**分三组（实验采集 / 仪器调试 / 数据与维护）',
+              'GROUPS = (' in _g34
+              and all(n in _g34 for n in (u'实验采集', u'仪器调试', u'数据与维护')))
+        check('34k 有「采集模式」页；Local 时高压按钮置灰（不给按不动的假按钮）',
+              'tab_mode' in _g34 and '_sync_hv_mode' in _g34
+              and "'disabled' if local else 'normal'" in _g34)
+
         sp_worker.emit = _emit16
     finally:
         sp_worker.time.sleep = real_sleep
@@ -2551,7 +2808,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（32 组用例）')
+    print(' ✓ 全部通过（34 组用例）')
     print('=' * 64)
     return 0
 

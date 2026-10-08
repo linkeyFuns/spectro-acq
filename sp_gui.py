@@ -78,7 +78,11 @@ from sp_style import (  # noqa: E402
     F_CAPTION_B, F_BODY_B, F_EMPH_B, F_TITLE_B, F_READING_B,
     C_BG, C_CARD, C_LINE, C_TEXT, C_TEXT2, C_MUTED, C_SUB, C_IDLE,
     C_OK, C_WARN, C_ERR, C_BAD, C_BAD_DOWN,
-    C_PRIMARY, C_PRIMARY_DOWN, C_HOVER, C_DISABLED, C_DANGER_BG, C_HL,
+    C_PRIMARY, C_PRIMARY_DOWN, C_ON_PRIMARY, C_HOVER, C_DISABLED,
+    C_DANGER_BG, C_HL,
+    # ⚠ 只取 BORDER：PAD_X/PAD_Y/PAD_IN/RELIEF 在**本文件**里另有定义
+    #   （本文件这条 import 之后会重新赋值），一并 import 会互相覆盖、看不出谁生效。
+    BORDER,
 )
 
 # ---- 日志分级：(级别, 中文名, 颜色, 默认是否显示) ----
@@ -95,6 +99,24 @@ LOG_LEVELS = (
 )
 LOG_MAX_LINES = 3000        # 超过就丢最旧的，防长时间运行后内存/滚动卡顿
 LOG_LEVEL_NAMES = tuple(_lv for _lv, _n, _c, _d in LOG_LEVELS)
+
+# ---- 页签分组（★ 2026-10-08 fun 要求：按**用途**分，不再按仪器平铺）----
+# 结构：(组名, 组提示, ((页签名, frame 属性名), ...))
+#   ① 实验采集   —— 产数据的。第一页是「采集模式」：先定接法（触发 / 增压），
+#                    因为接法决定这份数据能怎么用，必须登记并写进数据文件头。
+#   ② 仪器调试   —— 不产数据，只改仪器状态（连接 / 高压 / 光学 / 采集时序）
+#   ③ 数据与维护 —— 装包、搬家、排障（导出导入配置、日志、版本）
+# ⚠ 加页签时必须想清楚它归哪一组；「用途」不明确的页签说明它该拆开。
+GROUPS = (
+    ('实验采集', '产数据：先定接法 → 扫谱 / 看漂移',
+     (('采集模式', 'tab_mode'), ('波长扫描', 'tab_scan'),
+      ('时间扫描', 'tab_tscan'))),
+    ('仪器调试', '不产数据，只改仪器状态',
+     (('连接与高压', 'tab_conn'), ('单色仪与光路', 'tab_opt'),
+      ('SR430 配置', 'tab_sr'))),
+    ('数据与维护', '装包 / 搬家 / 排障',
+     (('服务与配置', 'tab_svc'), ('日志与诊断', 'tab_diag'))),
+)
 
 # ---- 窗口与分栏尺寸（R2 左右分栏）----
 # 工控机是 1366×768 ⇒ 窗口取 1280×678；开发机更高时最高 880。
@@ -278,6 +300,13 @@ class App:
         self.sock = None
         self.proc = None
         self.closing = False
+        # ★ 2026-10-08：与服务失联的状态位 / 兜底探测（详见 _disconnected）
+        #   _sock_lost  —— 已经处理过一次失联（避免重复弹窗、重复改状态）
+        #   _send_warned —— 已经就"未连接"提醒过一次（避免每点一个按钮弹一次）
+        #   _reader_th  —— 接收线程句柄，_drain 每 120 ms 查它还活着没
+        self._sock_lost = False
+        self._send_warned = False
+        self._reader_th = None
         self._log_started = False       # 诊断日志是否已写过"会话开始"标头（见 _session_log）
         self.monitoring = False
         self.samples = []
@@ -367,55 +396,92 @@ class App:
         # ③ 底部：进度 + 中止（过程类信息集中在这一条）
         self._build_bottombar()
 
-    # ---------- 标签页容器：仪器 5 个模块 ----------
+    # ---------- 页签容器：按**用途**分三组（2026-10-08 fun 要求）----------
     def _build_modules(self, parent):
-        """仪器 5 个模块（2026-09-29 由 4 页加回 5 页：新增「时间扫描」）：
+        """三组导航：先选"我要干什么"，再选具体页 —— 不再 5 个页签平铺。
 
-        ① 统一管理      连接 / 例行检查 / PMT 高压 / 常驻服务
-        ② SR430 配置    采集时序 · 触发与鉴别 · AUX 输出（380 px 最占地方，且是防呆核心）
-        ③ 单色仪与光路   光学参数 + 出口缝  ＋  光路监测 / 波长标定 / 暗本底
-        ④ 波长扫描      扫描参数 + 扫描曲线（光强 vs **波长**）
-        ⑤ 时间扫描      波长不动，看光强随**时间**怎么变（稳定性 / 漂移）
+        为什么改（fun 2026-10-08）：原来 5 个页签是**按仪器**排的
+        （统一管理 / SR430 / 单色仪 / 波长扫描 / 时间扫描），采谱和调仪器混在一排，
+        现场找功能全靠记。现在按**用途**分：
+          ① 实验采集   —— 产数据的（先定接法，再扫谱/看漂移）
+          ② 仪器调试   —— 不产数据，只改仪器状态
+          ③ 数据与维护 —— 装包 / 搬家 / 排障
 
-        为什么时间扫描单独一页而不是塞进扫描页：
-          两者的 x 轴物理量不同（波长 nm vs 时间 s）、停止条件不同（点数 vs 时长）、
-          产出的结论也不同（谱形 vs 漂移率）。塞一起会让"扫描"这个词有两个意思，
-          现场操作时容易点错。曲线绘制代码仍是**共用的一份**（src 参数化）。
-
-        合并依据（实测高度，单页内容上限 638 px）：
-          原「单色仪配置」85 + 「仪器校准」177 = 286 px —— 两者服务的**是同一条光路**，合并最自然；
-          「统一管理」是开机例行、「SR430 配置」有 380 px，各自独立更清楚。
-        每页内部一律用 LabelFrame 分组（框架式），不再是一堆控件平铺。
+        ★ 切组只用 `forget` / `add` 换显示，**绝不重建页签**：
+          页签里的输入框与勾选框状态必须保留，否则切个组就把刚填的
+          扫描参数丢了（这是这种改造最容易踩的坑）。
         """
         st = ttk.Style()
         try:
             st.configure('TNotebook.Tab', font=F_EMPH, padding=(12, 5))
         except Exception:                    # noqa: BLE001
             pass
-        nb = ttk.Notebook(parent)
+
+        # ① 分组切换条
+        gbar = tk.Frame(parent, bg=C_BG)
+        gbar.pack(fill='x', padx=PANE_PAD, pady=(4, 0))
+        self._grp_btns = []
+        for i, (name, _hint, _pages) in enumerate(GROUPS):
+            b = tk.Button(gbar, text=name, font=F_BODY_B, bg=C_CARD, fg=C_TEXT,
+                          activebackground=C_HOVER, activeforeground=C_TEXT,
+                          relief='solid', bd=BORDER, padx=8, pady=0,
+                          command=lambda i=i: self._switch_group(i))
+            b.pack(side='left', padx=(0, 4))
+            self._grp_btns.append(b)
+        self.lbl_grp_hint = tk.Label(gbar, text='', bg=C_BG, fg=C_SUB,
+                                     font=F_CAPTION)
+        self.lbl_grp_hint.pack(side='left', padx=(6, 0))
+
+        # ★ height=500（2026-10-08）：Notebook 的**请求**高度封顶，不让它把窗口顶高。
+        #   原因：最高的页是「波长扫描 / 时间扫描」534 px（含曲线画布 182）。
+        #   加了新的分组按钮条之后，窗口自然高度到 713 px > 工控机 678 px ⇒
+        #   底部状态行会被挤出屏幕（冒烟 2c 会报）。
+        #   ⚠ 这不是"把内容藏起来"：520 只是**请求值**，实际显示时 pack(expand)
+        #   会把 Notebook 撑到剩余空间（工控机上约 589 px > 534），页内容完整可见。
+        #   若哪天某页内容真超过 520 且窗口又很小，底部才会被裁 —— 与改动前同风险。
+        nb = ttk.Notebook(parent, height=500)
         nb.pack(fill='both', expand=True)
         self.nb = nb
-        self.tab_mgr = tk.Frame(nb, bg=C_BG)
-        self.tab_sr = tk.Frame(nb, bg=C_BG)
-        self.tab_opt = tk.Frame(nb, bg=C_BG)
+        self.tab_mode = tk.Frame(nb, bg=C_BG)     # ① 采集模式（接线方式登记）
         self.tab_scan = tk.Frame(nb, bg=C_BG)
         self.tab_tscan = tk.Frame(nb, bg=C_BG)
-        for frame, title in ((self.tab_mgr, ' 统一管理 '),
-                             (self.tab_sr, ' SR430 配置 '),
-                             (self.tab_opt, ' 单色仪与光路 '),
-                             (self.tab_scan, ' 波长扫描 '),
-                             (self.tab_tscan, ' 时间扫描 ')):
-            nb.add(frame, text=title)
+        self.tab_conn = tk.Frame(nb, bg=C_BG)     # ② 连接与高压
+        self.tab_opt = tk.Frame(nb, bg=C_BG)
+        self.tab_sr = tk.Frame(nb, bg=C_BG)
+        self.tab_svc = tk.Frame(nb, bg=C_BG)      # ③ 服务与配置
+        self.tab_diag = tk.Frame(nb, bg=C_BG)     # ③ 日志与诊断
 
-        self._build_tab_manager()
-        self._build_sr430_panel(self.tab_sr)
-        self._build_tab_optics()
+        self._build_tab_mode()
         self._build_tab_scan()
         self._build_tab_tscan()
+        self._build_tab_conn()
+        self._build_tab_optics()
+        self._build_sr430_panel(self.tab_sr)
+        self._build_tab_svc()
+        self._build_tab_diag()
         # ★ 2026-10-07（fun）：切页签时同步底部状态行。
         #   波长扫描与时间扫描各有一条状态，切页后底部要跟着换成对应那条，
         #   否则会看到上一页的字（以为在看时间扫描，实际是波长扫描的结果）。
         self.nb.bind('<<NotebookTabChanged>>', lambda _e: self._sync_bottom_state())
+        self._switch_group(0)
+
+    def _switch_group(self, idx):
+        """切到第 idx 组：只换 Notebook 里**显示哪些页签**，不动后端、不断任务。"""
+        for tid in self.nb.tabs():
+            self.nb.forget(tid)
+        for title, attr in GROUPS[idx][2]:
+            self.nb.add(getattr(self, attr), text=' %s ' % title)
+        for i, b in enumerate(self._grp_btns):
+            if i == idx:
+                b.configure(bg=C_PRIMARY, fg=C_ON_PRIMARY,
+                            activebackground=C_PRIMARY_DOWN,
+                            activeforeground=C_ON_PRIMARY)
+            else:
+                b.configure(bg=C_CARD, fg=C_TEXT,
+                            activebackground=C_HOVER, activeforeground=C_TEXT)
+        self.lbl_grp_hint.configure(text=GROUPS[idx][1])
+        self.nb.select(0)
+        self._sync_bottom_state()
 
     # ---------- 标签页④：波长扫描（★ 2026-10-07 原名「扫描模式」）----------
     def _build_tab_scan(self):
@@ -1718,7 +1784,13 @@ class App:
                                  font=F_TITLE)
         self.lbl_hv = tk.Label(row_cps, text='高压 —', fg=C_IDLE, bg=C_CARD,
                                font=F_TITLE)
-        for wdg in (self.lbl_sr430, self.lbl_sham, self.lbl_hv):
+        # ★ 2026-10-08：加一个"常驻服务在不在"的灯。
+        #   以前这个信息**界面上根本没有** —— 服务被关掉后，SR430 / 单色仪
+        #   还死抱着最后一次的"已连接"文案，人根本看不出后端已经没了。
+        #   它现在是唯一能一眼分辨"仪器断了"和"服务没了"的指示。
+        self.lbl_link = tk.Label(row_cps, text='● 服务 未连接', fg=C_IDLE, bg=C_CARD,
+                                 font=F_TITLE)
+        for wdg in (self.lbl_link, self.lbl_sr430, self.lbl_sham, self.lbl_hv):
             wdg.pack(side='left', padx=(0, 14))
 
         self.lbl_cps = tk.Label(row_cps, text='— cps', fg=C_TEXT, bg=C_CARD,
@@ -1739,12 +1811,17 @@ class App:
         self.lbl_read.pack(side='left', padx=(16, 0), pady=(8, 0))
 
     # ---------- 标签页①：统一管理 ----------
-    def _build_tab_manager(self):
-        """连接 / 例行检查 / PMT 高压 / 常驻服务 —— 每类各用一个框架分开。
+    def _build_tab_conn(self):
+        """连接 / 例行检查 / PMT 高压 —— 每类各用一个框架分开。
+
+        ★ 2026-10-08：这是原「统一管理」页拆出来的两半之一。
+          原页把三件事塞在一起：连接+高压（**改仪器状态**）与
+          服务启停+配置备份（**搬数据**）—— 用途不同，分组后拆成两页：
+          本页进「仪器调试」组，配置那半进「数据与维护」组。
 
         状态在顶部常显、进度在底部常显，所以本页只放「动作」，不放状态 —— 避免同一信息两处显示。
         """
-        box = tk.Frame(self.tab_mgr, bg=C_BG)
+        box = tk.Frame(self.tab_conn, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
         # 框架①：连接与例行检查
@@ -1770,17 +1847,30 @@ class App:
         f2.pack(fill='x', pady=(0, 6))
         bar2 = tk.Frame(f2, bg=C_BG)
         bar2.pack(fill='x', padx=8, pady=(4, 0))
+        # ★ 2026-10-08：登记为 Local（手动增压）时这两个按钮要**置灰** ——
+        #   AUX2 在 Local 下不起作用，点了只是静默无效（防呆：不给人留假按钮）。
+        self._hv_btns = []
         for text, cb in (('升到 −1000 V', lambda: self.do_hv(-1000)),
                          ('高压归零', lambda: self.do_hv(0))):
-            tk.Button(bar2, text=text, command=cb, width=14, font=F_EMPH,
-                      bg=C_CARD, activebackground=C_HOVER
-                      ).pack(side='left', padx=(0, 5))
+            _b = tk.Button(bar2, text=text, command=cb, width=14, font=F_EMPH,
+                           bg=C_CARD, activebackground=C_HOVER)
+            _b.pack(side='left', padx=(0, 5))
+            self._hv_btns.append(_b)
         self.lbl_hv_warn = tk.Label(f2, text='', bg=C_BG, fg=C_BAD, font=F_CAPTION)
         self.lbl_hv_warn.pack(anchor='w', padx=8, pady=(0, 6))
-        tk.Label(f2, text='高压 = −AUX2 × 138.1，工作点 −1000 V。',
+        self.lbl_hv_mode = tk.Label(f2, text='', bg=C_BG, fg=C_SUB,
+                                    font=F_CAPTION, wraplength=520, justify='left')
+        self.lbl_hv_mode.pack(anchor='w', padx=8, pady=(2, 6))
+        tk.Label(f2, text='高压 = −AUX2 × 138.1，工作点 −1000 V。增压方式在'
+                          '「实验采集 → 采集模式」页登记。',
                  bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(2, 6))
+        # 让按钮态与已登记的增压方式一致（页建完后再同步一次）
+        self._sync_hv_mode(save=False)
 
-        # 框架③：常驻服务与配置备份
+    def _build_tab_svc(self):
+        """常驻服务 + 配置备份（原「统一管理」页的框架③，搬进「数据与维护」组）。"""
+        box = tk.Frame(self.tab_svc, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
         f3 = tk.LabelFrame(box, text=' 服务与配置 ', bg=C_BG, font=F_EMPH_B)
         f3.pack(fill='x', pady=(0, 6))
         bar3 = tk.Frame(f3, bg=C_BG)
@@ -1794,7 +1884,204 @@ class App:
         tk.Label(f3, text='常驻服务握着仪器连接；停掉后需重新「连接 / 重连」。'
                           '「导出配置」把光学条件与两份暗本底基线打包成一个文件'
                           '（重装系统 / 换机器前先导一次，不然基线要重测）。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(4, 6))
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                 wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(4, 6))
+        tk.Label(f3, text='★ 换机器 / 更新版本的完整顺序见'
+                          ' docs\\contract\\版本更新与回滚流程.md。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                 wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(0, 6))
+
+    # ---------- 标签页①-1：实验采集组 · 采集模式（接线方式登记）----------
+    def _build_tab_mode(self):
+        """登记这套仪器**现在是怎么接的线**：触发方式 + 增压方式。
+
+        ★ 2026-10-08（fun）："线路连接有许多模式" —— 外部/内部触发、外部/手动增压。
+          这不是分类标签，而是**决定数据能用范围的前提**：
+            · 触发方式：模式 B（AUX1 内部自触发）的 t=0 由程序制造，**没有物理意义**
+              ⇒ 只能看相对漂移，**不能据此下寿命结论**；模式 A 才有真实零点。
+            · 增压方式：Remote 时高压经 AUX2 设定且可读回；Local（面板电位器）时
+              程序既读不到也设不动 ⇒ 数据头里的 HV 只是残留值，不可信。
+          两项程序都读不到（一个是时序内部选择、一个是机械拨杆）⇒ 只能人工登记，
+          并写进每次采集的数据文件头（后端 sp_worker._meta_line 自动带上）。
+
+        ⚠ 截至 2026-10-08：采集路径只实现了模式 B；模式 A 在这里**只登记**，
+          真正接外部触发采集尚未上机验证 —— 界面写清楚，免人误以为能用。
+        """
+        box = tk.Frame(self.tab_mode, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
+
+        _t0, _h0 = (sp_optics.acq_mode() if sp_optics else ('B', 'remote'))
+        self.var_trig = tk.StringVar(value=_t0)
+        self.var_hvmode = tk.StringVar(value=_h0)
+
+        # ★ 竖着省地方（2026-10-08）：说明文字**只显示当前选中那一项的**，
+        #   不是每个选项下面都挂一段 —— 四个选项各写两行会让本页自然高度
+        #   顶到 713 px（窗口只有 678），底部会被截掉（冒烟 2c 会报）。
+        #   代价：看不到未选项的说明。可接受 —— 说明是"选了之后要不要紧"，
+        #   选中即读，比摊开四段更容易看进去。
+
+        # ---- 框架①：触发方式 ----
+        f1 = tk.LabelFrame(box, text=' 触发方式（决定时间轴能不能用） ',
+                           bg=C_BG, font=F_EMPH_B)
+        f1.pack(fill='x', pady=(0, 4))
+        for key, label in (('B', '模式 B · 内部自触发（AUX1）'),
+                           ('A', '模式 A · 外部 TTL 边沿触发')):
+            tk.Radiobutton(f1, text=label, variable=self.var_trig, value=key,
+                           bg=C_BG, font=F_BODY, anchor='w',
+                           command=self._sync_hv_mode).pack(anchor='w', padx=8, pady=(2, 0))
+
+        # ---- 框架②：增压方式 ----
+        f2 = tk.LabelFrame(box, text=' 增压方式（决定高压读数可不可信） ',
+                           bg=C_BG, font=F_EMPH_B)
+        f2.pack(fill='x', pady=(0, 4))
+        for key, label in (('remote', 'Remote · 程序控压（AUX2）'),
+                           ('local', 'Local · 面板电位器手动')):
+            tk.Radiobutton(f2, text=label, variable=self.var_hvmode, value=key,
+                           bg=C_BG, font=F_BODY, anchor='w',
+                           command=self._sync_hv_mode).pack(anchor='w', padx=8, pady=(2, 0))
+
+        # ---- 当前选择的长说明（跟着选择变）----
+        self.lbl_mode_state = tk.Label(box, text='', bg=C_BG, fg=C_TEXT2,
+                                       font=F_CAPTION, wraplength=520,
+                                       justify='left')
+        self.lbl_mode_state.pack(anchor='w', padx=8, pady=(2, 0))
+        tk.Label(box, text='改动即刻写入 光学条件.json，并随每次扫描写进数据文件头。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION, wraplength=520,
+                 justify='left').pack(anchor='w', padx=8, pady=(2, 0))
+        self._sync_hv_mode(save=False)
+
+    def _sync_hv_mode(self, save=True):
+        """增压/触发方式改动 → 存盘 + 联动（Local 时置灰高压按钮）。
+
+        ★ 联动的意义：Local 下点「升到 −1000 V」是**静默无效**的
+          （AUX2 在 Local 模式中不起作用）—— 给人一个按不动的按钮就是假承诺。
+        """
+        t = self.var_trig.get() if getattr(self, 'var_trig', None) else 'B'
+        h = self.var_hvmode.get() if getattr(self, 'var_hvmode', None) else 'remote'
+        if save and sp_optics is not None:
+            try:
+                sp_optics.save(trig_mode=t, hv_mode=h)
+                self._log('已登记：触发=%s，增压=%s' % (t, h), 'ok')
+            except Exception as e:                   # noqa: BLE001
+                self._log('登记写入失败：%s' % e, 'err')
+
+        local = (h == 'local')
+        for b in getattr(self, '_hv_btns', ()) or ():
+            try:
+                b.configure(state=('disabled' if local else 'normal'))
+            except Exception:                        # noqa: BLE001
+                pass
+        if getattr(self, 'lbl_hv_mode', None) is not None:
+            try:
+                self.lbl_hv_mode.configure(
+                    text=('⚠ 增压方式 = Local（手动）：程序读不到真实高压，请用面板'
+                          '电位器，并把真实值记进实验记录（数据头里的 HV 不可信）。'
+                          if local else
+                          '增压方式 = Remote（程序控压）：高压经 AUX2 设定，可读回核对。'),
+                    fg=(C_WARN if local else C_SUB))
+            except Exception:                        # noqa: BLE001
+                pass
+        if getattr(self, 'lbl_mode_state', None) is not None:
+            try:
+                _tm = (sp_optics.trig_mode_text() if sp_optics
+                       else ('模式 B · 内部自触发（AUX1）' if t == 'B'
+                             else '模式 A · 外部 TTL 边沿触发'))
+                _hm = (sp_optics.hv_mode_text() if sp_optics
+                       else ('Remote · 程序控压（AUX2）' if h == 'remote'
+                             else 'Local · 面板电位器手动'))
+                _tn = ('时间轴无物理零点 ⇒ 只能看相对漂移，**不能据此下寿命结论**'
+                       if t == 'B' else
+                       '⚠ 采集路径尚未上机验证 —— 当前只登记，实际采集仍走模式 B')
+                _hn = ('高压经 AUX2 设定并可回读核对，数据头里的 HV 可信'
+                       if h == 'remote' else
+                       '程序读不到真实高压 ⇒ 数据头里的 HV 不可信，高压按钮已置灰')
+                self.lbl_mode_state.configure(
+                    text='触发：%s —— %s\n增压：%s —— %s' % (_tm, _tn, _hm, _hn))
+            except Exception:                        # noqa: BLE001
+                pass
+
+    # ---------- 标签页③-2：数据与维护组 · 日志与诊断 ----------
+    def _build_tab_diag(self):
+        """打开日志/数据目录、看版本、清旧日志 —— 都是本地操作，不碰仪器。
+
+        为什么要有这一页：这三件事原来"没有入口" —— 想看日志得自己去资源管理器
+        找目录，想确认版本得翻 VERSION 文件。排障时正好是最急着要的几样。
+        """
+        box = tk.Frame(self.tab_diag, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
+
+        f1 = tk.LabelFrame(box, text=' 目录 ', bg=C_BG, font=F_EMPH_B)
+        f1.pack(fill='x', pady=(0, 6))
+        bar = tk.Frame(f1, bg=C_BG)
+        bar.pack(fill='x', padx=8, pady=(4, 0))
+        for text, path in (('打开日志目录', os.path.join(BASE, '日志')),
+                           ('打开数据目录', os.path.join(BASE, '现场验证_SR430快照'))):
+            tk.Button(bar, text=text, width=14, font=F_EMPH,
+                      bg=C_CARD, activebackground=C_HOVER,
+                      command=lambda p=path, n=text: self._open_dir(p, n)
+                      ).pack(side='left', padx=(0, 5))
+        tk.Label(f1, text='诊断日志按天分文件、**保留 180 天**（判据是文件名里的日期），'
+                          '与测量数据分目录存放。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                 wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(2, 6))
+
+        f2 = tk.LabelFrame(box, text=' 版本 ', bg=C_BG, font=F_EMPH_B)
+        f2.pack(fill='x', pady=(0, 6))
+        self.lbl_ver = tk.Label(f2, text='', bg=C_BG, font=F_BODY, justify='left')
+        self.lbl_ver.pack(anchor='w', padx=8, pady=4)
+        tk.Label(f2, text='现场核对"包里是不是当前源码"：'
+                          'py32\\python.exe tools\\check_dist_drift.py',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                 wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(0, 6))
+        self._refresh_ver()
+
+        f3 = tk.LabelFrame(box, text=' 清理 ', bg=C_BG, font=F_EMPH_B)
+        f3.pack(fill='x', pady=(0, 6))
+        bar3 = tk.Frame(f3, bg=C_BG)
+        bar3.pack(fill='x', padx=8, pady=(4, 0))
+        tk.Button(bar3, text='清 180 天前旧日志', width=16, font=F_EMPH,
+                  bg=C_CARD, activebackground=C_HOVER,
+                  command=self._prune_logs).pack(side='left', padx=(0, 5))
+        tk.Label(f3, text='正常不必手动清 —— 程序每次启动会自动清一次。'
+                          '这里留个入口，是为了"磁盘快满了想立刻腾点空间"。',
+                 bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                 wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(2, 6))
+
+    def _open_dir(self, path, what):
+        try:
+            if not os.path.isdir(path):
+                self._log('%s 还不存在（程序会在需要时自动建）：%s' % (what, path),
+                          'warn')
+                return
+            os.startfile(path)                       # Windows 专用
+        except Exception as e:                        # noqa: BLE001
+            self._log('打不开%s：%s' % (what, e), 'warn')
+
+    def _refresh_ver(self):
+        ver = '未知'
+        try:
+            with open(os.path.join(BASE, 'VERSION'), encoding='utf-8') as f:
+                ver = (f.readline() or '').strip() or '未知'
+        except Exception:                             # noqa: BLE001
+            pass
+        if getattr(self, 'lbl_ver', None) is not None:
+            try:
+                self.lbl_ver.configure(text='版本 %s' % ver)
+            except Exception:                         # noqa: BLE001
+                pass
+
+    def _prune_logs(self):
+        if sp_log is None:
+            self._log('日志模块没载入，无法清理', 'warn')
+            return
+        try:
+            n_del, n_keep = sp_log.prune()
+        except Exception as e:                        # noqa: BLE001
+            self._log('清理日志失败：%s' % e, 'err')
+            return
+        self._log('日志清理：删除 %d 个超过 %d 天的旧日志（保留 %d 个）'
+                  % (n_del, sp_log.KEEP_DAYS, n_keep),
+                  'ok' if n_del else 'info')
 
     # ---------- 配置导出 / 导入（★ 2026-10-08 P2-15）----------
     # 为什么要它：光学条件.json、暗本底基线.json、暗本底扫描基线.csv 都是**实测产出的**
@@ -2178,8 +2465,25 @@ class App:
                 '看到"常驻服务启动"后再打开本程序。')
             return
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        threading.Thread(target=self._reader, daemon=True).start()
+        # ★ 2026-10-08：连接成功要把"失联"状态清干净，并留住接收线程句柄
+        #   （_drain 靠它做兜底存活探测，见 _disconnected）。
+        self._sock_lost = False
+        self._send_warned = False
+        self._reader_th = threading.Thread(target=self._reader, daemon=True)
+        self._reader_th.start()
+        self._set_link_state(True)
         self._log('已连接到常驻服务（仪器连接由服务保持）')
+
+    def _set_link_state(self, on, note=''):
+        """常驻服务连接灯（★ 2026-10-08 新增）。"""
+        try:
+            if on:
+                self.lbl_link.config(text='● 服务 已连接', fg=C_OK)
+            else:
+                self.lbl_link.config(text='● 服务 已断开%s' % (('（%s）' % note) if note else ''),
+                                     fg=C_BAD)
+        except Exception:                    # noqa: BLE001
+            pass
 
     # ---------- 标签页②：SR430 配置面板 ----------
     def _build_sr430_panel(self, parent):
@@ -2437,16 +2741,92 @@ class App:
                     self.q.put({'t': 'log', 'msg': line.strip()})
         except (OSError, ValueError, AttributeError):
             pass
-        self.q.put({'t': 'log', 'msg': '(与服务断开) — 重开本程序即可重新连上'})
+        # ⚠️ 这里**不能直接碰 tkinter**（本函数跑在接收线程里）——
+        #   和其余事件一样走队列，由主线程的 _drain 统一处理。
+        self.q.put({'t': '_link_lost', 'why': 'socket EOF'})
+
+    def _disconnected(self, why=''):
+        """与常驻服务失联 → 把界面真正切到"断开"状态（★ 2026-10-08）。
+
+        为什么必须做这件事（fun 现场反馈："程序开着的时候把仪器程序关掉，
+        一直没检测到、状态也不变"）：
+          原来断开时只往日志里塞一行「(与服务断开) — 重开本程序即可重新连上」，
+          **一个状态位都不改** —— 于是
+            · 顶部照旧显示「● SR430 已连接 / ● 单色仪 已连接 / 高压 −1000 V」，
+              而这些都是**服务最后一次推来的**历史值；
+            · 「开始扫描」还亮着，点下去才弹一句"发送失败"；
+            · 正在跑的扫描的界面状态永远停在"扫描中"。
+          人看到的就是"服务早没了，界面还在装一切正常"。
+        现在统一在这里收口：清 socket、灯变红、把任务态复位、把按钮复位。
+        """
+        if self._sock_lost or self.closing:
+            return
+        self._sock_lost = True
+        self.sock = None
+        # ① 连接灯
+        self._set_link_state(False, why or '服务已退出')
+        # ② 仪器状态全部作废：不再显示服务最后推来的历史值（那是"上次连接时"的）
+        for _lbl, _txt in ((self.lbl_sr430, '● SR430 未连接'),
+                           (self.lbl_sham, '● 单色仪 未连接')):
+            try:
+                _lbl.config(text=_txt, fg=C_BAD)
+            except Exception:                # noqa: BLE001
+                pass
+        try:
+            self.lbl_hv.config(text='高压 —（服务已断开，实际值未知）', fg=C_BAD)
+        except Exception:                    # noqa: BLE001
+            pass
+        try:
+            self.lbl_sr_state.config(text='● 未连接（服务已断开）', fg=C_BAD)
+        except Exception:                    # noqa: BLE001
+            pass
+        try:
+            self.lbl_prog.config(text='')
+            self.pbar['value'] = 0
+        except Exception:                    # noqa: BLE001
+            pass
+        # ③ 正在跑的任务：后端已经没了，界面不能继续装"在扫"
+        if self.scan_active:
+            self.scan_active = False
+            try:
+                self._scan_busy(False)
+            except Exception:                # noqa: BLE001
+                pass
+            self.var_scan_state.set('★ 与常驻服务失联 —— 本次扫描的结局未知，'
+                                    '请去看数据目录里那个 CSV 的实际行数')
+            self._log('★ 扫描期间与常驻服务失联：后端已不在，本次扫描无法继续，'
+                      '也不会再有完成事件。已落盘的点仍在 CSV 里。', 'err')
+        if self.tscan_active:
+            self.tscan_active = False
+            try:
+                self._tscan_busy(False)
+            except Exception:                # noqa: BLE001
+                pass
+            self.var_tscan_state.set('★ 与常驻服务失联 —— 时间扫描已中断，结局未知')
+            self._log('★ 时间扫描期间与常驻服务失联：后端已不在，已落盘的点仍在 CSV 里。',
+                      'err')
+        self._log('★ 常驻服务已断开（%s）—— 顶部状态已全部置为"未连接"。'
+                  '要恢复：回「统一管理」页点「连接 / 重连」，或直接双击 '
+                  'RUN_SPECTRO_GUI.bat 重开本程序。' % (why or '原因未明'), 'err')
 
     def send(self, cmd):
         if self.sock is None:
-            messagebox.showwarning('未连接', '常驻服务不在运行，请重启本程序')
-            return
+            # 只提醒一次 —— 断开后每点一个按钮都弹窗会把人逼疯
+            if not self._send_warned:
+                self._send_warned = True
+                messagebox.showwarning(
+                    '未连接',
+                    '常驻服务已不在运行，命令没有发出去。\n\n'
+                    '回「统一管理」页点「连接 / 重连」（会自动把服务拉起来），\n'
+                    '或直接重开本程序。')
+            self._log('命令未发出（常驻服务未连接）：%s' % cmd, 'warn')
+            return False
         try:
             self.sock.sendall((cmd + '\n').encode('utf-8'))
+            return True
         except Exception as e:
-            messagebox.showerror('发送失败', '%r' % e)
+            self._disconnected('发送失败 %s' % type(e).__name__)
+            return False
 
     def _drain(self):
         if self.closing:
@@ -2459,6 +2839,11 @@ class App:
             pass
         except tk.TclError:
             return
+        # ★ 兜底存活探测（2026-10-08）：接收线程若因意外异常结束，
+        #   EOF 那条路就走不到，界面会一直以为还连着。每 120 ms 查一次很便宜。
+        if (self.sock is not None and not self._sock_lost
+                and self._reader_th is not None and not self._reader_th.is_alive()):
+            self._disconnected('接收线程已结束')
         try:
             self.root.after(120, self._drain)
         except tk.TclError:
@@ -2483,7 +2868,13 @@ class App:
     def _handle(self, ev):
         self._session_log(ev)
         t = ev.get('t')
-        if t == 'ready':
+        if t == '_link_lost':
+            # 接收线程发现连接没了（★ 2026-10-08，见 _disconnected 的说明）
+            self._disconnected(ev.get('why') or '')
+        elif t == 'ready':
+            self._set_link_state(True)
+            # 后端刚上线 ⇒ 之前"服务已断开"的提醒该重置了
+            self._send_warned = False
             self._log('后端已就绪')
         elif t == 'log':
             self._log(ev['msg'])
@@ -2748,8 +3139,18 @@ class App:
             # ★ 2026-10-07 逐波长暗本底基线（fun 提的设计）
             self.lbl_prog.config(text='')
             self.pbar['value'] = 0
+            if ev.get('terminated'):
+                # ★ 2026-10-08：被「终止」时**没有写任何文件**（后端一个字节都没落盘），
+                #   这里必须说清楚，否则用户以为基线更新了、继续拿旧基线扣减。
+                self._log('暗本底扫描被**终止**：测到的 %d 点作废，'
+                          '没有写 暗本底扫描基线.csv（现在文件里还是上一次的基线）'
+                          % ev.get('n', 0), 'err')
+                self.var_scan_state.set('暗本底扫描已终止：结果作废，'
+                                        '暗本底扫描基线.csv 未被改动')
+                return
             self._log('暗本底扫描基线：%d 点（%.0f~%.0f nm），均值 %.0f cps'
-                      % (ev['n'], ev['wl_min'], ev['wl_max'], ev['mean']), 'ok')
+                      % (ev['n'], ev['wl_min'], ev['wl_max'], ev['mean']),
+                      'warn' if ev.get('aborted') else 'ok')
             self._log('已写入 暗本底扫描基线.csv；之后波长扫描把「暗本底」'
                       '选成「扣扫描基线」就会逐点扣它', 'ok')
             self.var_scan_state.set('暗本底扫描基线已就绪（%d 点，%.0f~%.0f nm）'
@@ -2786,6 +3187,8 @@ class App:
             # 连上后自动读一次 SR430 配置，让面板直接显示真实值（只做一次）
             if ev['sr430'] and not self.sr_shown and not self.closing:
                 self.root.after(300, lambda: self.send('sr430:read'))
+        elif t == 'cmd_end':
+            self._on_cmd_end(ev.get('cmd') or '')
         elif t == 'done':
             if ev.get('cmd') == 'lock-busy':
                 self._log('后端因"已有实例在运行"退出 —— 关掉刚才那个窗口后再启动', 'issue')
@@ -2796,6 +3199,43 @@ class App:
                     '1. 先关闭另一个图形界面 / 控制台窗口\n'
                     '2. 再重新启动本程序\n\n'
                     '（另一个程序若已异常退出，直接重启本程序即可，失效锁会自动清理）')
+
+    def _on_cmd_end(self, cmd):
+        """后端某条命令跑完了 → 兜底复位界面忙碌态（★ 2026-10-08）。
+
+        为什么必须有它（fun 现场反馈："点了终止没反应，界面像卡在扫描里"）：
+          长任务有若干**提前 return 的分支不发 `*_done` 事件** —— 前置条件不满足、
+          续扫文件被拒、准备阶段就被中止/终止、BWTH 设不进去、点数太少……
+          这些分支只打日志就返回。而界面把"扫描中"这个状态**只挂在
+          scan_done / tscan_done 上** ⇒ 命中这些分支后，界面永远停在
+          「扫描中」：开始按钮灰着、点「终止」还会弹确认框但后端根本没有任务可终止。
+          后端每条命令结束都会发 `cmd_end`（收尾的权威信号），用它兜底即可。
+
+        ⚠️ 只在"还没等到完成事件"时才复位 —— 正常结束时 scan_done 先到，
+           这里看到的 scan_active 已经是 False，不会重复动。
+        """
+        head = (cmd.split(':', 1)[0] or '').strip().lower()
+        if head == 'scan' and self.scan_active:
+            self.scan_active = False
+            self.scan_paused = False
+            try:
+                self._scan_busy(False)
+            except Exception:                # noqa: BLE001
+                pass
+            self.var_scan_state.set('后端已结束这条命令，但没有回报完成事件 → '
+                                    '界面已复位（多半是前置条件不满足直接返回了）')
+            self._log('★ 后端结束了扫描命令却没有完成事件 → 界面已从「扫描中」复位。'
+                      '原因看后端最后那条红/橙提示（例如"需要 SR430 与单色仪都在线"）。',
+                      'warn')
+        elif head == 'tscan' and self.tscan_active:
+            self.tscan_active = False
+            self.tscan_paused = False
+            try:
+                self._tscan_busy(False)
+            except Exception:                # noqa: BLE001
+                pass
+            self.var_tscan_state.set('后端已结束这条命令，但没有回报完成事件 → 界面已复位')
+            self._log('★ 后端结束了时间扫描命令却没有完成事件 → 界面已复位。', 'warn')
 
     # ---------- 日志（分级 / 过滤 / 搜索 / 上限 / 导出）----------
     @staticmethod
@@ -2961,6 +3401,17 @@ class App:
 
     # ---------- 按钮回调 ----------
     def do_connect(self):
+        """连接 / 重连（★ 2026-10-08 加：服务不在时顺手把它拉起来）。
+
+        为什么：服务被关掉之后，原来这个按钮只是 `send('connect')` ——
+        而此刻 socket 已经没了，只会弹一句"发送失败"，人以为按钮坏了。
+        现在先判连接，不在就先重新拉起常驻服务，再连仪器。
+        """
+        if self.sock is None:
+            self._log('常驻服务未连接 → 正在重新拉起（py32/spectro_daemon.py）…', 'warn')
+            self._connect_daemon()
+            if self.sock is None:
+                return
         self.send('connect')
 
     def do_check(self):

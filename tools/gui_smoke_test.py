@@ -245,14 +245,45 @@ def main():
     print('\n2d) 结构检查（曲线归位 / 标签页数 / 每页框架式分组）…')
     struct_ok = True
     cv_h = app.curve_canvas.winfo_reqheight()
+    def _groups_ok(app):
+        """逐组切换，核对显示的页签名与 GROUPS 定义一致（顺序也要对）。
+
+        同时确认：所有页的 frame 都**已构建**（哪怕当前组没显示它）——
+        切组用的是 forget/add，页里填的参数必须保留，不能是空壳。
+        """
+        why = []
+        ok = True
+        for gi, (gname, _hint, pages) in enumerate(sp_gui.GROUPS):
+            app._switch_group(gi)
+            shown = [app.nb.tab(t, 'text').strip() for t in app.nb.tabs()]
+            want = [t for t, _a in pages]
+            if shown != want:
+                ok = False
+                why.append('组「%s」页签 %s ≠ 定义 %s' % (gname, shown, want))
+            for _t, attr in pages:
+                f = getattr(app, attr, None)
+                if f is None or not f.winfo_children():
+                    ok = False
+                    why.append('组「%s」的 %s 没构建内容' % (gname, attr))
+        n_all = sum(len(p) for _g, _h, p in sp_gui.GROUPS)
+        app._switch_group(0)
+        if ok:
+            return True, ('页签按 %d 组分布，共 %d 个页且都已构建'
+                          % (len(sp_gui.GROUPS), n_all))
+        return False, '；'.join(why)
+
+    _groups_res = _groups_ok(app)
+
     checks2 = [
         (cv_h >= sp_gui.CURVE_MIN_H - 2,
          '曲线画布最小高 = %d px（CURVE_MIN_H=%d，实际高由窗口剩余空间决定）'
          % (cv_h, sp_gui.CURVE_MIN_H)),
         (str(app.curve_box).startswith(str(app.tab_scan)),
          '曲线画在「波长扫描」页内（R2b 由左栏移入，别再挪回去）'),
-        (len(app.nb.tabs()) == 5,
-         '标签页数量 = %d（4 个仪器模块 + 2026-09-29 新增「时间扫描」）' % len(app.nb.tabs())),
+        # ★ 2026-10-08：页签不再一次全显示 —— 按**用途分三组**，切组时换一批页签。
+        #   所以这里不再数"总共有几个页签"，而是逐组核对：切到第 i 组时，
+        #   Notebook 里显示的页签名必须与该组定义**逐个对齐**（顺序也要对）。
+        _groups_res,
         (str(getattr(app, 'tscan_box', '')).startswith(str(app.tab_tscan)),
          '时间曲线画在「时间扫描」页内（与扫描页共用绘制代码，各占各页）'),
         (getattr(app, 'tscan_canvas', None) is not None
@@ -833,6 +864,54 @@ def main():
     app.do_scan_start()
     chk(not cap, '时间扫描进行中 → 波长扫描不启动（SR430 独占）')
     app.tscan_active = False
+
+    # 6k) 常驻服务消失：必须检测到并**切换状态**（★ 2026-10-08 fun 反馈）
+    #     原来接收线程读到 EOF 只往日志里丢一行 "(与服务断开)"，
+    #     状态位一个都不改 ⇒ 顶部照旧显示"已连接 / 高压 −1000 V"、
+    #     扫描按钮还亮着，看着像"服务早没了，界面还在装一切正常"。
+    app.scan_active = True
+    app._scan_busy(True)
+    app.sock = _StubSock()
+    app._sock_lost = False
+    app._reader_th = None
+    app._handle({'t': '_link_lost', 'why': '与服务断开（socket EOF）'})
+    chk(app.sock is None and app._sock_lost is True,
+        '断连事件被收口：socket 已清空、失联状态位已置')
+    chk('已断开' in app.lbl_link.cget('text'),
+        '顶栏"服务"灯转为断开：%s' % app.lbl_link.cget('text'))
+    chk('未连接' in app.lbl_sr430.cget('text') and '未连接' in app.lbl_sham.cget('text'),
+        '两个仪器状态灯被作废、不再显示历史值：%s / %s'
+        % (app.lbl_sr430.cget('text'), app.lbl_sham.cget('text')))
+    chk('服务已断开' in app.lbl_hv.cget('text'),
+        '高压不再显示历史值：%s' % app.lbl_hv.cget('text'))
+    chk(app.scan_active is False and str(app.btn_scan.cget('state')) == 'normal',
+        '正在"扫描中"的界面被复位（否则点「终止」也没有真任务可终止）')
+
+    # 6l) cmd_end 兜底：后端提前 return（不发 *_done）时界面不能永远停在"扫描中"
+    app.scan_active = True
+    app._scan_busy(True)
+    app._handle({'t': 'cmd_end', 'cmd': 'scan:start=400,stop=410,step=1'})
+    chk(app.scan_active is False and str(app.btn_scan.cget('state')) == 'normal',
+        '后端命令已结束却没有 *_done → 界面从「扫描中」复位')
+    # 正常结束（scan_done 先到）时，随后的 cmd_end 不该把它再改一遍
+    app._handle({'t': 'scan_done', 'file': 'y.csv', 'points': 3, 'fail': 0, 'skip': 0,
+                 'elapsed_s': 1.0, 'wl_nm': 410.0, 'peak_nm': 405.0, 'peak_cps': 100.0,
+                 'bg': 0.0, 'bg_mode': 'none', 'aborted': False, 'terminated': False,
+                 'bins_file': ''})
+    _state_after_done = app.var_scan_state.get()
+    app._handle({'t': 'cmd_end', 'cmd': 'scan:start=400,stop=410,step=1'})
+    chk(app.var_scan_state.get() == _state_after_done,
+        '正常结束时 cmd_end 不覆盖 scan_done 的结论：%s' % app.var_scan_state.get()[:36])
+
+    # 6m) 被"终止"与"被中止"的收尾文案必须能分开（fun 要求区分）
+    app.scan_active = True
+    app._handle({'t': 'scan_done', 'file': 'z.csv', 'points': 3, 'fail': 0, 'skip': 0,
+                 'elapsed_s': 1.0, 'wl_nm': 410.0, 'peak_nm': 405.0, 'peak_cps': 100.0,
+                 'bg': 0.0, 'bg_mode': 'none', 'aborted': False, 'terminated': True,
+                 'bins_file': ''})
+    _tm_txt = '\n'.join(ln[2] for ln in app.log_lines[-6:])
+    chk('已终止' in _tm_txt and '作废' in _tm_txt,
+        '终止收尾明确写「已终止 · 当前点作废」')
 
     ok = ok and scan_ok
     root.destroy()

@@ -112,11 +112,12 @@ li{margin:5px 0;}
 <li><a href="#_44">第三部分 · 软件（控制台程序）怎么用</a><ul>
 <li><a href="#_45">一、程序是什么</a></li>
 <li><a href="#_46">二、三种启动方式</a></li>
-<li><a href="#5">三、界面 5 个标签页分别干什么</a></li>
-<li><a href="#_47">四、一键自检（改程序后 / 换机器后必跑）</a></li>
-<li><a href="#_48">五、数据落在哪</a></li>
-<li><a href="#_49">六、换机器 / 重装前：先把配置导出来</a></li>
-<li><a href="#_50">七、出图</a></li>
+<li><a href="#_47">三、界面：按用途分三组</a></li>
+<li><a href="#b">三b、接线方式：先登记，再采集</a></li>
+<li><a href="#_48">四、一键自检（改程序后 / 换机器后必跑）</a></li>
+<li><a href="#_49">五、数据落在哪</a></li>
+<li><a href="#_50">六、换机器 / 重装前：先把配置导出来</a></li>
+<li><a href="#_51">七、出图</a></li>
 </ul>
 </li>
 </ul>
@@ -1136,11 +1137,19 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 <li>中止/终止优先级高于暂停：暂停期间点它们会立即生效，不用先点继续。</li>
 <li><strong>终止与中止的实现差别</strong>：后端用<strong>两套独立计数器</strong>（<code>abort_seq</code> / <code>terminate_seq</code>），
   终止在"已采完、还没落盘"那一刻丢弃该点 —— 实测中止得 3 行、终止得 2 行。</li>
-<li>中止在<strong>任何阶段</strong>都生效：光栅切换后、自动选档探针前、采暗本底途中、主循环每点之间。
+<li>中止 / 终止在<strong>任何阶段</strong>都生效：光栅切换后、自动选档探针前、暗本底采集途中、
+  主循环每点之间，<strong>以及暂停期间</strong>（暂停中点它们立刻生效，不用先点「继续」）。
   （光栅切换本身是 SDK 阻塞调用 56~62 秒，那 60 秒里按中止没法立刻断，
   但切换一结束就会立刻停下并明确告诉你"光栅已切换，但扫描不再启动"。）</li>
-<li>界面收尾会区分"跑完了"和"被中止了"——被中止时提示可以用断点续扫接着来，
-  数据文件里只有跑到一半的点，不会让你误以为完整。</li>
+<li>覆盖面：<strong>波长扫描 / 时间扫描 / 逐波长暗本底基线 / 定波长暗本底基线 / 波长标定</strong>。
+  ★ 2026-10-08 修：此前后三条只认中止、根本不读终止序号（在那里点「终止」是静默无效的），
+  且暂停期间点「终止」会被暂停闸门吞掉 —— 现在全部统一。</li>
+<li>★ 逐波长暗本底基线（<code>darkscan</code>）被<strong>终止</strong>时<strong>不写</strong> <code>暗本底扫描基线.csv</code>：
+  正式基线是按固定名被扫描取用扣减的，用半条曲线覆盖上次测好的基线，
+  会让后面所有扫描<strong>静默扣错</strong>。要留下这次已经测到的点，请用「中止」而不是「终止」
+  （中止会照常写基线，并明确提示"这次写的是半条曲线、范围只有 xx~xx nm"）。</li>
+<li>界面收尾会区分"跑完了 / 被中止了 / 被终止了"：被中止时可走断点续扫；
+  被终止时明确写"当前点作废"。数据文件里只有跑到一半的点，不会让你误以为完整。</li>
 </ul>
 <blockquote>
 <p>之前只有"中止"，中止后要接着扫得重新填参数、还要手动指定 <code>resume_from</code>；
@@ -3701,79 +3710,141 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 <blockquote>
 <p>💡 日常最省事：<strong>只双击 <code>RUN_SPECTRO_GUI.bat</code></strong>，其余都不用管。</p>
 </blockquote>
-<h3 id="5">三、界面 5 个标签页分别干什么</h3>
+<h3 id="_47">三、界面：按用途分三组</h3>
 <figure>
-<svg viewBox="0 0 680 374" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>界面分五页：统一管理、SR430 配置、单色仪与光路、扫描模式、时间扫描。扫描与时间扫描互斥。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
-<rect x="40" y="20" width="600" height="52" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
-  <circle cx="70" cy="46" r="13" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.5"/>
-  <text x="70" y="46" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#2C2C2A" text-anchor="middle" dominant-baseline="central">1</text>
-  <text x="96" y="46" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#2C2C2A" dominant-baseline="central">统一管理</text>
-  <text x="230" y="46" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">连接仪器 / 例行检查 / PMT 高压 / 常驻服务开关</text>
-  <rect x="40" y="84" width="600" height="52" rx="8" fill="#FCEBEB" stroke="#A32D2D" stroke-width="0.5"/>
-  <circle cx="70" cy="110" r="13" fill="#FFFFFF" stroke="#A32D2D" stroke-width="0.5"/>
-  <text x="70" y="110" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#791F1F" text-anchor="middle" dominant-baseline="central">2</text>
-  <text x="96" y="110" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#791F1F" dominant-baseline="central">SR430 配置</text>
-  <text x="230" y="110" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">采集时序 / 触发 / 鉴别电平 / AUX 输出</text>
-  <rect x="40" y="148" width="600" height="52" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
-  <circle cx="70" cy="174" r="13" fill="#FFFFFF" stroke="#534AB7" stroke-width="0.5"/>
-  <text x="70" y="174" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#3C3489" text-anchor="middle" dominant-baseline="central">3</text>
-  <text x="96" y="174" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#3C3489" dominant-baseline="central">单色仪与光路</text>
-  <text x="230" y="174" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">波长 狭缝 光栅 滤光片 + 光路监测 / 标定 / 暗本底</text>
-  <rect x="40" y="212" width="600" height="52" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
-  <circle cx="70" cy="238" r="13" fill="#FFFFFF" stroke="#185FA5" stroke-width="0.5"/>
-  <text x="70" y="238" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#0C447C" text-anchor="middle" dominant-baseline="central">4</text>
-  <text x="96" y="238" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#0C447C" dominant-baseline="central">扫描模式</text>
-  <text x="230" y="238" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">横轴 = 波长 nm，出一条光谱曲线</text>
-  <rect x="40" y="276" width="600" height="52" rx="8" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
-  <circle cx="70" cy="302" r="13" fill="#FFFFFF" stroke="#854F0B" stroke-width="0.5"/>
-  <text x="70" y="302" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#633806" text-anchor="middle" dominant-baseline="central">5</text>
-  <text x="96" y="302" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#633806" dominant-baseline="central">时间扫描</text>
-  <text x="230" y="302" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">横轴 = 时间 s，看光强随时间的漂移</text>
-  <text x="40" y="348" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#A32D2D">4 和 5 不能同时跑：SR430 同一时刻只能被一个任务独占</text>
+<svg viewBox="0 0 680 584" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>界面先选组（实验采集 / 仪器调试 / 数据与维护），再选页。实验采集组第一页是采集模式，用来登记接线方式。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="40" y="20" width="600" height="30" rx="8" fill="#185FA5" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="56" y="35" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#FFFFFF" dominant-baseline="central">实验采集</text>
+  <text x="150" y="35" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#FFFFFF" dominant-baseline="central">产数据</text>
+  <rect x="52" y="56" width="576" height="44" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="70" y="78" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#0C447C" dominant-baseline="central">采集模式</text>
+  <text x="180" y="78" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">登记接线方式：触发 / 增压（决定数据能怎么用）</text>
+  <rect x="52" y="106" width="576" height="44" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="70" y="128" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#0C447C" dominant-baseline="central">波长扫描</text>
+  <text x="180" y="128" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">横轴 = 波长 nm，出一条光谱曲线</text>
+  <rect x="52" y="156" width="576" height="44" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="70" y="178" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#0C447C" dominant-baseline="central">时间扫描</text>
+  <text x="180" y="178" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">横轴 = 时间 s，看光强随时间的漂移</text>
+  <rect x="40" y="214" width="600" height="30" rx="8" fill="#534AB7" stroke="#534AB7" stroke-width="0.5"/>
+  <text x="56" y="229" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#FFFFFF" dominant-baseline="central">仪器调试</text>
+  <text x="150" y="229" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#FFFFFF" dominant-baseline="central">不产数据，只改仪器状态</text>
+  <rect x="52" y="250" width="576" height="44" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+  <text x="70" y="272" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#3C3489" dominant-baseline="central">连接与高压</text>
+  <text x="180" y="272" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">连接仪器 / 例行检查 / PMT 高压</text>
+  <rect x="52" y="300" width="576" height="44" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+  <text x="70" y="322" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#3C3489" dominant-baseline="central">单色仪与光路</text>
+  <text x="180" y="322" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">波长 狭缝 光栅 滤光片 + 光路监测 / 标定</text>
+  <rect x="52" y="350" width="576" height="44" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+  <text x="70" y="372" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#3C3489" dominant-baseline="central">SR430 配置</text>
+  <text x="180" y="372" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">采集时序 / 触发 / 鉴别电平 / AUX 输出</text>
+  <rect x="40" y="408" width="600" height="30" rx="8" fill="#5F5E5A" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="56" y="423" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#FFFFFF" dominant-baseline="central">数据与维护</text>
+  <text x="150" y="423" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#FFFFFF" dominant-baseline="central">装包 / 搬家 / 排障</text>
+  <rect x="52" y="444" width="576" height="44" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="70" y="466" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#2C2C2A" dominant-baseline="central">服务与配置</text>
+  <text x="180" y="466" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">常驻服务开关、配置导出 / 导入</text>
+  <rect x="52" y="494" width="576" height="44" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="70" y="516" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#2C2C2A" dominant-baseline="central">日志与诊断</text>
+  <text x="180" y="516" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">打开日志与数据目录、看版本、清旧日志</text>
+  <text x="40" y="558" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#A32D2D">波长扫描与时间扫描不能同时跑：SR430 同一时刻只能被一个任务独占</text>
 </svg>
-<figcaption>界面 5 个标签页</figcaption>
+<figcaption>界面：按用途分三组</figcaption>
 </figure>
 
+<p>上方一行是<strong>组按钮</strong>，点哪个组，下面页签就换成那一组 —— 采谱的归采谱、调仪器的归调仪器，不用在 8 个页签里翻。</p>
 <table>
 <thead>
 <tr>
-<th>#</th>
-<th>页名</th>
+<th>组</th>
+<th>页签</th>
 <th>干什么</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>①</td>
-<td>统一管理</td>
-<td>连接仪器、例行检查、PMT 高压、常驻服务开关</td>
+<td><strong>① 实验采集</strong></td>
+<td>采集模式</td>
+<td>★ 登记<strong>接线方式</strong>：触发方式（模式 B 内部自触发 / 模式 A 外部 TTL）与增压方式（Remote 程序控压 / Local 手动）。见下节</td>
 </tr>
 <tr>
-<td>②</td>
-<td>SR430 配置</td>
-<td>采集时序、触发与鉴别电平、AUX 输出（<strong>防呆核心，改错会出事故</strong>）</td>
-</tr>
-<tr>
-<td>③</td>
-<td>单色仪与光路</td>
-<td>波长/狭缝/光栅/滤光片 + 光路监测、波长标定、暗本底测量</td>
-</tr>
-<tr>
-<td>④</td>
+<td></td>
 <td>波长扫描</td>
 <td>波长扫描（x 轴 = <strong>波长 nm</strong>），出一条光谱曲线</td>
 </tr>
 <tr>
-<td>⑤</td>
+<td></td>
 <td>时间扫描</td>
 <td>波长不动，看光强随<strong>时间</strong>怎么变（x 轴 = <strong>时间 s</strong>）</td>
+</tr>
+<tr>
+<td><strong>② 仪器调试</strong></td>
+<td>连接与高压</td>
+<td>连接仪器、例行检查、PMT 高压（<strong>不产数据，只改仪器状态</strong>）</td>
+</tr>
+<tr>
+<td></td>
+<td>单色仪与光路</td>
+<td>波长/狭缝/光栅/滤光片 + 光路监测、波长标定、暗本底测量</td>
+</tr>
+<tr>
+<td></td>
+<td>SR430 配置</td>
+<td>采集时序、触发与鉴别电平、AUX 输出（<strong>防呆核心，改错会出事故</strong>）</td>
+</tr>
+<tr>
+<td><strong>③ 数据与维护</strong></td>
+<td>服务与配置</td>
+<td>常驻服务开关、配置导出/导入（换机器前先做这个）</td>
+</tr>
+<tr>
+<td></td>
+<td>日志与诊断</td>
+<td>打开日志/数据目录、看版本、清旧日志</td>
 </tr>
 </tbody>
 </table>
 <blockquote>
-<p>⚠️ ④ 和 ⑤ <strong>不能同时跑</strong>——SR430 同一时刻只能被一个任务独占，程序会自动拦。</p>
+<p>⚠️ 「波长扫描」与「时间扫描」<strong>不能同时跑</strong> —— SR430 同一时刻只能被一个任务独占，程序会自动拦。</p>
 </blockquote>
-<h3 id="_47">四、一键自检（改程序后 / 换机器后必跑）</h3>
+<h3 id="b">三b、接线方式：先登记，再采集</h3>
+<p>同一套仪器能接成几种线，而<strong>接法决定这份数据能怎么用</strong>，所以必须先登记：</p>
+<table>
+<thead>
+<tr>
+<th>项目</th>
+<th>选项</th>
+<th>选了会怎样</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>触发方式</strong></td>
+<td>模式 B · 内部自触发（AUX1）</td>
+<td>时间轴的零点由程序自己制造 ⇒ <strong>没有物理零点</strong> ⇒ 只能看相对漂移，<strong>不能据此下寿命结论</strong>。当前采集走的就是这条</td>
+</tr>
+<tr>
+<td></td>
+<td>模式 A · 外部 TTL 边沿触发</td>
+<td>由外部信号（放电同步）定义真实零点，才能做时间分辨。⚠ <strong>采集路径尚未上机验证</strong>，现在只登记</td>
+</tr>
+<tr>
+<td><strong>增压方式</strong></td>
+<td>Remote · 程序控压（AUX2）</td>
+<td>程序设高压、能读回核对，数据头里的 HV 可信</td>
+</tr>
+<tr>
+<td></td>
+<td>Local · 面板电位器手动</td>
+<td>程序<strong>读不到也设不动</strong>高压 ⇒ 数据头里的 HV 只是残留值、<strong>不可信</strong>；「升到 −1000 V / 高压归零」两个按钮会置灰（不给你按不动的假按钮）</td>
+</tr>
+</tbody>
+</table>
+<p>登记后，每次扫描都会把这两项<strong>写进数据文件头</strong>（<code>触发=B 增压=remote</code>），
+三个月后再拿到那份 CSV 也知道当时是怎么接的线。</p>
+<blockquote>
+<p>⚠️ 触发输入耐压只有 <strong>15 V</strong> —— 外部触发信号接错（例如误接电源输出）会烧输入级。</p>
+</blockquote>
+<h3 id="_48">四、一键自检（改程序后 / 换机器后必跑）</h3>
 <p>双击 <strong><code>SELFTEST.bat</code></strong>（发布包内）就行 —— 它把下面 <strong>6 项</strong>串起来跑，全绿才算没问题。
 要在工作区手动逐条跑，命令是：</p>
 <pre><code># ①②③⑤ 用**带 tkinter 的 64 位 Python** 跑（界面同一个解释器）
@@ -3783,7 +3854,7 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 &lt;64位Python&gt; tools\check_curve_text.py     # ⑤ 曲线刻度/轴标题几何（防叠字、防被框切）
 
 # ④⑥ 用 32 位那个跑（后端同一个解释器）
-py32\python.exe -u tools\scan_dry_run.py        # ④ 后端干跑：32 组用例，假仪器
+py32\python.exe -u tools\scan_dry_run.py        # ④ 后端干跑：34 组用例，假仪器
 py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有没有被改过
 </code></pre>
 <blockquote>
@@ -3812,7 +3883,7 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <td>全部一致 ✅</td>
 </tr>
 <tr>
-<td>④ 后端干跑（32 组，约 300 条断言）</td>
+<td>④ 后端干跑（34 组，约 300 条断言）</td>
 <td>全通过 ✅</td>
 </tr>
 <tr>
@@ -3831,7 +3902,7 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <p>✅ <strong>发布包已验证</strong>：把整个包搬到别的路径后跑里面的 <code>SELFTEST.bat</code>，六项全过、输出
 <code>[OK] ALL PASSED</code> —— 说明它<strong>不依赖原来那个工作区目录</strong>，拷到哪都能跑。</p>
 </blockquote>
-<h3 id="_48">五、数据落在哪</h3>
+<h3 id="_49">五、数据落在哪</h3>
 <table>
 <thead>
 <tr>
@@ -3891,7 +3962,7 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <p>⚠️ 模式 B（内部触发）没有绝对零点 —— 这份数据可以比较<strong>相对</strong>时间，
 <strong>不能据此下寿命结论</strong>。默认关闭（300 点约 3 MB，比汇总 CSV 大两个量级）。</p>
 </blockquote>
-<h3 id="_49">六、换机器 / 重装前：先把配置导出来</h3>
+<h3 id="_50">六、换机器 / 重装前：先把配置导出来</h3>
 <p><strong>「统一管理」页 →「服务与配置」→「导出配置…」</strong></p>
 <p>它把三份<strong>实测产出的本地状态</strong>打包成<strong>一个 JSON 文件</strong>：</p>
 <table>
@@ -3929,7 +4000,7 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 ③列出包内子目录并打开文件夹。<strong>它自己不删任何东西</strong> ——
 <code>现场验证_SR430快照\</code> 里的测量结果要你自己决定留不留。
 NI-488.2 / FTDI 驱动 / 64 位 Python 是系统级的，<strong>不用卸</strong>。</p>
-<h3 id="_50">七、出图</h3>
+<h3 id="_51">七、出图</h3>
 <pre><code>&lt;隔离环境python&gt; tools\plot_spectrum.py --latest            # 画最近一条谱
 &lt;隔离环境python&gt; tools\plot_spectrum.py --latest --log       # 纵轴取对数（强弱差很大时用）
 </code></pre>

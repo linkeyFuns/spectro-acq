@@ -218,32 +218,49 @@ def _arch():
                '界面跑在 64 位 Python，后端跑在自带的 32 位 Python，中间用本机 TCP 通信；两侧不能互相 import。')
 
 
-# ================================================================ 图 6 界面 5 页
+# ================================================================ 图 6 界面分组
+# ★ 2026-10-08：原来画的是"5 个页签平铺"，界面改成**按用途分三组**后这张图就过时了 ——
+#   留着旧图比没图更糟（人会照着图去找一个已经不存在的页签）。所以整张重画。
 def _tabs():
     b = []
-    items = [('1', '统一管理', '连接仪器 / 例行检查 / PMT 高压 / 常驻服务开关', C['gray']),
-             ('2', 'SR430 配置', '采集时序 / 触发 / 鉴别电平 / AUX 输出', C['red']),
-             ('3', '单色仪与光路', '波长 狭缝 光栅 滤光片 + 光路监测 / 标定 / 暗本底', C['purple']),
-             ('4', '扫描模式', '横轴 = 波长 nm，出一条光谱曲线', C['blue']),
-             ('5', '时间扫描', '横轴 = 时间 s，看光强随时间的漂移', C['amber'])]
+    groups = [
+        ('实验采集', '产数据', C['blue'],
+         [('采集模式', '登记接线方式：触发 / 增压（决定数据能怎么用）'),
+          ('波长扫描', '横轴 = 波长 nm，出一条光谱曲线'),
+          ('时间扫描', '横轴 = 时间 s，看光强随时间的漂移')]),
+        ('仪器调试', '不产数据，只改仪器状态', C['purple'],
+         [('连接与高压', '连接仪器 / 例行检查 / PMT 高压'),
+          ('单色仪与光路', '波长 狭缝 光栅 滤光片 + 光路监测 / 标定'),
+          ('SR430 配置', '采集时序 / 触发 / 鉴别电平 / AUX 输出')]),
+        ('数据与维护', '装包 / 搬家 / 排障', C['gray'],
+         [('服务与配置', '常驻服务开关、配置导出 / 导入'),
+          ('日志与诊断', '打开日志与数据目录、看版本、清旧日志')]),
+    ]
     y = 20
-    for num, name, desc, col in items:
-        h = 52
-        b.append('<rect x="40" y="%d" width="600" height="%d" rx="8" fill="%s" stroke="%s" stroke-width="0.5"/>'
-                 % (y, h, col[0], col[2]))
-        b.append('<circle cx="70" cy="%d" r="13" fill="#FFFFFF" stroke="%s" stroke-width="0.5"/>'
-                 % (y + h // 2, col[2]))
-        b.append('<text x="70" y="%d" font-family="%s" font-size="13" font-weight="500" fill="%s" '
-                 'text-anchor="middle" dominant-baseline="central">%s</text>'
-                 % (y + h // 2, FONT, col[3], num))
-        b.append('<text x="96" y="%d" font-family="%s" font-size="14" font-weight="500" fill="%s" '
-                 'dominant-baseline="central">%s</text>' % (y + h // 2, FONT, col[3], name))
-        b.append('<text x="230" y="%d" font-family="%s" font-size="12" fill="#5F5E5A" '
-                 'dominant-baseline="central">%s</text>' % (y + h // 2, FONT, desc))
-        y += h + 12
-    b.append(_txt(40, y + 8, '4 和 5 不能同时跑：SR430 同一时刻只能被一个任务独占', 12, '#A32D2D'))
-    return svg('\n  '.join(b), y + 34, '界面 5 个标签页',
-               '界面分五页：统一管理、SR430 配置、单色仪与光路、扫描模式、时间扫描。扫描与时间扫描互斥。')
+    for gname, ghint, col, pages in groups:
+        # 组标题条
+        b.append('<rect x="40" y="%d" width="600" height="30" rx="8" fill="%s" stroke="%s" stroke-width="0.5"/>'
+                 % (y, col[2], col[2]))
+        b.append('<text x="56" y="%d" font-family="%s" font-size="14" font-weight="500" fill="#FFFFFF" '
+                 'dominant-baseline="central">%s</text>' % (y + 15, FONT, gname))
+        b.append('<text x="150" y="%d" font-family="%s" font-size="12" fill="#FFFFFF" '
+                 'dominant-baseline="central">%s</text>' % (y + 15, FONT, ghint))
+        y += 30 + 6
+        for pname, pdesc in pages:
+            h = 44
+            b.append('<rect x="52" y="%d" width="576" height="%d" rx="8" fill="%s" stroke="%s" stroke-width="0.5"/>'
+                     % (y, h, col[0], col[2]))
+            b.append('<text x="70" y="%d" font-family="%s" font-size="13" font-weight="500" fill="%s" '
+                     'dominant-baseline="central">%s</text>' % (y + h // 2, FONT, col[3], pname))
+            b.append('<text x="180" y="%d" font-family="%s" font-size="12" fill="#5F5E5A" '
+                     'dominant-baseline="central">%s</text>' % (y + h // 2, FONT, pdesc))
+            y += h + 6
+        y += 8
+    b.append(_txt(40, y + 6, '波长扫描与时间扫描不能同时跑：SR430 同一时刻只能被一个任务独占',
+                  12, '#A32D2D'))
+    return svg('\n  '.join(b), y + 32, '界面：按用途分三组',
+               '界面先选组（实验采集 / 仪器调试 / 数据与维护），再选页。'
+               '实验采集组第一页是采集模式，用来登记接线方式。')
 
 
 FIGURES = {
@@ -252,7 +269,7 @@ FIGURES = {
     'aux':   ('AUX1 / AUX2 接法：接错会烧 PMT', _aux),
     'scan':  ('该用哪种扫描', _scan),
     'arch':  ('软件架构：为什么是两个进程', _arch),
-    'tabs':  ('界面 5 个标签页', _tabs),
+    'tabs':  ('界面：按用途分三组', _tabs),
 }
 
 # 注入表：(分块, 锚点标题, 'head'|'tail', [(小标题 or None, 图 key)])
@@ -265,7 +282,7 @@ INJECT = [
     ('01_操作.md', '### 七之三、SR430 配置面板与 AUX 输出（改错会出事故）', 'head',
      [('★ AUX1 / AUX2 接法：接错会烧 PMT', 'aux')]),
     ('03_程序怎么用.md', '### 一、程序是什么', 'head', [(None, 'arch')]),
-    ('03_程序怎么用.md', '### 三、界面 5 个标签页分别干什么', 'head', [(None, 'tabs')]),
+    ('03_程序怎么用.md', '### 三、界面：按用途分三组', 'head', [(None, 'tabs')]),
 ]
 
 

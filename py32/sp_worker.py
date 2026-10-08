@@ -48,6 +48,10 @@ COND_FIELDS = (
     ('flipper2',  '出口摆镜',   ''),
     ('exit_slit', '出口缝刻度', ''),
     ('bwth',      'BWTH',       ''),
+    # ★ 2026-10-08（fun）：接线方式也算测量条件 —— 换个接法测到的不是同一个物理量，
+    #   拿旧基线去扣同样没意义（与高压/狭缝同口径：只提醒，不拦）。
+    ('trig_mode', '触发方式',   ''),
+    ('hv_mode',   '增压方式',   ''),
 )
 
 
@@ -638,19 +642,34 @@ class Worker:
         """中止或终止任一成立即 True。终止优先级更高（它连当前点都不留）。"""
         return self.terminated(term0) or self.aborted(seq0)
 
-    def wait_if_paused(self, seq0):
-        """暂停闸门：暂停时停在这里等"继续"，中止随时可打断。
+    def wait_if_paused(self, seq0, term0=None):
+        """暂停闸门：暂停时停在这里等"继续"，**中止与终止都能立刻打断**。
 
         ★ 为什么暂停期间必须继续发心跳（2026-10-07）：
           客户端有"静默 3 秒即认为命令结束"的判据，暂停可能持续几分钟，
           不发 tick 会被客户端判成"任务已完成"然后断开 ⇒ 必须每 0.5 s 一次心跳。
 
-        返回 True 表示"已被中止，调用方应停止主循环"。
+        ★★ 2026-10-08 修 bug（fun 现场反馈："扫描里点终止，结果只是停在
+           给定波长上不动，像是被当成了暂停"）：
+           这个闸门原来**只判 `aborted(seq0)`，完全没看 `terminate_seq`**。
+           于是只要扫描已经处于暂停态，再点「终止」就只是把 terminate_seq 加一，
+           闸门看不见它、循环一直在等 pause_req 变回 False ⇒
+           **终止被永久吞掉，扫描卡死在暂停里**（中止却能打断，所以现象像"只认中止"）。
+           修法：闸门同时看两套计数器，**终止优先**（终止连当前点都不留，
+           比中止更"狠"，先判它才不会被中止抢先）。
+
+        ⚠️ 调用方必须把自己拍下的 `term0` 传进来 —— 传 None 表示该任务不支持终止。
+
+        返回 True 表示"已收到停止请求，调用方应退出主循环"。
         """
         if not self.pause_req:
             return False
         self.emit_paused_waiting()
         while self.pause_req:
+            if term0 is not None and self.terminated(term0):
+                emit({'t': 'log', 'msg': '暂停期间收到**终止** → 立即结束本次任务'
+                                         '（当前点作废，已采完的点保留）'})
+                return True
             if self.aborted(seq0):
                 emit({'t': 'log', 'msg': '暂停期间收到中止 → 退出扫描'})
                 return True
@@ -706,6 +725,18 @@ class Worker:
                                                    '"连接/重连"，或运行 fix_mono_usb_admin.bat'
                                                    % fail})
                         self.sham_ok = False
+                        self.sham_err = 'keepalive'
+                        # ★★ 2026-10-08：光把 sham_ok 置 False 不够 ——
+                        #   界面顶部的「● 单色仪 已连接」是**上一次 status 事件**
+                        #   留下的文字，不推新事件它就一直是绿的。
+                        #   现场表现就是"仪器已经没了/被关了，界面还显示已连接"。
+                        #   这里当场补推一次 status，让灯立刻变红。
+                        #   with io_lock：status 要读 AUX2?，必须与其它 GPIB 访问串行。
+                        try:
+                            with self.io_lock:
+                                self.send_status()
+                        except Exception:        # noqa: BLE001
+                            pass
                         fail = 0
                 else:
                     fail = 0
@@ -1648,19 +1679,36 @@ class Worker:
 
     @long_task
     def do_darkbase(self, n=30, note=''):
+        # ★★ 控制序号**第一行**就拍（2026-10-08）—— 与其余长任务统一口径。
+        #   本函数原来只用裸 `self.abort_seq != seq0` 判断，**完全不认终止**
+        #   ⇒ 在这里点「终止」是静默无效的（按钮有日志回执，扫描照样跑到底）。
+        #   现在两套计数器都认，并且分别报出"中止 / 终止"。
+        seq0 = self.abort_seq
+        term0 = self.terminate_seq
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
             return
         emit({'t': 'log', 'msg': '测暗本底基线（%d 点，约 %.0f 秒）—— 请遮光、灯关闭' %
                                  (n, n * (self.rec_window + 1.0))})
         vals, t0 = [], time.time()
-        seq0 = self.abort_seq
+        terminated = False
         for i in range(n):
-            if self.abort_seq != seq0:
-                emit({'t': 'log', 'msg': '收到中止/退出请求，暗本底采集停止'})
+            if self.terminated(term0):
+                terminated = True
+                emit({'t': 'log', 'msg': '收到**终止**请求 → 暗本底采集立即停止'
+                                         '（第 %d/%d 点作废）' % (i + 1, n)})
+                break
+            if self.aborted(seq0):
+                emit({'t': 'log', 'msg': '收到中止请求，暗本底采集停止'})
                 break
             r = self.read_once()
             if r:
+                # ★ 终止落点 = "已采完、还没进 vals"，与波长扫描同一口径
+                if self.terminated(term0):
+                    terminated = True
+                    emit({'t': 'log', 'msg': '收到**终止**请求 → 第 %d 点作废不落盘'
+                                             '（已采 %d 点保留）' % (i + 1, len(vals))})
+                    break
                 vals.append(r[0])
                 if (i + 1) % 5 == 0 or i == n - 1:
                     emit({'t': 'progress', 'what': 'darkbase', 'done': i + 1, 'total': n,
@@ -1668,8 +1716,9 @@ class Worker:
             else:
                 emit({'t': 'log', 'msg': '  第 %d 点读数失败（丢弃）' % (i + 1)})
             time.sleep(0.2)
-        if self.abort_seq != seq0:
-            emit({'t': 'issue', 'msg': '已中止，未生成基线数据（原始点见控制台日志）'})
+        if self.stop_requested(seq0, term0):
+            emit({'t': 'issue', 'msg': '已%s，未生成基线数据（原始点见控制台日志）'
+                                       % ('终止' if terminated else '中止')})
             return
         if len(vals) < 3:
             emit({'t': 'issue', 'msg': '有效点太少，基线测量失败'})
@@ -1729,11 +1778,24 @@ class Worker:
           固定名取），但**同时**在 `现场验证_SR430快照/` 另存一份带时间戳 + tag 的副本。
           原因：排查时常常连跑好几遍（换高压 / 换狭缝 / 换参数），固定名会被后一遍
           **静默覆盖** —— 10-08 实测丢过一次 HV=0 的整条曲线，只剩日志里一个均值。
+
+        ★★ 2026-10-08：本函数原来**只认中止、完全不认终止**
+        （连 `terminate_seq` 都没读），所以在这里点「终止」是**静默无效**的 ——
+        按钮点下去只多一行"已请求终止"的日志，扫描照跑到底。
+        现在三个控制位与其余长任务完全一致（seq0/term0 都是函数第一行就拍）：
+
+          中止 abort    → 当前点采完即停，已采到的点保留（≥3 点仍落盘成基线）
+          终止 terminate → 立即停，当前点作废，**并且这次不写正式基线文件**
+                          （半条曲线拿去覆盖上次测好的基线，会静默污染后续扣减）
+          暂停 pause    → 停在设波长之前，仪器不动；暂停中点终止/中止都能立刻打断
         """
+        # ★★ 控制序号必须是**第一行**（任何耗时动作之前）—— 理由见 do_scan 的注释：
+        #   拍晚了，"准备阶段"里按下的中止/终止会被静默吞掉。
+        seq0 = self.abort_seq
+        term0 = self.terminate_seq
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线'})
             return
-        seq0 = self.abort_seq
         step = abs(float(step)) or 5.0
         n = int(round((stop - start) / step)) + 1
         if n < 2:
@@ -1762,15 +1824,28 @@ class Worker:
 
         self.task_name = '暗本底扫描基线'   # task_running 由 @long_task 管（见装饰器注释）
         rows, t0 = [], time.time()
+        aborted = terminated = False
         try:
             for i, w in enumerate(wls):
+                # ★ 终止优先于中止（终止连当前点都不留）
+                if self.terminated(term0):
+                    terminated = True
+                    emit({'t': 'log', 'msg': '收到**终止**请求 → 暗本底扫描立即停止'
+                                             '（第 %d/%d 点作废）' % (i + 1, n)})
+                    break
                 if self.aborted(seq0):
+                    aborted = True
                     emit({'t': 'log', 'msg': '收到中止 → 停在第 %d/%d 点' % (i + 1, n)})
                     break
                 if self.pause_req:
                     self._pause_i, self._pause_n, self._pause_nm = i + 1, n, w
                     self._pause_pos = '%d/%d  %.1f nm' % (i + 1, n, w)
-                    if self.wait_if_paused(seq0):
+                    if self.wait_if_paused(seq0, term0):
+                        # 闸门里收到的可能是中止也可能是终止 —— 用两套计数器回判
+                        if self.terminated(term0):
+                            terminated = True
+                        else:
+                            aborted = True
                         break
                 if self.set('ShamrockSetWavelength', 0, ctypes.c_float(w)) != SHAMROCK_OK:
                     emit({'t': 'log', 'msg': '  %.1f nm 设波长失败，跳过' % w})
@@ -1784,6 +1859,12 @@ class Worker:
                 tot = sum(counts)
                 span = n_got * self.rec_window
                 cps = tot / span if span > 0 else 0.0
+                # ★ 终止落点 = "已采完、还没进 rows"这一刻 —— 与波长扫描同一口径。
+                if self.terminated(term0):
+                    terminated = True
+                    emit({'t': 'log', 'msg': '收到**终止**请求 → %.1f nm 这点作废不落盘'
+                                             '（已采 %d 点保留）' % (w, len(rows))})
+                    break
                 rows.append((w, cps))
                 if (i + 1) % 10 == 0 or i == n - 1:
                     emit({'t': 'progress', 'what': 'darkscan', 'done': i + 1, 'total': n,
@@ -1798,8 +1879,32 @@ class Worker:
         finally:
             self.task_name = ''
 
+        # ★★ 终止：这次的数据整体不算数 ⇒ **一个字节都不写**。
+        #    为什么连"够 3 点也写"都不许：正式基线是**固定名**（暗本底扫描基线.csv），
+        #    扫描扣减直接按它取值。拿半条曲线覆盖掉上一次测好的基线，
+        #    后面所有扫描都会静默用错基线扣减 —— 这正是"终止"要防的事。
+        if terminated:
+            emit({'t': 'log', 'msg': '═' * 58})
+            emit({'t': 'issue', 'msg': '★ 暗本底扫描被**终止** —— 本次测到的 %d 点作废，'
+                                       '**没有写 暗本底扫描基线.csv**'
+                                       '（避免用半条曲线覆盖上次测好的基线）。'
+                                       '要留这次的点，请用「中止」而不是「终止」。'
+                                       % len(rows)})
+            emit({'t': 'log', 'msg': '═' * 58})
+            emit({'t': 'baseline_scan', 'n': len(rows), 'mean': None,
+                  'ts': time.strftime('%Y-%m-%d %H:%M:%S'),
+                  'wl_min': (rows[0][0] if rows else None),
+                  'wl_max': (rows[-1][0] if rows else None),
+                  'flat': None, 'ratio': None, 'seg_ratio': None, 'median': None,
+                  'min': None, 'max': None, 'outliers': [], 'tag': tag, 'arch': '',
+                  'file': None, 'aborted': False, 'terminated': True})
+            log_to_file('暗本底扫描基线被终止：%d 点作废，未落盘' % len(rows))
+            return
+
         if len(rows) < 3:
-            emit({'t': 'issue', 'msg': '有效点太少（%d），未生成基线' % len(rows)})
+            emit({'t': 'issue', 'msg': '有效点太少（%d），未生成基线'
+                                       '%s' % (len(rows),
+                                               '（已中止）' if aborted else '')})
             return
 
         vals = [r[1] for r in rows]
@@ -1888,13 +1993,23 @@ class Worker:
         emit({'t': 'log', 'msg': '之后波长扫描把「暗本底」选成「扣扫描基线」就会逐点扣它',
               'tag': 'ok'})
         emit({'t': 'log', 'msg': '══' * 29})
+        # ★ 2026-10-08：被中止时这条基线是**半条**，但它照样覆盖了正式文件
+        #   （中止的语义就是"已采到的保留"）。不静默：明说这次写了半条。
+        if aborted:
+            emit({'t': 'issue', 'msg': '★ 本次是**中止**：已采到的 %d 点照常写入正式基线，'
+                                       '但它只覆盖 %.1f → %.1f nm（半条曲线）。'
+                                       '不在范围内的波长会回退到定波长基线并标注 '
+                                       'fixed-fallback —— 后续扫描请留意。'
+                                       % (len(rows), rows[0][0], rows[-1][0])})
         emit({'t': 'baseline_scan', 'n': len(rows), 'mean': mean, 'ts':
               time.strftime('%Y-%m-%d %H:%M:%S'), 'wl_min': rows[0][0], 'wl_max': rows[-1][0],
               'flat': flat, 'ratio': round(ratio, 1), 'seg_ratio': round(seg_ratio, 1),
               'median': round(med, 1), 'min': round(vmin, 1), 'max': round(vmax, 1),
               'outliers': [(round(w, 1), round(c, 1)) for w, c in outliers[:12]],
               'tag': tag,
-              'arch': (os.path.basename(arch_path) if arch_path else '')})
+              'arch': (os.path.basename(arch_path) if arch_path else ''),
+              'file': os.path.basename(csv_path),
+              'aborted': aborted, 'terminated': False})
         log_to_file('暗本底扫描基线 %d 点 %.0f→%.0f nm 均值 %.0f cps%s'
                     % (len(rows), rows[0][0], rows[-1][0], mean,
                        ('（tag=%s）' % tag) if tag else ''))
@@ -1930,6 +2045,20 @@ class Worker:
         except Exception:
             _es = ''
         parts.append('出口缝刻度=%s' % (_es if _es else '未登记'))
+        # ---- 接线方式（2026-10-08 fun 要求）----
+        # 同一套仪器能接成不同线：**接法决定这份数据能怎么用**。
+        #   · 模式 B（内部自触发）没有物理零点 ⇒ 不能据此下寿命结论；
+        #   · Local（手动增压）程序读不到高压 ⇒ 上面那行高压只是残留值。
+        # 不写进数据头，三个月后拿到 CSV 就无从判断。登记来源 sp_optics（人工）。
+        try:
+            _tm, _hm = sp_optics.acq_mode()
+            parts.append('触发=%s 增压=%s' % (_tm, _hm))
+            if _tm == 'B':
+                parts.append('时间轴=模式B无物理零点(不可作寿命结论)')
+            if _hm == 'local':
+                parts.append('高压=Local手动增压,程序读不到,上列HV不可信')
+        except Exception:
+            pass
         parts.append('BWTH=%s bins=%d window=%.3fs' % (self.qy('BWTH?') or '?', NBINS, self.rec_window))
         return '  '.join(parts)
 
@@ -1978,6 +2107,14 @@ class Worker:
             _b = self.qy('BWTH?')
             if _b is not None:
                 d['bwth'] = str(int(_b))
+        except Exception:
+            pass
+        # 接线方式也进条件比对：换个接法测出来的东西不是同一个物理量，
+        # 拿旧基线去扣同样没有意义（与高压/狭缝那几条同口径）。
+        try:
+            _tm, _hm = sp_optics.acq_mode()
+            d['trig_mode'] = _tm
+            d['hv_mode'] = _hm
         except Exception:
             pass
         return d
@@ -2039,7 +2176,8 @@ class Worker:
                          '   建议：在当前条件下重测基线，或把「暗本底」选成「不扣」。'
                          % '；'.join('%s %s → 现在 %s' % d for d in diffs)})
             return len(diffs)
-        emit({'t': 'log', 'msg': '基线条件核对一致（高压/入缝/光栅/滤光片/摆镜/出口缝刻度/BWTH）'})
+        emit({'t': 'log', 'msg': '基线条件核对一致（高压/入缝/光栅/滤光片/摆镜/出口缝刻度/'
+                                 'BWTH/接线方式）'})
         return 0
 
     # ---------- 波长标定 ----------
@@ -2060,6 +2198,10 @@ class Worker:
 
     @long_task
     def do_wlcal(self, center=253.65, span=2.0, step=0.1):
+        # ★★ 控制序号第一行就拍（2026-10-08）—— 与其余长任务统一。
+        #   原来只在扫描循环前拍 seq0、且只用裸 abort_seq 比对，**不认终止**。
+        seq0 = self.abort_seq
+        term0 = self.terminate_seq
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能标定'})
             return
@@ -2097,10 +2239,15 @@ class Worker:
         wls, counts = [], []
         n_point = int(round(2 * span / step)) + 1
         x = center - span
-        seq0 = self.abort_seq
+        # ★ seq0 / term0 已在函数入口拍好（见上），这里不再重复拍
         while len(wls) < n_point:
-            if self.abort_seq != seq0:
-                emit({'t': 'log', 'msg': '收到中止/退出请求，标定扫描停止'})
+            # ★ 2026-10-08：中止与终止都要能停（原来只认中止）；
+            #   标定结果依赖整段扫描，半截结果本来也不可信，所以两者都直接退出。
+            if self.terminated(term0):
+                emit({'t': 'log', 'msg': '收到**终止**请求，标定扫描立即停止（本次结果作废）'})
+                break
+            if self.aborted(seq0):
+                emit({'t': 'log', 'msg': '收到中止请求，标定扫描停止'})
                 break
             w = round(x, 4)
             rc = self.set('ShamrockSetWavelength', 0, ctypes.c_float(w))
@@ -2235,9 +2382,12 @@ class Worker:
                 emit({'t': 'log', 'msg': '光栅已确认切到 %d' % c['grating']})
                 # ★ 2026-10-07：光栅切换本身不可中断（SDK 阻塞调用 56~62 s），
                 #   但切完要立刻看中止 —— 否则"扫描前的准备阶段"里按中止会被吞掉。
-                if self.aborted(seq0):
+                # ★ 2026-10-08：终止同样要判（原来只判中止 ⇒ 准备阶段点终止无效）。
+                if self.stop_requested(seq0, term0):
                     self._pre_task_abort = True
-                    emit({'t': 'log', 'msg': '收到中止请求 → 光栅已切换，但扫描不再启动'})
+                    emit({'t': 'log', 'msg': '收到%s请求 → 光栅已切换，但扫描不再启动'
+                                             % ('**终止**' if self.terminated(term0)
+                                                else '中止')})
                     return
 
         # ---- 前置条件：全部改为**提醒**，不再硬拦（fun 2026-10-07）----
@@ -2263,8 +2413,18 @@ class Worker:
             emit({'t': 'issue', 'msg': '★ 入缝 %.1f µm（常规 10 µm）—— 扫描继续。'
                                        '缝宽影响信号强度与分辨率，**与10 µm 的数据不可直接比较**。'
                                        % sw.value})
+        # ★ 增压方式（2026-10-08 fun）：Local 时 AUX2 不代表高压 —— 这里的
+        #   读数只是残留值。此时**不能再报"未达工作点"**，那是拿一个不可信的数
+        #   去下结论（实际可能已经手动加到 −1000 V 了）。改为明确说"读不到"。
+        _trig, _hvmode = sp_optics.acq_mode()
         no_hv = abs(hv) < 800
-        if no_hv:
+        if _hvmode == 'local':
+            emit({'t': 'issue', 'msg': '★ 增压方式登记为 **Local（面板电位器手动）**：'
+                                       '程序读不到真实高压，这里显示的 %.0f V 只是 AUX2 的'
+                                       '残留值、**不可信**。\n'
+                                       '   请把面板上的真实高压记进实验记录（本批数据的'
+                                       '文件头里 HV 同样不可信）；想让程序接管请拨 Remote。' % hv})
+        elif no_hv:
             emit({'t': 'issue', 'msg': '★ 高压=%.0f V（未达工作点 −1000 V）—— 扫描继续，'
                                        '但 PMT 无增益，测到的基本是暗噪声/杂散光；'
                                        '**这批数据不能与有高压的测量互相比较**。'
@@ -2274,6 +2434,9 @@ class Worker:
         elif fp.value == 1 and abs(sw.value - STD_SLIT) <= 0.5:
             emit({'t': 'log', 'msg': '光学与高压条件正常：摆镜 1（侧出）、入缝 10 µm、'
                                       '高压 %.0f V' % hv})
+        if _trig == 'B':
+            emit({'t': 'log', 'msg': '触发方式=模式 B（内部自触发）：时间轴无物理零点，'
+                                      '**不能据此下寿命结论**'})
 
         # ---- ★ 采集窗口档位（2026-09-26 新增）----
         # 不再固定用最长的 BWTH=16（窗口 1.342 s）。窗口应当"刚好够拿到目标计数"：
@@ -2284,9 +2447,11 @@ class Worker:
         if want_bwth < 0:
             # 自动档：先空采一次拿光强量级，再按 pick_bwth 选（对光路变化更鲁棒）
             # ★ 2026-10-07：探针读数也是耗时点，先看有没有收到中止
-            if self.aborted(seq0):
+            # ★ 2026-10-08：终止也判（口径与上一处一致）
+            if self.stop_requested(seq0, term0):
                 self._pre_task_abort = True
-                emit({'t': 'log', 'msg': '收到中止请求 → 扫描未启动'})
+                emit({'t': 'log', 'msg': '收到%s请求 → 扫描未启动'
+                                         % ('**终止**' if self.terminated(term0) else '中止')})
                 return
             probe = self.read_once()
             cps_probe = probe[0] if probe else 0.0
@@ -2573,7 +2738,9 @@ class Worker:
                     #   也不会动 SR430 —— 暂停期间仪器状态干净，随时可继续。
                     self._pause_i, self._pause_n, self._pause_nm = i + 1, n, w
                     self._pause_pos = '%d/%d  %.2f nm' % (i + 1, n, w)
-                    if self.wait_if_paused(seq0):
+                    # ★ 2026-10-08：必须把 term0 一起交进去 —— 否则"暂停中点终止"
+                    #   会被闸门吞掉（见 wait_if_paused 的注释）。
+                    if self.wait_if_paused(seq0, term0):
                         break
                     # ★ 2026-10-08：与续扫读文件时同一口径 —— 都用 round(w,4) 当键，
                     #   否则 start+i*step 的浮点误差（如 400.10000000000002）
@@ -2817,9 +2984,12 @@ class Worker:
                 emit({'t': 'log', 'msg': '光栅已确认切到 %d' % c['grating']})
                 # ★ 2026-10-07：光栅切换本身不可中断（SDK 阻塞调用 56~62 s），
                 #   但切完要立刻看中止 —— 否则"扫描前的准备阶段"里按中止会被吞掉。
-                if self.aborted(seq0):
+                # ★ 2026-10-08：终止同样要判（原来只判中止 ⇒ 准备阶段点终止无效）。
+                if self.stop_requested(seq0, term0):
                     self._pre_task_abort = True
-                    emit({'t': 'log', 'msg': '收到中止请求 → 光栅已切换，但扫描不再启动'})
+                    emit({'t': 'log', 'msg': '收到%s请求 → 光栅已切换，但扫描不再启动'
+                                             % ('**终止**' if self.terminated(term0)
+                                                else '中止')})
                     return
 
         # ---- 前置条件：与 do_scan 同口径，全部提醒不拦（fun 2026-10-07）----
@@ -2830,10 +3000,19 @@ class Worker:
             emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（常规是 1 侧出）—— 时间扫描继续。'
                                        '摆镜不在出射位置则 PMT 收不到光，读到的只是杂散光。'
                                        % fp.value})
-        if abs(hv) < 800:
+        # ★ 与 do_scan 同口径：Local 手动增压时读不到真实高压，不能拿残留值下结论。
+        _trig2, _hvmode2 = sp_optics.acq_mode()
+        if _hvmode2 == 'local':
+            emit({'t': 'issue', 'msg': '★ 增压方式登记为 **Local（面板电位器手动）**：'
+                                       '程序读不到真实高压（显示的 %.0f V 只是 AUX2 残留值）'
+                                       '—— 请把面板真实高压记进实验记录。' % hv})
+        elif abs(hv) < 800:
             emit({'t': 'issue', 'msg': '★ 高压=%.0f V（未达工作点 −1000 V）—— '
                                        '时间扫描继续，但 PMT 无增益，测到的基本是暗噪声；'
                                        '**不能与有高压的测量互相比较**。' % hv})
+        if _trig2 == 'B':
+            emit({'t': 'log', 'msg': '触发方式=模式 B（内部自触发）：时间轴无物理零点，'
+                                      '**只能看相对漂移，不能据此下寿命结论**'})
 
         # ---- 波长就位 ----
         wl_act = 0.0
@@ -2851,9 +3030,10 @@ class Worker:
         want_bwth = int(c['bwth'])
         if want_bwth < 0:
             # ★ 2026-10-07：探针读数也是耗时点，先看有没有收到中止
-            if self.aborted(seq0):
+            if self.stop_requested(seq0, term0):
                 self._pre_task_abort = True
-                emit({'t': 'log', 'msg': '收到中止请求 → 扫描未启动'})
+                emit({'t': 'log', 'msg': '收到%s请求 → 扫描未启动'
+                                         % ('**终止**' if self.terminated(term0) else '中止')})
                 return
             probe = self.read_once()
             cps_probe = probe[0] if probe else 0.0
@@ -2924,7 +3104,12 @@ class Worker:
         fail_pts = 0
         consec_fail = 0
         t_start = time.time()
+        # ★ 2026-10-08：中止与终止**两套独立标志**。
+        #   以前只有一个 aborted，终止也被记成"已中止" ⇒ tscan_done 里没有
+        #   terminated 字段，界面只能显示"已中止 · 数据保留"，
+        #   与 do_scan 的口径不一致（fun 要求两者必须能区分）。
         aborted = False
+        terminated = False
         try:
             with open(csv_path, 'w', encoding='utf-8') as f:
                 f.write('# %s\n' % self._meta_line('单波长时间扫描'))
@@ -2948,9 +3133,9 @@ class Worker:
                     if dur_want > 0 and el_now >= dur_want:
                         break
                     if self.terminated(term0):
-                        aborted = True
+                        terminated = True
                         emit({'t': 'log', 'msg': '收到**终止**请求 → 时间扫描立即停止'
-                                                 '（第 %d 点作废）' % idx})
+                                                 '（第 %d 点作废）' % (idx + 1)})
                         break
                     if self.aborted(seq0):
                         aborted = True
@@ -2963,8 +3148,13 @@ class Worker:
                         el_wall = time.time()
                         self._pause_i, self._pause_n, self._pause_nm = idx + 1, n_want, wl_act
                         self._pause_pos = '%d 点  %.2f s' % (idx + 1, el_now)
-                        if self.wait_if_paused(seq0):
-                            aborted = True
+                        if self.wait_if_paused(seq0, term0):
+                            # 闸门里可能收到的是中止，也可能是终止 —— 用两套计数器
+                            # 各自回判，别一律记成"中止"（2026-10-08）。
+                            if self.terminated(term0):
+                                terminated = True
+                            else:
+                                aborted = True
                             break
                         t_start += time.time() - el_wall
 
@@ -2989,6 +3179,15 @@ class Worker:
                         pk = max(counts) if counts else 0
                         pidx = (counts.index(pk) + 1) if counts else 0
                         el = time.time() - t_start
+                        # ★ 2026-10-08：与波长扫描同一口径 —— 终止落在
+                        #   "已采完、还没落盘"这一刻，这一点作废。
+                        #   原来只在循环顶部判终止 ⇒ 终止到达时这一点照样写进 CSV，
+                        #   终止退化成"中止"，与界面文案（当前点作废）不符。
+                        if self.terminated(term0):
+                            terminated = True
+                            emit({'t': 'log', 'msg': '收到**终止**请求 → 第 %d 点作废不落盘'
+                                                     '（已采 %d 点保留）' % (idx + 1, len(rows))})
+                            break
                         idx += 1
                         f.write('%s,%.2f,%d,%.4f,%.1f,%.1f,%d,%d,%d\n'
                                 % (datetime.datetime.now().isoformat(timespec='seconds'),
@@ -3009,16 +3208,17 @@ class Worker:
                             emit({'t': 'log', 'msg': '  已完成 %d 点，已用 %.1f 分钟，当前 %.0f cps'
                                   % (idx, el / 60.0, cps - bg)})
 
-                    # 额外采样间隔：切片 sleep，保证能及时响应中止
+                    # 额外采样间隔：切片 sleep，保证能及时响应中止/终止
                     if interval > 0:
                         t_end = time.time() + interval
                         while time.time() < t_end:
-                            if self.aborted(seq0):
+                            if self.stop_requested(seq0, term0):
                                 break
                             time.sleep(min(0.2, t_end - time.time()))
 
-                f.write('# ok=%d fail=%d total_elapsed_s=%.1f aborted=%d\n'
-                        % (len(rows), fail_pts, time.time() - t_start, int(aborted)))
+                f.write('# ok=%d fail=%d total_elapsed_s=%.1f aborted=%d terminated=%d\n'
+                        % (len(rows), fail_pts, time.time() - t_start,
+                           int(aborted), int(terminated)))
         finally:
             self.task_name = ''
 
@@ -3036,10 +3236,12 @@ class Worker:
             emit({'t': 'log', 'msg': '═' * 58})
             emit({'t': 'tscan_done', 'file': None, 'points': len(rows), 'fail': fail_pts,
                   'elapsed_s': el, 'wl_nm': wl_act, 'bg': bg, 'aborted': aborted,
+                  'terminated': terminated,
                   'discarded': True, 'mean': None, 'cv': None, 'slope': None,
                   'drift_pct': None, 'first': None, 'last': None})
             emit({'t': 'issue', 'msg': '有效点不足 3 个，未生成数据文件'
-                                       + ('（已中止）' if aborted else '')})
+                                       + ('（已终止）' if terminated
+                                          else ('（已中止）' if aborted else ''))})
             return
 
         # ---- 统计：均值 / CV / 首末漂移 / 最小二乘斜率 ----
@@ -3062,7 +3264,9 @@ class Worker:
 
         emit({'t': 'log', 'msg': '═' * 58})
         emit({'t': 'log', 'msg': '时间扫描结束：有效 %d 点，失败 %d，用时 %.1f 分钟%s'
-                                 % (nn, fail_pts, el / 60.0, '（已中止）' if aborted else '')})
+                                 % (nn, fail_pts, el / 60.0,
+                                    '（已终止 · 当前点作废）' if terminated
+                                    else ('（已中止 · 数据保留）' if aborted else ''))})
         emit({'t': 'log', 'msg': '均值 %.0f cps（CV %.2f%%）；首 %.0f → 末 %.0f cps，'
                                  '漂移 %+.0f cps（%+.2f%%）；斜率 %+.2f cps/s'
                                  % (mean, cv, first, last, drift_cps, drift_pct, slope)})
@@ -3071,6 +3275,7 @@ class Worker:
         emit({'t': 'log', 'msg': '═' * 58})
         emit({'t': 'tscan_done', 'file': csv_path, 'points': nn, 'fail': fail_pts,
               'elapsed_s': el, 'wl_nm': wl_act, 'bg': bg, 'aborted': aborted,
+              'terminated': terminated,
               'discarded': False,
               'mean': mean, 'std': std, 'cv': cv,
               'min': min(ys), 'max': max(ys),

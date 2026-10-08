@@ -1,1007 +1,1007 @@
-# -*- coding: utf-8 -*-
-"""生成可分发的产品包：发布包\\SpectroConsole\\
-
-为什么要有这个脚本
-------------------
-手工拷文件一定会漏（后端会子进程调 sham_probe.py / ftdi_kick.py，
-DLL 要在 dll\\ 而不是原来那个 LabVIEW 目录里……），而且拷错的包在
-**开发机上照样能跑**（因为旧路径还在），到了别的机器才暴露。
-所以：① 用脚本拷，② 拷完自动搬到别处跑一遍自检（见文件末尾 verify 步骤）。
-
-设计取舍
---------
-- **py32 整个解释器一起拷**（19 MB）：它是自包含的嵌入式 Python，
-  没有 site-packages、不依赖注册表。省事且不会因为少拷一个 .pyd 而在现场炸。
-- 只拷 11 个运行时 .py，那 ~30 个一次性诊断脚本不进包（它们写死了开发机路径）。
-- .bat 一律 **纯 ASCII + CRLF**（cmd 会把 UTF-8 的中文解成乱码），写完立刻断言。
-"""
-import datetime
-import hashlib
-import io
-import os
-import shutil
-import stat
-import subprocess
-import sys
-
-BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DIST = os.path.join(BASE, '发布包', 'SpectroConsole')
-
-# ---- 32 位侧：只拷这些运行时脚本（其余是一次性诊断，不进包）----
-PY32_PY = [
-    'sp_paths.py', 'sp_worker.py', 'sp_lock.py',
-    'sp_bins.py',             # 1024-bin 读数唯一实现（三程序共用）
-    'spectro_daemon.py', 'spectro_console.py', 'sp_client.py',
-    'sp_daemon_stop.py', 'sp_check.py', 'sp_wavelength_cal.py',
-    'sham_probe.py', 'ftdi_kick.py',
-]
-
-# ---- 工具脚本 ----
-# ★ grating_filter_check / repeat_test 必须带上：scan_dry_run.py 会 import 它们，
-#   少了这俩，发布包里的干跑会在"搬到别的路径"之后才炸（开发机上因为 tools\ 里
-#   一直有这两个文件，反而看不出来）。2026-09-29 实测踩到。
-TOOLS_PY = [
-    'check_gui_style.py', 'gui_smoke_test.py', 'log_verify.py',
-    'scan_dry_run.py', 'plot_spectrum.py',
-    'grating_filter_check.py', 'repeat_test.py',
-    'pe_imports.py',            # 读 PE 导入表：现场判断"缺哪个系统 DLL"
-    'check_dist_drift.py',      # 现场自校验：包内文件有没有被手改过
-    'check_curve_text.py',      # 曲线刻度/文字几何回归（直接 import 真实 sp_gui）
-    'audit_silent_except.py',   # 把所有 except: pass 列出来（不给结论，供人判断）
-]
-
-# ---- 开发残留黑名单：绝不打进发布包 ----
-# 背景（2026-10-08）：py32\ 下"非 .py 一律照搬"（解释器 .dll/.pyd 就是这么进去的），
-# 于是重构脚本留下的 sp_worker.py.p2bak / .p2bak2 也被当成运行时文件打包进现场，
-# 82 文件变 88 文件。这里显式拦掉备份与编辑器临时件。
-SKIP_SUFFIX = ('.p2bak', '.p2bak2', '.bak', '.orig', '.tmp', '.pyc', '.pyo', '.swp')
-SKIP_PREFIX = ('_p2_', '~$', '.~')
-
-
-def _skip(name):
-    """True = 这是开发残留，不进发布包。"""
-    low = name.lower()
-    return low.endswith(SKIP_SUFFIX) or low.startswith(SKIP_PREFIX)
-
-# ---- 文档（《光谱仪使用手册》md + html + 图示）----
-# ★ 许可类文件必须随包分发 —— 内嵌 Python 是 PSF 许可、Andor DLL 有再分发限制，
-#   THIRD_PARTY_NOTICES.md 是说明"哪些能跟着这个包走、哪些不能"的唯一凭据。
-#   CHANGELOG.md 让现场能看"这个版本和上一个差在哪"（更新/回滚时用得上）。
-DOCS = ['光谱仪使用手册.md', '光谱仪使用手册.html', '程序说明.md', '文件清单.md',
-        'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']
-
-# ---- DLL（开发布局：LAB_work\\LAB\\2011andorSR430积分）----
-DLL_SRC = os.path.join(BASE, 'LAB_work', 'LAB', '2011andorSR430积分')
-DLL_NAMES = ['ShamrockCIF.dll', 'atshamrock.dll']
-
-WRITTEN = []
-
-
-def w(relpath, text, crlf=True):
-    """写文本文件；.bat 强制 CRLF 且必须纯 ASCII。"""
-    p = os.path.join(DIST, relpath)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    if relpath.endswith('.bat'):
-        for ch in text:
-            if ord(ch) > 127:
-                raise SystemExit('[FAIL] .bat 含非 ASCII 字符：%s → %r' % (relpath, ch))
-        text = text.replace('\n', '\r\n')
-    with io.open(p, 'w', encoding='utf-8', newline='' if not crlf else '\r\n') as f:
-        f.write(text)
-    WRITTEN.append(relpath)
-
-
-# ============================ .bat 内容 ============================
-
-FIND_PY_BAT = r"""@echo off
-rem ============================================================
-rem  Locate the 64-bit Python used by the GUI, and remember it
-rem  in runtime_python.txt so the other .bat files never have
-rem  to guess again.  ASCII only (cmd mangles UTF-8).
-rem ============================================================
-chcp 437 >nul
-cd /d "%~dp0."
-set "PY="
-
-echo.
-echo  Looking for a 64-bit Python with tkinter...
-echo.
-
-for %%P in (
-  "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
-  "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-  "%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
-  "%LOCALAPPDATA%\Programs\Python\Python310\python.exe"
-  "C:\Python313\python.exe"
-  "C:\Python312\python.exe"
-  "C:\Python311\python.exe"
-  "C:\Program Files\Python313\python.exe"
-  "C:\Program Files\Python312\python.exe"
-  "C:\Program Files\Python311\python.exe"
-) do (
-  if not defined PY if exist "%%~P" set "PY=%%~P"
-)
-
-if not defined PY (
-  for /f "delims=" %%P in ('where python 2^>nul') do (
-    if not defined PY set "PY=%%~P"
-  )
-)
-
-if not defined PY goto notfound
-
-echo  Found: %PY%
-"%PY%" -c "import tkinter" >nul 2>&1
-if errorlevel 1 (
-  echo.
-  echo  [WARN] This Python has NO tkinter - the GUI will not start.
-  echo         Reinstall Python and tick "tcl/tk and IDLE".
-  echo.
-)
-
-> "%~dp0runtime_python.txt" echo %PY%
-echo.
-echo  Saved to runtime_python.txt
-echo  You can now double-click START_GUI.bat
-echo.
-pause
-exit /b 0
-
-:notfound
-echo  [FAIL] No Python found.
-echo         Install Python 3.11+ (64-bit) from python.org,
-echo         then run this file again.
-echo.
-echo         Or create runtime_python.txt by hand: one line,
-echo         the full path to python.exe
-echo.
-pause
-exit /b 1
-"""
-
-FIND_PY_HOOK = r"""@echo off
-rem --- internal: sets PY (console) and PYW (windowed) for the caller ---
-set "PY="
-set "PYW="
-set "_P="
-if exist "%~dp0runtime_python.txt" set /p _P=<"%~dp0runtime_python.txt"
-if defined _P if exist "%_P%" set "PY=%_P%"
-if not defined PY (
-  for %%Q in (
-    "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
-    "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-    "%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
-    "%LOCALAPPDATA%\Programs\Python\Python310\python.exe"
-    "C:\Python313\python.exe"
-    "C:\Python312\python.exe"
-    "C:\Python311\python.exe"
-    "C:\Program Files\Python313\python.exe"
-    "C:\Program Files\Python312\python.exe"
-    "C:\Program Files\Python311\python.exe"
-  ) do (
-    if not defined PY if exist "%%~Q" set "PY=%%~Q"
-  )
-)
-if not defined PY exit /b 1
-if defined PY set "PYW=%PY:python.exe=pythonw.exe%"
-if not defined PYW set "PYW=%PY%"
-if not exist "%PYW%" set "PYW=%PY%"
-exit /b 0
-"""
-
-START_GUI_BAT = r"""@echo off
-rem ============================================================
-rem  Start the spectrograph GUI.
-rem  1) launch silently with pythonw
-rem  2) if no heartbeat file within 6 s, rerun with the console
-rem     python so the traceback stays on screen
-rem  ASCII only.
-rem ============================================================
-chcp 437 >nul
-cd /d "%~dp0."
-set "PYTHONUTF8=1"
-set "PYTHONPATH="
-set "PYTHONHOME="
-set "PYTHONIOENCODING=utf-8"
-
-call "%~dp0_find_python.bat"
-if errorlevel 1 goto nopython
-
-set "HB=%~dp0gui_heartbeat.txt"
-if exist "%HB%" del /q "%HB%" >nul 2>&1
-
-start "" "%PYW%" "%~dp0sp_gui.py"
-
-%SystemRoot%\System32\ping.exe -n 7 127.0.0.1 >nul
-if exist "%HB%" exit /b 0
-
-echo.
-echo ============================================================
-echo  GUI did NOT start - error output follows
-echo ============================================================
-echo.
-"%PY%" -u "%~dp0sp_gui.py"
-echo.
-echo  log file: fatal_YYYYMMDD.log (in the log folder)
-echo.
-pause
-exit /b 1
-
-:nopython
-echo.
-echo ============================================================
-echo  No 64-bit Python found.
-echo  Run FIND_PYTHON.bat first.
-echo ============================================================
-echo.
-pause
-exit /b 1
-"""
-
-START_GUI_DEBUG_BAT = r"""@echo off
-rem ============================================================
-rem  GUI in DEBUG mode: keeps this console open so every log
-rem  line and traceback is visible.  ASCII only.
-rem ============================================================
-chcp 437 >nul
-cd /d "%~dp0."
-set "PYTHONUTF8=1"
-set "PYTHONPATH="
-set "PYTHONHOME="
-set "PYTHONIOENCODING=utf-8"
-
-call "%~dp0_find_python.bat"
-if errorlevel 1 (
-  echo No 64-bit Python found. Run FIND_PYTHON.bat first.
-  pause
-  exit /b 1
-)
-
-echo ============================================================
-echo  DEBUG mode - do not close this window (it closes the GUI)
-echo ============================================================
-echo.
-"%PY%" -u "%~dp0sp_gui.py"
-echo.
-echo  GUI exited (code %ERRORLEVEL%)
-echo.
-pause
-"""
-
-START_CONSOLE_BAT = r"""@echo off
-rem ============================================================
-rem  Menu driven console (32-bit backend, no GUI needed).
-rem  ASCII only - the Python program prints UTF-8, we switch
-rem  the console code page to 65001 for that.
-rem ============================================================
-chcp 65001 >nul
-cd /d "%~dp0."
-set "PYTHONUTF8=1"
-set "PYTHONIOENCODING=utf-8"
-title Spectro Console
-"%~dp0py32\python.exe" -u "%~dp0py32\spectro_console.py"
-echo.
-echo [done] press any key to close
-pause >nul
-"""
-
-START_SERVICE_BAT = r"""@echo off
-rem ============================================================
-rem  Resident service: keeps the monochromator + SR430 connected
-rem  so the GUI opens "already connected".
-rem  KEEP THIS WINDOW OPEN. Closing it releases the instruments.
-rem  ASCII only.
-rem ============================================================
-chcp 437 >nul
-cd /d "%~dp0."
-set "PYTHONUTF8=1"
-set "PYTHONIOENCODING=utf-8"
-
-if not exist "%~dp0py32\python.exe" (
-  echo.
-  echo  Cannot find py32\python.exe - package is incomplete.
-  echo.
-  pause
-  exit /b 1
-)
-
-echo ============================================================
-echo  Starting resident service (first connect takes ~20 s,
-echo  up to ~65 s after an overnight power-off)
-echo ============================================================
-echo.
-"%~dp0py32\python.exe" -u "%~dp0py32\spectro_daemon.py"
-set "RC=%ERRORLEVEL%"
-echo.
-echo  Service exited (code %RC%)
-echo   - "already running" means it is fine: just open the GUI
-echo   - log: daemon_YYYYMMDD.log (in the log folder; kept 180 days)
-echo.
-pause
-exit /b %RC%
-"""
-
-STOP_SERVICE_BAT = r"""@echo off
-rem ============================================================
-rem  Stop the resident service (drops HV to zero, releases lock)
-rem  ASCII only.
-rem ============================================================
-cd /d "%~dp0."
-echo.
-echo  Stopping the resident service...
-echo.
-"%~dp0py32\python.exe" -u "%~dp0py32\sp_daemon_stop.py"
-echo.
-echo  Press any key to close.
-pause >nul
-"""
-
-UNINSTALL_BAT = r"""@echo off
-rem ============================================================
-rem  UNINSTALL - SpectroConsole
-rem
-rem  This is "green" software: no registry entries, no Windows
-rem  service, no Start Menu shortcut, nothing written outside
-rem  this folder.  So "uninstalling" really means
-rem    (1) stop the resident service  -> release the instruments,
-rem        drop the PMT high voltage to zero,
-rem    (2) save the small config/baseline files,
-rem    (3) delete this folder.
-rem
-rem  THIS SCRIPT NEVER DELETES ANYTHING.  It stops the service,
-rem  copies every *.json / *.csv that sits in the package root to
-rem  a folder NEXT TO this one, then opens the folder for you.
-rem  Measured data (spectrum_*.csv, timescan_*.csv ...) lives in a
-rem  SUBFOLDER and is left alone - move it out yourself if needed.
-rem
-rem  ASCII only + CRLF.  No  if...(...)else(...)  blocks
-rem  (a literal like "(x86)" closes the block early - see CHECK_ENV).
-rem ============================================================
-chcp 437 >nul
-setlocal
-pushd "%~dp0."
-set "PKG=%CD%"
-popd
-set "KEEP=%PKG%\..\SpectroConsole_keep"
-
-echo ============================================================
-echo  SpectroConsole - uninstall
-echo ============================================================
-echo.
-echo  Package folder:
-echo    %PKG%
-echo.
-
-echo [1/3] Stopping the resident service
-echo       (releases the instruments, drops the PMT HV to zero)
-if exist "%PKG%\py32\python.exe" goto stop_service
-echo       py32\python.exe not found - skipped.
-goto after_stop
-:stop_service
-"%PKG%\py32\python.exe" -u "%PKG%\py32\sp_daemon_stop.py"
-:after_stop
-echo.
-
-echo [2/3] Copying the small files worth keeping:
-echo       *.json  *.csv  in the package root
-echo       (optics settings + dark-background baselines)
-echo       to:  %KEEP%
-if not exist "%KEEP%" mkdir "%KEEP%"
-copy /y "%PKG%\*.json" "%KEEP%\" >nul 2>nul
-copy /y "%PKG%\*.csv" "%KEEP%\" >nul 2>nul
-dir /b "%KEEP%" 2>nul
-echo.
-
-echo [3/3] What to do next
-echo.
-echo   a) Measured data and logs sit in SUBFOLDERS of the package.
-echo      They are listed below - move out anything you still need:
-echo.
-dir /b /ad "%PKG%"
-echo.
-echo   b) Delete the whole package folder when you are done.
-echo      Nothing else has to be cleaned up.
-echo.
-echo   KEEP INSTALLED (they are NOT part of this program):
-echo     - NI-488.2            (SR430 over GPIB)
-echo     - FTDI USB driver     (monochromator over USB)
-echo     - 64-bit Python 3.13  (only remove it if you uninstall it too)
-echo.
-echo  Press any key to open the package folder...
-pause >nul
-start "" explorer "%PKG%"
-exit /b 0
-"""
-
-SELFTEST_BAT = r"""@echo off
-rem ============================================================
-rem  One-click self test. NO instrument needed - everything runs
-rem  against a fake instrument. Safe to run any time.
-rem  ASCII only.
-rem ============================================================
-chcp 65001 >nul
-cd /d "%~dp0."
-set "PYTHONUTF8=1"
-set "PYTHONPATH="
-set "PYTHONHOME="
-set "PYTHONIOENCODING=utf-8"
-
-call "%~dp0_find_python.bat"
-if errorlevel 1 (
-  echo [FAIL] No 64-bit Python found. Run FIND_PYTHON.bat first.
-  pause
-  exit /b 1
-)
-
-set "FAIL=0"
-
-echo ============================================================
-echo  Self test (offline - no instrument touched)
-echo ============================================================
-echo.
-
-echo [1/6] GUI style (no hardcoded fonts / colors)
-"%PY%" "%~dp0tools\check_gui_style.py"
-if errorlevel 1 set "FAIL=1"
-
-echo.
-echo [2/6] GUI smoke test (builds the real UI headless)
-"%PY%" "%~dp0tools\gui_smoke_test.py"
-if errorlevel 1 set "FAIL=1"
-
-echo.
-echo [3/6] Log levels and colors
-"%PY%" "%~dp0tools\log_verify.py"
-if errorlevel 1 set "FAIL=1"
-
-echo.
-echo [4/6] Curve text geometry (tick / label overlap)
-"%PY%" "%~dp0tools\check_curve_text.py"
-if errorlevel 1 set "FAIL=1"
-
-echo.
-echo [5/6] Backend dry run (32 cases, fake instrument)
-"%~dp0py32\python.exe" -u "%~dp0tools\scan_dry_run.py"
-if errorlevel 1 set "FAIL=1"
-
-echo.
-echo [6/6] Package integrity (files vs build manifest)
-"%~dp0py32\python.exe" -u "%~dp0tools\check_dist_drift.py"
-if errorlevel 1 set "FAIL=1"
-
-echo.
-echo ============================================================
-if "%FAIL%"=="0" (
-  echo  [OK] ALL PASSED - this package is good to use
-) else (
-  echo  [FAIL] at least one check failed - read the output above
-)
-echo ============================================================
-echo.
-pause
-exit /b %FAIL%
-"""
-
-CHECK_ENV_BAT = r"""@echo off
-rem ============================================================
-rem  Environment pre-check for a NEW machine (e.g. the Win8.1
-rem  industrial PC). Read only - changes nothing.
-rem  Every failed item prints WHAT to install.
-rem
-rem  ASCII only + CRLF.
-rem  Do NOT use   if ... ( ... ) else ( ... )   blocks here:
-rem  a literal like "(x86)" inside them closes the block early and
-rem  cmd fails with  ". was unexpected at this time."
-rem  Use goto labels instead - that is why this file looks like this.
-rem ============================================================
-chcp 437 >nul
-setlocal
-cd /d "%~dp0."
-
-echo ============================================================
-echo  Environment pre-check
-echo ============================================================
-echo.
-
-echo [1] Windows version
-ver
-echo     NOTE: Python 3.13 is the LAST release that supports
-echo           Windows 8.1. Do NOT install Python 3.14 or newer.
-echo.
-
-echo [2] 32-bit Universal CRT  - required by the bundled py32 Python
-if exist "%WINDIR%\SysWOW64\api-ms-win-crt-runtime-l1-1-0.dll" goto ucrt_ok
-echo     [MISSING] Install "Visual C++ Redistributable 2015-2022 x86"
-echo               or Windows update KB2999226 - Universal C Runtime.
-echo               Without it py32\python.exe cannot start at all.
-goto ucrt_end
-:ucrt_ok
-echo     [OK]      api-ms-win-crt-runtime-l1-1-0.dll present
-:ucrt_end
-echo.
-
-echo [3] Bundled 32-bit Python - real launch test
-"%~dp0py32\python.exe" -c "import sys;print('    [OK]      Python',sys.version.split()[0])" 2>nul
-if errorlevel 1 echo     [FAIL]    py32\python.exe did not start - see item [2].
-echo.
-
-echo [4] 64-bit Python with tkinter  - required by the GUI
-call "%~dp0_find_python.bat"
-if errorlevel 1 goto py64_missing
-"%PY%" -c "import sys,tkinter;print('    [OK]      Python',sys.version.split()[0],'tk',tkinter.TkVersion)" 2>nul
-if errorlevel 1 echo     [FAIL]    that Python has no tkinter - reinstall with "tcl/tk and IDLE"
-goto py64_end
-:py64_missing
-echo     [MISSING] No 64-bit Python found.
-echo               Install Python 3.13 64-bit from python.org - use the
-echo               FULL installer and tick "tcl/tk and IDLE".
-echo               Then run FIND_PYTHON.bat once.
-:py64_end
-echo.
-
-echo [5] NI-488.2 GPIB driver  - required for the SR430
-if exist "%WINDIR%\SysWOW64\gpib-32.dll" goto gpib_ok
-echo     [MISSING] Install NI-488.2. The SR430 sits at GPIB0::8.
-echo               If NI software is already installed, do NOT reinstall
-echo               blindly - check MAX first.
-goto gpib_end
-:gpib_ok
-echo     [OK]      %WINDIR%\SysWOW64\gpib-32.dll present
-:gpib_end
-echo.
-
-echo [6] FTDI USB driver  - required for the monochromator
-echo     Open Device Manager and look for "USB Serial Converter".
-echo     A yellow warning mark means the FTDI driver is missing.
-echo.
-
-echo [7] Instrument SDK inside the package
-if exist "%~dp0dll\ShamrockCIF.dll" goto dll1_ok
-echo     [MISSING] dll\ShamrockCIF.dll - the package is incomplete
-goto dll2
-:dll1_ok
-echo     [OK]      dll\ShamrockCIF.dll
-:dll2
-if exist "%~dp0dll\atshamrock.dll" goto dll2_ok
-echo     [MISSING] dll\atshamrock.dll - the package is incomplete
-goto dll_end
-:dll2_ok
-echo     [OK]      dll\atshamrock.dll
-:dll_end
-echo.
-
-echo [8] Screen resolution  - the GUI designs for 1366x768
-rem Try PowerShell first - wmic was removed in Windows 11 24H2+.
-powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; '    Screen: ' + $b.Width + ' x ' + $b.Height" 2>nul
-if errorlevel 1 wmic path Win32_VideoController get CurrentHorizontalResolution,CurrentVerticalResolution 2>nul
-echo     If nothing appeared above, just check Display settings manually.
-echo.
-
-echo ============================================================
-echo  Fix every [MISSING]/[FAIL] above, then run SELFTEST.bat
-echo ============================================================
-echo.
-pause
-"""
-
-README = u"""# 光谱仪控制台 SpectroConsole
-
-一套 Python 写的光谱仪控制台，控制 **Andor Shamrock SR-500i 单色仪 + Stanford SR430 光子计数器 + PMT 高压**，
-用来采 OES 光谱（波长扫描）和看光强随时间的漂移（单波长时间扫描）。
-
----
-
-## 第一次用：四步
-
-### 0. 先跑一次 `CHECK_ENV.bat`（读一读，改不动任何东西）
-
-它会逐项告诉你这台机器缺什么、该装什么。**八项全 [OK] 才继续。**
-
-### 1. 装依赖（目标机只需要装这三样，Python 本体不用装——包里自带 32 位的）
-
-| 依赖 | 为什么 | 怎么装 |
-|---|---|---|
-| **64 位 Python 3.13（带 tkinter）** | 图形界面跑在它上面 | python.org 下载 **full installer**，**务必勾选 "tcl/tk and IDLE"**。⚠️ 见下方 Win8.1 说明 |
-| **VC++ 2015-2022 运行库 (x86)** | 包里那个 32 位 Python 是靠 Universal CRT 起来的，Win7/8.1 **不自带** | 微软官网下 `VC_redist.x86.exe`；或打 Windows 更新 KB2999226 |
-| **NI-488.2 驱动** | SR430 通过 GPIB 通信，需要它提供 `gpib-32.dll` | 联系仪器管理员，或用 NI 官方安装包（**已装过就别重复装**） |
-| **FTDI 驱动** | 单色仪通过 USB（FTDI 芯片）通信 | Windows 通常自动装；不通再手动装 |
-
-> 🖥 **Windows 8.1 工控机专属说明（重要）**
-> - **Python 3.13 是最后一个支持 Windows 8.1 的版本**（官方原话：Python 3.13 支持 Windows 8.1 及其后的版本）。
->   所以工控机上**装 3.13 就行，千万别装 3.14+**；也别用 Microsoft Store 版（Store 版要求 Win10+）。
-> - 包里的 32 位 Python 是 **VS2022 (MSVC v143) 编译**的，依赖 **Universal CRT**
->   （`api-ms-win-crt-*.dll` + `ucrtbase.dll`）。**Win10 自带，Win8.1 没有** ——
->   这是工控机上唯一真正的拦路虎，`VC_redist.x86.exe` 一装就好。
-> - 硬件本身完全够：i5-4210U / 8 GB / 核显 对 tkinter 界面绰绰有余，
->   界面还专门按 **1366×768** 做了窗口自适应。
-
-### 2. 双击 `FIND_PYTHON.bat`
-
-它会找到刚装的 64 位 Python，把路径记进 `runtime_python.txt`。**只跑一次**。
-
-### 3. 双击 `SELFTEST.bat`
-
-六项自检应该**全绿**（不需要连仪器）。全绿之后就可以用了。
-
-### 4. 首次使用前：各测一次暗本底基线
-
-暗本底（遮光时的计数）是**随波长变的**，所以程序不带现成基线。要扣本底就先自己测：
-
-| 场景 | 测什么 | 存在哪 |
-|---|---|---|
-| 要扫波长（谱图） | 「暗本底扫描基线」——遮光扫整段 | `暗本底扫描基线.csv` |
-| 只固定一个波长（时间扫描） | 「暗本底基线」——该波长遮光测 30 点 | `暗本底基线.json` |
-
-这两个文件就放在程序根目录（和本 README 同级）。
-**没测也不会报错**——程序会明确提示"没有基线，本次不扣背景"，
-不会偷偷按 0 处理（这点有自检用例守着）。
-
----
-
-## 这个包是哪份源码编出来的
-
-包内 `BUILD_INFO.txt` 写着**版本号 + git 提交 + 构建时间**，
-`MANIFEST.sha256` 是包内每个源码文件的 SHA256。
-
-随时可以核对，防止"包里的其实是旧代码"：
-
-```
-py32\\python.exe tools\\check_dist_drift.py
-```
-
-在开发机上跑，它比「包 vs 当前源码」；在包内跑，它比「包内文件 vs 自己的清单」。
-任何不一致都会明确告诉你"这个包不要交付"。
-
-> 为什么要有这个：2026-09-29 打的包，到 10-07 还在被当成最新版 —— 期间代码改了 13 处，
-> 而包里那份**还在显示早已判定错误的狭缝 µm 换算**。当时没有任何凭据能发现它。
-
----
-
-## 日常使用
-
-| 想干什么 | 双击 |
-|---|---|
-| **看使用手册** | `文档\光谱仪使用手册.html`（图内嵌，浏览器打开就能看，**Ctrl+P 可直接打印成 PDF**） |
-| **开机采谱（最常用）** | `START_GUI.bat` |
-| 界面起不来，想看报错 | `START_GUI_DEBUG.bat` |
-| 菜单式命令行（脚本/无人值守） | `START_CONSOLE.bat` |
-| 让仪器一直连着 | `START_SERVICE.bat`（**窗口别关**） |
-| 收工（高压归零、释放仪器） | `STOP_SERVICE.bat` |
-| 换机器 / 改代码后体检 | `SELFTEST.bat` |
-| 不再用这台机器了（卸载） | `UNINSTALL.bat`（见下节） |
-
-> 💡 **搬机器 / 重装系统之前，先做这一件事**：
-> 「统一管理」页 →「服务与配置」→ **「导出配置…」**，把光学条件与两份暗本底基线
-> 打包成一个文件带走。到新机器上点「导入配置…」即可恢复 ——
-> 否则暗本底要重新遮光测一遍（扫基线十几分钟）。
->
-> 💡 **想看每条谱线在 1024 个时间切片上的形状**（老程序那种"波长 × 时间"矩阵）：
-> 「波长扫描」页勾上 **「存全 bin（3D）」**。默认关闭，勾上后文件约大两个量级。
-
----
-
-## 数据落在哪
-
-`现场验证_SR430快照\\`
-
-| 文件 | 内容 |
-|---|---|
-| `spectrum_*.csv` | 波长扫描谱 |
-| `spectrum_*_bins.csv` | **1024 个时间切片的全 bin 矩阵**（勾了「存全 bin」才有） |
-| `timescan_*.csv` | 单波长时间序列 |
-| `wlcal_*.csv` / `darkbase_*.csv` | 波长标定 / 暗本底 |
-
-每个 CSV **头部都带完整元数据**（当时的波长、狭缝、光栅、高压、门宽、累加次数…），
-单看文件就能追溯当时怎么设的。
-
-> 诊断日志（谁在什么时候连过仪器、报了什么错、跑了什么命令）在 **`日志\\`** 目录，
-> 按天分文件、**保留 180 天**，与上面的**测量数据分开**存放 ——
-> 想清空间时不必担心误删数据。
-
-> `_bins.csv` 的头部额外写明时间轴口径：`bin#k 的时刻 = k × T_BIN`（并给出本次档位的
-> T_BIN 实值）。⚠️ 模式 B（内部触发）没有绝对零点 —— 可比较相对时间，
-> **不能据此下寿命结论**。
-
-> 暗本底基线（`暗本底基线.json` / `暗本底扫描基线.csv`）落在**程序根目录**，
-> 不在数据目录里；「导出配置…」会连它们一起打包。
-
----
-
-## 目录结构
-
-```
-SpectroConsole\\
-  START_GUI.bat  SELFTEST.bat  ...   启动器（含 STOP_SERVICE.bat / UNINSTALL.bat）
-  README.md                         本文件
-  BUILD_INFO.txt  MANIFEST.sha256   构建凭据（版本 / 提交 / 源码校验和）
-  暗本底基线.json  暗本底扫描基线.csv  首次使用前自测的暗本底基线
-  sp_gui.py sp_style.py sp_optics.py sp_config.py sp_log.py  界面 + 配置打包 + 统一日志
-  py32\\                               后端 + 自带的 32 位 Python 解释器
-  dll\\                                ShamrockCIF.dll + atshamrock.dll
-  tools\\                              自检 6 件套 + 出图 + 静默异常审计
-  文档\\                               使用手册（.md + **.html**）+ 图示\\ + 程序说明 + 文件清单
-                                      + LICENSE + THIRD_PARTY_NOTICES.md + CHANGELOG.md
-  现场验证_SR430快照\\                  数据输出（程序自动建）
-  日志\\                               诊断日志（程序自动建，保留 180 天）
-```
-
-> 📖 **手册有两份**：`文档\\光谱仪使用手册.html` 是给人看的 —— 6 张彩色 SVG 图**内嵌**在文件里，
-> 双击用浏览器打开就行，**Ctrl+P 能打印成 PDF** 贴在仪器旁；
-> `.md` 那份是可编辑的源，图引用 `图示\\*.svg`。
-
----
-
-## 卸载 / 换机器
-
-这套程序是**绿色软件**：不写注册表、不装 Windows 服务、不建开始菜单快捷方式、
-不往本目录之外放任何文件。所以"卸载"就是**把整个文件夹删掉**。
-
-换机器或彻底不用了，双击 **`UNINSTALL.bat`**，它按顺序做三件事（**它自己不删任何东西**）：
-
-1. **停掉常驻服务** —— 释放仪器、把 PMT 高压归零（**不先做这步就直接删文件夹，
-   仪器可能被锁住，界面上什么也连不上**）。
-2. **备份根目录下的 `*.json` / `*.csv`** —— 也就是「光学条件」与两份暗本底基线，
-   复制到**同级目录**的 `SpectroConsole_keep\\`。重装时把这两个文件拷回去即可，
-   免得重新遮光测十几分钟。
-3. **列出包里的子目录**（测量数据、日志在其中）并打开文件夹，你自己决定删不删。
-
-> ⚠️ **删之前请确认**：`现场验证_SR430快照\\` 里的 `spectrum_*.csv` / `timescan_*.csv`
-> 是你的**测量结果**，`UNINSTALL.bat` **不会**替你搬走；`日志\\` 是诊断日志（可以不管）。
->
-> ✅ **不用卸的**：NI-488.2、FTDI 驱动、64 位 Python 3.13 —— 它们是系统级的，
-> 不是这个程序装的，留着不影响，别的软件可能也要用。
->
-> 🔁 **更新到新版本**（而不是卸载）的正确顺序见包内 `文档\\CHANGELOG.md` 与开发仓库的
-> `docs\\contract\\版本更新与回滚流程.md`：**先导出配置 → 停服务 → 旧目录改名留档 →
-> 放新包 → `CHECK_ENV.bat` → `SELFTEST.bat` → 导入配置 → 空跑一次**。
-
----
-
-## 出问题先看这三处
-
-1. **`文档\\光谱仪使用手册.html`** —— 第一部分 §九是故障速查（浏览器打开，有目录）
-2. **`文档\\程序说明.md`** —— 第十节列了已知限制
-3. **`日志\\fatal_*.log`** —— 界面点开就崩时，报错写在这儿（程序启动时会告诉你文件名）
-
-> 还有两处日志：`日志\\daemon_*.log`（后端）与 `日志\\gui_*.log`（界面），
-> 都在 `日志\\` 目录、按天分文件、保留 180 天。想看清空策略见上面「数据落在哪」。
-
-## 三条安全红线（贴墙上）
-
-1. **PMT 永不被强光直射** —— 正常经单色仪测量绝对安全；只有"打开暗箱裸照"或"狭缝开到毫米级怼着光源"才危险。
-2. **AUX1 与 AUX2 绝不能互换** —— AUX1 是触发线，AUX2 是 PMT 高压控制线，**接反会烧 PMT**。
-3. **单色仪断电后必查出口摆镜** —— 会回落位置 0，必须回到位置 1（→PMT），否则永远没计数。
-"""
-
-
-def _sha256(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        while True:
-            chunk = f.read(1 << 16)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _git(*args):
-    """读 git 信息；任何失败都返回空串（没装 git / 不是仓库时不该挡住打包）。"""
-    try:
-        out = subprocess.check_output(['git'] + list(args), cwd=BASE,
-                                      stderr=subprocess.STDOUT)
-        return out.decode('utf-8', 'replace').strip()
-    except Exception:
-        return ''
-
-
-def _read_version():
-    p = os.path.join(BASE, 'VERSION')
-    if not os.path.isfile(p):
-        return 'dev'
-    with io.open(p, encoding='utf-8') as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                return line
-    return 'dev'
-
-
-def write_build_info():
-    """把「这个包是哪份源码编出来的」钉进包里。
-
-    为什么要有这一步
-    ----------------
-    2026-09-29～10-07 发布包与开发版漂移了 8 天（少 13 个方法，而且还在
-    显示早已判定错误的"小格数×10 µm"换算），对外发的是错的物理量，
-    却因为没有任何凭据比对而无人察觉。没有凭据，漂移就是隐形的。
-    这里写下版本号 + git 提交 + 每个源码文件的 SHA256；
-    tools/check_dist_drift.py 用同一份清单反查"包里的是不是当前源码"。
-    """
-    ver = _read_version()
-    commit = _git('rev-parse', 'HEAD') or '(无 git 记录)'
-    short = commit[:10] if len(commit) >= 10 else commit
-    dirty = _git('status', '--porcelain')
-    dirty_n = len([x for x in dirty.splitlines() if x.strip()]) if dirty else 0
-    now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-
-    # 清单：包内每个 .py 的 sha256（相对包根，正斜杠，便于跨平台比对）
-    entries = []
-    for root, dirs, files in os.walk(DIST):
-        for fn in sorted(files):
-            if not fn.endswith('.py'):
-                continue
-            full = os.path.join(root, fn)
-            rel = os.path.relpath(full, DIST).replace('\\', '/')
-            entries.append((rel, _sha256(full)))
-    entries.sort()
-
-    body = [
-        u'HiPIMS 光谱采集系统 —— 构建凭据',
-        u'=' * 46,
-        u'版本号    : %s' % ver,
-        u'构建时间  : %s' % now,
-        u'git 提交  : %s' % short,
-        u'构建时工作区未提交改动: %d 个文件%s'
-        % (dirty_n, u'（★ 本包含未提交改动，源码快照与提交 %s 不一致）'
-           % short if dirty_n else u'（干净，与提交一致）'),
-        u'',
-        u'这个文件是自动生成的，不要手改。',
-        u'核对方法：在项目根目录跑  tools\\check_dist_drift.py',
-        u'它会把包里每个源码文件的 SHA256 与开发版逐一比对，',
-        u'列出多出来的、少了的、内容不一致的，并给出结论。',
-        u'',
-        u'源码清单（SHA256）见同目录 MANIFEST.sha256，共 %d 个 .py' % len(entries),
-    ]
-    with io.open(os.path.join(DIST, 'BUILD_INFO.txt'), 'w',
-                 encoding='utf-8', newline='\r\n') as f:
-        f.write(u'\n'.join(body) + u'\n')
-
-    with io.open(os.path.join(DIST, 'MANIFEST.sha256'), 'w',
-                 encoding='utf-8', newline='\r\n') as f:
-        for rel, dig in entries:
-            f.write(u'%s  %s\n' % (dig, rel))
-
-    print('  + BUILD_INFO.txt  版本 %s / 提交 %s / 源码 %d 个'
-          % (ver, short, len(entries)))
-    print('  + MANIFEST.sha256')
-    return ver, short, len(entries)
-
-
-def main():
-    if os.path.isdir(DIST):
-        print('清掉旧包：%s' % DIST)
-        shutil.rmtree(DIST)
-    os.makedirs(DIST)
-
-    # ---------- 1) 64 位侧 ----------
-    for name in ('sp_gui.py', 'sp_style.py', 'sp_optics.py', 'sp_config.py',
-                 'sp_log.py'):
-        src = os.path.join(BASE, name)
-        if not os.path.isfile(src):
-            raise SystemExit('[FAIL] 缺文件：%s' % src)
-        shutil.copy2(src, os.path.join(DIST, name))
-        print('  + %s' % name)
-
-    # ---------- 2) 32 位侧 ----------
-    d32 = os.path.join(DIST, 'py32')
-    os.makedirs(d32)
-    n_py = 0
-    n_bin = 0
-    for name in sorted(os.listdir(os.path.join(BASE, 'py32'))):
-        src = os.path.join(BASE, 'py32', name)
-        if not os.path.isfile(src):
-            continue                                   # 跳过 __pycache__ 等目录
-        if _skip(name):
-            print('  - py32\\%s  （开发残留，不进包）' % name)
-            continue
-        if name.endswith('.py'):
-            if name in PY32_PY:
-                shutil.copy2(src, os.path.join(d32, name))
-                n_py += 1
-        else:
-            shutil.copy2(src, os.path.join(d32, name))
-            n_bin += 1
-    print('  + py32\\  (%d 个运行时 .py + %d 个解释器文件)' % (n_py, n_bin))
-    missing = [x for x in PY32_PY if not os.path.isfile(os.path.join(d32, x))]
-    if missing:
-        raise SystemExit('[FAIL] py32 缺运行时脚本：%s' % missing)
-
-    # ---------- 3) DLL ----------
-    ddll = os.path.join(DIST, 'dll')
-    os.makedirs(ddll)
-    for name in DLL_NAMES:
-        src = os.path.join(DLL_SRC, name)
-        if not os.path.isfile(src):
-            raise SystemExit('[FAIL] 缺 DLL：%s' % src)
-        shutil.copy2(src, os.path.join(ddll, name))
-        print('  + dll\\%s' % name)
-
-    # ---------- 4) tools ----------
-    os.makedirs(os.path.join(DIST, 'tools'), exist_ok=True)
-    for name in TOOLS_PY:
-        src = os.path.join(BASE, 'tools', name)
-        if not os.path.isfile(src):
-            raise SystemExit('[FAIL] 缺工具脚本：%s' % src)
-        shutil.copy2(src, os.path.join(DIST, 'tools', name))
-    print('  + tools\\  (%d 个)' % len(TOOLS_PY))
-
-    # ---------- 5) 文档 ----------
-    os.makedirs(os.path.join(DIST, '文档'), exist_ok=True)
-    for name in DOCS:
-        src = os.path.join(BASE, name)
-        if not os.path.isfile(src):
-            raise SystemExit('[FAIL] 缺文档：%s' % src)
-        shutil.copy2(src, os.path.join(DIST, '文档', name))
-    print('  + 文档\\  (%d 个)' % len(DOCS))
-
-    # ---------- 5b) 图示（md 里的 ![](图示/x.svg) 引用的是它）----------
-    fig_src = os.path.join(BASE, '图示')
-    if not os.path.isdir(fig_src):
-        raise SystemExit('[FAIL] 缺 图示\\ —— 先跑 _tmp_merge\\assemble.py')
-    os.makedirs(os.path.join(DIST, '文档', '图示'), exist_ok=True)
-    n_fig = 0
-    for name in sorted(os.listdir(fig_src)):
-        if name.endswith('.svg'):
-            shutil.copy2(os.path.join(fig_src, name),
-                         os.path.join(DIST, '文档', '图示', name))
-            n_fig += 1
-    print('  + 文档\\图示\\  (%d 张)' % n_fig)
-
-    # ---------- 6) 数据目录 ----------
-    snap = os.path.join(DIST, '现场验证_SR430快照')
-    os.makedirs(snap, exist_ok=True)
-    with io.open(os.path.join(snap, '_说明.txt'), 'w', encoding='utf-8') as f:
-        f.write(u'所有测量数据落在这一层：\n'
-                u'  spectrum_*.csv   波长扫描谱\n'
-                u'  timescan_*.csv   单波长时间序列\n'
-                u'  wlcal_*.csv      波长标定\n'
-                u'  darkbase_*.csv   暗本底\n'
-                u'程序会自动建这个目录；这里的 _说明.txt 只是为了方便拷包时目录不丢。\n')
-    print('  + 现场验证_SR430快照\\')
-
-    # 诊断日志目录（sp_log.py 会按需自动建；这里预建一个，拷包时目录不会丢）
-    logd = os.path.join(DIST, '日志')
-    os.makedirs(logd, exist_ok=True)
-    with io.open(os.path.join(logd, '_说明.txt'), 'w', encoding='utf-8') as f:
-        f.write(u'诊断日志落在这一层：sp_log.py 自动写，按天分文件，保留 180 天。\n'
-                u'与上一层的测量数据分开存放，清空间时不必担心误删数据。\n')
-    print('  + 日志\\')
-
-    # ---------- 7) .bat ----------
-    w('_find_python.bat', FIND_PY_HOOK)
-    w('FIND_PYTHON.bat', FIND_PY_BAT)
-    w('CHECK_ENV.bat', CHECK_ENV_BAT)
-    w('START_GUI.bat', START_GUI_BAT)
-    w('START_GUI_DEBUG.bat', START_GUI_DEBUG_BAT)
-    w('START_CONSOLE.bat', START_CONSOLE_BAT)
-    w('START_SERVICE.bat', START_SERVICE_BAT)
-    w('STOP_SERVICE.bat', STOP_SERVICE_BAT)
-    w('UNINSTALL.bat', UNINSTALL_BAT)
-    w('SELFTEST.bat', SELFTEST_BAT)
-    for b in WRITTEN:
-        print('  + %s' % b)
-
-    # ---------- 8) README（UTF-8，可以含中文）----------
-    with io.open(os.path.join(DIST, 'README.md'), 'w', encoding='utf-8') as f:
-        f.write(README)
-    print('  + README.md')
-
-    # ---------- 8b) 构建凭据（版本号 / git 提交 / 源码 SHA256 清单）----------
-    ver, short, n_src = write_build_info()
-
-    # ---------- 9) 体积 ----------
-    total = 0
-    nfile = 0
-    for root, dirs, files in os.walk(DIST):
-        for fn in files:
-            total += os.path.getsize(os.path.join(root, fn))
-            nfile += 1
-    print('\n完成：%s' % DIST)
-    print('  版本 %s（git %s）  %d 个文件，%.1f MB'
-          % (ver, short, nfile, total / 1048576.0))
-    return 0
-
-
-if __name__ == '__main__':
-    sys.exit(main())
+# -*- coding: utf-8 -*-
+"""生成可分发的产品包：发布包\\SpectroConsole\\
+
+为什么要有这个脚本
+------------------
+手工拷文件一定会漏（后端会子进程调 sham_probe.py / ftdi_kick.py，
+DLL 要在 dll\\ 而不是原来那个 LabVIEW 目录里……），而且拷错的包在
+**开发机上照样能跑**（因为旧路径还在），到了别的机器才暴露。
+所以：① 用脚本拷，② 拷完自动搬到别处跑一遍自检（见文件末尾 verify 步骤）。
+
+设计取舍
+--------
+- **py32 整个解释器一起拷**（19 MB）：它是自包含的嵌入式 Python，
+  没有 site-packages、不依赖注册表。省事且不会因为少拷一个 .pyd 而在现场炸。
+- 只拷 11 个运行时 .py，那 ~30 个一次性诊断脚本不进包（它们写死了开发机路径）。
+- .bat 一律 **纯 ASCII + CRLF**（cmd 会把 UTF-8 的中文解成乱码），写完立刻断言。
+"""
+import datetime
+import hashlib
+import io
+import os
+import shutil
+import stat
+import subprocess
+import sys
+
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DIST = os.path.join(BASE, '发布包', 'SpectroConsole')
+
+# ---- 32 位侧：只拷这些运行时脚本（其余是一次性诊断，不进包）----
+PY32_PY = [
+    'sp_paths.py', 'sp_worker.py', 'sp_lock.py',
+    'sp_bins.py',             # 1024-bin 读数唯一实现（三程序共用）
+    'spectro_daemon.py', 'spectro_console.py', 'sp_client.py',
+    'sp_daemon_stop.py', 'sp_check.py', 'sp_wavelength_cal.py',
+    'sham_probe.py', 'ftdi_kick.py',
+]
+
+# ---- 工具脚本 ----
+# ★ grating_filter_check / repeat_test 必须带上：scan_dry_run.py 会 import 它们，
+#   少了这俩，发布包里的干跑会在"搬到别的路径"之后才炸（开发机上因为 tools\ 里
+#   一直有这两个文件，反而看不出来）。2026-09-29 实测踩到。
+TOOLS_PY = [
+    'check_gui_style.py', 'gui_smoke_test.py', 'log_verify.py',
+    'scan_dry_run.py', 'plot_spectrum.py',
+    'grating_filter_check.py', 'repeat_test.py',
+    'pe_imports.py',            # 读 PE 导入表：现场判断"缺哪个系统 DLL"
+    'check_dist_drift.py',      # 现场自校验：包内文件有没有被手改过
+    'check_curve_text.py',      # 曲线刻度/文字几何回归（直接 import 真实 sp_gui）
+    'audit_silent_except.py',   # 把所有 except: pass 列出来（不给结论，供人判断）
+]
+
+# ---- 开发残留黑名单：绝不打进发布包 ----
+# 背景（2026-10-08）：py32\ 下"非 .py 一律照搬"（解释器 .dll/.pyd 就是这么进去的），
+# 于是重构脚本留下的 sp_worker.py.p2bak / .p2bak2 也被当成运行时文件打包进现场，
+# 82 文件变 88 文件。这里显式拦掉备份与编辑器临时件。
+SKIP_SUFFIX = ('.p2bak', '.p2bak2', '.bak', '.orig', '.tmp', '.pyc', '.pyo', '.swp')
+SKIP_PREFIX = ('_p2_', '~$', '.~')
+
+
+def _skip(name):
+    """True = 这是开发残留，不进发布包。"""
+    low = name.lower()
+    return low.endswith(SKIP_SUFFIX) or low.startswith(SKIP_PREFIX)
+
+# ---- 文档（《光谱仪使用手册》md + html + 图示）----
+# ★ 许可类文件必须随包分发 —— 内嵌 Python 是 PSF 许可、Andor DLL 有再分发限制，
+#   THIRD_PARTY_NOTICES.md 是说明"哪些能跟着这个包走、哪些不能"的唯一凭据。
+#   CHANGELOG.md 让现场能看"这个版本和上一个差在哪"（更新/回滚时用得上）。
+DOCS = ['光谱仪使用手册.md', '光谱仪使用手册.html', '程序说明.md', '文件清单.md',
+        'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']
+
+# ---- DLL（开发布局：LAB_work\\LAB\\2011andorSR430积分）----
+DLL_SRC = os.path.join(BASE, 'LAB_work', 'LAB', '2011andorSR430积分')
+DLL_NAMES = ['ShamrockCIF.dll', 'atshamrock.dll']
+
+WRITTEN = []
+
+
+def w(relpath, text, crlf=True):
+    """写文本文件；.bat 强制 CRLF 且必须纯 ASCII。"""
+    p = os.path.join(DIST, relpath)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    if relpath.endswith('.bat'):
+        for ch in text:
+            if ord(ch) > 127:
+                raise SystemExit('[FAIL] .bat 含非 ASCII 字符：%s → %r' % (relpath, ch))
+        text = text.replace('\n', '\r\n')
+    with io.open(p, 'w', encoding='utf-8', newline='' if not crlf else '\r\n') as f:
+        f.write(text)
+    WRITTEN.append(relpath)
+
+
+# ============================ .bat 内容 ============================
+
+FIND_PY_BAT = r"""@echo off
+rem ============================================================
+rem  Locate the 64-bit Python used by the GUI, and remember it
+rem  in runtime_python.txt so the other .bat files never have
+rem  to guess again.  ASCII only (cmd mangles UTF-8).
+rem ============================================================
+chcp 437 >nul
+cd /d "%~dp0."
+set "PY="
+
+echo.
+echo  Looking for a 64-bit Python with tkinter...
+echo.
+
+for %%P in (
+  "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+  "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+  "%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
+  "%LOCALAPPDATA%\Programs\Python\Python310\python.exe"
+  "C:\Python313\python.exe"
+  "C:\Python312\python.exe"
+  "C:\Python311\python.exe"
+  "C:\Program Files\Python313\python.exe"
+  "C:\Program Files\Python312\python.exe"
+  "C:\Program Files\Python311\python.exe"
+) do (
+  if not defined PY if exist "%%~P" set "PY=%%~P"
+)
+
+if not defined PY (
+  for /f "delims=" %%P in ('where python 2^>nul') do (
+    if not defined PY set "PY=%%~P"
+  )
+)
+
+if not defined PY goto notfound
+
+echo  Found: %PY%
+"%PY%" -c "import tkinter" >nul 2>&1
+if errorlevel 1 (
+  echo.
+  echo  [WARN] This Python has NO tkinter - the GUI will not start.
+  echo         Reinstall Python and tick "tcl/tk and IDLE".
+  echo.
+)
+
+> "%~dp0runtime_python.txt" echo %PY%
+echo.
+echo  Saved to runtime_python.txt
+echo  You can now double-click START_GUI.bat
+echo.
+pause
+exit /b 0
+
+:notfound
+echo  [FAIL] No Python found.
+echo         Install Python 3.11+ (64-bit) from python.org,
+echo         then run this file again.
+echo.
+echo         Or create runtime_python.txt by hand: one line,
+echo         the full path to python.exe
+echo.
+pause
+exit /b 1
+"""
+
+FIND_PY_HOOK = r"""@echo off
+rem --- internal: sets PY (console) and PYW (windowed) for the caller ---
+set "PY="
+set "PYW="
+set "_P="
+if exist "%~dp0runtime_python.txt" set /p _P=<"%~dp0runtime_python.txt"
+if defined _P if exist "%_P%" set "PY=%_P%"
+if not defined PY (
+  for %%Q in (
+    "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
+    "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
+    "%LOCALAPPDATA%\Programs\Python\Python311\python.exe"
+    "%LOCALAPPDATA%\Programs\Python\Python310\python.exe"
+    "C:\Python313\python.exe"
+    "C:\Python312\python.exe"
+    "C:\Python311\python.exe"
+    "C:\Program Files\Python313\python.exe"
+    "C:\Program Files\Python312\python.exe"
+    "C:\Program Files\Python311\python.exe"
+  ) do (
+    if not defined PY if exist "%%~Q" set "PY=%%~Q"
+  )
+)
+if not defined PY exit /b 1
+if defined PY set "PYW=%PY:python.exe=pythonw.exe%"
+if not defined PYW set "PYW=%PY%"
+if not exist "%PYW%" set "PYW=%PY%"
+exit /b 0
+"""
+
+START_GUI_BAT = r"""@echo off
+rem ============================================================
+rem  Start the spectrograph GUI.
+rem  1) launch silently with pythonw
+rem  2) if no heartbeat file within 6 s, rerun with the console
+rem     python so the traceback stays on screen
+rem  ASCII only.
+rem ============================================================
+chcp 437 >nul
+cd /d "%~dp0."
+set "PYTHONUTF8=1"
+set "PYTHONPATH="
+set "PYTHONHOME="
+set "PYTHONIOENCODING=utf-8"
+
+call "%~dp0_find_python.bat"
+if errorlevel 1 goto nopython
+
+set "HB=%~dp0gui_heartbeat.txt"
+if exist "%HB%" del /q "%HB%" >nul 2>&1
+
+start "" "%PYW%" "%~dp0sp_gui.py"
+
+%SystemRoot%\System32\ping.exe -n 7 127.0.0.1 >nul
+if exist "%HB%" exit /b 0
+
+echo.
+echo ============================================================
+echo  GUI did NOT start - error output follows
+echo ============================================================
+echo.
+"%PY%" -u "%~dp0sp_gui.py"
+echo.
+echo  log file: fatal_YYYYMMDD.log (in the log folder)
+echo.
+pause
+exit /b 1
+
+:nopython
+echo.
+echo ============================================================
+echo  No 64-bit Python found.
+echo  Run FIND_PYTHON.bat first.
+echo ============================================================
+echo.
+pause
+exit /b 1
+"""
+
+START_GUI_DEBUG_BAT = r"""@echo off
+rem ============================================================
+rem  GUI in DEBUG mode: keeps this console open so every log
+rem  line and traceback is visible.  ASCII only.
+rem ============================================================
+chcp 437 >nul
+cd /d "%~dp0."
+set "PYTHONUTF8=1"
+set "PYTHONPATH="
+set "PYTHONHOME="
+set "PYTHONIOENCODING=utf-8"
+
+call "%~dp0_find_python.bat"
+if errorlevel 1 (
+  echo No 64-bit Python found. Run FIND_PYTHON.bat first.
+  pause
+  exit /b 1
+)
+
+echo ============================================================
+echo  DEBUG mode - do not close this window (it closes the GUI)
+echo ============================================================
+echo.
+"%PY%" -u "%~dp0sp_gui.py"
+echo.
+echo  GUI exited (code %ERRORLEVEL%)
+echo.
+pause
+"""
+
+START_CONSOLE_BAT = r"""@echo off
+rem ============================================================
+rem  Menu driven console (32-bit backend, no GUI needed).
+rem  ASCII only - the Python program prints UTF-8, we switch
+rem  the console code page to 65001 for that.
+rem ============================================================
+chcp 65001 >nul
+cd /d "%~dp0."
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+title Spectro Console
+"%~dp0py32\python.exe" -u "%~dp0py32\spectro_console.py"
+echo.
+echo [done] press any key to close
+pause >nul
+"""
+
+START_SERVICE_BAT = r"""@echo off
+rem ============================================================
+rem  Resident service: keeps the monochromator + SR430 connected
+rem  so the GUI opens "already connected".
+rem  KEEP THIS WINDOW OPEN. Closing it releases the instruments.
+rem  ASCII only.
+rem ============================================================
+chcp 437 >nul
+cd /d "%~dp0."
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
+
+if not exist "%~dp0py32\python.exe" (
+  echo.
+  echo  Cannot find py32\python.exe - package is incomplete.
+  echo.
+  pause
+  exit /b 1
+)
+
+echo ============================================================
+echo  Starting resident service (first connect takes ~20 s,
+echo  up to ~65 s after an overnight power-off)
+echo ============================================================
+echo.
+"%~dp0py32\python.exe" -u "%~dp0py32\spectro_daemon.py"
+set "RC=%ERRORLEVEL%"
+echo.
+echo  Service exited (code %RC%)
+echo   - "already running" means it is fine: just open the GUI
+echo   - log: daemon_YYYYMMDD.log (in the log folder; kept 180 days)
+echo.
+pause
+exit /b %RC%
+"""
+
+STOP_SERVICE_BAT = r"""@echo off
+rem ============================================================
+rem  Stop the resident service (drops HV to zero, releases lock)
+rem  ASCII only.
+rem ============================================================
+cd /d "%~dp0."
+echo.
+echo  Stopping the resident service...
+echo.
+"%~dp0py32\python.exe" -u "%~dp0py32\sp_daemon_stop.py"
+echo.
+echo  Press any key to close.
+pause >nul
+"""
+
+UNINSTALL_BAT = r"""@echo off
+rem ============================================================
+rem  UNINSTALL - SpectroConsole
+rem
+rem  This is "green" software: no registry entries, no Windows
+rem  service, no Start Menu shortcut, nothing written outside
+rem  this folder.  So "uninstalling" really means
+rem    (1) stop the resident service  -> release the instruments,
+rem        drop the PMT high voltage to zero,
+rem    (2) save the small config/baseline files,
+rem    (3) delete this folder.
+rem
+rem  THIS SCRIPT NEVER DELETES ANYTHING.  It stops the service,
+rem  copies every *.json / *.csv that sits in the package root to
+rem  a folder NEXT TO this one, then opens the folder for you.
+rem  Measured data (spectrum_*.csv, timescan_*.csv ...) lives in a
+rem  SUBFOLDER and is left alone - move it out yourself if needed.
+rem
+rem  ASCII only + CRLF.  No  if...(...)else(...)  blocks
+rem  (a literal like "(x86)" closes the block early - see CHECK_ENV).
+rem ============================================================
+chcp 437 >nul
+setlocal
+pushd "%~dp0."
+set "PKG=%CD%"
+popd
+set "KEEP=%PKG%\..\SpectroConsole_keep"
+
+echo ============================================================
+echo  SpectroConsole - uninstall
+echo ============================================================
+echo.
+echo  Package folder:
+echo    %PKG%
+echo.
+
+echo [1/3] Stopping the resident service
+echo       (releases the instruments, drops the PMT HV to zero)
+if exist "%PKG%\py32\python.exe" goto stop_service
+echo       py32\python.exe not found - skipped.
+goto after_stop
+:stop_service
+"%PKG%\py32\python.exe" -u "%PKG%\py32\sp_daemon_stop.py"
+:after_stop
+echo.
+
+echo [2/3] Copying the small files worth keeping:
+echo       *.json  *.csv  in the package root
+echo       (optics settings + dark-background baselines)
+echo       to:  %KEEP%
+if not exist "%KEEP%" mkdir "%KEEP%"
+copy /y "%PKG%\*.json" "%KEEP%\" >nul 2>nul
+copy /y "%PKG%\*.csv" "%KEEP%\" >nul 2>nul
+dir /b "%KEEP%" 2>nul
+echo.
+
+echo [3/3] What to do next
+echo.
+echo   a) Measured data and logs sit in SUBFOLDERS of the package.
+echo      They are listed below - move out anything you still need:
+echo.
+dir /b /ad "%PKG%"
+echo.
+echo   b) Delete the whole package folder when you are done.
+echo      Nothing else has to be cleaned up.
+echo.
+echo   KEEP INSTALLED (they are NOT part of this program):
+echo     - NI-488.2            (SR430 over GPIB)
+echo     - FTDI USB driver     (monochromator over USB)
+echo     - 64-bit Python 3.13  (only remove it if you uninstall it too)
+echo.
+echo  Press any key to open the package folder...
+pause >nul
+start "" explorer "%PKG%"
+exit /b 0
+"""
+
+SELFTEST_BAT = r"""@echo off
+rem ============================================================
+rem  One-click self test. NO instrument needed - everything runs
+rem  against a fake instrument. Safe to run any time.
+rem  ASCII only.
+rem ============================================================
+chcp 65001 >nul
+cd /d "%~dp0."
+set "PYTHONUTF8=1"
+set "PYTHONPATH="
+set "PYTHONHOME="
+set "PYTHONIOENCODING=utf-8"
+
+call "%~dp0_find_python.bat"
+if errorlevel 1 (
+  echo [FAIL] No 64-bit Python found. Run FIND_PYTHON.bat first.
+  pause
+  exit /b 1
+)
+
+set "FAIL=0"
+
+echo ============================================================
+echo  Self test (offline - no instrument touched)
+echo ============================================================
+echo.
+
+echo [1/6] GUI style (no hardcoded fonts / colors)
+"%PY%" "%~dp0tools\check_gui_style.py"
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo [2/6] GUI smoke test (builds the real UI headless)
+"%PY%" "%~dp0tools\gui_smoke_test.py"
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo [3/6] Log levels and colors
+"%PY%" "%~dp0tools\log_verify.py"
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo [4/6] Curve text geometry (tick / label overlap)
+"%PY%" "%~dp0tools\check_curve_text.py"
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo [5/6] Backend dry run (34 cases, fake instrument)
+"%~dp0py32\python.exe" -u "%~dp0tools\scan_dry_run.py"
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo [6/6] Package integrity (files vs build manifest)
+"%~dp0py32\python.exe" -u "%~dp0tools\check_dist_drift.py"
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo ============================================================
+if "%FAIL%"=="0" (
+  echo  [OK] ALL PASSED - this package is good to use
+) else (
+  echo  [FAIL] at least one check failed - read the output above
+)
+echo ============================================================
+echo.
+pause
+exit /b %FAIL%
+"""
+
+CHECK_ENV_BAT = r"""@echo off
+rem ============================================================
+rem  Environment pre-check for a NEW machine (e.g. the Win8.1
+rem  industrial PC). Read only - changes nothing.
+rem  Every failed item prints WHAT to install.
+rem
+rem  ASCII only + CRLF.
+rem  Do NOT use   if ... ( ... ) else ( ... )   blocks here:
+rem  a literal like "(x86)" inside them closes the block early and
+rem  cmd fails with  ". was unexpected at this time."
+rem  Use goto labels instead - that is why this file looks like this.
+rem ============================================================
+chcp 437 >nul
+setlocal
+cd /d "%~dp0."
+
+echo ============================================================
+echo  Environment pre-check
+echo ============================================================
+echo.
+
+echo [1] Windows version
+ver
+echo     NOTE: Python 3.13 is the LAST release that supports
+echo           Windows 8.1. Do NOT install Python 3.14 or newer.
+echo.
+
+echo [2] 32-bit Universal CRT  - required by the bundled py32 Python
+if exist "%WINDIR%\SysWOW64\api-ms-win-crt-runtime-l1-1-0.dll" goto ucrt_ok
+echo     [MISSING] Install "Visual C++ Redistributable 2015-2022 x86"
+echo               or Windows update KB2999226 - Universal C Runtime.
+echo               Without it py32\python.exe cannot start at all.
+goto ucrt_end
+:ucrt_ok
+echo     [OK]      api-ms-win-crt-runtime-l1-1-0.dll present
+:ucrt_end
+echo.
+
+echo [3] Bundled 32-bit Python - real launch test
+"%~dp0py32\python.exe" -c "import sys;print('    [OK]      Python',sys.version.split()[0])" 2>nul
+if errorlevel 1 echo     [FAIL]    py32\python.exe did not start - see item [2].
+echo.
+
+echo [4] 64-bit Python with tkinter  - required by the GUI
+call "%~dp0_find_python.bat"
+if errorlevel 1 goto py64_missing
+"%PY%" -c "import sys,tkinter;print('    [OK]      Python',sys.version.split()[0],'tk',tkinter.TkVersion)" 2>nul
+if errorlevel 1 echo     [FAIL]    that Python has no tkinter - reinstall with "tcl/tk and IDLE"
+goto py64_end
+:py64_missing
+echo     [MISSING] No 64-bit Python found.
+echo               Install Python 3.13 64-bit from python.org - use the
+echo               FULL installer and tick "tcl/tk and IDLE".
+echo               Then run FIND_PYTHON.bat once.
+:py64_end
+echo.
+
+echo [5] NI-488.2 GPIB driver  - required for the SR430
+if exist "%WINDIR%\SysWOW64\gpib-32.dll" goto gpib_ok
+echo     [MISSING] Install NI-488.2. The SR430 sits at GPIB0::8.
+echo               If NI software is already installed, do NOT reinstall
+echo               blindly - check MAX first.
+goto gpib_end
+:gpib_ok
+echo     [OK]      %WINDIR%\SysWOW64\gpib-32.dll present
+:gpib_end
+echo.
+
+echo [6] FTDI USB driver  - required for the monochromator
+echo     Open Device Manager and look for "USB Serial Converter".
+echo     A yellow warning mark means the FTDI driver is missing.
+echo.
+
+echo [7] Instrument SDK inside the package
+if exist "%~dp0dll\ShamrockCIF.dll" goto dll1_ok
+echo     [MISSING] dll\ShamrockCIF.dll - the package is incomplete
+goto dll2
+:dll1_ok
+echo     [OK]      dll\ShamrockCIF.dll
+:dll2
+if exist "%~dp0dll\atshamrock.dll" goto dll2_ok
+echo     [MISSING] dll\atshamrock.dll - the package is incomplete
+goto dll_end
+:dll2_ok
+echo     [OK]      dll\atshamrock.dll
+:dll_end
+echo.
+
+echo [8] Screen resolution  - the GUI designs for 1366x768
+rem Try PowerShell first - wmic was removed in Windows 11 24H2+.
+powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; '    Screen: ' + $b.Width + ' x ' + $b.Height" 2>nul
+if errorlevel 1 wmic path Win32_VideoController get CurrentHorizontalResolution,CurrentVerticalResolution 2>nul
+echo     If nothing appeared above, just check Display settings manually.
+echo.
+
+echo ============================================================
+echo  Fix every [MISSING]/[FAIL] above, then run SELFTEST.bat
+echo ============================================================
+echo.
+pause
+"""
+
+README = u"""# 光谱仪控制台 SpectroConsole
+
+一套 Python 写的光谱仪控制台，控制 **Andor Shamrock SR-500i 单色仪 + Stanford SR430 光子计数器 + PMT 高压**，
+用来采 OES 光谱（波长扫描）和看光强随时间的漂移（单波长时间扫描）。
+
+---
+
+## 第一次用：四步
+
+### 0. 先跑一次 `CHECK_ENV.bat`（读一读，改不动任何东西）
+
+它会逐项告诉你这台机器缺什么、该装什么。**八项全 [OK] 才继续。**
+
+### 1. 装依赖（目标机只需要装这三样，Python 本体不用装——包里自带 32 位的）
+
+| 依赖 | 为什么 | 怎么装 |
+|---|---|---|
+| **64 位 Python 3.13（带 tkinter）** | 图形界面跑在它上面 | python.org 下载 **full installer**，**务必勾选 "tcl/tk and IDLE"**。⚠️ 见下方 Win8.1 说明 |
+| **VC++ 2015-2022 运行库 (x86)** | 包里那个 32 位 Python 是靠 Universal CRT 起来的，Win7/8.1 **不自带** | 微软官网下 `VC_redist.x86.exe`；或打 Windows 更新 KB2999226 |
+| **NI-488.2 驱动** | SR430 通过 GPIB 通信，需要它提供 `gpib-32.dll` | 联系仪器管理员，或用 NI 官方安装包（**已装过就别重复装**） |
+| **FTDI 驱动** | 单色仪通过 USB（FTDI 芯片）通信 | Windows 通常自动装；不通再手动装 |
+
+> 🖥 **Windows 8.1 工控机专属说明（重要）**
+> - **Python 3.13 是最后一个支持 Windows 8.1 的版本**（官方原话：Python 3.13 支持 Windows 8.1 及其后的版本）。
+>   所以工控机上**装 3.13 就行，千万别装 3.14+**；也别用 Microsoft Store 版（Store 版要求 Win10+）。
+> - 包里的 32 位 Python 是 **VS2022 (MSVC v143) 编译**的，依赖 **Universal CRT**
+>   （`api-ms-win-crt-*.dll` + `ucrtbase.dll`）。**Win10 自带，Win8.1 没有** ——
+>   这是工控机上唯一真正的拦路虎，`VC_redist.x86.exe` 一装就好。
+> - 硬件本身完全够：i5-4210U / 8 GB / 核显 对 tkinter 界面绰绰有余，
+>   界面还专门按 **1366×768** 做了窗口自适应。
+
+### 2. 双击 `FIND_PYTHON.bat`
+
+它会找到刚装的 64 位 Python，把路径记进 `runtime_python.txt`。**只跑一次**。
+
+### 3. 双击 `SELFTEST.bat`
+
+六项自检应该**全绿**（不需要连仪器）。全绿之后就可以用了。
+
+### 4. 首次使用前：各测一次暗本底基线
+
+暗本底（遮光时的计数）是**随波长变的**，所以程序不带现成基线。要扣本底就先自己测：
+
+| 场景 | 测什么 | 存在哪 |
+|---|---|---|
+| 要扫波长（谱图） | 「暗本底扫描基线」——遮光扫整段 | `暗本底扫描基线.csv` |
+| 只固定一个波长（时间扫描） | 「暗本底基线」——该波长遮光测 30 点 | `暗本底基线.json` |
+
+这两个文件就放在程序根目录（和本 README 同级）。
+**没测也不会报错**——程序会明确提示"没有基线，本次不扣背景"，
+不会偷偷按 0 处理（这点有自检用例守着）。
+
+---
+
+## 这个包是哪份源码编出来的
+
+包内 `BUILD_INFO.txt` 写着**版本号 + git 提交 + 构建时间**，
+`MANIFEST.sha256` 是包内每个源码文件的 SHA256。
+
+随时可以核对，防止"包里的其实是旧代码"：
+
+```
+py32\\python.exe tools\\check_dist_drift.py
+```
+
+在开发机上跑，它比「包 vs 当前源码」；在包内跑，它比「包内文件 vs 自己的清单」。
+任何不一致都会明确告诉你"这个包不要交付"。
+
+> 为什么要有这个：2026-09-29 打的包，到 10-07 还在被当成最新版 —— 期间代码改了 13 处，
+> 而包里那份**还在显示早已判定错误的狭缝 µm 换算**。当时没有任何凭据能发现它。
+
+---
+
+## 日常使用
+
+| 想干什么 | 双击 |
+|---|---|
+| **看使用手册** | `文档\光谱仪使用手册.html`（图内嵌，浏览器打开就能看，**Ctrl+P 可直接打印成 PDF**） |
+| **开机采谱（最常用）** | `START_GUI.bat` |
+| 界面起不来，想看报错 | `START_GUI_DEBUG.bat` |
+| 菜单式命令行（脚本/无人值守） | `START_CONSOLE.bat` |
+| 让仪器一直连着 | `START_SERVICE.bat`（**窗口别关**） |
+| 收工（高压归零、释放仪器） | `STOP_SERVICE.bat` |
+| 换机器 / 改代码后体检 | `SELFTEST.bat` |
+| 不再用这台机器了（卸载） | `UNINSTALL.bat`（见下节） |
+
+> 💡 **搬机器 / 重装系统之前，先做这一件事**：
+> 「统一管理」页 →「服务与配置」→ **「导出配置…」**，把光学条件与两份暗本底基线
+> 打包成一个文件带走。到新机器上点「导入配置…」即可恢复 ——
+> 否则暗本底要重新遮光测一遍（扫基线十几分钟）。
+>
+> 💡 **想看每条谱线在 1024 个时间切片上的形状**（老程序那种"波长 × 时间"矩阵）：
+> 「波长扫描」页勾上 **「存全 bin（3D）」**。默认关闭，勾上后文件约大两个量级。
+
+---
+
+## 数据落在哪
+
+`现场验证_SR430快照\\`
+
+| 文件 | 内容 |
+|---|---|
+| `spectrum_*.csv` | 波长扫描谱 |
+| `spectrum_*_bins.csv` | **1024 个时间切片的全 bin 矩阵**（勾了「存全 bin」才有） |
+| `timescan_*.csv` | 单波长时间序列 |
+| `wlcal_*.csv` / `darkbase_*.csv` | 波长标定 / 暗本底 |
+
+每个 CSV **头部都带完整元数据**（当时的波长、狭缝、光栅、高压、门宽、累加次数…），
+单看文件就能追溯当时怎么设的。
+
+> 诊断日志（谁在什么时候连过仪器、报了什么错、跑了什么命令）在 **`日志\\`** 目录，
+> 按天分文件、**保留 180 天**，与上面的**测量数据分开**存放 ——
+> 想清空间时不必担心误删数据。
+
+> `_bins.csv` 的头部额外写明时间轴口径：`bin#k 的时刻 = k × T_BIN`（并给出本次档位的
+> T_BIN 实值）。⚠️ 模式 B（内部触发）没有绝对零点 —— 可比较相对时间，
+> **不能据此下寿命结论**。
+
+> 暗本底基线（`暗本底基线.json` / `暗本底扫描基线.csv`）落在**程序根目录**，
+> 不在数据目录里；「导出配置…」会连它们一起打包。
+
+---
+
+## 目录结构
+
+```
+SpectroConsole\\
+  START_GUI.bat  SELFTEST.bat  ...   启动器（含 STOP_SERVICE.bat / UNINSTALL.bat）
+  README.md                         本文件
+  BUILD_INFO.txt  MANIFEST.sha256   构建凭据（版本 / 提交 / 源码校验和）
+  暗本底基线.json  暗本底扫描基线.csv  首次使用前自测的暗本底基线
+  sp_gui.py sp_style.py sp_optics.py sp_config.py sp_log.py  界面 + 配置打包 + 统一日志
+  py32\\                               后端 + 自带的 32 位 Python 解释器
+  dll\\                                ShamrockCIF.dll + atshamrock.dll
+  tools\\                              自检 6 件套 + 出图 + 静默异常审计
+  文档\\                               使用手册（.md + **.html**）+ 图示\\ + 程序说明 + 文件清单
+                                      + LICENSE + THIRD_PARTY_NOTICES.md + CHANGELOG.md
+  现场验证_SR430快照\\                  数据输出（程序自动建）
+  日志\\                               诊断日志（程序自动建，保留 180 天）
+```
+
+> 📖 **手册有两份**：`文档\\光谱仪使用手册.html` 是给人看的 —— 6 张彩色 SVG 图**内嵌**在文件里，
+> 双击用浏览器打开就行，**Ctrl+P 能打印成 PDF** 贴在仪器旁；
+> `.md` 那份是可编辑的源，图引用 `图示\\*.svg`。
+
+---
+
+## 卸载 / 换机器
+
+这套程序是**绿色软件**：不写注册表、不装 Windows 服务、不建开始菜单快捷方式、
+不往本目录之外放任何文件。所以"卸载"就是**把整个文件夹删掉**。
+
+换机器或彻底不用了，双击 **`UNINSTALL.bat`**，它按顺序做三件事（**它自己不删任何东西**）：
+
+1. **停掉常驻服务** —— 释放仪器、把 PMT 高压归零（**不先做这步就直接删文件夹，
+   仪器可能被锁住，界面上什么也连不上**）。
+2. **备份根目录下的 `*.json` / `*.csv`** —— 也就是「光学条件」与两份暗本底基线，
+   复制到**同级目录**的 `SpectroConsole_keep\\`。重装时把这两个文件拷回去即可，
+   免得重新遮光测十几分钟。
+3. **列出包里的子目录**（测量数据、日志在其中）并打开文件夹，你自己决定删不删。
+
+> ⚠️ **删之前请确认**：`现场验证_SR430快照\\` 里的 `spectrum_*.csv` / `timescan_*.csv`
+> 是你的**测量结果**，`UNINSTALL.bat` **不会**替你搬走；`日志\\` 是诊断日志（可以不管）。
+>
+> ✅ **不用卸的**：NI-488.2、FTDI 驱动、64 位 Python 3.13 —— 它们是系统级的，
+> 不是这个程序装的，留着不影响，别的软件可能也要用。
+>
+> 🔁 **更新到新版本**（而不是卸载）的正确顺序见包内 `文档\\CHANGELOG.md` 与开发仓库的
+> `docs\\contract\\版本更新与回滚流程.md`：**先导出配置 → 停服务 → 旧目录改名留档 →
+> 放新包 → `CHECK_ENV.bat` → `SELFTEST.bat` → 导入配置 → 空跑一次**。
+
+---
+
+## 出问题先看这三处
+
+1. **`文档\\光谱仪使用手册.html`** —— 第一部分 §九是故障速查（浏览器打开，有目录）
+2. **`文档\\程序说明.md`** —— 第十节列了已知限制
+3. **`日志\\fatal_*.log`** —— 界面点开就崩时，报错写在这儿（程序启动时会告诉你文件名）
+
+> 还有两处日志：`日志\\daemon_*.log`（后端）与 `日志\\gui_*.log`（界面），
+> 都在 `日志\\` 目录、按天分文件、保留 180 天。想看清空策略见上面「数据落在哪」。
+
+## 三条安全红线（贴墙上）
+
+1. **PMT 永不被强光直射** —— 正常经单色仪测量绝对安全；只有"打开暗箱裸照"或"狭缝开到毫米级怼着光源"才危险。
+2. **AUX1 与 AUX2 绝不能互换** —— AUX1 是触发线，AUX2 是 PMT 高压控制线，**接反会烧 PMT**。
+3. **单色仪断电后必查出口摆镜** —— 会回落位置 0，必须回到位置 1（→PMT），否则永远没计数。
+"""
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while True:
+            chunk = f.read(1 << 16)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _git(*args):
+    """读 git 信息；任何失败都返回空串（没装 git / 不是仓库时不该挡住打包）。"""
+    try:
+        out = subprocess.check_output(['git'] + list(args), cwd=BASE,
+                                      stderr=subprocess.STDOUT)
+        return out.decode('utf-8', 'replace').strip()
+    except Exception:
+        return ''
+
+
+def _read_version():
+    p = os.path.join(BASE, 'VERSION')
+    if not os.path.isfile(p):
+        return 'dev'
+    with io.open(p, encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                return line
+    return 'dev'
+
+
+def write_build_info():
+    """把「这个包是哪份源码编出来的」钉进包里。
+
+    为什么要有这一步
+    ----------------
+    2026-09-29～10-07 发布包与开发版漂移了 8 天（少 13 个方法，而且还在
+    显示早已判定错误的"小格数×10 µm"换算），对外发的是错的物理量，
+    却因为没有任何凭据比对而无人察觉。没有凭据，漂移就是隐形的。
+    这里写下版本号 + git 提交 + 每个源码文件的 SHA256；
+    tools/check_dist_drift.py 用同一份清单反查"包里的是不是当前源码"。
+    """
+    ver = _read_version()
+    commit = _git('rev-parse', 'HEAD') or '(无 git 记录)'
+    short = commit[:10] if len(commit) >= 10 else commit
+    dirty = _git('status', '--porcelain')
+    dirty_n = len([x for x in dirty.splitlines() if x.strip()]) if dirty else 0
+    now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+    # 清单：包内每个 .py 的 sha256（相对包根，正斜杠，便于跨平台比对）
+    entries = []
+    for root, dirs, files in os.walk(DIST):
+        for fn in sorted(files):
+            if not fn.endswith('.py'):
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, DIST).replace('\\', '/')
+            entries.append((rel, _sha256(full)))
+    entries.sort()
+
+    body = [
+        u'HiPIMS 光谱采集系统 —— 构建凭据',
+        u'=' * 46,
+        u'版本号    : %s' % ver,
+        u'构建时间  : %s' % now,
+        u'git 提交  : %s' % short,
+        u'构建时工作区未提交改动: %d 个文件%s'
+        % (dirty_n, u'（★ 本包含未提交改动，源码快照与提交 %s 不一致）'
+           % short if dirty_n else u'（干净，与提交一致）'),
+        u'',
+        u'这个文件是自动生成的，不要手改。',
+        u'核对方法：在项目根目录跑  tools\\check_dist_drift.py',
+        u'它会把包里每个源码文件的 SHA256 与开发版逐一比对，',
+        u'列出多出来的、少了的、内容不一致的，并给出结论。',
+        u'',
+        u'源码清单（SHA256）见同目录 MANIFEST.sha256，共 %d 个 .py' % len(entries),
+    ]
+    with io.open(os.path.join(DIST, 'BUILD_INFO.txt'), 'w',
+                 encoding='utf-8', newline='\r\n') as f:
+        f.write(u'\n'.join(body) + u'\n')
+
+    with io.open(os.path.join(DIST, 'MANIFEST.sha256'), 'w',
+                 encoding='utf-8', newline='\r\n') as f:
+        for rel, dig in entries:
+            f.write(u'%s  %s\n' % (dig, rel))
+
+    print('  + BUILD_INFO.txt  版本 %s / 提交 %s / 源码 %d 个'
+          % (ver, short, len(entries)))
+    print('  + MANIFEST.sha256')
+    return ver, short, len(entries)
+
+
+def main():
+    if os.path.isdir(DIST):
+        print('清掉旧包：%s' % DIST)
+        shutil.rmtree(DIST)
+    os.makedirs(DIST)
+
+    # ---------- 1) 64 位侧 ----------
+    for name in ('sp_gui.py', 'sp_style.py', 'sp_optics.py', 'sp_config.py',
+                 'sp_log.py'):
+        src = os.path.join(BASE, name)
+        if not os.path.isfile(src):
+            raise SystemExit('[FAIL] 缺文件：%s' % src)
+        shutil.copy2(src, os.path.join(DIST, name))
+        print('  + %s' % name)
+
+    # ---------- 2) 32 位侧 ----------
+    d32 = os.path.join(DIST, 'py32')
+    os.makedirs(d32)
+    n_py = 0
+    n_bin = 0
+    for name in sorted(os.listdir(os.path.join(BASE, 'py32'))):
+        src = os.path.join(BASE, 'py32', name)
+        if not os.path.isfile(src):
+            continue                                   # 跳过 __pycache__ 等目录
+        if _skip(name):
+            print('  - py32\\%s  （开发残留，不进包）' % name)
+            continue
+        if name.endswith('.py'):
+            if name in PY32_PY:
+                shutil.copy2(src, os.path.join(d32, name))
+                n_py += 1
+        else:
+            shutil.copy2(src, os.path.join(d32, name))
+            n_bin += 1
+    print('  + py32\\  (%d 个运行时 .py + %d 个解释器文件)' % (n_py, n_bin))
+    missing = [x for x in PY32_PY if not os.path.isfile(os.path.join(d32, x))]
+    if missing:
+        raise SystemExit('[FAIL] py32 缺运行时脚本：%s' % missing)
+
+    # ---------- 3) DLL ----------
+    ddll = os.path.join(DIST, 'dll')
+    os.makedirs(ddll)
+    for name in DLL_NAMES:
+        src = os.path.join(DLL_SRC, name)
+        if not os.path.isfile(src):
+            raise SystemExit('[FAIL] 缺 DLL：%s' % src)
+        shutil.copy2(src, os.path.join(ddll, name))
+        print('  + dll\\%s' % name)
+
+    # ---------- 4) tools ----------
+    os.makedirs(os.path.join(DIST, 'tools'), exist_ok=True)
+    for name in TOOLS_PY:
+        src = os.path.join(BASE, 'tools', name)
+        if not os.path.isfile(src):
+            raise SystemExit('[FAIL] 缺工具脚本：%s' % src)
+        shutil.copy2(src, os.path.join(DIST, 'tools', name))
+    print('  + tools\\  (%d 个)' % len(TOOLS_PY))
+
+    # ---------- 5) 文档 ----------
+    os.makedirs(os.path.join(DIST, '文档'), exist_ok=True)
+    for name in DOCS:
+        src = os.path.join(BASE, name)
+        if not os.path.isfile(src):
+            raise SystemExit('[FAIL] 缺文档：%s' % src)
+        shutil.copy2(src, os.path.join(DIST, '文档', name))
+    print('  + 文档\\  (%d 个)' % len(DOCS))
+
+    # ---------- 5b) 图示（md 里的 ![](图示/x.svg) 引用的是它）----------
+    fig_src = os.path.join(BASE, '图示')
+    if not os.path.isdir(fig_src):
+        raise SystemExit('[FAIL] 缺 图示\\ —— 先跑 _tmp_merge\\assemble.py')
+    os.makedirs(os.path.join(DIST, '文档', '图示'), exist_ok=True)
+    n_fig = 0
+    for name in sorted(os.listdir(fig_src)):
+        if name.endswith('.svg'):
+            shutil.copy2(os.path.join(fig_src, name),
+                         os.path.join(DIST, '文档', '图示', name))
+            n_fig += 1
+    print('  + 文档\\图示\\  (%d 张)' % n_fig)
+
+    # ---------- 6) 数据目录 ----------
+    snap = os.path.join(DIST, '现场验证_SR430快照')
+    os.makedirs(snap, exist_ok=True)
+    with io.open(os.path.join(snap, '_说明.txt'), 'w', encoding='utf-8') as f:
+        f.write(u'所有测量数据落在这一层：\n'
+                u'  spectrum_*.csv   波长扫描谱\n'
+                u'  timescan_*.csv   单波长时间序列\n'
+                u'  wlcal_*.csv      波长标定\n'
+                u'  darkbase_*.csv   暗本底\n'
+                u'程序会自动建这个目录；这里的 _说明.txt 只是为了方便拷包时目录不丢。\n')
+    print('  + 现场验证_SR430快照\\')
+
+    # 诊断日志目录（sp_log.py 会按需自动建；这里预建一个，拷包时目录不会丢）
+    logd = os.path.join(DIST, '日志')
+    os.makedirs(logd, exist_ok=True)
+    with io.open(os.path.join(logd, '_说明.txt'), 'w', encoding='utf-8') as f:
+        f.write(u'诊断日志落在这一层：sp_log.py 自动写，按天分文件，保留 180 天。\n'
+                u'与上一层的测量数据分开存放，清空间时不必担心误删数据。\n')
+    print('  + 日志\\')
+
+    # ---------- 7) .bat ----------
+    w('_find_python.bat', FIND_PY_HOOK)
+    w('FIND_PYTHON.bat', FIND_PY_BAT)
+    w('CHECK_ENV.bat', CHECK_ENV_BAT)
+    w('START_GUI.bat', START_GUI_BAT)
+    w('START_GUI_DEBUG.bat', START_GUI_DEBUG_BAT)
+    w('START_CONSOLE.bat', START_CONSOLE_BAT)
+    w('START_SERVICE.bat', START_SERVICE_BAT)
+    w('STOP_SERVICE.bat', STOP_SERVICE_BAT)
+    w('UNINSTALL.bat', UNINSTALL_BAT)
+    w('SELFTEST.bat', SELFTEST_BAT)
+    for b in WRITTEN:
+        print('  + %s' % b)
+
+    # ---------- 8) README（UTF-8，可以含中文）----------
+    with io.open(os.path.join(DIST, 'README.md'), 'w', encoding='utf-8') as f:
+        f.write(README)
+    print('  + README.md')
+
+    # ---------- 8b) 构建凭据（版本号 / git 提交 / 源码 SHA256 清单）----------
+    ver, short, n_src = write_build_info()
+
+    # ---------- 9) 体积 ----------
+    total = 0
+    nfile = 0
+    for root, dirs, files in os.walk(DIST):
+        for fn in files:
+            total += os.path.getsize(os.path.join(root, fn))
+            nfile += 1
+    print('\n完成：%s' % DIST)
+    print('  版本 %s（git %s）  %d 个文件，%.1f MB'
+          % (ver, short, nfile, total / 1048576.0))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

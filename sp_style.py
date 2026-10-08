@@ -59,6 +59,7 @@ C_BAD = '#c0392b'         # 报警 / 危险按钮
 C_BAD_DOWN = '#96281b'    # 危险按钮按下态
 C_PRIMARY = '#0d6efd'     # 主按钮
 C_PRIMARY_DOWN = '#0b5ed7'  # 主按钮按下态
+C_ON_PRIMARY = '#ffffff'  # 主色底上的文字（分组按钮选中态 / 主按钮字）
 C_HOVER = '#e8e8e8'       # 普通按钮悬停
 C_DISABLED = '#eeeeee'    # 只读输入框底
 C_DANGER_BG = '#ffe8e8'   # 危险操作按钮底
