@@ -307,6 +307,37 @@ def main():
         print('   %s %s' % ('✅' if good else '✗', what))
         struct_ok &= good
 
+    # ---- 采集模式页：登记值(② reg) 与 后果说明(⑥ note) 必须是分开的两行 ----
+    #  ★ 2026-10-09（第五批）：这两件东西原来挤在同一个 Label 里（一种字色装两种来源），
+    #    后人很容易"图省事"再合回去 —— 所以在这里钉死：
+    #    登记行必须有「登记：」前缀且带登记时间；后果行不得混进登记值。
+    #  ⚠ 只调只读的 sp_optics.load()（经 _sync_hv_mode 内部），且 save=False 绝不写盘。
+    try:
+        app.var_trig.set('B')
+        app.var_hvmode.set('local')
+        app._sync_hv_mode(save=False)
+        _reg = app.lbl_mode_reg.cget('text')
+        _note = app.lbl_mode_note.cget('text')
+        for good, what in (
+                (_reg.startswith('登记：') and '触发 = ' in _reg and '增压 = ' in _reg,
+                 '采集模式页登记行走 ② reg（带「登记：」前缀）｜实际 %r' % _reg),
+                ('登记于' in _reg,
+                 '登记行显示登记时间（来自 光学条件.json）｜实际 %r' % _reg),
+                (bool(_note.strip()) and '登记：' not in _note,
+                 '采集模式页后果行是独立的 ⑥ note（不混登记值）｜实际 %r' % _note)):
+            print('   %s %s' % ('✅' if good else '✗', what))
+            struct_ok &= good
+    except Exception as e:                            # noqa: BLE001
+        print('   ✗ 采集模式页 reg/note 拆分检查失败：%s' % e)
+        struct_ok = False
+    finally:
+        try:
+            app.var_trig.set('B')                     # 还原默认，免得影响后面的用例
+            app.var_hvmode.set('remote')
+            app._sync_hv_mode(save=False)
+        except Exception:                             # noqa: BLE001
+            pass
+
     # ---- 读数行与面板对表行 ----
     print('\n3) 灌一个假 sample 事件，检查读数行与面板对表行 …')
     ev = {'t': 'sample', 'elapsed': 1.0, 'cps': 21000, 'total': 28200,

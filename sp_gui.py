@@ -2040,7 +2040,7 @@ class App:
                 except Exception:                    # noqa: BLE001
                     _ts = ''
                 self.lbl_mode_reg.configure(
-                    text=marked('reg', '触发 = %s　|　增压 = %s（登记于 %s）'
+                    text=marked('reg', '触发 = %s　|　增压 = %s　（登记于 %s）'
                                 % (_tm, _hm, _ts or '—')))
             except Exception:                        # noqa: BLE001
                 pass
