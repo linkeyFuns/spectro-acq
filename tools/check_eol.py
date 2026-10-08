@@ -21,6 +21,14 @@
 退出码 0 = 全部与 HEAD 一致；1 = 有文件被改写（会列出文件名）。
 新增文件（HEAD 里没有的）只打印不判定。
 
+盲区（2026-10-09 补）
+--------------------
+老版本的判据只看 "CRLF 与纯 LF 谁多"，**完全无视落单 CR**。于是 `\r\r\n`
+（双 CR —— 编辑工具把 `\r\n` 读成两个字符、写回时又多带一个 CR）会被统计成
+(crlf=N, lf=0, cr=N)：与正常 CRLF 的 (N,0,0) 在主判据上**一模一样**，一路判 OK。
+2026-10-09 发现 `tools\build_dist.py` 的**每一行**都是 `\r\r\n`，而它此前一直是
+"OK"。现在补两条判据：双 CR 变多、落单 CR 变多。
+
 ⚠️ 这是**开发机**上的维护工具，不进发布包、也不进 SELFTEST
 （现场没有 git 仓库，跑不了）。
 """
@@ -52,9 +60,10 @@ FILES = [
 
 
 def stats(b):
-    """→ (CRLF 个数, 纯 LF 个数, 落单 CR 个数)"""
+    """→ (CRLF 个数, 纯 LF 个数, 落单 CR 个数, \\r\\r\\n 双 CR 个数)"""
     crlf = b.count(b'\r\n')
-    return crlf, b.count(b'\n') - crlf, b.count(b'\r') - crlf
+    return (crlf, b.count(b'\n') - crlf, b.count(b'\r') - crlf,
+            b.count(b'\r\r\n'))
 
 
 def head_bytes(path):
@@ -79,19 +88,25 @@ def main():
         if hb is None:
             verdict, hs = '(HEAD 无此文件，新增)', '-'
         else:
-            hs = '%d/%d/%d' % stats(hb)
-            h_crlf, h_lf, _ = stats(hb)
-            c_crlf, c_lf, _ = stats(cur)
+            h_crlf, h_lf, h_cr, h_crcrlf = stats(hb)
+            c_crlf, c_lf, c_cr, c_crcrlf = stats(cur)
+            hs = '%d/%d/%d' % (h_crlf, h_lf, h_cr)
             if h_crlf > h_lf and c_crlf < c_lf:
                 verdict = '★ CRLF 被改写成 LF'
                 bad.append(p)
             elif h_lf > h_crlf and c_lf < c_crlf:
                 verdict = '★ LF 被改写成 CRLF'
                 bad.append(p)
+            elif c_crcrlf > h_crcrlf:
+                verdict = '★ 出现 \\r\\r\\n（双 CR，编辑工具读坏）'
+                bad.append(p)
+            elif c_cr > h_cr:
+                verdict = '★ 落单 CR 增多'
+                bad.append(p)
             else:
                 verdict = 'OK'
         print('%-30s %-20s %-20s %s'
-              % (p, hs, '%d/%d/%d' % cs, verdict))
+              % (p, hs, '%d/%d/%d' % cs[:3], verdict))
 
     print()
     if bad:
@@ -100,6 +115,8 @@ def main():
             print('    ' + p)
         print()
         print('修复：把文件内容按 CRLF 重写一遍（二进制读写，不碰其余字节）。')
+        print('      · 双 CR（\\r\\r\\n）：  b.replace(b"\\r\\r\\n", b"\\r\\n")')
+        print('      · 落单 CR：先确认是不是错误（正常文本行尾只有 CRLF 或 LF）')
         return 1
     print('✅ 全部文件的换行风格与 HEAD 一致。')
     return 0
