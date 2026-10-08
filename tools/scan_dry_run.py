@@ -185,7 +185,11 @@ class FakeInstrument:
         if c.startswith('AUX2?'):
             return '%.6f' % self.aux2
         if c.startswith('BWTH?'):
-            return '16'
+            # ★ 2026-10-08 修：这里原本**写死 '16'**，而 fv('BWTH?') 返回的是
+            #   self.bwth —— 同一个量两个来源给出不同答案，桩自身不自洽。
+            #   真机上两者必然一致（set_bwth 会回读校验），所以按真值返回。
+            #   （用例 29 要比对"基线 BWTH vs 当前 BWTH"，桩若不自洽就测不出来）
+            return '%d' % self.bwth
         return '0'
 
     def _read_bina(self):
@@ -2228,6 +2232,124 @@ def main():
               and 'sp_config.parse_payload' in _gui28
               and 'sp_config.apply_files' in _gui28)
 
+        # ---------- 用例 29：基线条件比对 + 出口缝刻度（2026-10-08 fun 要求）----------
+        # 背景：暗本底基线是"在某个条件下量出来的一个数"。换了高压 / 狭缝 / 光栅 /
+        #   出口缝刻度之后再拿旧基线去扣，扣出来的净值在物理上没有意义。
+        #   在此之前程序**只看 age_h**（"几小时前测的"），不比对条件 —— fun 要求补上。
+        # ★ 同一处钉死：出口缝**螺旋刻度**必须跟着数据走（它是实验条件的一部分），
+        #   但它与缝宽 µm **没有固定换算关系**（见 sp_optics.py 与使用手册），
+        #   所以只登记原值，任何地方都不许把它换算成 µm。
+        print()
+        print('[29] 基线条件比对 + 出口缝刻度')
+
+        # 写/读同一份格式：写方 Worker._meta_line()，读方 _parse_cond_text()
+        _hdr29 = (u'暗本底扫描基线（逐波长）  2026-10-07 15:47:10  HV=-0V(AUX2=0.000)  '
+                  u'grating=1 wl=700.0nm filter=1 flipper2=1 slit=10.0um  '
+                  u'出口缝刻度=0（登记于 2026-09-23 09:50）  BWTH=14 bins=1024 window=0.336s')
+        _c29 = sp_worker._parse_cond_text(_hdr29)
+        check('29a 能从数据头抠出全部条件字段（写/读格式成对维护）',
+              _c29.get('grating') == '1' and _c29.get('slit_um') == '10.0'
+              and _c29.get('filter') == '1' and _c29.get('flipper2') == '1'
+              and _c29.get('exit_slit') == '0' and _c29.get('bwth') == '14',
+              str(_c29))
+        check('29b 出口缝刻度的括号说明不会被吞进值里（"0（登记于 …）" → "0"）',
+              _c29.get('exit_slit') == '0')
+        check('29c 头里没有的字段**不出现**（能区分"当时是 0"与"当时没记"）',
+              sp_worker._parse_cond_text(u'# 什么都没有') == {})
+        check('29d 高压优先取 "hv=" 单键行，退而取 "HV=..V" 那种写法',
+              sp_worker._parse_cond_text(u'# hv=-1000\n# HV=-1000V(AUX2=7.240)'
+                                         ).get('hv') == -1000.0
+              and sp_worker._parse_cond_text(u'# HV=-995V(AUX2=7.2)').get('hv') == -995.0)
+
+        # 把出口缝登记也沙箱到 tmp，免得用例改到真实的 光学条件.json
+        _sp_optics = sp_worker.sp_optics
+        _opt_file_real, _opt_base_real = _sp_optics.FILE, _sp_optics.BASE
+        _sp_optics.BASE = tmp
+        _sp_optics.FILE = os.path.join(tmp, u'光学条件.json')
+        _sp_optics.save(exit_slit_manual='5')
+
+        _emit29_real = sp_worker.emit
+        try:
+            w29 = make_worker(FakeInstrument(), tmp)
+            _now29 = w29._cond_now()
+            check('29e 条件快照读得到当前值，且已带出人工登记的出口缝刻度',
+                  _now29.get('exit_slit') == '5' and _now29.get('hv') is not None,
+                  str(_now29))
+            # ★ 注意 make_worker 把实例的 _meta_line 打桩成 'TEST %s' 了，
+            #   所以这里显式走**类上的真实现**，否则测的是桩、测不出格式漂移。
+            _ml29 = sp_worker.Worker._meta_line(w29, u'暗本底扫描基线')
+            _pc29 = sp_worker._parse_cond_text(_ml29)
+            check('29f ★ 闭环：真实现的 _meta_line 写出来的头，_parse_cond_text 能原样读回'
+                  '（写/读两边格式一旦漂移，这条立刻报警）',
+                  _pc29.get('exit_slit') == '5' and _pc29.get('slit_um') == '10.0'
+                  and _pc29.get('grating') == '1' and _pc29.get('bwth') is not None,
+                  _ml29)
+
+            check('29g 条件完全一致 → 无差异（不能把正常情况误报成差异）',
+                  w29.cond_diff(dict(_now29)) == [], str(w29.cond_diff(dict(_now29))))
+
+            _d29 = w29.cond_diff(dict(_now29, exit_slit='9'))
+            check('29h ★ 出口缝刻度变了 → 报差异（人工登记项必须参与比对）',
+                  len(_d29) == 1 and u'出口缝刻度' in _d29[0][0]
+                  and _d29[0][1] == '9' and _d29[0][2] == '5', str(_d29))
+            check('29i BWTH 变了 → 报差异（窗口是 cps 的分母，档位不同 cps 不可比）',
+                  any(d[0] == 'BWTH' for d in w29.cond_diff(dict(_now29, bwth='99'))))
+            check('29j 高压严重不符 → 报差异（判据与 do_scan 既有校验一致：偏 > 150 V）',
+                  any(d[0] == u'高压' for d in w29.cond_diff(dict(_now29, hv=-100.0))))
+            check('29k 光栅位变了 → 报差异（两片光栅闪耀不同，暗计数不可比）',
+                  any(d[0] == u'光栅位' for d in w29.cond_diff(dict(_now29, grating='2'))))
+            check('29l 基线缺某字段时不误报（"没记"≠"不一致"，假警报会把人搞麻木）',
+                  w29.cond_diff({'grating': '1'}) == [],
+                  str(w29.cond_diff({'grating': '1'})))
+
+            # 旧基线（没有 cond 字段）→ 必须明说"无法核对"，而不是静默放行
+            _ev29 = []
+            sp_worker.emit = lambda e: _ev29.append(e)
+            try:
+                _n29old = w29.check_baseline_cond(
+                    'fixed', {'kind': 'fixed', 'mean': 946.9, 'n': 30,
+                              'ts': '2026-10-07 10:51:40'})
+                _n29bad = w29.check_baseline_cond(
+                    'fixed', {'kind': 'fixed', 'mean': 946.9, 'n': 30,
+                              'ts': '2026-10-07 10:51:40',
+                              'cond': dict(_now29, exit_slit='9')})
+                _n29ok = w29.check_baseline_cond(
+                    'fixed', {'kind': 'fixed', 'cond': dict(_now29)})
+            finally:
+                sp_worker.emit = _emit29_real
+            _iss29 = [e for e in _ev29 if e.get('t') == 'issue']
+            check('29m ★ 旧基线没有条件字段 → 明确说"无法核对"，而不是静默放行'
+                  '（静默放行正是这次要修的问题本身）',
+                  _n29old == 0 and len(_iss29) == 2
+                  and u'没有记录测量条件' in _iss29[0]['msg'], str(_ev29))
+            check('29n 条件不同 → issue 点名是哪一项不同（出口缝刻度 9 → 现在 5）',
+                  _n29bad == 1 and u'出口缝刻度' in _iss29[1]['msg']
+                  and u'不可相减' in _iss29[1]['msg'], str(_iss29))
+            check('29o 条件一致 → 不发 issue', _n29ok == 0)
+
+            # 落地最后一环：测完基线，条件真的写进了 JSON
+            w29.do_darkbase(n=5)
+            _j29 = json.loads(io.open(os.path.join(tmp, u'暗本底基线.json'),
+                                      encoding='utf-8').read())
+            check('29p ★ 测完基线把**完整测量条件**存进 JSON（含出口缝刻度），'
+                  '下次扫描才有得比',
+                  isinstance(_j29.get('cond'), dict)
+                  and _j29['cond'].get('exit_slit') == '5'
+                  and _j29['cond'].get('grating') == '1'
+                  and 'hv' in _j29['cond'], str(_j29.get('cond')))
+            check('29q 旧的单字段 "hv" 仍保留（向后兼容旧读数与旧基线）',
+                  _j29.get('hv') is not None)
+        finally:
+            _sp_optics.BASE, _sp_optics.FILE = _opt_base_real, _opt_file_real
+
+        with io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8') as _f:
+            _gui29 = _f.read()
+        check('29r ★ 界面不许把出口缝刻度换算成 µm（10-07 定下的口径；'
+              '显示换算值会让人误以为刻度 = 缝宽，进而做跨次定量比较）',
+              'slots_to_um' not in _gui29 and 'slit_from_slots' not in _gui29)
+        check('29s 界面把"刻度无固定换算"这句话写出来（现场才有依据讲清楚）',
+              u'无固定换算' in _gui29)
+
         sp_worker.emit = _emit16
     finally:
         sp_worker.time.sleep = real_sleep
@@ -2245,7 +2367,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（28 组用例）')
+    print(' ✓ 全部通过（29 组用例）')
     print('=' * 64)
     return 0
 

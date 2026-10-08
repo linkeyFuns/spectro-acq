@@ -32,6 +32,60 @@ SNAP_DIR = sp_paths.SNAP_DIR
 LOG_PATH = sp_paths.LOG_PATH
 
 HV_SCALE = sp_optics.HV_SCALE      # 与界面共用同一换算（见 sp_optics.py）
+
+# ---- 测量条件的比对字段（2026-10-08 fun 要求：基线比当前条件旧 / 条件不同必须提示）----
+# 每项 = (键, 中文名, 单位)。比对口径见 Worker.cond_diff()。
+#   · hv        特殊处理：一侧 <20 V 视为"未加高压"；偏离 >150 V 才算不一致
+#   · bwth      Bin 宽度档 —— 窗口是 cps 的分母，档位不同 cps 直接差几倍，必须比
+#   · exit_slit 人工登记的**出口手动狭缝螺旋刻度原值**（无电机/无编码器，SDK 读不到）
+#               ⚠ 它与缝宽 µm **没有固定换算关系**，只当"同刻度才可比"的标记用。
+#                 理由与实测依据见 sp_optics.py 头注释、《光谱仪使用手册》相关节。
+COND_FIELDS = (
+    ('grating',   '光栅位',     ''),
+    ('slit_um',   '入缝',       'um'),
+    ('filter',    '滤光片位',   ''),
+    ('flipper2',  '出口摆镜',   ''),
+    ('exit_slit', '出口缝刻度', ''),
+    ('bwth',      'BWTH',       ''),
+)
+
+
+def _parse_cond_text(text):
+    """从数据文件头的**一整段文本**里抠出测量条件 → dict。
+
+    ★ 写与读必须成对维护：写方是 Worker._meta_line()，读方是这里。
+      改 _meta_line 的输出格式时，本函数要同步改，并在
+      tools/scan_dry_run.py 用例 29 里补断言（那里钉死了两边的一致性）。
+
+    抠不到的键**不出现在返回值里**（而不是给个默认值）—— 让调用方能区分
+    "当时这个条件就是 0" 与 "当时根本没记这个条件"。
+    """
+    out = {}
+    pats = (
+        ('grating',   r'grating=(-?\d+)'),
+        ('slit_um',   r'slit=([\d.]+)'),
+        ('filter',    r'filter=(-?\d+)'),
+        ('flipper2',  r'flipper2=(-?\d+)'),
+        # 登记值可能是 '0（登记于 2026-09-23 09:50）' ⇒ 只取第一个 token
+        ('exit_slit', r'出口缝刻度=([^\s（(]+)'),
+        ('bwth',      r'BWTH=(\d+)'),
+    )
+    for key, pat in pats:
+        m = re.search(pat, text)
+        if m:
+            out[key] = m.group(1)
+    # 高压：优先用专门的 '# hv=NNN' 单键行，没有再从 'HV=-NNN V' 里取
+    m = re.search(r'(?:^|\s)hv=(-?\d+(?:\.\d+)?)', text)
+    if not m:
+        m = re.search(r'HV=(-?\d+)V', text)
+    if m:
+        try:
+            out['hv'] = float(m.group(1))
+        except ValueError:
+            pass
+    return out
+
+
 T_BIN = 1.3107e-3
 NBINS = 1024
 REC_WINDOW = NBINS * T_BIN
@@ -1480,14 +1534,22 @@ class Worker:
         return self._load_baseline_scan()
 
     def _load_baseline_scan(self):
+        """读 暗本底扫描基线.csv → {'kind':'scan','pts':[(nm,cps)...],'cond':{...},...}
+
+        ★ 2026-10-08：除统计量外，还要把头行里的**测量条件**抠出来（见
+          _parse_cond_text），供扫描启动时核对"这份基线是不是在当前条件下测的"。
+        """
         p = os.path.join(BASE, '暗本底扫描基线.csv')
         try:
-            pts, hdr = [], {}
+            pts, hdr, head = [], {}, []
             with open(p, 'r', encoding='utf-8') as f:
                 for line in f:
                     if line.startswith('#'):
-                        k, _, v = line[1:].strip().partition('=')
-                        hdr[k.strip()] = v.strip()
+                        s = line[1:].strip()
+                        head.append(s)
+                        k, _, v = s.partition('=')
+                        if k.strip() and ' ' not in k.strip():
+                            hdr[k.strip()] = v.strip()
                         continue
                     if line.startswith('wavelength'):
                         continue
@@ -1501,9 +1563,12 @@ class Worker:
                 hv = float(hv)
             except (TypeError, ValueError):
                 hv = None
+            cond = _parse_cond_text('  '.join(head))
+            if hv is not None and 'hv' not in cond:
+                cond['hv'] = hv
             return {'kind': 'scan', 'pts': pts, 'n': len(pts),
                     'ts': hdr.get('ts', ''), 'wl_min': pts[0][0], 'wl_max': pts[-1][0],
-                    'hv': hv, 'age_h': self._age_h(hdr.get('ts'))}
+                    'hv': hv, 'cond': cond, 'age_h': self._age_h(hdr.get('ts'))}
         except (OSError, ValueError):
             return None
 
@@ -1614,8 +1679,19 @@ class Worker:
         # ★ 记录测基线时的高压（fun 2026-10-07）：PMT 增益随高压变，
         #   不同高压下测的两条基线**不能直接相减**。存下来供扫描时校验。
         res['hv'] = self.current_hv()
+        # ★ 2026-10-08（fun 要求）：把**完整测量条件**一并存进基线，
+        #   扫描启动时才能核对"这份基线是不是在当前条件下测的"。
+        #   含人工登记的**出口缝螺旋刻度** —— 它 SDK 读不到、只能人工登记，
+        #   但同样是实验条件的一部分，必须跟着数据走（不换算成 µm，见 sp_optics）。
+        res['cond'] = self._cond_now()
         with open(os.path.join(BASE, '暗本底基线.json'), 'w', encoding='utf-8') as f:
             json.dump(res, f, ensure_ascii=False, indent=1)
+        _cd = res['cond']
+        emit({'t': 'log', 'msg': '已连测量条件一起存档（HV=%s V 光栅=%s 入缝=%sμm 滤光片=%s '
+                                 '摆镜=%s 出口缝刻度=%s BWTH=%s）'
+              % (_cd.get('hv'), _cd.get('grating'), _cd.get('slit_um'),
+                 _cd.get('filter'), _cd.get('flipper2'),
+                 _cd.get('exit_slit') or '未登记', _cd.get('bwth'))})
         emit({'t': 'baseline', 'mean': mean, 'std': std, 'cv': res['cv'],
               'n': len(vals), 'file': os.path.basename(csv_path)})
         emit({'t': 'log', 'msg': '基线 %.0f ± %.0f cps（CV %.1f%%）→ %s'
@@ -1805,6 +1881,115 @@ class Worker:
         parts.append('出口缝刻度=%s' % (_es if _es else '未登记'))
         parts.append('BWTH=%s bins=%d window=%.3fs' % (self.qy('BWTH?') or '?', NBINS, self.rec_window))
         return '  '.join(parts)
+
+    # ============================================================
+    #  测量条件快照 与 基线条件比对（2026-10-08 fun 要求）
+    #
+    #  背景：暗本底基线是"在某个条件下量出来的一个数"。换了高压 / 狭缝 /
+    #        光栅 / 出口缝刻度之后再拿旧基线去扣，扣出来的净值在物理上
+    #        没有意义。在此之前程序只报"基线是几小时前测的"（age_h），
+    #        **不比对条件** —— fun 明确要求补上这一条。
+    #  口径：**只提醒、不拦**（与"扫描前置条件只提醒不拦"同一条纪律）。
+    #        唯一的例外仍是高压严重不符时不再扣减（那是数据正确性问题，
+    #        该分支原本就在 do_scan 里，见那里的注释）。
+    # ============================================================
+
+    def _cond_now(self):
+        """采集**当前**测量条件 → dict（读不到的项不出现）。
+
+        与 _meta_line 同源，但返回结构化数据而不是给人看的字符串：
+        ① 测完基线时存进文件 ② 扫描前拿出来与基线条件比对。
+        """
+        d = {}
+        try:
+            a = self.fv('AUX2?')
+            if a is not None:
+                d['hv'] = round(-abs(a) * HV_SCALE, 1)
+        except Exception:
+            pass
+        if self.sham_ok:
+            try:
+                gr = ctypes.c_int(0); self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
+                fl = ctypes.c_int(0); self.cif.ShamrockGetFilter(0, ctypes.byref(fl))
+                fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
+                sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
+                d['grating'] = str(gr.value)
+                d['filter'] = str(fl.value)
+                d['flipper2'] = str(fp.value)
+                d['slit_um'] = '%.1f' % sw.value
+            except Exception:
+                pass
+        try:
+            d['exit_slit'] = sp_optics.exit_slit_text() or ''
+        except Exception:
+            d['exit_slit'] = ''
+        try:
+            _b = self.qy('BWTH?')
+            if _b is not None:
+                d['bwth'] = str(int(_b))
+        except Exception:
+            pass
+        return d
+
+    def cond_diff(self, cond):
+        """基线条件 vs 当前条件 → [(中文名, 基线值, 当前值), ...]；一致或无从比对 → []
+
+        ★ "无从比对"（cond 空 / 某键两边没同时有值）**不在这里报** ——
+          只报"两边都有值且确实不同"。否则会把"旧基线没记这个字段"
+          误报成"条件不一致"，用户会被假警报搞麻木。
+        """
+        if not isinstance(cond, dict) or not cond:
+            return []
+        now = self._cond_now()
+        out = []
+        # 高压：口径与 do_scan 里既有那条校验保持一致（<20 V 视为未加高压；
+        #       偏离 >150 V 才算不同）—— 两处用同一判据，免得互相打架。
+        a, b = cond.get('hv'), now.get('hv')
+        if a is not None and b is not None:
+            try:
+                a, b = float(a), float(b)
+            except (TypeError, ValueError):
+                a = b = None
+            if a is not None and ((abs(a) < 20) != (abs(b) < 20)
+                                  or abs(abs(a) - abs(b)) > 150):
+                out.append(('高压', '%.0f V' % a, '%.0f V' % b))
+        for key, name, unit in COND_FIELDS:
+            ra, rb = cond.get(key), now.get(key)
+            if ra is None or rb is None:
+                continue
+            if str(ra).strip() != str(rb).strip():
+                u = (' ' + unit) if unit else ''
+                out.append((name, '%s%s' % (ra, u), '%s%s' % (rb, u)))
+        return out
+
+    def check_baseline_cond(self, kind, b):
+        """把基线条件与当前条件比一遍，不一致 → 红色 issue。返回差异条数。
+
+        ★ 旧版本生成的基线没有 `cond` 字段 ⇒ 提示"**无法核对**"，
+          而不是静默放行 —— 静默放行正是这次要修的问题本身。
+        """
+        if not b:
+            return 0
+        cond = b.get('cond') or {}
+        if not cond and b.get('hv') is not None:
+            cond = {'hv': b['hv']}      # 旧 fixed 基线单独存过 hv，至少能比这一项
+        which = '扫描' if kind == 'scan' else '定波长'
+        if not cond:
+            emit({'t': 'issue',
+                  'msg': '这份%s基线**没有记录测量条件**（旧版本生成的）→ 无法核对\n'
+                         '   高压 / 入缝 / 光栅 / 滤光片 / 摆镜 / 出口缝刻度 / BWTH 是否与本次一致。\n'
+                         '   建议在当前条件下重测一次基线，之后程序就能自动核对。' % which})
+            return 0
+        diffs = self.cond_diff(cond)
+        if diffs:
+            emit({'t': 'issue',
+                  'msg': '★ 暗本底基线是在**不同测量条件**下测的：%s\n'
+                         '   条件不同的两套数据**不可相减** —— 扣出来的净值可能为负或明显偏小。\n'
+                         '   建议：在当前条件下重测基线，或把「暗本底」选成「不扣」。'
+                         % '；'.join('%s %s → 现在 %s' % d for d in diffs)})
+            return len(diffs)
+        emit({'t': 'log', 'msg': '基线条件核对一致（高压/入缝/光栅/滤光片/摆镜/出口缝刻度/BWTH）'})
+        return 0
 
     # ---------- 波长标定 ----------
     @staticmethod
@@ -2119,6 +2304,11 @@ class Worker:
                 if b and b.get('age_h') is not None and b['age_h'] > 12:
                     emit({'t': 'issue', 'msg': '基线已 %.1f 小时前测的；若期间换过光源/高压/光路，'
                                                '建议重测对应基线' % b['age_h']})
+                # ★ 2026-10-08（fun 要求）：光看"多久前测的"不够 —— 期间可能换了
+                #   高压/狭缝/光栅/出口缝刻度，那些不会随时间自动变化，只是没人记。
+                #   条件不同的两套数据**不可相减**，必须当场喊出来。
+                if b:
+                    self.check_baseline_cond('scan' if bg_mode == 'scan' else 'fixed', b)
                 if bg_mode == 'scan':
                     emit({'t': 'log', 'msg': '逐波长插值扣减（暗计数随 λ 变，逐点扣才物理）'})
                 # ★ 高压一致性校验（fun 2026-10-07）：PMT 增益随高压变，
@@ -2642,6 +2832,9 @@ class Worker:
             bg_mode = 'none'
         elif bg_mode != 'none':
             emit({'t': 'log', 'msg': '暗本底 = %s' % bg_src})
+            # ★ 2026-10-08（fun 要求）：与 do_scan 同一条条件核对。
+            #   时间扫描波长固定 ⇒ 只可能用到「定波长基线」。
+            self.check_baseline_cond('fixed', self.load_baseline('fixed'))
         self.bg_value, self.bg_source = bg, bg_mode
 
         # ---- 文件 ----
