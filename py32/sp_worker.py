@@ -1685,6 +1685,11 @@ class Worker:
         #   现在两套计数器都认，并且分别报出"中止 / 终止"。
         seq0 = self.abort_seq
         term0 = self.terminate_seq
+        # ★ 2026-10-09：监测在跑时拒绝（与 do_scan 同一道门禁）
+        if self.mon.get('on'):
+            emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再测暗本底基线'
+                                       '（两者都要独占 SR430 的采样通道）'})
+            return
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
             return
@@ -1793,6 +1798,11 @@ class Worker:
         #   拍晚了，"准备阶段"里按下的中止/终止会被静默吞掉。
         seq0 = self.abort_seq
         term0 = self.terminate_seq
+        # ★ 2026-10-09：监测在跑时拒绝（与 do_scan 同一道门禁）
+        if self.mon.get('on'):
+            emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再测暗本底扫描基线'
+                                       '（两者都要独占 SR430 的采样通道）'})
+            return
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线'})
             return
@@ -2202,6 +2212,11 @@ class Worker:
         #   原来只在扫描循环前拍 seq0、且只用裸 abort_seq 比对，**不认终止**。
         seq0 = self.abort_seq
         term0 = self.terminate_seq
+        # ★ 2026-10-09：监测在跑时拒绝（与 do_scan 同一道门禁）
+        if self.mon.get('on'):
+            emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再做波长标定'
+                                       '（两者都要独占 SR430 的采样通道）'})
+            return
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能标定'})
             return
@@ -2332,6 +2347,14 @@ class Worker:
         seq0 = self.abort_seq
         term0 = self.terminate_seq
         self._pre_task_abort = False     # 供收尾时判断是不是"预扫描阶段就被砍了"
+        # ★ 2026-10-09：光路监测在跑时必须拒绝 —— 监测是一个独立线程在连续
+        #   read_once()，与扫描共用同一个 SR430 的累加 / 清空状态，同时跑会互相
+        #   顶掉采样点（两边数据都不可信，而且**不报错**）。
+        #   GUI 侧有同一道门禁；这里再挡一次，让脚本 / 其它客户端直连时也安全。
+        if self.mon.get('on'):
+            emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再扫描'
+                                       '（两者都要独占 SR430 的采样通道）'})
+            return
 
         c = dict(self.SCAN_DEFAULTS)
         if cfg:
@@ -2923,6 +2946,11 @@ class Worker:
         seq0 = self.abort_seq
         term0 = self.terminate_seq
         self._pre_task_abort = False
+        # ★ 2026-10-09：与 do_scan 同 —— 监测在跑时拒绝（抢 SR430 采样通道）
+        if self.mon.get('on'):
+            emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再开始时间扫描'
+                                       '（两者都要独占 SR430 的采样通道）'})
+            return
         c = dict(self.TSCAN_DEFAULTS)
         if cfg:
             for k, v in cfg.items():

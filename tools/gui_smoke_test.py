@@ -944,6 +944,120 @@ def main():
     chk('已终止' in _tm_txt and '作废' in _tm_txt,
         '终止收尾明确写「已终止 · 当前点作废」')
 
+    # 7) 仪器占用互斥：统一门禁（2026-10-09）
+    #    这套系统只有**一个 SR430 采样通道 + 一台单色仪**。改之前各入口各查各的，
+    #    漏了"预检 / 监测 / 暗本底 / 标定"⇒ 冲突命令只会排到后端队尾（单线程串行），
+    #    界面状态却已被改写。这里把判据与各入口**真跑一遍**。
+    print('\n7) 仪器占用互斥：统一门禁（波长 / 时间 / 预检 / 监测 / 辅助任务）…')
+    # 6) 段把界面切成了"断开"，先恢复成"已连接"，否则门禁以外的东西会先拦下来
+    app._sock_lost = False
+    app.sock = _StubSock()
+    app._send_warned = False
+    app.var_start.set('400'); app.var_stop.set('410'); app.var_step.set('1')
+    app.var_nrec.set('1'); app.var_bwth.set('-1'); app.var_bg.set('fixed')
+    app.var_gr.set('2')                     # 与 400~410 nm 的"自动匹配"无关，仅避免弹窗
+
+    def _reset_all():
+        app.scan_active = False
+        app.tscan_active = False
+        app.pre = {'on': False, 'left': 0, 'vals': []}
+        app.monitoring = False
+        app.aux_task = None
+
+    _reset_all()
+    chk(app._instr_busy() == (False, ''), '空闲时判据为"不忙"')
+    for _attr, _tag in (('scan_active', '波长扫描'), ('tscan_active', '时间扫描'),
+                        ('monitoring', '光路监测')):
+        _reset_all()
+        setattr(app, _attr, True)
+        chk(app._instr_busy() == (True, _tag), '判据认得「%s」' % _tag)
+    _reset_all()
+    app.pre = {'on': True, 'left': 1, 'vals': []}
+    chk(app._instr_busy() == (True, '进光预检'), '判据认得「进光预检」')
+    _reset_all()
+    app.aux_task = '暗本底扫描基线'
+    chk(app._instr_busy() == (True, '暗本底扫描基线'), '判据认得辅助任务')
+
+    # 7b 监测在跑时：6 个会独占仪器的入口一个都不能发出命令
+    _reset_all()
+    app.monitoring = True
+    _sent = []
+    app.send = _sent.append
+    app.do_scan_start()
+    app.do_tscan_start()
+    app.do_precheck()
+    app.do_darkscan()
+    app.do_darkbase()
+    app.do_wlcal()
+    chk(_sent == [], '监测在跑时，6 个启动入口都没发出命令（实际 %r）' % _sent[:2])
+    chk(app.scan_active is False and app.tscan_active is False and app.aux_task is None,
+        '被拒后没有留下"正在跑"的假状态')
+
+    # 7c 扫描在跑时：暗本底 / 标定 也拒绝
+    _reset_all()
+    app.scan_active = True
+    _sent = []
+    app.do_darkscan()
+    app.do_darkbase()
+    app.do_wlcal()
+    chk(_sent == [], '扫描在跑时，暗本底/标定发不出命令')
+
+    # 7d 监测自己跑着时，「停止监测」键必须还能点（own= 语义，否则死锁）
+    _reset_all()
+    app.monitoring = True
+    app._busy_ui_state = None
+    app._apply_busy_ui()
+    chk(str(app.btn_mon.cget('state')) == 'normal',
+        '监测运行中「停止监测」键仍可点（不被自己的忙态灰掉）')
+
+    # 7e 忙时按钮统一置灰（真的去看控件 state）
+    _reset_all()
+    app.scan_active = True
+    app._busy_ui_state = None
+    app._apply_busy_ui()
+    _gray = [str(b.cget('state')) for b in
+             (app.btn_scan, app.btn_tscan, app.btn_precheck,
+              app.btn_darkscan, app.btn_wlcal, app.btn_mon)]
+    chk(all(s == 'disabled' for s in _gray),
+        '扫描中：开始/预检/暗本底/标定/监测 全部置灰（实际 %r）' % _gray)
+    _reset_all()
+    app._busy_ui_state = None
+    app._apply_busy_ui()
+    chk(str(app.btn_scan.cget('state')) == 'normal'
+        and str(app.btn_darkscan.cget('state')) == 'normal',
+        '空闲时按钮恢复可点')
+
+    # 7f 断连时 预检/监测/辅助任务 一并复位（原来漏了 ⇒ 预检 pre['on'] 永久为真）
+    _reset_all()
+    app.pre = {'on': True, 'left': 2, 'vals': [1.0]}
+    app.monitoring = True
+    app.aux_task = '波长标定'
+    app.sock = _StubSock()
+    app._sock_lost = False
+    app._handle({'t': '_link_lost', 'why': '测试用断开'})
+    chk(app.pre.get('on') is False and app.monitoring is False and app.aux_task is None,
+        '断连后 预检 / 监测 / 辅助任务 全部复位')
+
+    # 7g cmd_end 兜底覆盖辅助任务（后端提前 return 不发结果事件时）
+    _reset_all()
+    app.sock = _StubSock()
+    app._sock_lost = False
+    app.aux_task = '暗本底扫描基线'
+    app._handle({'t': 'cmd_end', 'cmd': 'darkscan:start=400,stop=410,step=1'})
+    chk(app.aux_task is None,
+        '后端命令结束却没有 baseline_scan 事件 → 辅助任务态复位')
+
+    # 7h 预检期间插「单次读数」会被拒（否则 sample 被预检吃掉、CV 算歪）
+    _reset_all()
+    app.pre = {'on': True, 'left': 2, 'vals': []}
+    _sent = []
+    app.send = _sent.append
+    app.do_once()
+    chk(_sent == [], '预检期间「单次读数」被拒（不污染预检的采样计数）')
+
+    app.send = lambda c: None
+    _reset_all()
+
     ok = ok and scan_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))

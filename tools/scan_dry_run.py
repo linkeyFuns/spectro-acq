@@ -2791,6 +2791,62 @@ def main():
               'tab_mode' in _g34 and '_sync_hv_mode' in _g34
               and "'disabled' if local else 'normal'" in _g34)
 
+        # ---------- 用例 35：控制按钮 / 状态显示 / 顺序逻辑的互斥门禁（2026-10-09）----------
+        # 背景（fun："检查各控制按钮、状态显示是否正常可用，顺序逻辑有无漏洞"）：
+        #   这套系统只有**一个 SR430 采样通道 + 一台单色仪**，同一时刻只能有一个
+        #   "要连续采集"的任务在跑。改之前各入口**各查各的**，漏得很具体：
+        #     · do_scan_start  漏了 预检 / 监测 / 暗本底
+        #     · do_tscan_start 漏了 监测 / 暗本底
+        #     · 暗本底基线 / 暗本底扫描 / 波长标定 —— **一个检查都没有**
+        #   而后端命令是**单线程串行**执行的：冲突命令只会排到队尾，界面状态
+        #   却已经被改写 —— 人看到"在跑"，仪器其实还没轮到。
+        #   另外"光路监测"是独立线程在连续 read_once()，与扫描抢 SR430，
+        #   后端侧也必须拦（防脚本 / 其它客户端直连绕过界面）。
+        print('[35] 仪器占用互斥：统一门禁（GUI）+ 监测并发拒绝（后端）')
+
+        def _fn_seg(src, name):
+            """取 `def name(` 到下一个同级 def 之间的源码段（用于断言"这段里有 X"）。"""
+            i = src.find('\n    def %s(' % name)
+            if i < 0:
+                return ''
+            j = src.find('\n    def ', i + 5)
+            return src[i:j] if j > 0 else src[i:]
+
+        with io.open(os.path.join(BASE, 'py32', 'sp_worker.py'), encoding='utf-8') as f:
+            _w35 = f.read()
+        _long5 = ('do_scan', 'do_tscan', 'do_darkscan', 'do_darkbase', 'do_wlcal')
+        _miss = [n for n in _long5 if "self.mon.get('on')" not in _fn_seg(_w35, n)]
+        check('35a 后端 5 个长任务都拒绝"监测在跑"'
+              '（监测线程与扫描抢同一个 SR430 采样通道，且不报错）',
+              not _miss, '未拦的：%s' % _miss)
+
+        check('35b GUI 有"仪器忙"统一判据 _instr_busy（五类都算）',
+              'def _instr_busy(self, exclude=())' in _g34
+              and all(u"who.append('%s')" % k in _g34
+                      for k in (u'波长扫描', u'时间扫描', u'进光预检', u'光路监测'))
+              and 'who.append(self.aux_task)' in _g34)
+        check('35c 暗本底基线 / 暗本底扫描 / 波长标定 三个入口都过统一门禁'
+              '（原来一个检查都没有 ⇒ 命令只会排队、界面却已改状态）',
+              all('_instr_busy' in _fn_seg(_g34, n)
+                  for n in ('do_darkbase', 'do_darkscan', 'do_wlcal')))
+        check('35d 开始扫描 / 开始时间扫描 / 预检 / 光路监测 也都过统一门禁',
+              all('_instr_busy' in _fn_seg(_g34, n)
+                  for n in ('do_scan_start', 'do_tscan_start', 'do_precheck',
+                            'toggle_monitor')))
+        check('35e 断连时把 预检 / 监测 / 辅助任务 一并复位'
+              '（原来漏了 ⇒ 预检 pre[\'on\'] 永久为真，这个功能直接废掉）',
+              all(k in _fn_seg(_g34, '_disconnected') for k in
+                  ("self.pre = {'on': False", 'self.monitoring = False',
+                   'self.aux_task = None')))
+        check('35f cmd_end 兜底覆盖 暗本底 / 暗本底扫描 / 标定（提前 return 不发 *_done）',
+              "'darkbase', 'darkscan', 'wlcal'" in _g34)
+        check('35g 忙时按钮统一置灰（_reg_busy_btn 登记 + _apply_busy_ui 幂等刷新），'
+              '不再各页各管一摊',
+              'def _reg_busy_btn(' in _g34 and 'def _apply_busy_ui(' in _g34
+              and '_apply_busy_ui()' in _fn_seg(_g34, '_drain'))
+        check('35h 监测自己的「停止」键不被自己的忙态灰掉（own= 语义）',
+              "own='mon'" in _g34 and 'exclude=(own,)' in _g34)
+
         sp_worker.emit = _emit16
     finally:
         sp_worker.time.sleep = real_sleep
@@ -2808,7 +2864,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（34 组用例）')
+    print(' ✓ 全部通过（35 组用例）')
     print('=' * 64)
     return 0
 

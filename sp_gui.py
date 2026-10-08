@@ -355,6 +355,16 @@ class App:
         self._curve_rendered = 0        # 已画出的点数（避免同一帧重复重画）
         self.pre = {'on': False, 'left': 0, 'vals': []}   # 进光预检状态机
         self.pre_last_bad = False       # 上次预检不合格 → 启动扫描前要确认一次
+        # ★ 2026-10-09：辅助任务（暗本底基线 / 暗本底扫描 / 波长标定）的名字。
+        #   它们同样独占仪器，但原先**没有任何"忙"标记**：暗本底扫描跑着还能点
+        #   「开始扫描」，命令只会排到后端队尾（后端单线程串行），界面状态行却已经
+        #   被改写、曲线也被清空 —— 人看到"在跑"，仪器其实还没轮到。
+        #   给它一个名字，统一并入"仪器忙"判据（见 _instr_busy）。
+        self.aux_task = None
+        # 仪器忙时要置灰的按钮：[(控件, 空闲时的 state)]。各页用 _reg_busy_btn 登记，
+        # 由 _apply_busy_ui 统一刷新（见那里注释：不在每个分支手工开关，免得漏）。
+        self._busy_btns = []
+        self._busy_ui_state = None
         self._write_heartbeat()
         self._build_ui()
         self._spawn_worker()
@@ -573,12 +583,18 @@ class App:
         # ★ 2026-10-07（fun）：基线测量入口跟着"用它的模块"走。
         #   逐波长基线只服务波长扫描 ⇒ 按钮就放在这一行（暗本底选择旁边）。
         #   ⚠️ 同一行不能再塞别的 —— 冒烟测试会查行宽，1366×768 下超宽就截断。
-        tk.Button(r2c, text='测本波段基线', command=self.do_darkscan,
-                  font=F_CAPTION, bg=C_CARD, activebackground=C_HOVER
-                  ).pack(side='left', padx=(6, 4))
-        tk.Button(r2c, text='测定波长基线', command=self.do_darkbase,
-                  font=F_CAPTION, bg=C_CARD, activebackground=C_HOVER
-                  ).pack(side='left', padx=(0, 6))
+        # ★ 2026-10-09：这两个按钮都会独占仪器（逐波长 / 定波长采暗本底）
+        #   ⇒ 登记进"仪器忙时置灰"名单（见 _apply_busy_ui）。
+        self.btn_darkscan = tk.Button(r2c, text='测本波段基线', command=self.do_darkscan,
+                                      font=F_CAPTION, bg=C_CARD,
+                                      activebackground=C_HOVER)
+        self.btn_darkscan.pack(side='left', padx=(6, 4))
+        self.btn_darkbase = tk.Button(r2c, text='测定波长基线', command=self.do_darkbase,
+                                      font=F_CAPTION, bg=C_CARD,
+                                      activebackground=C_HOVER)
+        self.btn_darkbase.pack(side='left', padx=(0, 6))
+        self._reg_busy_btn(self.btn_darkscan)
+        self._reg_busy_btn(self.btn_darkbase)
         # ② reg：基线是**上次某个时刻留下来的**实测值、可能过时 ⇒ 归"登记"类，
         #   必须能看到是什么时候记的（措辞也统一成"登记于"，与同类的出口缝刻度一致）
         self.lbl_bg_note = tk.Label(r2c, text='', bg=C_BG, fg=sem_fg('reg'),
@@ -601,6 +617,7 @@ class App:
                                   width=14, font=F_EMPH, bg=C_PRIMARY, fg=C_CARD,
                                   activebackground=C_PRIMARY_DOWN)
         self.btn_scan.pack(side='left', padx=(0, 5))
+        self._reg_busy_btn(self.btn_scan)      # 开始键：任何任务忙就置灰（_apply_busy_ui）
         self.btn_scan_pause = tk.Button(r3, text='暂停', command=self.do_scan_pause,
                                         width=8, font=F_EMPH, bg=C_CARD,
                                         activebackground=C_HOVER, state='disabled')
@@ -613,9 +630,11 @@ class App:
         tk.Button(r3, text='终止（作废）', command=self.do_scan_terminate, width=12,
                   font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(0, 8))
-        tk.Button(r3, text='进光预检（连采 5 次）', command=self.do_precheck,
-                  font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
-                  ).pack(side='left', padx=(0, 8))
+        self.btn_precheck = tk.Button(r3, text='进光预检（连采 5 次）',
+                                      command=self.do_precheck, font=F_EMPH,
+                                      bg=C_CARD, activebackground=C_HOVER)
+        self.btn_precheck.pack(side='left', padx=(0, 8))
+        self._reg_busy_btn(self.btn_precheck)
         # ⑤ derived：点数 / 估算耗时 / 等效扫速都是**算出来的**，不是仪器给的
         #   ⇒ 走派生样式 + 「→ 」前缀（颜色会失真，前缀不会）
         self.lbl_scan_est = tk.Label(r3, text='', bg=C_BG, fg=sem_fg('derived'),
@@ -913,20 +932,78 @@ class App:
                        % why, fg=C_WARN)
 
 
+    # ================= 仪器占用（"忙"）统一判据 =================
+    def _instr_busy(self, exclude=()):
+        """现在有没有任务占着仪器？返回 (忙不忙, 谁在占)。
+
+        ★ 为什么要收口成一处（2026-10-09）：
+          这套系统只有**一个 SR430 采样通道 + 一台单色仪**，同一时刻只能有一个
+          "要连续采集"的任务在跑。改之前每个入口**各查各的**：
+            · `do_scan_start`  查了 scan / tscan —— 漏了"进光预检 / 光路监测 / 辅助任务"
+            · `do_tscan_start` 查了 tscan / scan / pre —— 漏了"光路监测 / 辅助任务"
+            · 暗本底基线 / 暗本底扫描 / 波长标定 —— **一个都没查**
+          于是"光路监测在跑时点开始扫描""暗本底扫描在跑时点开始扫描"这类跨页
+          冲突完全没人管。而且后端是**单线程串行**执行命令：冲突命令只会排到队尾，
+          界面状态却已经被改写 —— 人看到"在跑"，仪器其实还没轮到。
+
+        exclude = 允许跳过的名字（给"同一任务再点一次"这类场景留口）。
+        """
+        who = []
+        if 'scan' not in exclude and self.scan_active:
+            who.append('波长扫描')
+        if 'tscan' not in exclude and self.tscan_active:
+            who.append('时间扫描')
+        if 'pre' not in exclude and self.pre.get('on'):
+            who.append('进光预检')
+        if 'mon' not in exclude and self.monitoring:
+            who.append('光路监测')
+        if 'aux' not in exclude and self.aux_task:
+            who.append(self.aux_task)
+        return (bool(who), '、'.join(who))
+
+    def _reg_busy_btn(self, btn, normal='normal', own=None):
+        """登记一个"仪器忙时该置灰"的按钮（各页构建时调用一次）。
+
+        own = 这个按钮**属于哪个任务**。忙的恰好是它自己时**不置灰** ——
+        否则会出现"监测跑着、停止监测的按钮却灰了"这种死锁（见 _apply_busy_ui）。
+        """
+        self._busy_btns.append((btn, normal, own))
+
+    def _apply_busy_ui(self):
+        """按"仪器忙不忙"统一刷新那批按钮的可用性。幂等；只在状态翻转时动手。
+
+        ★ 放在 `_drain` 里每 120 ms 调一次 —— 这样**不用**在每个"任务开始/结束"
+          的分支里手工开关按钮（那种写法一定会漏，本文件已吃过好几次亏：
+          `_scan_busy` / `_tscan_busy` / `_disconnected` / `_on_cmd_end` 各管一摊，
+          新加一条任务就漏一处）。
+        """
+        busy, _who = self._instr_busy()
+        if busy == self._busy_ui_state:
+            return
+        self._busy_ui_state = busy
+        for btn, normal, own in self._busy_btns:
+            # 忙的是"它自己"时保持可用（例：监测运行中，停止监测键必须能点）
+            b = self._instr_busy(exclude=(own,))[0] if own else busy
+            try:
+                btn.config(state=('disabled' if b else normal))
+            except Exception:                # noqa: BLE001
+                pass
+
     def _scan_busy(self, on):
         """扫描中禁用「开始」、置灰相关输入，避免中途改参数。
 
         ★ 2026-10-07：「暂停」按钮**不跟着禁用** —— 暂停是扫描中随时可用的动作。
           中止也一直可用（暂停中点中止会立即结束，优先级高于继续）。
+        ★ 2026-10-09：开始键改由 `_apply_busy_ui` 统一管（任何任务忙就置灰），
+          这里只管本页"暂停键 / 档位框"的态与色 —— 单一来源，免得两处打架。
         """
         try:
-            self.btn_scan.config(
-                state='disabled' if on else 'normal',
-                bg=C_DISABLED if on else C_PRIMARY)
+            self.btn_scan.config(bg=C_DISABLED if on else C_PRIMARY)
             self.btn_scan_pause.config(state='normal' if on else 'disabled')
             self.cbo_step.config(state='disabled' if on else 'readonly')
         except Exception:                    # noqa: BLE001
             pass
+        self._apply_busy_ui()
         if not on:
             # 扫描结束/未开始 ⇒ 按钮回到"暂停"初始态
             self.scan_paused = False
@@ -946,6 +1023,13 @@ class App:
             return
         if self.tscan_active:
             self._log('时间扫描进行中，别同时跑波长扫描（两者都要独占 SR430）', 'warn')
+            return
+        # ★ 2026-10-09：把"进光预检 / 光路监测 / 辅助任务"也纳进来 ——
+        #   原来只查了 scan / tscan。于是"预检连采到一半点开始扫描"会让预检
+        #   剩下的采样被扫描的点顶掉、状态行互相覆盖（预检结论直接失真）。
+        busy, who = self._instr_busy(exclude=('scan', 'tscan'))
+        if busy:
+            self._log('仪器正忙（%s）—— 等它结束再开始扫描' % who, 'warn')
             return
         if self.pre_last_bad:
             if not messagebox.askokcancel(
@@ -1123,9 +1207,11 @@ class App:
                            command=self._tscan_refresh_estimate
                            ).pack(side='left', padx=(0, 6))
         # ★ 基线入口跟着用它的模块走（fun 2026-10-07）：时间扫描波长不动 ⇒ 只需定波长基线
-        tk.Button(r2b, text='测定波长基线', command=self.do_darkbase,
-                  font=F_CAPTION, bg=C_CARD, activebackground=C_HOVER
-                  ).pack(side='left', padx=(2, 6))
+        self.btn_tdarkbase = tk.Button(r2b, text='测定波长基线', command=self.do_darkbase,
+                                       font=F_CAPTION, bg=C_CARD,
+                                       activebackground=C_HOVER)
+        self.btn_tdarkbase.pack(side='left', padx=(2, 6))
+        self._reg_busy_btn(self.btn_tdarkbase)
         tk.Label(r2b, text='（默认不扣；换高压/光源后重测）',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
             side='left', padx=(0, 0))
@@ -1136,6 +1222,7 @@ class App:
                                    width=16, font=F_EMPH, bg=C_PRIMARY, fg=C_CARD,
                                    activebackground=C_PRIMARY_DOWN)
         self.btn_tscan.pack(side='left', padx=(0, 5))
+        self._reg_busy_btn(self.btn_tscan)
         self.btn_tscan_pause = tk.Button(r3, text='暂停',
                                          command=self.do_tscan_pause, width=8,
                                          font=F_EMPH, bg=C_CARD,
@@ -1258,12 +1345,11 @@ class App:
         ★ 2026-10-07：「暂停」按钮不跟着禁用（暂停中随时可继续或中止）。
         """
         try:
-            self.btn_tscan.config(
-                state='disabled' if on else 'normal',
-                bg=C_DISABLED if on else C_PRIMARY)
+            self.btn_tscan.config(bg=C_DISABLED if on else C_PRIMARY)
             self.btn_tscan_pause.config(state='normal' if on else 'disabled')
         except Exception:                    # noqa: BLE001
             pass
+        self._apply_busy_ui()
         if not on:
             self.tscan_paused = False
             try:
@@ -1322,8 +1408,10 @@ class App:
         if self.scan_active:
             self._log('波长扫描进行中，别同时跑时间扫描', 'warn')
             return
-        if self.pre['on']:
-            self._log('进光预检进行中，稍等', 'warn')
+        # ★ 2026-10-09：与 do_scan_start 用同一句判据（原来只查了 pre 一项）
+        busy_t, who_t = self._instr_busy(exclude=('tscan', 'scan'))
+        if busy_t:
+            self._log('仪器正忙（%s）—— 等它结束再开始时间扫描' % who_t, 'warn')
             return
         per = self._tscan_estimate(p['nrec'], p['bwth'], p['interval'])
         span = 0.0
@@ -1361,14 +1449,12 @@ class App:
         ★ 为什么需要：手持光纤时 660 nm 峰在五次扫描间差过 3.5 倍，
           而一次扫描要跑好几分钟。预检能在开跑前把"白跑一趟"挡掉。
         """
-        if self.pre['on']:
-            self._log('预检已在跑，稍等', 'warn')
-            return
-        if self.scan_active:
-            self._log('扫描进行中，别同时预检', 'warn')
-            return
-        if self.tscan_active:
-            self._log('时间扫描进行中，别同时预检', 'warn')
+        # ★ 2026-10-09：改成统一判据（原来查了 pre/scan/tscan，漏了光路监测与辅助任务）。
+        #   预检是"连采 N 次"——与监测的连续采样走同一条 sample 通道，
+        #   两边同时开必然互相顶掉采样点。
+        busy, who = self._instr_busy()
+        if busy:
+            self._log('仪器正忙（%s）—— 等它结束再预检' % who, 'warn')
             return
         self.pre = {'on': True, 'left': PRECHECK_N, 'vals': []}
         self.var_scan_state.set('进光预检中：连采 %d 次…' % PRECHECK_N)
@@ -1874,9 +1960,12 @@ class App:
             bar = tk.Frame(f1, bg=C_BG)
             bar.pack(fill='x', padx=8, pady=(4, 0))
             for text, cb in row_def:
-                tk.Button(bar, text=text, command=cb, width=14, font=F_EMPH,
-                          bg=C_CARD, activebackground=C_HOVER
-                          ).pack(side='left', padx=(0, 5))
+                _b = tk.Button(bar, text=text, command=cb, width=14, font=F_EMPH,
+                               bg=C_CARD, activebackground=C_HOVER)
+                _b.pack(side='left', padx=(0, 5))
+                # ★ 2026-10-09：这五个动作都会动仪器（「连接/重连」还会重初始化设备）
+                #   ⇒ 长任务跑着时置灰，免得点了只是排到后端队尾、却以为已生效。
+                self._reg_busy_btn(_b)
         tk.Label(f1, text='「标准配置」= SR430 + 单色仪（会动狭缝/摆镜，有声响）。'
                           '只配 SR430 请去「SR430 配置」页。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(anchor='w', padx=8, pady=(2, 0))
@@ -2347,8 +2436,10 @@ class App:
                  justify='center').pack(side='left')
         r_btn = tk.Frame(opt, bg=C_BG)
         r_btn.pack(fill='x', padx=8, pady=(4, 6))
-        tk.Button(r_btn, text='应用光学参数', command=self.do_optics, bg=C_CARD,
-                  font=F_BODY).pack(side='left', padx=(0, 6))
+        self.btn_optics = tk.Button(r_btn, text='应用光学参数', command=self.do_optics,
+                                    bg=C_CARD, font=F_BODY)
+        self.btn_optics.pack(side='left', padx=(0, 6))
+        self._reg_busy_btn(self.btn_optics)
         tk.Button(r_btn, text='恢复常用值', command=self.reset_optics, bg=C_CARD,
                   font=F_BODY).pack(side='left', padx=(0, 6))
         # ⑥ note：这是操作提醒（不是仪器给的数、也不是规格常数）⇒ 说明类样式
@@ -2402,13 +2493,16 @@ class App:
                                  width=14, font=F_EMPH, bg=C_PRIMARY, fg=C_CARD,
                                  activebackground=C_PRIMARY_DOWN)
         self.btn_mon.pack(side='left', padx=(0, 8))
+        # own='mon'：监测自己跑着时要保持可点（否则"停止监测"被自己灰掉，成死锁）
+        self._reg_busy_btn(self.btn_mon, own='mon')
         tk.Label(r_mon, text='连续采样看稳定性，再点一次停止。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
         r_cal = tk.Frame(cal, bg=C_BG)
         r_cal.pack(fill='x', padx=8, pady=(4, 0))
-        tk.Button(r_cal, text='波长标定（Hg 253.65）', command=self.do_wlcal,
-                  font=F_EMPH, bg=C_CARD
-                  ).pack(side='left', padx=(0, 6))
+        self.btn_wlcal = tk.Button(r_cal, text='波长标定（Hg 253.65）',
+                                   command=self.do_wlcal, font=F_EMPH, bg=C_CARD)
+        self.btn_wlcal.pack(side='left', padx=(0, 6))
+        self._reg_busy_btn(self.btn_wlcal)
         # ★ 2026-10-07（fun）：基线测量按钮**移到了各自的扫描模块** ——
         #   逐波长基线只服务波长扫描 → 放在「波长扫描」页
         #   定波长基线波长固定时用 → 两个扫描页各有一个入口
@@ -2416,9 +2510,10 @@ class App:
         #   冒烟测试实测超宽 134 px ⇒ 1366×768 会截断）。
         tk.Label(r_cal, text='基线测量已移到各自模块：',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left', padx=(0, 4))
-        tk.Button(r_cal, text='恢复单色仪标准值', command=self.do_setup_mono,
-                  font=F_EMPH, bg=C_CARD
-                  ).pack(side='left', padx=(0, 6))
+        self.btn_setup_mono = tk.Button(r_cal, text='恢复单色仪标准值',
+                                        command=self.do_setup_mono, font=F_EMPH, bg=C_CARD)
+        self.btn_setup_mono.pack(side='left', padx=(0, 6))
+        self._reg_busy_btn(self.btn_setup_mono)
         tk.Label(cal, text='基线测量在各扫描页内。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(anchor='w', padx=8, pady=(2, 0))
         tk.Label(cal, text='会设入缝 10 µm、出口摆镜位置 1（有电机声响属正常）；不碰 SR430。',
@@ -2595,8 +2690,10 @@ class App:
         head.pack(fill='x', pady=(0, 5))
         r_head = tk.Frame(head, bg=C_BG)
         r_head.pack(fill='x', padx=8, pady=(4, 0))
-        tk.Button(r_head, text='读取配置', command=self.do_sr430_read, bg=C_CARD,
-                  font=F_BODY).pack(side='left', padx=(0, 6))
+        self.btn_sr_read = tk.Button(r_head, text='读取配置', command=self.do_sr430_read,
+                                     bg=C_CARD, font=F_BODY)
+        self.btn_sr_read.pack(side='left', padx=(0, 6))
+        self._reg_busy_btn(self.btn_sr_read)
         self.lbl_sr_state = tk.Label(r_head, text='● 未读取', fg=C_IDLE, bg=C_BG,
                                      font=F_BODY_B)
         self.lbl_sr_state.pack(side='left')
@@ -2606,8 +2703,11 @@ class App:
         self.var_dev = tk.StringVar(value='仪器状态：点「读取配置」刷新')
         tk.Label(r_head, textvariable=self.var_dev, bg=C_BG, fg=sem_fg('readout'),
                  font=sem_font('readout')).pack(side='left', padx=10)
-        tk.Button(r_head, text='只恢复 SR430 标准值', command=self.do_setup_sr430,
-                  bg=C_CARD, font=F_BODY).pack(side='right', padx=0)
+        self.btn_sr_reset = tk.Button(r_head, text='只恢复 SR430 标准值',
+                                      command=self.do_setup_sr430,
+                                      bg=C_CARD, font=F_BODY)
+        self.btn_sr_reset.pack(side='right', padx=0)
+        self._reg_busy_btn(self.btn_sr_reset)
 
         # 一行小字：列说明 + 「与 SR430 面板对表」的读数
         #   面板上 "Y = .. cnts" 就是光标那根柱子的计数；峰值那根按下 [PEAK] 后 Y 应等于我们的峰值
@@ -2698,9 +2798,10 @@ class App:
         tk.Label(foot, text='只写有差异的项，写完自动回读核对。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
             side='left', padx=8, pady=6)
-        tk.Button(foot, text='应用修改（写后自动读回核对）', command=self.do_sr430_set,
-                  bg=C_CARD, font=F_BODY_B
-                  ).pack(side='right', padx=8, pady=6)
+        self.btn_sr_apply = tk.Button(foot, text='应用修改（写后自动读回核对）',
+                                      command=self.do_sr430_set, bg=C_CARD, font=F_BODY_B)
+        self.btn_sr_apply.pack(side='right', padx=8, pady=6)
+        self._reg_busy_btn(self.btn_sr_apply)
 
     def _sr_mark_dirty(self):
         self.sr_dirty = True
@@ -2898,6 +2999,27 @@ class App:
             self.var_tscan_state.set('★ 与常驻服务失联 —— 时间扫描已中断，结局未知')
             self._log('★ 时间扫描期间与常驻服务失联：后端已不在，已落盘的点仍在 CSV 里。',
                       'err')
+        # ★ 2026-10-09：进光预检 / 光路监测 / 辅助任务此前**没有复位**，后果很具体：
+        #   · 预检：pre['on'] 永远是 True ⇒ 之后每次点「进光预检」都只回一句
+        #     "已在跑"（重启服务也还是），这个功能等于废掉；
+        #   · 监测：按钮停在"■ 停止监测"（红），点它只会发送失败。
+        if self.pre.get('on'):
+            self.pre = {'on': False, 'left': 0, 'vals': []}
+            self._log('★ 进光预检期间与常驻服务失联：预检作废（可重新预检）。', 'err')
+        if self.monitoring:
+            self.monitoring = False
+            try:
+                self.btn_mon.config(text='▶ 光路监测', bg=C_PRIMARY,
+                                    activebackground=C_PRIMARY_DOWN)
+            except Exception:                # noqa: BLE001
+                pass
+            self._log('★ 光路监测期间与常驻服务失联：监测已停止，已采到的点仍在 '
+                      'gui_monitor_*.csv 里。', 'err')
+        if self.aux_task:
+            self._log('★ %s 期间与常驻服务失联：该任务已中断，结局未知。'
+                      % self.aux_task, 'err')
+            self.aux_task = None
+        self._apply_busy_ui()
         self._log('★ 常驻服务已断开（%s）—— 顶部状态已全部置为"未连接"。'
                   '要恢复：回「统一管理」页点「连接 / 重连」，或直接双击 '
                   'RUN_SPECTRO_GUI.bat 重开本程序。' % (why or '原因未明'), 'err')
@@ -2932,6 +3054,10 @@ class App:
             pass
         except tk.TclError:
             return
+        # ★ 每轮顺带刷一次"仪器忙"按钮可用性（2026-10-09）——
+        #   幂等 + 状态翻转才动手，所以放在这里最省心：任何任务开始/结束都不用
+        #   记着去改按钮（那种写法一定会漏），见 _apply_busy_ui。
+        self._apply_busy_ui()
         # ★ 兜底存活探测（2026-10-08）：接收线程若因意外异常结束，
         #   EOF 那条路就走不到，界面会一直以为还连着。每 120 ms 查一次很便宜。
         if (self.sock is not None and not self._sock_lost
@@ -3219,6 +3345,7 @@ class App:
             self.lbl_prog.config(text='%s  %d/%d  %s'
                                  % (ev.get('what', ''), done, total, ev.get('text', '')))
         elif t == 'baseline':
+            self.aux_task = None
             self.lbl_prog.config(text='')
             self.pbar['value'] = 0
             self._log('暗本底基线：%.0f ± %.0f cps（CV %.1f%%，%d 点）'
@@ -3230,6 +3357,7 @@ class App:
             self._refresh_bg_note(str(self.var_bg.get() or 'none'))
         elif t == 'baseline_scan':
             # ★ 2026-10-07 逐波长暗本底基线（fun 提的设计）
+            self.aux_task = None
             self.lbl_prog.config(text='')
             self.pbar['value'] = 0
             if ev.get('terminated'):
@@ -3256,6 +3384,7 @@ class App:
                                 '「扣扫描基线」，扫描就会按波长逐点扣减。'
                                 % (ev['n'], ev['wl_min'], ev['wl_max'], ev['mean']))
         elif t == 'wlcal':
+            self.aux_task = None
             self.lbl_prog.config(text='')
             self.pbar['value'] = 0
             msg = ('标称 %.4f nm\n实测峰位 %.4f nm\n峰计数 %.0f cps（背景 %.0f）\n'
@@ -3329,6 +3458,19 @@ class App:
                 pass
             self.var_tscan_state.set('后端已结束这条命令，但没有回报完成事件 → 界面已复位')
             self._log('★ 后端结束了时间扫描命令却没有完成事件 → 界面已复位。', 'warn')
+        elif head in ('darkbase', 'darkscan', 'wlcal') and self.aux_task:
+            # ★ 2026-10-09：辅助任务（暗本底基线 / 暗本底扫描 / 波长标定）同样会
+            #   在前置条件不满足时**只打日志就 return**，不发 *_done 事件。
+            #   界面若不复位，就会一直以为"正在测暗本底"，而且挡住后续所有启动。
+            name = self.aux_task
+            self.aux_task = None
+            self.pbar['value'] = 0
+            self.lbl_prog.config(text='')
+            self.var_scan_state.set('后端已结束这条命令，但没有回报结果 → 界面已复位')
+            self._log('★ 后端结束了「%s」却没有结果事件 → 界面已复位。'
+                      '原因看后端最后那条红/橙提示（例如"需要 SR430 与单色仪都在线"）。'
+                      % name, 'warn')
+            self._apply_busy_ui()
 
     # ---------- 日志（分级 / 过滤 / 搜索 / 上限 / 导出）----------
     @staticmethod
@@ -3531,6 +3673,12 @@ class App:
         self.send('hv:%s' % v)
 
     def do_once(self):
+        # ★ 2026-10-09：预检期间禁止插单次读数 —— sample 事件不带"是谁要的"标记，
+        #   手动点一次会被 _precheck_feed 当成预检的第 N 次采样吃掉，CV 直接算歪。
+        if self.pre.get('on'):
+            self._log('进光预检进行中，别插单次读数（会顶掉预检的采样、把 CV 算歪）',
+                      'warn')
+            return
         self.send('once')
 
     def do_stop_daemon(self):
@@ -3538,6 +3686,18 @@ class App:
 
         需要在 LabVIEW 等程序里独占仪器时，先点这个。
         """
+        # ★ 2026-10-09：有任务在跑时先劝一句 —— 服务退出会立刻归零高压、关掉设备
+        #   句柄，而正在跑的扫描仍在用它（后端 runner 是独立线程，shutdown 不会
+        #   叫停它）⇒ 后面所有点都是"无增益"的假数据，且不报错。
+        busy, who = self._instr_busy()
+        if busy and not messagebox.askokcancel(
+                '有任务在跑',
+                '当前有任务进行中（%s）。\n\n'
+                '停止常驻服务会立刻归零高压并释放仪器连接 —— 正在跑的任务会拿到'
+                '"无增益"的假数据。\n\n'
+                '建议先在对应页面「终止」，再停服务。仍要现在停吗？' % who):
+            self._log('已取消（有任务在跑，先不停常驻服务）', 'issue')
+            return
         if not messagebox.askokcancel(
                 '停止常驻服务',
                 '将停止后台常驻服务，它会：\n'
@@ -3562,6 +3722,12 @@ class App:
         self.root.after(600, self.on_close)
 
     def do_wlcal(self):
+        # ★ 2026-10-09：独占仪器的动作，先过统一门禁（原来一个检查都没有）。
+        #   标定要扫 Hg 谱线，跑到一半被主扫描顶掉会直接毁掉标定结论。
+        busy, who = self._instr_busy()
+        if busy:
+            self._log('仪器正忙（%s）—— 等它结束再做波长标定' % who, 'warn')
+            return
         if not messagebox.askokcancel(
                 '波长标定',
                 '将用 Hg 灯 253.65 nm 谱线做波长标定，约 2 分钟。\n\n'
@@ -3572,15 +3738,22 @@ class App:
                 '继续？'):
             return
         self.pbar['value'] = 0
+        self.aux_task = '波长标定'
         self.send('wlcal:253.65,2.0,0.1')
 
     def do_darkbase(self):
+        # ★ 2026-10-09：独占仪器的动作，先过统一门禁（原来一个检查都没有）
+        busy, who = self._instr_busy()
+        if busy:
+            self._log('仪器正忙（%s）—— 等它结束再测暗本底基线' % who, 'warn')
+            return
         if not messagebox.askokcancel(
                 '暗本底基线',
                 '将采 30 点（约 70 秒）暗本底。\n\n开始前请遮光：关灯、遮住光纤收光端。\n'
                 '建议高压保持工作点 −1000 V，这样基线可与实测数据直接相减。\n\n继续？'):
             return
         self.pbar['value'] = 0
+        self.aux_task = '暗本底基线'
         self.send('darkbase:30')
 
     def do_darkscan(self):
@@ -3597,6 +3770,13 @@ class App:
             self._log('暗本底扫描基线被拒：%s' % err, 'issue')
             messagebox.showwarning('参数有误', err)
             return
+        # ★ 2026-10-09：暗本底扫描独占仪器（逐波长、几分钟起）——原来这里
+        #   **一个互斥检查都没有**：扫描跑着点它，命令只会排到后端队尾，
+        #   但 _curve_reset 已经把手上的谱清空、状态行也改成了"正在测暗本底"。
+        busy, who = self._instr_busy()
+        if busy:
+            self._log('仪器正忙（%s）—— 等它结束再测暗本底扫描基线' % who, 'warn')
+            return
         if not messagebox.askokcancel(
                 '暗本底扫描基线',
                 '将按当前扫描范围遮光逐波长测暗本底：\n\n'
@@ -3612,6 +3792,7 @@ class App:
         # 曲线先清空，否则会和上一次扫描的谱混在一起（基线要能单独看）
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0
+        self.aux_task = '暗本底扫描基线'     # ★ 计入"仪器忙"，跑完/被拒由事件与兜底复位
         self.send('darkscan:start=%g,stop=%g,step=%g,nrec=%d,bwth=%d'
                   % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth']))
         self.var_scan_state.set('正在测暗本底扫描基线（遮光，勿动仪器）…')
@@ -3620,6 +3801,12 @@ class App:
 
     def toggle_monitor(self):
         if not self.monitoring:
+            # ★ 2026-10-09：启动监测前过统一门禁 —— 监测是"连续采样"，与扫描/
+            #   预检/暗本底抢同一个 SR430 采样通道，必须双向互斥（原来双向都没查）。
+            busy, who = self._instr_busy(exclude=('mon',))
+            if busy:
+                self._log('仪器正忙（%s）—— 等它结束再开光路监测' % who, 'warn')
+                return
             self.peak = 0.0
             self.samples = []
             self.last_elapsed = None        # 时间计数与采样间隔按"每次监测"重新计
