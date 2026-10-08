@@ -1860,9 +1860,9 @@ class App:
                           ).pack(side='left', padx=(0, 5))
         tk.Label(f1, text='「标准配置」= SR430 + 单色仪（会动狭缝/摆镜，有声响）。'
                           '只配 SR430 请去「SR430 配置」页。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(2, 0))
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(anchor='w', padx=8, pady=(2, 0))
         tk.Label(f1, text='「触发链路自检」采一次样，判断"为什么没计数"；只读，不改仪器。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(2, 6))
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(anchor='w', padx=8, pady=(2, 6))
 
         # 框架②：PMT 高压
         f2 = tk.LabelFrame(box, text=' PMT 高压 ', bg=C_BG, font=F_EMPH_B)
@@ -1878,14 +1878,22 @@ class App:
                            bg=C_CARD, activebackground=C_HOVER)
             _b.pack(side='left', padx=(0, 5))
             self._hv_btns.append(_b)
+        # ⚠ 这一行是**三态状态行**（未开高压 / 在工作点 ✅ / 偏离告警），颜色由
+        #   _refresh_hv_warn 按语义给绿/红 —— 属日志色系，不是六类文字，故不走 sem()。
         self.lbl_hv_warn = tk.Label(f2, text='', bg=C_BG, fg=C_BAD, font=F_CAPTION)
         self.lbl_hv_warn.pack(anchor='w', padx=8, pady=(0, 6))
-        self.lbl_hv_mode = tk.Label(f2, text='', bg=C_BG, fg=C_SUB,
-                                    font=F_CAPTION, wraplength=520, justify='left')
+        # ⑥ note：这是"增压方式意味着什么"的说明（随选择变）⇒ base 走说明类；
+        #   Local 时上层把颜色覆盖成 C_WARN（那是"警告"态，不是说明本身的颜色）
+        self.lbl_hv_mode = tk.Label(f2, text='', bg=C_BG,
+                                    fg=sem_fg('note'), font=sem_font('note'),
+                                    wraplength=520, justify='left')
         self.lbl_hv_mode.pack(anchor='w', padx=8, pady=(2, 6))
-        tk.Label(f2, text='高压 = −AUX2 × 138.1，工作点 −1000 V。增压方式在'
-                          '「实验采集 → 采集模式」页登记。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(2, 6))
+        # ④ const：HV = −AUX2 × 138.1 是**固定的换算规格**（改不了）⇒ 恒定类 + 「规格：」前缀，
+        #   免得有人去找 138.1 的输入框（规范 §四对照表点名的风险点）
+        tk.Label(f2, text=marked('const',
+                         '高压 = −AUX2 × 138.1，工作点 −1000 V。增压方式在'
+                         '「实验采集 → 采集模式」页登记。'),
+                 bg=C_BG, fg=sem_fg('const'), font=sem_font('const')).pack(anchor='w', padx=8, pady=(2, 6))
         # 让按钮态与已登记的增压方式一致（页建完后再同步一次）
         self._sync_hv_mode(save=False)
 
@@ -1906,11 +1914,11 @@ class App:
         tk.Label(f3, text='常驻服务握着仪器连接；停掉后需重新「连接 / 重连」。'
                           '「导出配置」把光学条件与两份暗本底基线打包成一个文件'
                           '（重装系统 / 换机器前先导一次，不然基线要重测）。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
                  wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(4, 6))
         tk.Label(f3, text='★ 换机器 / 更新版本的完整顺序见'
                           ' docs\\contract\\版本更新与回滚流程.md。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
                  wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(0, 6))
 
     # ---------- 标签页①-1：实验采集组 · 采集模式（接线方式登记）----------
@@ -2000,7 +2008,7 @@ class App:
                           '电位器，并把真实值记进实验记录（数据头里的 HV 不可信）。'
                           if local else
                           '增压方式 = Remote（程序控压）：高压经 AUX2 设定，可读回核对。'),
-                    fg=(C_WARN if local else C_SUB))
+                    fg=(C_WARN if local else sem_fg('note')))
             except Exception:                        # noqa: BLE001
                 pass
         if getattr(self, 'lbl_mode_state', None) is not None:
