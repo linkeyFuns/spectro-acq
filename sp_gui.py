@@ -2297,13 +2297,16 @@ class App:
                   font=F_BODY).pack(side='left', padx=(0, 6))
         tk.Button(r_btn, text='恢复常用值', command=self.reset_optics, bg=C_CARD,
                   font=F_BODY).pack(side='left', padx=(0, 6))
-        tk.Label(r_btn, text='切光栅要 56~62 s（超时须 ≥120 s）', bg=C_BG, fg=C_SUB,
-                 font=F_CAPTION).pack(side='left', padx=(6, 0))
+        # ⑥ note：这是操作提醒（不是仪器给的数、也不是规格常数）⇒ 说明类样式
+        tk.Label(r_btn, text='切光栅要 56~62 s（超时须 ≥120 s）', bg=C_BG,
+                 fg=sem_fg('note'), font=sem_font('note')).pack(side='left', padx=(6, 0))
         # 闪耀波长实测值（2026-09-17/18 连机读出）—— 写在这里，免得再选错光栅
-        tk.Label(opt, text='光栅：1 = 闪耀 300 nm（UV 段最优）　2 = 闪耀 850 nm（可见-近红外最优）'
-                           '　·　两片效率分界约 %.0f nm　·　第 3 位空置'
-                 % grating_cross_nm(),
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(0, 6))
+        # ④ const：光栅的**物理/规格属性**（闪耀波长、效率分界）改不了 ⇒ 恒定类 + 「规格：」前缀，
+        #   与下方的操作说明（note，无前缀）一眼分开
+        tk.Label(opt, text=marked('const',
+                         '光栅：1 = 闪耀 300 nm（UV 段最优）　2 = 闪耀 850 nm（可见-近红外最优）'
+                         '　·　两片效率分界约 %.0f nm　·　第 3 位空置' % grating_cross_nm()),
+                 bg=C_BG, fg=sem_fg('const'), font=sem_font('const')).pack(anchor='w', padx=8, pady=(0, 6))
 
         # 出口手动狭缝：程序读不到（无电机/无编码器），只能人工读刻度后登记
         opt2 = tk.LabelFrame(box, text=' 出口狭缝（手动 · 程序读不到） ',
@@ -2318,14 +2321,16 @@ class App:
                  justify='center').pack(side='left')
         tk.Button(r_exit, text='登记本次', command=self.save_exit_slit, bg=C_CARD,
                   font=F_BODY).pack(side='left', padx=6)
-        self.lbl_exit_calc = tk.Label(r_exit, text='', bg=C_BG, fg=C_SUB,
-                                      font=F_CAPTION)
+        # ② reg：出口手动狭缝是**人手读刻度登记的**，可能过时 ⇒ 归"登记"类（深色 + 登记时间），
+        #   与下面"程序读不到…"的说明（note，灰小字）明确分开
+        self.lbl_exit_calc = tk.Label(r_exit, text='', bg=C_BG,
+                                      fg=sem_fg('reg'), font=sem_font('reg'))
         self.lbl_exit_calc.pack(side='left')
-        # ★ 说明只留必要的操作信息：不讲换算历史，只讲"必须每次登记"这件事
+        # ★ 说明只留必要的操作信息：不讲换算历史，只讲"必须每次登记"这件事（⑥ note）
         tk.Label(opt2, text='程序读不到（无电机/编码器）—— 每次测量前请读旋钮刻度并登记'
                             '（螺旋刻度满量程 300 小格，填超范围会红字提示）；'
                             '刻度无固定换算，不要当缝宽 µm 用；数据文件会连登记时间一起记下。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(4, 6))
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(anchor='w', padx=8, pady=(4, 6))
         if sp_optics is not None:
             try:
                 self.var_exit.set(sp_optics.exit_slit_text())
@@ -2344,7 +2349,7 @@ class App:
                                  activebackground=C_PRIMARY_DOWN)
         self.btn_mon.pack(side='left', padx=(0, 8))
         tk.Label(r_mon, text='连续采样看稳定性，再点一次停止。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left')
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
         r_cal = tk.Frame(cal, bg=C_BG)
         r_cal.pack(fill='x', padx=8, pady=(4, 0))
         tk.Button(r_cal, text='波长标定（Hg 253.65）', command=self.do_wlcal,
@@ -2356,14 +2361,14 @@ class App:
         #   这里只留说明，**必须独占一行**（同 r_cal 那行已挤 3 个控件，
         #   冒烟测试实测超宽 134 px ⇒ 1366×768 会截断）。
         tk.Label(r_cal, text='基线测量已移到各自模块：',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left', padx=(0, 4))
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left', padx=(0, 4))
         tk.Button(r_cal, text='恢复单色仪标准值', command=self.do_setup_mono,
                   font=F_EMPH, bg=C_CARD
                   ).pack(side='left', padx=(0, 6))
         tk.Label(cal, text='基线测量在各扫描页内。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(2, 0))
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(anchor='w', padx=8, pady=(2, 0))
         tk.Label(cal, text='会设入缝 10 µm、出口摆镜位置 1（有电机声响属正常）；不碰 SR430。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(anchor='w', padx=8, pady=(4, 6))
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(anchor='w', padx=8, pady=(4, 6))
 
     # ---------- 右栏：日志 ----------
     def _build_log(self, parent):
@@ -3606,7 +3611,9 @@ class App:
             self.lbl_exit_calc.config(text=hint, fg=C_ERR)
             return
         tail = ('（上次登记 %s）' % ts) if ts else ''
-        self.lbl_exit_calc.config(text=hint + tail, fg=C_SUB)
+        # ② reg：登记值正常态用登记类样式（深色），比说明文字更醒目、一看就是"人填的值"；
+        #   empty/out 两态仍由上层用 C_WARN / C_ERR 覆盖（那是"有问题"的状态，不是登记值本身）
+        self.lbl_exit_calc.config(text=hint + tail, fg=sem_fg('reg'))
 
     def save_exit_slit(self):
         """登记出口手动狭缝的值。

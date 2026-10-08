@@ -1,0 +1,9 @@
+style(ui): 单色仪与光路页文字按信息来源统一（第三批）
+
+- 光栅闪耀波长/效率分界等物理规格 → const + "规格：" 前缀
+- 出口手动狭缝登记值显示 → reg（深色 + 登记时间，不再像灰说明）
+- 切光栅耗时提醒/出口缝操作说明/光路监测与基线去向说明 → note
+- update_exit_calc 登记值正常态由 C_SUB 改为 C_REG
+- 全部走 sem()/marked()，无裸字体/颜色字面量
+- 同步 界面文字与控件风格规范.md §四/§五、VERSION 1.6.2-rc1、CHANGELOG.md
+- 守卫：sem() 18→35 处；check_gui_style/gui_smoke_test/check_eol 三件套全绿
