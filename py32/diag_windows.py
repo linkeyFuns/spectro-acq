@@ -126,7 +126,7 @@ def main():
                 for m in sorted(set(gpib)):
                     print('    ✓ %s' % m)
             else:
-                print('    ✗ 一个都没有 → 该进程**没有加载** VISA / GPIB 库')
+                print('    ✗ 一个都没有 → 该进程「没有加载」 VISA / GPIB 库')
 
     print()
     print('=' * 70)

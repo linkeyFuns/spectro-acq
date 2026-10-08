@@ -89,6 +89,9 @@ from sp_style import (  # noqa: E402
     F_REG, C_REG, F_CONST, C_CONST,
     F_DERIVED, C_DERIVED, F_NOTE, C_NOTE,
     F_PARAM, C_PARAM,
+    # ---- 控件字号两档（2026-10-09）：按钮别再用 F_CAPTION / 裸字号 ----
+    # 规则与例外见 sp_style.py「控件的字号档」；验收在 gui_smoke_test 第 8 节
+    F_BTN_PRIMARY, F_BTN,
     sem, sem_font, sem_fg, marked,
 )
 
@@ -532,7 +535,8 @@ class App:
             var.trace_add('write', lambda *a: self._scan_refresh_estimate())
         tk.Label(r1, text='步长 nm', bg=C_BG, font=F_BODY).pack(side='left', padx=(12, 2))
         self.cbo_step = ttk.Combobox(r1, textvariable=self.var_step, width=6,
-                                     state='readonly', values=list(SCAN_STEPS))
+                                     state='readonly', values=list(SCAN_STEPS),
+                                     font=F_BODY)
         self.cbo_step.pack(side='left')
         self.cbo_step.bind('<<ComboboxSelected>>', lambda _e: self._scan_refresh_estimate())
         # 占位间隔（**不是文字**）：空 Frame 顶开 6 px。别再用空 Label 冒充 ——
@@ -557,9 +561,11 @@ class App:
         #   勾上后每个波长多写一行 1025 列（波长 + 1024 个 bin 计数），
         #   文件明显变大（300 点约 300×1025 个数 ≈ 3 MB）。
         self.var_bins = tk.BooleanVar(value=False)
+        # ★ 2026-10-09 控件字号统一：复选框是"选项"不是"动作" ⇒ 次级按钮档；
+        #   标签色也用主文字色（原来比它左边的字段名还淡，看着像不可点）
         tk.Checkbutton(r2, text='存全 bin（3D）', variable=self.var_bins,
-                       bg=C_BG, fg=C_SUB, activebackground=C_BG,
-                       selectcolor=C_CARD, font=F_CAPTION
+                       bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                       selectcolor=C_CARD, font=F_BTN
                        ).pack(side='left', padx=(12, 0))
         tk.Label(r2, text='信号弱就加大 nrec',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
@@ -576,8 +582,8 @@ class App:
         self.var_bg = tk.StringVar(value='none')
         for val, txt in (('scan', '扣扫描基线'), ('fixed', '扣定波长基线'), ('none', '不扣')):
             tk.Radiobutton(r2c, text=txt, value=val, variable=self.var_bg,
-                           bg=C_BG, fg=C_SUB, activebackground=C_BG,
-                           selectcolor=C_CARD, font=F_CAPTION,
+                           bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                           selectcolor=C_CARD, font=F_BTN,
                            command=self._scan_refresh_estimate
                            ).pack(side='left', padx=(0, 8))
         # ★ 2026-10-07（fun）：基线测量入口跟着"用它的模块"走。
@@ -586,11 +592,11 @@ class App:
         # ★ 2026-10-09：这两个按钮都会独占仪器（逐波长 / 定波长采暗本底）
         #   ⇒ 登记进"仪器忙时置灰"名单（见 _apply_busy_ui）。
         self.btn_darkscan = tk.Button(r2c, text='测本波段基线', command=self.do_darkscan,
-                                      font=F_CAPTION, bg=C_CARD,
+                                      font=F_BTN, bg=C_CARD,
                                       activebackground=C_HOVER)
         self.btn_darkscan.pack(side='left', padx=(6, 4))
         self.btn_darkbase = tk.Button(r2c, text='测定波长基线', command=self.do_darkbase,
-                                      font=F_CAPTION, bg=C_CARD,
+                                      font=F_BTN, bg=C_CARD,
                                       activebackground=C_HOVER)
         self.btn_darkbase.pack(side='left', padx=(0, 6))
         self._reg_busy_btn(self.btn_darkscan)
@@ -614,24 +620,24 @@ class App:
         r3 = tk.Frame(pf, bg=C_BG)
         r3.pack(fill='x', padx=8, pady=(5, 0))
         self.btn_scan = tk.Button(r3, text='▶ 开始扫描', command=self.do_scan_start,
-                                  width=14, font=F_EMPH, bg=C_PRIMARY, fg=C_CARD,
+                                  width=14, font=F_BTN_PRIMARY, bg=C_PRIMARY, fg=C_CARD,
                                   activebackground=C_PRIMARY_DOWN)
         self.btn_scan.pack(side='left', padx=(0, 5))
         self._reg_busy_btn(self.btn_scan)      # 开始键：任何任务忙就置灰（_apply_busy_ui）
         self.btn_scan_pause = tk.Button(r3, text='暂停', command=self.do_scan_pause,
-                                        width=8, font=F_EMPH, bg=C_CARD,
+                                        width=8, font=F_BTN_PRIMARY, bg=C_CARD,
                                         activebackground=C_HOVER, state='disabled')
         self.btn_scan_pause.pack(side='left', padx=(0, 5))
         tk.Button(r3, text='中止（保留数据）', command=self.do_scan_cancel, width=14,
-                  font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
+                  font=F_BTN_PRIMARY, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(0, 5))
         # ★ 终止 = 立即停且当前点作废；中止 = 当前点采完即停、数据保留可续扫。
         #   两个都给是因为数据处理口径不同：中止的谱能接着扫，终止的那次不算数。
         tk.Button(r3, text='终止（作废）', command=self.do_scan_terminate, width=12,
-                  font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
+                  font=F_BTN_PRIMARY, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(0, 8))
         self.btn_precheck = tk.Button(r3, text='进光预检（连采 5 次）',
-                                      command=self.do_precheck, font=F_EMPH,
+                                      command=self.do_precheck, font=F_BTN_PRIMARY,
                                       bg=C_CARD, activebackground=C_HOVER)
         self.btn_precheck.pack(side='left', padx=(0, 8))
         self._reg_busy_btn(self.btn_precheck)
@@ -662,7 +668,7 @@ class App:
                          ('另存数据 (CSV)', self.do_export_csv),
                          ('导出摘要 (TXT)', self.do_export_summary),
                          ('打开输出目录', self.do_open_outdir)):
-            tk.Button(re_, text=text, command=cb, font=F_BODY, bg=C_CARD,
+            tk.Button(re_, text=text, command=cb, font=F_BTN, bg=C_CARD,
                       activebackground=C_HOVER).pack(side='left', padx=(0, 6))
         # ⑥ note 作底；有数据后由事件覆盖成 C_OK / C_WARN（三态状态行，日志色系）
         self.lbl_export = tk.Label(re_, text='扫描完成后可导出', bg=C_BG,
@@ -1104,11 +1110,11 @@ class App:
         if not messagebox.askokcancel(
                 '终止扫描',
                 '与「中止」的区别：\n\n'
-                '  中止 = 当前点采完就停，**已采数据全部保留**，可续扫\n'
-                '  终止 = 立即停，**当前点作废不落盘**，这次数据整体不算数\n\n'
+                '  中止 = 当前点采完就停，「已采数据全部保留」，可续扫\n'
+                '  终止 = 立即停，「当前点作废不落盘」，这次数据整体不算数\n\n'
                 '确认终止吗？（本次已采的点仍会保留在文件里）'):
             return
-        self._log('已请求**终止**扫描（立即停，当前点作废）', 'issue')
+        self._log('已请求「终止」扫描（立即停，当前点作废）', 'issue')
         self.send('terminate')
 
     def do_scan_pause(self):
@@ -1167,7 +1173,7 @@ class App:
         tk.Label(r1, text='（cur = 用当前波长不动）', bg=C_BG, fg=sem_fg('note'),
                  font=sem_font('note')).pack(side='left', padx=(4, 10))
         tk.Button(r1, text='取当前波长', command=self.do_tscan_use_current,
-                  font=F_BODY, bg=C_CARD, activebackground=C_HOVER
+                  font=F_BTN, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(0, 10))
         for label, var, wdt in (('点数 n', self.var_tn, 6),
                                 ('时长 秒', self.var_tdur, 6)):
@@ -1202,13 +1208,13 @@ class App:
                  font=F_BODY).pack(side='left', padx=(6, 2))
         for val, txt in (('fixed', '扣定波长基线'), ('none', '不扣')):
             tk.Radiobutton(r2b, text=txt, value=val, variable=self.var_tbg,
-                           bg=C_BG, fg=C_SUB, activebackground=C_BG,
-                           selectcolor=C_CARD, font=F_CAPTION,
+                           bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                           selectcolor=C_CARD, font=F_BTN,
                            command=self._tscan_refresh_estimate
                            ).pack(side='left', padx=(0, 6))
         # ★ 基线入口跟着用它的模块走（fun 2026-10-07）：时间扫描波长不动 ⇒ 只需定波长基线
         self.btn_tdarkbase = tk.Button(r2b, text='测定波长基线', command=self.do_darkbase,
-                                       font=F_CAPTION, bg=C_CARD,
+                                       font=F_BTN, bg=C_CARD,
                                        activebackground=C_HOVER)
         self.btn_tdarkbase.pack(side='left', padx=(2, 6))
         self._reg_busy_btn(self.btn_tdarkbase)
@@ -1219,21 +1225,21 @@ class App:
         r3 = tk.Frame(pf, bg=C_BG)
         r3.pack(fill='x', padx=8, pady=(5, 0))
         self.btn_tscan = tk.Button(r3, text='▶ 开始时间扫描', command=self.do_tscan_start,
-                                   width=16, font=F_EMPH, bg=C_PRIMARY, fg=C_CARD,
+                                   width=16, font=F_BTN_PRIMARY, bg=C_PRIMARY, fg=C_CARD,
                                    activebackground=C_PRIMARY_DOWN)
         self.btn_tscan.pack(side='left', padx=(0, 5))
         self._reg_busy_btn(self.btn_tscan)
         self.btn_tscan_pause = tk.Button(r3, text='暂停',
                                          command=self.do_tscan_pause, width=8,
-                                         font=F_EMPH, bg=C_CARD,
+                                         font=F_BTN_PRIMARY, bg=C_CARD,
                                          activebackground=C_HOVER, state='disabled')
         self.btn_tscan_pause.pack(side='left', padx=(0, 5))
         tk.Button(r3, text='中止', command=self.do_tscan_cancel, width=8,
-                  font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
+                  font=F_BTN_PRIMARY, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(0, 5))
         # ★ 终止：立即停、当前点作废（区别见 do_scan_terminate 的说明）
         tk.Button(r3, text='终止', command=self.do_tscan_terminate, width=8,
-                  font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
+                  font=F_BTN_PRIMARY, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(0, 8))
         # ⑤ derived：与波长扫描页同一类（点数 / 耗时是算出来的）⇒ 同一副样子
         self.lbl_tscan_est = tk.Label(r3, text='', bg=C_BG, fg=sem_fg('derived'),
@@ -1264,7 +1270,7 @@ class App:
                          ('另存数据 (CSV)', lambda: self.do_export_csv('tscan')),
                          ('导出摘要 (TXT)', lambda: self.do_export_summary('tscan')),
                          ('打开输出目录', self.do_open_outdir)):
-            tk.Button(re_, text=text, command=cb, font=F_BODY, bg=C_CARD,
+            tk.Button(re_, text=text, command=cb, font=F_BTN, bg=C_CARD,
                       activebackground=C_HOVER).pack(side='left', padx=(0, 6))
         # ⑥ note 作底；有数据后由事件覆盖成 C_OK / C_WARN（三态状态行，日志色系）
         self.lbl_tscan_export = tk.Label(re_, text='时间扫描完成后可导出', bg=C_BG,
@@ -1368,7 +1374,7 @@ class App:
                 '  终止 = 立即停，当前点作废不落盘\n\n'
                 '确认终止吗？'):
             return
-        self._log('已请求**终止**时间扫描（立即停，当前点作废）', 'issue')
+        self._log('已请求「终止」时间扫描（立即停，当前点作废）', 'issue')
         self.send('terminate')
 
     def do_tscan_pause(self):
@@ -1839,7 +1845,7 @@ class App:
             '— 口径说明 —',
             '· cps = 全部 1024 个 bin 之和 ÷ 活时间；活时间 = 1024 × T_BIN。',
             '· 首末各取 3 点求平均再比较，避免单点噪声把漂移算大。',
-            '· 触发为内部 AUX1（模式 B）⇒ **点与点之间没有物理时间零点**，',
+            '· 触发为内部 AUX1（模式 B）⇒ 「点与点之间没有物理时间零点」，',
             '  本结果只能用于秒级以上的漂移/稳定性，不可用于寿命或时间分辨。',
             '· 强度只在进光固定的前提下可跨次比较（光纤必须夹持，不能手持）。',
             '',
@@ -1871,9 +1877,9 @@ class App:
             '暗本底  ：%.0f cps' % (m.get('bg') or 0),
             '',
             '— 口径说明 —',
-            '· 曲线与峰值均为**扣暗本底后**的计数率；cps = 全部 1024 个 bin 之和 ÷ 活时间。',
+            '· 曲线与峰值均为「扣暗本底后」的计数率；cps = 全部 1024 个 bin 之和 ÷ 活时间。',
             '· 活时间 = 1024 × T_BIN；BWTH=14 时窗口 0.33554 s。',
-            '· 触发为内部 AUX1（模式 B）⇒ **时间轴无物理意义，不可用于寿命结论**。',
+            '· 触发为内部 AUX1（模式 B）⇒ 「时间轴无物理意义，不可用于寿命结论」。',
             '· 强度只在进光固定的前提下可跨扫描比较（光纤必须夹持，不能手持）。',
             '',
             '— 数据文件 —',
@@ -1960,7 +1966,7 @@ class App:
             bar = tk.Frame(f1, bg=C_BG)
             bar.pack(fill='x', padx=8, pady=(4, 0))
             for text, cb in row_def:
-                _b = tk.Button(bar, text=text, command=cb, width=14, font=F_EMPH,
+                _b = tk.Button(bar, text=text, command=cb, width=14, font=F_BTN_PRIMARY,
                                bg=C_CARD, activebackground=C_HOVER)
                 _b.pack(side='left', padx=(0, 5))
                 # ★ 2026-10-09：这五个动作都会动仪器（「连接/重连」还会重初始化设备）
@@ -1982,7 +1988,7 @@ class App:
         self._hv_btns = []
         for text, cb in (('升到 −1000 V', lambda: self.do_hv(-1000)),
                          ('高压归零', lambda: self.do_hv(0))):
-            _b = tk.Button(bar2, text=text, command=cb, width=14, font=F_EMPH,
+            _b = tk.Button(bar2, text=text, command=cb, width=14, font=F_BTN_PRIMARY,
                            bg=C_CARD, activebackground=C_HOVER)
             _b.pack(side='left', padx=(0, 5))
             self._hv_btns.append(_b)
@@ -2017,7 +2023,7 @@ class App:
                          ('导出配置…', self.do_export_config),
                          ('导入配置…', self.do_import_config)):
             tk.Button(bar3, text=text, command=cb, width=14,
-                      font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
+                      font=F_BTN_PRIMARY, bg=C_CARD, activebackground=C_HOVER
                       ).pack(side='left', padx=(0, 5))
         tk.Label(f3, text='常驻服务握着仪器连接；停掉后需重新「连接 / 重连」。'
                           '「导出配置」把光学条件与两份暗本底基线打包成一个文件'
@@ -2065,7 +2071,7 @@ class App:
         for key, label in (('B', '模式 B · 内部自触发（AUX1）'),
                            ('A', '模式 A · 外部 TTL 边沿触发')):
             tk.Radiobutton(f1, text=label, variable=self.var_trig, value=key,
-                           bg=C_BG, font=F_BODY, anchor='w',
+                           bg=C_BG, font=F_BTN, anchor='w',
                            command=self._sync_hv_mode).pack(anchor='w', padx=8, pady=(2, 0))
 
         # ---- 框架②：增压方式 ----
@@ -2075,7 +2081,7 @@ class App:
         for key, label in (('remote', 'Remote · 程序控压（AUX2）'),
                            ('local', 'Local · 面板电位器手动')):
             tk.Radiobutton(f2, text=label, variable=self.var_hvmode, value=key,
-                           bg=C_BG, font=F_BODY, anchor='w',
+                           bg=C_BG, font=F_BTN, anchor='w',
                            command=self._sync_hv_mode).pack(anchor='w', padx=8, pady=(2, 0))
 
         # ---- ② reg：当前登记值（跟着选择变）----
@@ -2179,7 +2185,7 @@ class App:
         bar.pack(fill='x', padx=8, pady=(4, 0))
         for text, path in (('打开日志目录', os.path.join(BASE, '日志')),
                            ('打开数据目录', os.path.join(BASE, '现场验证_SR430快照'))):
-            tk.Button(bar, text=text, width=14, font=F_EMPH,
+            tk.Button(bar, text=text, width=14, font=F_BTN,
                       bg=C_CARD, activebackground=C_HOVER,
                       command=lambda p=path, n=text: self._open_dir(p, n)
                       ).pack(side='left', padx=(0, 5))
@@ -2202,7 +2208,7 @@ class App:
         f3.pack(fill='x', pady=(0, 6))
         bar3 = tk.Frame(f3, bg=C_BG)
         bar3.pack(fill='x', padx=8, pady=(4, 0))
-        tk.Button(bar3, text='清 180 天前旧日志', width=16, font=F_EMPH,
+        tk.Button(bar3, text='清 180 天前旧日志', width=16, font=F_BTN_PRIMARY,
                   bg=C_CARD, activebackground=C_HOVER,
                   command=self._prune_logs).pack(side='left', padx=(0, 5))
         tk.Label(f3, text='正常不必手动清 —— 程序每次启动会自动清一次。'
@@ -2342,10 +2348,10 @@ class App:
         #   中止 = 当前点采完即停、数据保留可续扫；终止 = 立即停、当前点作废。
         #   这两个在任何长任务里都该能按，不只波长扫描页有。
         tk.Button(row3, text='中止（保留数据）', command=lambda: self.send('cancel'),
-                  font=F_EMPH, bg=C_CARD
+                  font=F_BTN_PRIMARY, bg=C_CARD
                   ).pack(side='left', padx=(0, 5))
         tk.Button(row3, text='终止（作废）', command=self._bottom_terminate,
-                  font=F_EMPH, bg=C_CARD
+                  font=F_BTN_PRIMARY, bg=C_CARD
                   ).pack(side='left', padx=(0, 8))
         self.pbar = ttk.Progressbar(row3, length=120, mode='determinate')
         self.pbar.pack(side='left', padx=6)
@@ -2422,26 +2428,27 @@ class App:
         for label, var, wdt in (('波长 nm', self.var_wl, 8), ('入缝 µm', self.var_slit, 8)):
             tk.Label(r_par, text=label, bg=C_BG, font=F_BODY).pack(
                 side='left', padx=(8, 2))
-            tk.Entry(r_par, textvariable=var, width=wdt,
+            tk.Entry(r_par, textvariable=var, width=wdt, font=F_BODY,
                      justify='center').pack(side='left')
         # ★ 光栅改成下拉（2026-09-27）：转塔只装了 2 片，下拉比填空更不容易填错；
         #   扫描页不再重复一套光栅选择 —— 光栅的物理归属就是这台单色仪的转塔。
         tk.Label(r_par, text='光栅', bg=C_BG, font=F_BODY).pack(side='left', padx=(8, 2))
         self.cbo_gr = ttk.Combobox(r_par, textvariable=self.var_gr, width=3,
-                                   state='readonly', values=('1', '2'))
+                                   state='readonly', values=('1', '2'),
+                                   font=F_BODY)
         self.cbo_gr.pack(side='left')
         self.cbo_gr.bind('<<ComboboxSelected>>', lambda _e: self._scan_refresh_estimate())
         tk.Label(r_par, text='滤光片位', bg=C_BG, font=F_BODY).pack(side='left', padx=(8, 2))
-        tk.Entry(r_par, textvariable=self.var_fl, width=5,
+        tk.Entry(r_par, textvariable=self.var_fl, width=5, font=F_BODY,
                  justify='center').pack(side='left')
         r_btn = tk.Frame(opt, bg=C_BG)
         r_btn.pack(fill='x', padx=8, pady=(4, 6))
         self.btn_optics = tk.Button(r_btn, text='应用光学参数', command=self.do_optics,
-                                    bg=C_CARD, font=F_BODY)
+                                    bg=C_CARD, font=F_BTN)
         self.btn_optics.pack(side='left', padx=(0, 6))
         self._reg_busy_btn(self.btn_optics)
         tk.Button(r_btn, text='恢复常用值', command=self.reset_optics, bg=C_CARD,
-                  font=F_BODY).pack(side='left', padx=(0, 6))
+                  font=F_BTN).pack(side='left', padx=(0, 6))
         # ⑥ note：这是操作提醒（不是仪器给的数、也不是规格常数）⇒ 说明类样式
         tk.Label(r_btn, text='切光栅要 56~62 s（超时须 ≥120 s）', bg=C_BG,
                  fg=sem_fg('note'), font=sem_font('note')).pack(side='left', padx=(6, 0))
@@ -2465,7 +2472,7 @@ class App:
         tk.Entry(r_exit, textvariable=self.var_exit, width=10,
                  justify='center').pack(side='left')
         tk.Button(r_exit, text='登记本次', command=self.save_exit_slit, bg=C_CARD,
-                  font=F_BODY).pack(side='left', padx=6)
+                  font=F_BTN).pack(side='left', padx=6)
         # ② reg：出口手动狭缝是**人手读刻度登记的**，可能过时 ⇒ 归"登记"类（深色 + 登记时间），
         #   与下面"程序读不到…"的说明（note，灰小字）明确分开
         self.lbl_exit_calc = tk.Label(r_exit, text='', bg=C_BG,
@@ -2490,7 +2497,7 @@ class App:
         r_mon = tk.Frame(cal, bg=C_BG)
         r_mon.pack(fill='x', padx=8, pady=(4, 0))
         self.btn_mon = tk.Button(r_mon, text='▶ 光路监测', command=self.toggle_monitor,
-                                 width=14, font=F_EMPH, bg=C_PRIMARY, fg=C_CARD,
+                                 width=14, font=F_BTN_PRIMARY, bg=C_PRIMARY, fg=C_CARD,
                                  activebackground=C_PRIMARY_DOWN)
         self.btn_mon.pack(side='left', padx=(0, 8))
         # own='mon'：监测自己跑着时要保持可点（否则"停止监测"被自己灰掉，成死锁）
@@ -2500,7 +2507,7 @@ class App:
         r_cal = tk.Frame(cal, bg=C_BG)
         r_cal.pack(fill='x', padx=8, pady=(4, 0))
         self.btn_wlcal = tk.Button(r_cal, text='波长标定（Hg 253.65）',
-                                   command=self.do_wlcal, font=F_EMPH, bg=C_CARD)
+                                   command=self.do_wlcal, font=F_BTN_PRIMARY, bg=C_CARD)
         self.btn_wlcal.pack(side='left', padx=(0, 6))
         self._reg_busy_btn(self.btn_wlcal)
         # ★ 2026-10-07（fun）：基线测量按钮**移到了各自的扫描模块** ——
@@ -2511,7 +2518,7 @@ class App:
         tk.Label(r_cal, text='基线测量已移到各自模块：',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left', padx=(0, 4))
         self.btn_setup_mono = tk.Button(r_cal, text='恢复单色仪标准值',
-                                        command=self.do_setup_mono, font=F_EMPH, bg=C_CARD)
+                                        command=self.do_setup_mono, font=F_BTN_PRIMARY, bg=C_CARD)
         self.btn_setup_mono.pack(side='left', padx=(0, 6))
         self._reg_busy_btn(self.btn_setup_mono)
         tk.Label(cal, text='基线测量在各扫描页内。',
@@ -2543,7 +2550,7 @@ class App:
             lvar = tk.BooleanVar(value=ldefault)
             tk.Checkbutton(bar, text=lname, variable=lvar,
                            command=self._log_apply_filter,
-                           bg=C_BG, fg=lcolor, font=F_CAPTION,
+                           bg=C_BG, fg=lcolor, font=F_BTN,
                            activebackground=C_BG, activeforeground=lcolor,
                            selectcolor=C_CARD, bd=0,
                            highlightthickness=0).pack(side='left', padx=(0, 2))
@@ -2555,16 +2562,16 @@ class App:
         tk.Label(bar2, text='搜索', bg=C_BG, fg=sem_fg('note'),
                  font=sem_font('note')).pack(side='left', padx=(0, 4))
         self.var_search = tk.StringVar()
-        ent = tk.Entry(bar2, textvariable=self.var_search, width=12, font=F_CAPTION)
+        ent = tk.Entry(bar2, textvariable=self.var_search, width=12, font=F_BODY)
         ent.pack(side='left', padx=(0, 4))
         ent.bind('<KeyRelease>', lambda _e: self._log_search())
         tk.Button(bar2, text='导出', command=self._log_export, bg=C_CARD,
-                  font=F_CAPTION).pack(side='left', padx=2)
+                  font=F_BTN).pack(side='left', padx=2)
         tk.Button(bar2, text='清空', command=self._log_clear, bg=C_CARD,
-                  font=F_CAPTION).pack(side='left', padx=2)
+                  font=F_BTN).pack(side='left', padx=2)
         self.var_autoscroll = tk.BooleanVar(value=True)
         tk.Checkbutton(bar2, text='自动滚动', variable=self.var_autoscroll,
-                       bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+                       bg=C_BG, fg=C_TEXT, font=F_BTN,
                        activebackground=C_BG, selectcolor=C_CARD, bd=0,
                        highlightthickness=0).pack(side='left', padx=(8, 0))
 
@@ -2691,7 +2698,7 @@ class App:
         r_head = tk.Frame(head, bg=C_BG)
         r_head.pack(fill='x', padx=8, pady=(4, 0))
         self.btn_sr_read = tk.Button(r_head, text='读取配置', command=self.do_sr430_read,
-                                     bg=C_CARD, font=F_BODY)
+                                     bg=C_CARD, font=F_BTN)
         self.btn_sr_read.pack(side='left', padx=(0, 6))
         self._reg_busy_btn(self.btn_sr_read)
         self.lbl_sr_state = tk.Label(r_head, text='● 未读取', fg=C_IDLE, bg=C_BG,
@@ -2705,7 +2712,7 @@ class App:
                  font=sem_font('readout')).pack(side='left', padx=10)
         self.btn_sr_reset = tk.Button(r_head, text='只恢复 SR430 标准值',
                                       command=self.do_setup_sr430,
-                                      bg=C_CARD, font=F_BODY)
+                                      bg=C_CARD, font=F_BTN)
         self.btn_sr_reset.pack(side='right', padx=0)
         self._reg_busy_btn(self.btn_sr_reset)
 
@@ -2790,7 +2797,7 @@ class App:
         tk.Label(r2, text='V（上限 ±%.2f）' % aux_max, bg=C_BG, fg=C_SUB,
                  font=F_BODY).pack(side='left', padx=(4, 8))
         tk.Button(r2, text='设定 AUX2', command=self.do_aux2, bg=C_DANGER_BG,
-                  font=F_BODY).pack(side='left')
+                  font=F_BTN).pack(side='left')
 
         # 框架④：写入（改动集中在这里提交，写后自动回读核对）
         foot = tk.LabelFrame(box, text=' 写入 ', bg=C_BG, font=F_EMPH_B)
@@ -3363,7 +3370,7 @@ class App:
             if ev.get('terminated'):
                 # ★ 2026-10-08：被「终止」时**没有写任何文件**（后端一个字节都没落盘），
                 #   这里必须说清楚，否则用户以为基线更新了、继续拿旧基线扣减。
-                self._log('暗本底扫描被**终止**：测到的 %d 点作废，'
+                self._log('暗本底扫描被「终止」：测到的 %d 点作废，'
                           '没有写 暗本底扫描基线.csv（现在文件里还是上一次的基线）'
                           % ev.get('n', 0), 'err')
                 self.var_scan_state.set('暗本底扫描已终止：结果作废，'

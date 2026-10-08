@@ -66,6 +66,7 @@ py32\python.exe tools\audit_silent_except.py   :: 全仓 except: pass 清单（�
 | 12 | **不许新增第二份实现** | 已有：读数 `sp_bins.py` / 日志 `sp_log.py` / 命令分发 `dispatch` 注册表 / 曲线几何 `CURVE_*` |
 | 13 | 硬件动作前**先看 `AUX2_MAX_V` 之类的上限校验** | 高压写错会烧 PMT，不是"报个错"就完事 |
 | 14 | 新增"会连续采集"的任务必须过**「仪器忙」统一门禁**（`_instr_busy`） | 一套 SR430 只能有一个连续采集任务。漏了不会报错，只会"命令排队、界面却已改状态"。要加状态位 → 入口拦 → 置位 → **三条收尾路径都复位** → `_reg_busy_btn` 登记按钮，清单见 `docs/contract/仪器占用与按钮状态约定.md` |
+| 15 | 界面文案里**不许写 Markdown 记号 `**`**；控件字号只走 `F_BTN` / `F_BTN_PRIMARY` | tk.Label / tk.Text / messagebox **都不渲染 Markdown** —— 现场看到的是两颗星号；按钮字号原来按页面乱跳（同一个「导出」在一页 8 号、另一页 9 号）。规矩见 `docs/contract/界面文字与控件风格规范.md` §六 §七，守卫 = `check_gui_style.py` ⑥⑦ + `gui_smoke_test.py` 第 8 节 |
 
 ---
 

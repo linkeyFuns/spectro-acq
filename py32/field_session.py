@@ -203,7 +203,7 @@ for idx, name in ((1, '侧入'), (2, '直入'), (3, '侧出'), (4, '直出')):
     else:
         w('    %d %s : 未装 → 应跳过      (IsPresent %d/present=%d, GetWidth %d)'
           % (idx, name, rp, pr.value, rw))
-        w('         ↑ 判据看 present=0，**不是**看返回码；此时不得报错中止')
+        w('         ↑ 判据看 present=0，「不是」看返回码；此时不得报错中止')
 
 w('  摆镜（flipper 1-based：1 入口 / 2 出口；port 0 直通 / 1 侧出）')
 for fl, name in ((1, '入口'), (2, '出口')):

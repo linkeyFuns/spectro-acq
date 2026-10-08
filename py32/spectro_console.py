@@ -361,7 +361,7 @@ def do_selfcheck():
                                    '(→PMT ✅)' if fp.value == 1 else '(❌ 光到不了 PMT)'))
         info('  %-10s: %.1f µm' % ('入缝', sw.value))
         if fp.value != STD_FLIPPER:
-            issues.append('**出口摆镜位置错误（=%d，应=1）** → 光到不了 PMT' % fp.value)
+            issues.append('「出口摆镜位置错误（=%d，应=1）」 → 光到不了 PMT' % fp.value)
         if abs(sw.value - STD_SLIT) > 0.5:
             issues.append('入缝 %.1f µm（工作态 %.1f µm）' % (sw.value, STD_SLIT))
     else:

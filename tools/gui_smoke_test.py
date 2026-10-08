@@ -1058,6 +1058,73 @@ def main():
     app.send = lambda c: None
     _reset_all()
 
+    # 8) 控件字号档统一（2026-10-09 遗留项一）
+    #    规则见 sp_style.py「控件的字号档」：按钮只有两档 ——
+    #      主操作 F_BTN_PRIMARY / 次级 F_BTN；**同一个容器里的按钮必须同档**；
+    #      复选框 / 单选钮一律次级档；顶层导航条用加粗档 F_BODY_B。
+    #    为什么要**遍历真控件树**：光看源码看不出"参差" —— 同一行里 8pt 和 10pt
+    #    混着，单独读每一处都"合理"。上一版就是靠人眼漏掉的。
+    print('\n8) 控件字号档：按钮 / 复选框 / 单选钮（同容器必须同档）…')
+    import sp_style as _st
+
+    def _t(cfg):
+        """把字体元组/字符串归一成 (family, size, bold)。"""
+        if isinstance(cfg, (tuple, list)):
+            return (str(cfg[0]), int(float(cfg[1])),
+                    len(cfg) > 2 and str(cfg[2]) == 'bold')
+        s = str(cfg).strip()
+        if s.startswith('{'):
+            fam, _, rest = s[1:].partition('}')
+        else:
+            parts = s.split()
+            fam, rest = parts[0], ' '.join(parts[1:])
+        toks = rest.split()
+        try:
+            size = int(float(toks[0]))
+        except Exception:                    # noqa: BLE001
+            size = 0
+        return (fam.strip(), size, 'bold' in toks)
+
+    _allow = {_t(_st.F_BTN), _t(_st.F_BTN_PRIMARY), _t(_st.F_BODY_B)}
+    _ctrl = (tk.Button, tk.Checkbutton, tk.Radiobutton)
+
+    def _walk(w):
+        yield w
+        try:
+            kids = w.winfo_children()
+        except Exception:                    # noqa: BLE001
+            kids = []
+        for k in kids:
+            for x in _walk(k):
+                yield x
+
+    _n_ctrl, _bad_font, _mixed = 0, [], []
+    for _w in _walk(app.root):
+        if not isinstance(_w, _ctrl):
+            continue
+        _n_ctrl += 1
+        _f = _t(_w.cget('font'))
+        if _f not in _allow:
+            _bad_font.append((_f, str(_w.cget('text'))[:16]))
+        # 同容器（同一父 Frame 的直接子控件）内必须同档
+        _sibs = [c for c in _w.master.winfo_children() if isinstance(c, _ctrl)]
+        if len(_sibs) > 1:
+            _fs = {_t(c.cget('font')) for c in _sibs}
+            if len(_fs) > 1 and _w not in [x[0] for x in _mixed]:
+                _mixed.append((_w, sorted(str(x[1]) + 'pt' + ('B' if x[2] else '')
+                                          for x in _fs)))
+
+    chk(_n_ctrl >= 35, '找齐按钮类控件（预期 ≥35，实际 %d）' % _n_ctrl)
+    chk(not _bad_font,
+        '没有按钮/复选框/单选钮用白名单以外的字号%s'
+        % ('' if not _bad_font else ' —— 越界：%s' % _bad_font[:4]))
+    chk(not _mixed,
+        '同一行里的按钮字号档一致%s'
+        % ('' if not _mixed else ' —— 参差：%s' % _mixed[:3]))
+    _legacy_cap = [w for w in _walk(app.root) if isinstance(w, _ctrl)
+                   and 'F_CAPTION' in str(w.cget('font'))]
+    chk(not _legacy_cap, '没有控件还挂在 F_CAPTION(8pt) 档（原遗留）')
+
     ok = ok and scan_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))

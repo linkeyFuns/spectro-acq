@@ -6,6 +6,12 @@
   ② 颜色字面量 0 处（'#RRGGBB' / 'white' 等）
   ③ sp_gui.py 用到的每个 F_*/C_* 名字都在 sp_style.py 里有定义
   ④ sp_style.py 自己的字号只允许 5 档 + 等宽
+  ⑤ 语义样式层用量（只报事实）
+  ⑥ **界面文案里不得出现 Markdown 记号 `**X**`** —— tk / Text / messagebox 都
+     不渲染 Markdown，屏幕上会原样显示两颗星号（2026-10-09 修完，加守卫防回潮）。
+     只查**字符串字面量**：注释与文档串里的 `**` 是给开发看的，不算。
+  ⑦ 按钮 / 复选框 / 单选钮不得挂在 F_CAPTION 档（8pt 太小，看着像注释）；
+     动态的"同行必须同档"核对在 tools/gui_smoke_test.py 第 8 节。
 用法：python tools/check_gui_style.py
 """
 import ast
@@ -20,8 +26,57 @@ STYLE = ROOT / 'sp_style.py'
 ALLOWED_SIZES = {8, 9, 10, 12, 20}      # F_CAPTION/F_BODY/F_EMPH/F_TITLE/F_READING
 HEX = re.compile(r"'#[0-9A-Fa-f]{3,8}'")
 NAMED = re.compile(r"'(?:white|black|gray|grey|red|green|blue|yellow)'")
+MD = re.compile(r'\*\*[^*]+?\*\*')
+CTRL = ('Button', 'Checkbutton', 'Radiobutton')
 
 problems = []
+
+
+def _strings_with_md(path):
+    """返回该文件**字符串字面量**里含 Markdown 记号的位置（注释/文档串不计）。"""
+    src = path.read_text(encoding='utf-8')
+    tree = ast.parse(src)
+    doc = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef)):
+            b = getattr(node, 'body', None)
+            if b and isinstance(b[0], ast.Expr) \
+                    and isinstance(b[0].value, ast.Constant) \
+                    and isinstance(b[0].value.value, str):
+                doc.add(id(b[0].value))
+    hits = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and id(node) not in doc:
+            for m in MD.finditer(node.value):
+                hits.append((node.lineno, m.group(0)[:40]))
+    return hits
+
+
+def _ctrl_caption_buttons(path):
+    """按钮/复选框/单选钮里 font 用了 F_CAPTION（或压根没写 font）的，返回 [(行号, 文本)]。"""
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        nm = fn.attr if isinstance(fn, ast.Attribute) else (
+            fn.id if isinstance(fn, ast.Name) else '')
+        if nm not in CTRL:
+            continue
+        font = None
+        text = ''
+        for kw in node.keywords:
+            if kw.arg == 'font':
+                font = (kw.value.attr if isinstance(kw.value, ast.Attribute)
+                        else str(getattr(kw.value, 'value', kw.value)))
+            if kw.arg == 'text' and isinstance(kw.value, ast.Constant):
+                text = str(kw.value.value)
+        if font is None or font == 'F_CAPTION':
+            out.append((node.lineno, text[:20] or '<闭包/循环里生成>'))
+    return out
 
 
 def main():
@@ -83,6 +138,38 @@ def main():
         # ⚠ 这条不是"以后可以不管"：新加的任何说明文字，只要自己配 F_CAPTION + C_SUB，
         #   这个数立刻从 0 涨回去 —— 涨了就是有人绕过了语义层。
         print('   ✅ 六类文字已全部走 sem()/marked()（新代码也必须走，否则此数会涨回）')
+
+    # ⑥ 界面文案里不得有 Markdown 记号（2026-10-09 新增）
+    #    为什么单列一条：这类"记号"在源码里看着很自然，编辑器还会高亮，
+    #    但 tk / Text / messagebox **都不渲染 Markdown** —— 现场看到的是两颗星号。
+    ui_files = [GUI]
+    for p in sorted(ROOT.glob('*.py')) + sorted((ROOT / 'py32').glob('*.py')):
+        if p in ui_files or p == STYLE:
+            continue
+        ui_files.append(p)
+    md_hits = []
+    unparsed = []
+    for p in ui_files:
+        try:
+            for ln, frag in _strings_with_md(p):
+                md_hits.append('%s:%d  %s' % (p.relative_to(ROOT), ln, frag))
+        except SyntaxError:
+            unparsed.append(str(p.relative_to(ROOT)))
+    print('⑥ 界面文案里的 Markdown 记号 **：%d 处（要求 0；共扫 %d 个 .py）'
+          % (len(md_hits), len(ui_files)))
+    if unparsed:
+        print('   ⚠ 跳过无法解析的文件（不判失败）：%s' % unparsed)
+    if md_hits:
+        problems.append('  含 Markdown 记号的文案（tk 不渲染，会显示星号）：')
+        problems.extend('    %s' % h for h in md_hits[:12])
+
+    # ⑦ 按钮/复选框/单选钮不得用 F_CAPTION（8pt）；也不能不写 font
+    cap_btns = _ctrl_caption_buttons(GUI)
+    print('⑦ 按钮/复选框/单选钮挂 F_CAPTION（或没写 font）：%d 处（要求 0）'
+          % len(cap_btns))
+    if cap_btns:
+        problems.append('  控件字号档越界（应走 F_BTN / F_BTN_PRIMARY）：%s'
+                        % cap_btns[:8])
 
     print()
     if problems:

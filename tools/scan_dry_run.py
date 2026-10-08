@@ -732,8 +732,12 @@ def main():
         f4.no_trigger = True
         w4, msgs4, s4 = run_chain(f4)
         j4 = ' | '.join(msgs4)
+        # 12a 触发未被接受 → 必须报"触发没有到达"。★ 2026-10-09：断言不再连强调记号
+        #   一起写死 —— 原来把 `**` 写进断言，文案记号一改就误报。
         check('12a 触发未接受时明确报"触发没有到达 SR430"',
-              '触发**没有到达 SR430**' in j4)
+              '没有到达 SR430' in j4)
+        check('12a 报错文案里不得出现 Markdown 记号 **（tk/Text 都不渲染）',
+              '**' not in j4)
         check('12a 指出两个物理原因：BNC 短线 / TRIGGER 上只能有一个源',
               'BNC 短线' in j4 and '只接这一个源' in j4)
         check('12a ★不许把 0 计数归因到光路 / PMT（假结论的根源）',

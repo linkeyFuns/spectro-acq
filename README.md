@@ -48,7 +48,7 @@ SELFTEST.bat         开发机一键自检（6 项）
 VERSION              版本号（第一行机读）
 README.md            本文件（维护者视角）
 CHANGELOG.md         人读版变更史（改 VERSION 必须同步追加）
-CONTRIBUTING.md      改代码前必读：架构约束 / 自检清单 / 13 条铁律 / 行尾纪律
+CONTRIBUTING.md      改代码前必读：架构约束 / 自检清单 / 15 条铁律 / 行尾纪律
 THIRD_PARTY_NOTICES.md  第三方组件与再分发边界（Andor DLL / NI-488.2 / 内嵌 Python）
 py32\                32 位后端：sp_worker.py(核心) / sp_bins.py / spectro_daemon.py / sp_paths.py ...
 tools\               测试与工具：scan_dry_run.py(主回归,35 组) / gui_smoke_test.py /
@@ -71,7 +71,7 @@ _归档\               打包留档的压缩包（不入 git）
 
 ## 改代码前后必须知道的四件事
 
-> 完整的改代码规矩（架构约束 / 13 条铁律 / 测试纪律 / 提交方式）见 `CONTRIBUTING.md`。
+> 完整的改代码规矩（架构约束 / 15 条铁律 / 测试纪律 / 提交方式）见 `CONTRIBUTING.md`。
 > 这里只放最容易被忽略的四条。
 
 1. **改 `py32\sp_worker.py` 之后必须重启常驻服务**（STOP → START），

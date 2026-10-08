@@ -667,7 +667,7 @@ class Worker:
         self.emit_paused_waiting()
         while self.pause_req:
             if term0 is not None and self.terminated(term0):
-                emit({'t': 'log', 'msg': '暂停期间收到**终止** → 立即结束本次任务'
+                emit({'t': 'log', 'msg': '暂停期间收到「终止」 → 立即结束本次任务'
                                          '（当前点作废，已采完的点保留）'})
                 return True
             if self.aborted(seq0):
@@ -1264,7 +1264,7 @@ class Worker:
         time.sleep(0.12)
         if aux_ok:
             emit({'t': 'log', 'msg': '   ⇒ AUX1 命令与寄存器正常；'
-                                     '⚠ 但这**不能**证明后面板到前面板那根 BNC 短线通'})
+                                     '⚠ 但这「不能」证明后面板到前面板那根 BNC 短线通'})
         else:
             emit({'t': 'issue', 'msg': '   ⇒ AUX1 写了读不回：SR430 的 AUX1 输出或 GPIB 写有问题'})
             bad += 1
@@ -1288,9 +1288,9 @@ class Worker:
             emit({'t': 'log', 'msg': '   ⇒ 触发已被接受 ✅'})
         else:
             emit({'t': 'issue',
-                  'msg': '   ⇒ 触发**没有到达 SR430**（3 次 SCAN? 都没增长）。按顺序查：'
+                  'msg': '   ⇒ 触发「没有到达 SR430」（3 次 SCAN? 都没增长）。按顺序查：'
                          '① AUX1（后面板）→ TRIGGER（前面板）那根 BNC 短线是否在位、插到底；'
-                         '② TRIGGER 上是否**只接这一个源**（T 形三通 / 并接了放电电源触发线'
+                         '② TRIGGER 上是否「只接这一个源」（T 形三通 / 并接了放电电源触发线'
                          '会把电平顶歪）；③ 换一根短线或换一个 BNC 口再试'})
             bad += 1
         emit({'t': 'log', 'msg': '   状态位：MCSS? = %s（0 = 空闲正常）｜ ERRS? = %s'
@@ -1317,7 +1317,7 @@ class Worker:
                              '④ 有无光（开关一次光源看计数动不动）⑤ PMT 信号线是否插在 SIGNAL INPUT'})
                 bad += 1
             else:
-                emit({'t': 'log', 'msg': '⑤ 本次 0 计数**不作为结论** —— '
+                emit({'t': 'log', 'msg': '⑤ 本次 0 计数「不作为结论」 —— '
                                          '触发都没到，先把 ④ 解决'})
 
         emit({'t': 'summary', 'ok': bad == 0, 'n': bad})
@@ -1351,7 +1351,7 @@ class Worker:
             return
         n = max(2, int(secs / (hold + 0.2)))
         emit({'t': 'issue', 'msg': '=== AUX1 电平测试：把万用表打到 DC 20 V 档，'
-                                   '黑笔接 BNC 外壳、红笔接芯线，量 SR430 **后面板 AUX1** ==='})
+                                   '黑笔接 BNC 外壳、红笔接芯线，量 SR430 「后面板 AUX1」 ==='})
         emit({'t': 'log', 'msg': '接下来约 %g 秒，AUX1 每 %g 秒翻一次（+5 V ↔ −5 V），'
                                  '每个电平保持 %g 秒让你从容读数'
               % (n * (hold + 0.15), hold + 0.15, hold)})
@@ -1700,7 +1700,7 @@ class Worker:
         for i in range(n):
             if self.terminated(term0):
                 terminated = True
-                emit({'t': 'log', 'msg': '收到**终止**请求 → 暗本底采集立即停止'
+                emit({'t': 'log', 'msg': '收到「终止」请求 → 暗本底采集立即停止'
                                          '（第 %d/%d 点作废）' % (i + 1, n)})
                 break
             if self.aborted(seq0):
@@ -1711,7 +1711,7 @@ class Worker:
                 # ★ 终止落点 = "已采完、还没进 vals"，与波长扫描同一口径
                 if self.terminated(term0):
                     terminated = True
-                    emit({'t': 'log', 'msg': '收到**终止**请求 → 第 %d 点作废不落盘'
+                    emit({'t': 'log', 'msg': '收到「终止」请求 → 第 %d 点作废不落盘'
                                              '（已采 %d 点保留）' % (i + 1, len(vals))})
                     break
                 vals.append(r[0])
@@ -1840,7 +1840,7 @@ class Worker:
                 # ★ 终止优先于中止（终止连当前点都不留）
                 if self.terminated(term0):
                     terminated = True
-                    emit({'t': 'log', 'msg': '收到**终止**请求 → 暗本底扫描立即停止'
+                    emit({'t': 'log', 'msg': '收到「终止」请求 → 暗本底扫描立即停止'
                                              '（第 %d/%d 点作废）' % (i + 1, n)})
                     break
                 if self.aborted(seq0):
@@ -1872,7 +1872,7 @@ class Worker:
                 # ★ 终止落点 = "已采完、还没进 rows"这一刻 —— 与波长扫描同一口径。
                 if self.terminated(term0):
                     terminated = True
-                    emit({'t': 'log', 'msg': '收到**终止**请求 → %.1f nm 这点作废不落盘'
+                    emit({'t': 'log', 'msg': '收到「终止」请求 → %.1f nm 这点作废不落盘'
                                              '（已采 %d 点保留）' % (w, len(rows))})
                     break
                 rows.append((w, cps))
@@ -1895,8 +1895,8 @@ class Worker:
         #    后面所有扫描都会静默用错基线扣减 —— 这正是"终止"要防的事。
         if terminated:
             emit({'t': 'log', 'msg': '═' * 58})
-            emit({'t': 'issue', 'msg': '★ 暗本底扫描被**终止** —— 本次测到的 %d 点作废，'
-                                       '**没有写 暗本底扫描基线.csv**'
+            emit({'t': 'issue', 'msg': '★ 暗本底扫描被「终止」 —— 本次测到的 %d 点作废，'
+                                       '「没有写 暗本底扫描基线.csv」'
                                        '（避免用半条曲线覆盖上次测好的基线）。'
                                        '要留这次的点，请用「中止」而不是「终止」。'
                                        % len(rows)})
@@ -1980,8 +1980,8 @@ class Worker:
                                  '6 段均值之比 %.1f×'
                                  % (med, vmin, vmax, ratio, seg_ratio)})
         if not flat:
-            emit({'t': 'issue', 'msg': '★ 遮光基线**不平**，拿去扣减不可靠 —— '
-                                       'PMT 暗计数本该与波长无关，出现 %.1f× 的起伏说明**光还在进来**。'
+            emit({'t': 'issue', 'msg': '★ 遮光基线「不平」，拿去扣减不可靠 —— '
+                                       'PMT 暗计数本该与波长无关，出现 %.1f× 的起伏说明「光还在进来」。'
                                        '请重测并确认：①放电电源彻底关掉（拨回 Local，'
                                        '等离子体自己在发光）②光纤收光端用黑胶带封死'
                                        '③单色仪入口缝隙堵严。' % ratio})
@@ -2006,7 +2006,7 @@ class Worker:
         # ★ 2026-10-08：被中止时这条基线是**半条**，但它照样覆盖了正式文件
         #   （中止的语义就是"已采到的保留"）。不静默：明说这次写了半条。
         if aborted:
-            emit({'t': 'issue', 'msg': '★ 本次是**中止**：已采到的 %d 点照常写入正式基线，'
+            emit({'t': 'issue', 'msg': '★ 本次是「中止」：已采到的 %d 点照常写入正式基线，'
                                        '但它只覆盖 %.1f → %.1f nm（半条曲线）。'
                                        '不在范围内的波长会回退到定波长基线并标注 '
                                        'fixed-fallback —— 后续扫描请留意。'
@@ -2174,15 +2174,15 @@ class Worker:
         which = '扫描' if kind == 'scan' else '定波长'
         if not cond:
             emit({'t': 'issue',
-                  'msg': '这份%s基线**没有记录测量条件**（旧版本生成的）→ 无法核对\n'
+                  'msg': '这份%s基线「没有记录测量条件」（旧版本生成的）→ 无法核对\n'
                          '   高压 / 入缝 / 光栅 / 滤光片 / 摆镜 / 出口缝刻度 / BWTH 是否与本次一致。\n'
                          '   建议在当前条件下重测一次基线，之后程序就能自动核对。' % which})
             return 0
         diffs = self.cond_diff(cond)
         if diffs:
             emit({'t': 'issue',
-                  'msg': '★ 暗本底基线是在**不同测量条件**下测的：%s\n'
-                         '   条件不同的两套数据**不可相减** —— 扣出来的净值可能为负或明显偏小。\n'
+                  'msg': '★ 暗本底基线是在「不同测量条件」下测的：%s\n'
+                         '   条件不同的两套数据「不可相减」 —— 扣出来的净值可能为负或明显偏小。\n'
                          '   建议：在当前条件下重测基线，或把「暗本底」选成「不扣」。'
                          % '；'.join('%s %s → 现在 %s' % d for d in diffs)})
             return len(diffs)
@@ -2259,7 +2259,7 @@ class Worker:
             # ★ 2026-10-08：中止与终止都要能停（原来只认中止）；
             #   标定结果依赖整段扫描，半截结果本来也不可信，所以两者都直接退出。
             if self.terminated(term0):
-                emit({'t': 'log', 'msg': '收到**终止**请求，标定扫描立即停止（本次结果作废）'})
+                emit({'t': 'log', 'msg': '收到「终止」请求，标定扫描立即停止（本次结果作废）'})
                 break
             if self.aborted(seq0):
                 emit({'t': 'log', 'msg': '收到中止请求，标定扫描停止'})
@@ -2409,7 +2409,7 @@ class Worker:
                 if self.stop_requested(seq0, term0):
                     self._pre_task_abort = True
                     emit({'t': 'log', 'msg': '收到%s请求 → 光栅已切换，但扫描不再启动'
-                                             % ('**终止**' if self.terminated(term0)
+                                             % ('「终止」' if self.terminated(term0)
                                                 else '中止')})
                     return
 
@@ -2430,11 +2430,11 @@ class Worker:
 
         if fp.value != 1:
             emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（常规是 1 侧出）—— 扫描继续。'
-                                       '若摆镜不在出射位置，**PMT 收不到单色仪的光**，'
+                                       '若摆镜不在出射位置，「PMT 收不到单色仪的光」，'
                                        '读到的只是杂散光；请确认这是你有意选的配置。' % fp.value})
         if abs(sw.value - STD_SLIT) > 0.5:
             emit({'t': 'issue', 'msg': '★ 入缝 %.1f µm（常规 10 µm）—— 扫描继续。'
-                                       '缝宽影响信号强度与分辨率，**与10 µm 的数据不可直接比较**。'
+                                       '缝宽影响信号强度与分辨率，「与10 µm 的数据不可直接比较」。'
                                        % sw.value})
         # ★ 增压方式（2026-10-08 fun）：Local 时 AUX2 不代表高压 —— 这里的
         #   读数只是残留值。此时**不能再报"未达工作点"**，那是拿一个不可信的数
@@ -2442,15 +2442,15 @@ class Worker:
         _trig, _hvmode = sp_optics.acq_mode()
         no_hv = abs(hv) < 800
         if _hvmode == 'local':
-            emit({'t': 'issue', 'msg': '★ 增压方式登记为 **Local（面板电位器手动）**：'
+            emit({'t': 'issue', 'msg': '★ 增压方式登记为 「Local（面板电位器手动）」：'
                                        '程序读不到真实高压，这里显示的 %.0f V 只是 AUX2 的'
-                                       '残留值、**不可信**。\n'
+                                       '残留值、「不可信」。\n'
                                        '   请把面板上的真实高压记进实验记录（本批数据的'
                                        '文件头里 HV 同样不可信）；想让程序接管请拨 Remote。' % hv})
         elif no_hv:
             emit({'t': 'issue', 'msg': '★ 高压=%.0f V（未达工作点 −1000 V）—— 扫描继续，'
                                        '但 PMT 无增益，测到的基本是暗噪声/杂散光；'
-                                       '**这批数据不能与有高压的测量互相比较**。'
+                                       '「这批数据不能与有高压的测量互相比较」。'
                                        '若本意是测等离子体，请先加高压。' % hv})
             emit({'t': 'log', 'msg': '（要测暗本底或杂散光时，无高压扫描正是对的；'
                                       '只是别拿它和带高压的数据放一起比）'})
@@ -2459,7 +2459,7 @@ class Worker:
                                       '高压 %.0f V' % hv})
         if _trig == 'B':
             emit({'t': 'log', 'msg': '触发方式=模式 B（内部自触发）：时间轴无物理零点，'
-                                      '**不能据此下寿命结论**'})
+                                      '「不能据此下寿命结论」'})
 
         # ---- ★ 采集窗口档位（2026-09-26 新增）----
         # 不再固定用最长的 BWTH=16（窗口 1.342 s）。窗口应当"刚好够拿到目标计数"：
@@ -2474,7 +2474,7 @@ class Worker:
             if self.stop_requested(seq0, term0):
                 self._pre_task_abort = True
                 emit({'t': 'log', 'msg': '收到%s请求 → 扫描未启动'
-                                         % ('**终止**' if self.terminated(term0) else '中止')})
+                                         % ('「终止」' if self.terminated(term0) else '中止')})
                 return
             probe = self.read_once()
             cps_probe = probe[0] if probe else 0.0
@@ -2561,7 +2561,7 @@ class Worker:
                     if (abs(hv_now) < 20) != (abs(hv_base) < 20) or \
                             abs(abs(hv_now) - abs(hv_base)) > 150:
                         emit({'t': 'issue',
-                              'msg': '★ 基线与当前**高压不一致**（基线 %.0f V / 现在 %.0f V）'
+                              'msg': '★ 基线与当前「高压不一致」（基线 %.0f V / 现在 %.0f V）'
                                      '—— PMT 增益随高压变，两条基线不可相减，扣出来的净值不可信。'
                                      '请在当前高压下重测基线，或把「暗本底」选成「不扣」'
                                      % (hv_base, hv_now)})
@@ -2672,7 +2672,7 @@ class Worker:
                     if diffs:
                         emit({'t': 'issue',
                               'msg': '⚠ 续扫条件与文件头不同：%s\n'
-                                     '  接在同一文件里的数据跨条件，**不可直接比较**；'
+                                     '  接在同一文件里的数据跨条件，「不可直接比较」；'
                                      '如无必要建议改为新建。' % '；'.join(diffs)})
 
                 emit({'t': 'log', 'msg': '续扫：%s 已有 %d 个点，将跳过'
@@ -2716,7 +2716,7 @@ class Worker:
                 bins_f.write('# 时间轴：bin#k 的时刻 = k × T_BIN = k × %.8f s'
                              '（本次 BWTH=%s，采样窗 %.4f s = %d × T_BIN）\n'
                              % (self.t_bin, self.bwth, self.rec_window, NBINS))
-                bins_f.write('# ⚠️ 相对零点由**硬件触发**决定；模式 B（内部触发）'
+                bins_f.write('# ⚠️ 相对零点由「硬件触发」决定；模式 B（内部触发）'
                              '没有绝对零点，只能比较相对时间，不要据此下寿命结论\n')
                 bins_f.write('# 值 = 该波长、该时间切片内的累计计数（未扣暗本底）\n')
                 bins_f.write('%s\n' % ','.join(['wl_nm']
@@ -2749,7 +2749,7 @@ class Worker:
                 done_seq = 0
                 for i, w in enumerate(wls):
                     if self.terminated(term0):
-                        emit({'t': 'log', 'msg': '收到**终止**请求 → 立即停止，'
+                        emit({'t': 'log', 'msg': '收到「终止」请求 → 立即停止，'
                                                  '当前点作废（第 %d/%d 点未采集）'
                                                  % (i + 1, n)})
                         break
@@ -2809,7 +2809,7 @@ class Worker:
                     # ★ 终止：**已经采完但还没落盘** —— 这一刻丢弃该点，
                     #   这就是"终止"与"中止"的实质差别。
                     if self.terminated(term0):
-                        emit({'t': 'log', 'msg': '收到**终止**请求 → %.1f nm 这一点作废不落盘'
+                        emit({'t': 'log', 'msg': '收到「终止」请求 → %.1f nm 这一点作废不落盘'
                                                  '（已采 %d 点保留）' % (w, ok_pts)})
                         break
                     bg_here, _src_here = self.bg_at(w, bg_mode)
@@ -3016,7 +3016,7 @@ class Worker:
                 if self.stop_requested(seq0, term0):
                     self._pre_task_abort = True
                     emit({'t': 'log', 'msg': '收到%s请求 → 光栅已切换，但扫描不再启动'
-                                             % ('**终止**' if self.terminated(term0)
+                                             % ('「终止」' if self.terminated(term0)
                                                 else '中止')})
                     return
 
@@ -3031,16 +3031,16 @@ class Worker:
         # ★ 与 do_scan 同口径：Local 手动增压时读不到真实高压，不能拿残留值下结论。
         _trig2, _hvmode2 = sp_optics.acq_mode()
         if _hvmode2 == 'local':
-            emit({'t': 'issue', 'msg': '★ 增压方式登记为 **Local（面板电位器手动）**：'
+            emit({'t': 'issue', 'msg': '★ 增压方式登记为 「Local（面板电位器手动）」：'
                                        '程序读不到真实高压（显示的 %.0f V 只是 AUX2 残留值）'
                                        '—— 请把面板真实高压记进实验记录。' % hv})
         elif abs(hv) < 800:
             emit({'t': 'issue', 'msg': '★ 高压=%.0f V（未达工作点 −1000 V）—— '
                                        '时间扫描继续，但 PMT 无增益，测到的基本是暗噪声；'
-                                       '**不能与有高压的测量互相比较**。' % hv})
+                                       '「不能与有高压的测量互相比较」。' % hv})
         if _trig2 == 'B':
             emit({'t': 'log', 'msg': '触发方式=模式 B（内部自触发）：时间轴无物理零点，'
-                                      '**只能看相对漂移，不能据此下寿命结论**'})
+                                      '「只能看相对漂移，不能据此下寿命结论」'})
 
         # ---- 波长就位 ----
         wl_act = 0.0
@@ -3061,7 +3061,7 @@ class Worker:
             if self.stop_requested(seq0, term0):
                 self._pre_task_abort = True
                 emit({'t': 'log', 'msg': '收到%s请求 → 扫描未启动'
-                                         % ('**终止**' if self.terminated(term0) else '中止')})
+                                         % ('「终止」' if self.terminated(term0) else '中止')})
                 return
             probe = self.read_once()
             cps_probe = probe[0] if probe else 0.0
@@ -3162,7 +3162,7 @@ class Worker:
                         break
                     if self.terminated(term0):
                         terminated = True
-                        emit({'t': 'log', 'msg': '收到**终止**请求 → 时间扫描立即停止'
+                        emit({'t': 'log', 'msg': '收到「终止」请求 → 时间扫描立即停止'
                                                  '（第 %d 点作废）' % (idx + 1)})
                         break
                     if self.aborted(seq0):
@@ -3213,7 +3213,7 @@ class Worker:
                         #   终止退化成"中止"，与界面文案（当前点作废）不符。
                         if self.terminated(term0):
                             terminated = True
-                            emit({'t': 'log', 'msg': '收到**终止**请求 → 第 %d 点作废不落盘'
+                            emit({'t': 'log', 'msg': '收到「终止」请求 → 第 %d 点作废不落盘'
                                                      '（已采 %d 点保留）' % (idx + 1, len(rows))})
                             break
                         idx += 1
