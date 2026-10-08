@@ -50,10 +50,15 @@ tools\               测试与工具：scan_dry_run.py(主回归,28 组) / gui_s
                      check_gui_style.py / log_verify.py / check_curve_text.py /
                      build_dist.py / check_dist_drift.py / plot_spectrum.py /
                      check_eol.py(行尾守卫，见下)
-文档\ / 光谱仪使用手册.*   使用手册（.html 为交付版，内嵌 SVG 图）
+tools\onetime\       一次性脚本 36 个（不被产品代码引用）。其中 make_ni_junction.py /
+                     restore_desktop_com.py 仍被 repair-ni-paths.bat 调用，不可删
+docs\contract\       长期有效的仪器事实与设计约束 12 篇（改代码时回头查）
+docs\archive\        已完成的过程产物 43 篇（留痕，不删）
+光谱仪使用手册.*      使用手册（.html 为交付版，内嵌 SVG 图）
 _tmp_merge\          手册的**源分块**（改手册改这里，再跑 assemble.py 生成成品）
 发布包\SpectroConsole\  可交付包（build_dist.py 生成，不入 git）
 现场验证_SR430快照\    测量数据输出目录（程序自动建）
+_归档\               打包留档的压缩包（不入 git）
 ```
 
 ---
