@@ -83,6 +83,13 @@ from sp_style import (  # noqa: E402
     # ⚠ 只取 BORDER：PAD_X/PAD_Y/PAD_IN/RELIEF 在**本文件**里另有定义
     #   （本文件这条 import 之后会重新赋值），一并 import 会互相覆盖、看不出谁生效。
     BORDER,
+    # ---- 语义样式层（2026-10-08）：按"信息来源"取样式，别自己配字号+颜色 ----
+    # 分类与判据见 docs\contract\界面文字与控件风格规范.md
+    F_READOUT, F_READOUT_BIG, C_READOUT,
+    F_REG, C_REG, F_CONST, C_CONST,
+    F_DERIVED, C_DERIVED, F_NOTE, C_NOTE,
+    F_PARAM, C_PARAM,
+    sem, sem_font, sem_fg, marked,
 )
 
 # ---- 日志分级：(级别, 中文名, 颜色, 默认是否显示) ----
@@ -566,7 +573,10 @@ class App:
         tk.Button(r2c, text='测定波长基线', command=self.do_darkbase,
                   font=F_CAPTION, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(0, 6))
-        self.lbl_bg_note = tk.Label(r2c, text='', bg=C_BG, fg=C_SUB, font=F_CAPTION)
+        # ② reg：基线是**上次某个时刻留下来的**实测值、可能过时 ⇒ 归"登记"类，
+        #   必须能看到是什么时候记的（措辞也统一成"登记于"，与同类的出口缝刻度一致）
+        self.lbl_bg_note = tk.Label(r2c, text='', bg=C_BG, fg=sem_fg('reg'),
+                                 font=sem_font('reg'))
         self.lbl_bg_note.pack(side='left', padx=(2, 0))
 
         # 光栅匹配提示：光栅**选择**在「单色仪与光路」模块（转塔是它的物理归属），
@@ -597,7 +607,10 @@ class App:
         tk.Button(r3, text='进光预检（连采 5 次）', command=self.do_precheck,
                   font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(0, 8))
-        self.lbl_scan_est = tk.Label(r3, text='', bg=C_BG, fg=C_SUB, font=F_BODY)
+        # ⑤ derived：点数 / 估算耗时 / 等效扫速都是**算出来的**，不是仪器给的
+        #   ⇒ 走派生样式 + 「→ 」前缀（颜色会失真，前缀不会）
+        self.lbl_scan_est = tk.Label(r3, text='', bg=C_BG, fg=sem_fg('derived'),
+                                     font=sem_font('derived'))
         self.lbl_scan_est.pack(side='left')
 
 
@@ -764,14 +777,17 @@ class App:
         except Exception:                    # noqa: BLE001
             p, err = None, '参数无法解析'
         if err:
-            self.lbl_scan_est.config(text='参数：%s' % err, fg=C_WARN)
+            self.lbl_scan_est.config(text=marked('derived', '参数：%s' % err),
+                                     fg=C_WARN)
             return
         sec = self._scan_estimate(p['n'], p['nrec'], p['bwth'], p.get('bg_sub', 2))
         span = p['stop'] - p['start']
         speed = (span / sec * 60.0) if sec > 0 else 0.0
         self.lbl_scan_est.config(
-            text='%d 点 · 估算 %s · 等效扫速 ≈ %.0f nm/min' % (p['n'], _fmt_dur(sec), speed),
-            fg=C_SUB)
+            text=marked('derived',
+                        '%d 点 · 估算 %s · 等效扫速 ≈ %.0f nm/min'
+                        % (p['n'], _fmt_dur(sec), speed)),
+            fg=C_DERIVED)
         self._refresh_bg_note(p.get('bg_sub', 'none'))
 
     def _read_fixed_baseline(self):
@@ -816,14 +832,14 @@ class App:
             txt = '不扣：cps_bg_sub 列写 0（原始计数率）'
         elif bg_sub == 'fixed':
             if fb:
-                txt = '定波长基线 %.0f cps（CV %.1f%%，n=%d，测于 %s）' % (
+                txt = '定波长基线 %.0f cps（CV %.1f%%，n=%d，登记于 %s）' % (
                     fb.get('mean', 0), fb.get('cv', 0), fb.get('n', 0), fb.get('ts', '?'))
             else:
                 txt = '还没有定波长基线 → 请到校准页点「暗本底基线（30 点）」'
                 fg = C_WARN
         else:
             if sb:
-                txt = '扫描基线 %d 点（%.0f~%.0f nm，测于 %s）· 逐波长插值扣减' % (
+                txt = '扫描基线 %d 点（%.0f~%.0f nm，登记于 %s）· 逐波长插值扣减' % (
                     sb['n'], sb['lo'], sb['hi'], sb['ts'])
             else:
                 txt = '还没有扫描基线 → 请点「暗本底扫描基线」；没有它会退回定波长基线'
@@ -1115,7 +1131,9 @@ class App:
         tk.Button(r3, text='终止', command=self.do_tscan_terminate, width=8,
                   font=F_EMPH, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(0, 8))
-        self.lbl_tscan_est = tk.Label(r3, text='', bg=C_BG, fg=C_SUB, font=F_BODY)
+        # ⑤ derived：与波长扫描页同一类（点数 / 耗时是算出来的）⇒ 同一副样子
+        self.lbl_tscan_est = tk.Label(r3, text='', bg=C_BG, fg=sem_fg('derived'),
+                                      font=sem_font('derived'))
         self.lbl_tscan_est.pack(side='left')
 
 
@@ -1199,7 +1217,7 @@ class App:
         except Exception:                    # noqa: BLE001
             p, err = None, '参数无法解析'
         if err:
-            lbl.config(text='参数：%s' % err, fg=C_WARN)
+            lbl.config(text=marked('derived', '参数：%s' % err), fg=C_WARN)
             return
         per = self._tscan_estimate(p['nrec'], p['bwth'], p['interval'])
         total = None
@@ -1208,10 +1226,12 @@ class App:
         if p['dur'] > 0:
             total = min(total, p['dur']) if total else p['dur']
         rate = (1.0 / per) if per > 0 else 0.0
-        lbl.config(text='每点 %.2f s（%.2f 点/s）· 预计 %s%s'
-                   % (per, rate, _fmt_dur(total or 0),
-                      ' · 约 %d 点' % int(total / per) if (total and per > 0) else ''),
-                   fg=C_SUB)
+        lbl.config(text=marked('derived',
+                               '每点 %.2f s（%.2f 点/s）· 预计 %s%s'
+                               % (per, rate, _fmt_dur(total or 0),
+                                  ' · 约 %d 点' % int(total / per)
+                                  if (total and per > 0) else '')),
+                   fg=C_DERIVED)
 
     def _tscan_busy(self, on):
         """扫描中禁用「开始」、置灰输入，避免中途改参数。
@@ -1793,8 +1813,10 @@ class App:
         for wdg in (self.lbl_link, self.lbl_sr430, self.lbl_sham, self.lbl_hv):
             wdg.pack(side='left', padx=(0, 14))
 
-        self.lbl_cps = tk.Label(row_cps, text='— cps', fg=C_TEXT, bg=C_CARD,
-                                font=F_READING)
+        # ① readout：仪器读数一律**等宽**（含这颗大数字）—— 非等宽时数字一跳，
+        #   整行就在左右晃，读数反而更难读。
+        self.lbl_cps = tk.Label(row_cps, text='— cps', fg=sem_fg('readout_big'),
+                                bg=C_CARD, font=sem_font('readout_big'))
         self.lbl_cps.pack(side='left', padx=(4, 0))
         self.lbl_sub = tk.Label(row_cps, text='峰值 —    采样 0 点', fg=C_MUTED, bg=C_CARD,
                                 font=F_CAPTION)
@@ -2534,8 +2556,11 @@ class App:
                  font=F_CAPTION).pack(side='left')
         self.var_panel = tk.StringVar(
             value='　｜　面板对表：Y(光标 bin) = —　峰值 bin = —（采一次样或点「读取配置」后显示）')
-        tk.Label(row_hint, textvariable=self.var_panel, bg=C_BG, fg=C_SUB,
-                 font=F_CAPTION).pack(side='left')
+        # ① readout：这一行是**从仪器读回来**跟面板对表的数 ⇒ 等宽 + 深色，
+        #   与左边"每项：仪器值 ｜ 待写入 ｜ 范围"（说明文字）分开
+        tk.Label(row_hint, textvariable=self.var_panel, bg=C_BG,
+                 fg=sem_fg('readout'),
+                 font=sem_font('readout')).pack(side='left')
 
         row = tk.Frame(box, bg=C_BG)
         row.pack(fill='x', padx=6)

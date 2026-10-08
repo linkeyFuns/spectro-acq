@@ -63,6 +63,21 @@ def main():
     if extra:
         problems.append('  越档字号：%s' % extra)
 
+    # ⑤ 语义样式层的使用情况（2026-10-08 新增，**只报事实、不判失败**）
+    #    分类与判据见 docs\contract\界面文字与控件风格规范.md。
+    #    为什么不算失败项：全量改造是分批推的（一次换 98 个 Label 会让几十条
+    #    文本断言同时炸，分不清哪个是"改坏了"）。这里先把"还有多少没归位"
+    #    摆出来，改造进度可见即可。
+    sem_use = len(re.findall(r"sem(?:_font|_fg)?\('", gui))
+    marked_use = len(re.findall(r"marked\('", gui))
+    legacy = len(re.findall(r'font=F_CAPTION,\s*\n?\s*[^)]*fg=C_SUB', gui))
+    legacy += len(re.findall(r'fg=C_SUB,\s*font=F_CAPTION', gui))
+    print('⑤ 语义样式层：sem() %d 处，marked() %d 处；'
+          '仍按 (F_CAPTION + C_SUB) 直接配的约 %d 处（分批改造中）'
+          % (sem_use, marked_use, legacy))
+    if sem_use == 0:
+        print('   ⚠ 还没有任何地方走 sem() —— 规范写了没人用等于没写')
+
     print()
     if problems:
         print('✗ 未通过：')

@@ -134,7 +134,7 @@ _归档\               打包留档的压缩包（不入 git）
 
 ## 版本与交付
 
-- 版本号写在 `VERSION` 第一行（现 `1.6.0-rc1`）。加功能 +次版本，修 bug +修订，
+- 版本号写在 `VERSION` 第一行（现 `1.6.1-rc1`）。加功能 +次版本，修 bug +修订，
   现场验证通过转正式时去掉 `-rcN`。**改这个号必须同步 `CHANGELOG.md`**。
 - 打包时 `tools\build_dist.py` 会把**版本号 + git 提交 + 构建时间 + 每个 .py 的 SHA256**
   写进包内 `BUILD_INFO.txt` / `MANIFEST.sha256`。

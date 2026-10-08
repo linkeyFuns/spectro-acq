@@ -71,3 +71,97 @@ PAD_Y = 4
 PAD_IN = 6
 BORDER = 1
 RELIEF = 'solid'
+
+# ============================================================
+#  语义样式层（★ 2026-10-08）
+#
+#  为什么要有这一层：
+#    改造前 98 个 Label 里 58 个是 (F_CAPTION + C_SUB) —— **仪器读数、
+#    人工登记、规格常数、派生结果、说明文字全用同一副样子**。
+#    后果：人必须把文字读完才知道"这个数是测出来的还是我填的、能不能改"，
+#    而这恰恰是最不该靠读文字判断的事（填错/看错就是数据事故）。
+#
+#  规矩（就三条）：
+#    1. 界面上每一段文字都属于下面某一类，**同一类必须同一副样子**；
+#    2. 新代码一律用 `sem()` / `marked()` 取样式，**不许自己配 字号 + 颜色**；
+#    3. 类别由**信息来源与可变性**决定，与它出现在哪一页无关。
+#
+#  六类怎么分（拿不准时按这条顺序判）：
+#    先问"这个数是**谁**给的？"
+#      · 仪器给的        → readout（实测）
+#      · 人手填的        → reg（登记）
+#      · 由上面算出来的  → derived（派生）
+#      · 谁也没给、是物理/规格决定的 → const（恒定）
+#      · 都不是，是解释给人听的      → note（说明）
+#      · 剩下"本次要改的"            → param（可变参数，用输入控件，不是文字）
+# ============================================================
+
+# ① 仪器读数：程序从仪器读来的，会跳 ⇒ **等宽**，否则数字一跳宽度就抖
+#    大号那档给顶部主读数（cps）—— 同样要等宽，不然每次刷新整行都在左右晃
+F_READOUT = F_MONO
+F_READOUT_BIG = (MONO_FONT, 20)
+C_READOUT = C_TEXT
+# ② 人工登记：程序读不到的（手动旋钮、机械拨杆），**可能过时** ⇒ 必须能看到登记时间
+F_REG = F_BODY
+C_REG = C_TEXT2
+# ③ 可变参数：本次可改（写进仪器或影响本次采集）⇒ 用 Entry/Combobox，
+#    左边的字段名走 F_BODY + C_TEXT（param 不是"文字样式"，是控件类别）
+F_PARAM = F_BODY
+C_PARAM = C_TEXT
+# ④ 恒定参数：规格 / 物理常数，**改不了** ⇒ 灰小字 + 「规格：」前缀，不放进输入框
+F_CONST = F_CAPTION
+C_CONST = C_SUB
+# ⑤ 派生结果：由上面算出来的（预计耗时、点数、cps…）⇒ 灰小字 + 「→」前缀
+F_DERIVED = F_CAPTION
+C_DERIVED = C_MUTED
+# ⑥ 说明文字：怎么用、有什么后果
+F_NOTE = F_CAPTION
+C_NOTE = C_SUB
+
+# 文字前缀：让人**不用看颜色**也能分清（色弱 / 黑白打印 / 截图都成立）
+P_REG = '登记：'
+P_CONST = '规格：'
+P_DERIVED = '→ '
+P_READOUT = ''
+P_NOTE = ''
+
+SEM = {
+    'readout':     (F_READOUT,     C_READOUT),
+    'readout_big': (F_READOUT_BIG, C_READOUT),   # 顶部主读数（大号，同样等宽）
+    'reg':         (F_REG,         C_REG),
+    'const':       (F_CONST,       C_CONST),
+    'derived':     (F_DERIVED,     C_DERIVED),
+    'note':        (F_NOTE,        C_NOTE),
+}
+
+_PREFIX = {
+    'readout': P_READOUT, 'reg': P_REG, 'const': P_CONST,
+    'derived': P_DERIVED, 'note': P_NOTE,
+}
+
+
+def sem(kind):
+    """取某一语义类的 (字体, 颜色)。**新代码一律走这里**。
+
+    kind 不在表里就抛错 —— 宁可当场炸，也不要有人自己拼一个"差不多"的样式出来。
+    """
+    return SEM[kind]
+
+
+def sem_font(kind):
+    """取某一语义类的**字体**（tk 控件要分开传 font / fg，所以给两个入口）。"""
+    return sem(kind)[0]
+
+
+def sem_fg(kind):
+    """取某一语义类的**前景色**。"""
+    return sem(kind)[1]
+
+
+def marked(kind, text):
+    """给文字加上该类应有的前缀（派生 / 登记 / 规格）。
+
+    ★ 前缀的意义：颜色会随主题、截图、打印失真，前缀不会。
+      例：marked('derived', '预计 12 分')  →  '→ 预计 12 分'
+    """
+    return '%s%s' % (_PREFIX.get(kind, ''), text)
