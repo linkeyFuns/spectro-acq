@@ -435,8 +435,9 @@ class App:
                           command=lambda i=i: self._switch_group(i))
             b.pack(side='left', padx=(0, 4))
             self._grp_btns.append(b)
-        self.lbl_grp_hint = tk.Label(gbar, text='', bg=C_BG, fg=C_SUB,
-                                     font=F_CAPTION)
+        # ⑥ note：分组提示（GROUPS[idx][1]）是解释给人听的说明 ⇒ 走 note 类
+        self.lbl_grp_hint = tk.Label(gbar, text='', bg=C_BG, fg=sem_fg('note'),
+                                     font=sem_font('note'))
         self.lbl_grp_hint.pack(side='left', padx=(6, 0))
 
         # ★ height=500（2026-10-08）：Notebook 的**请求**高度封顶，不让它把窗口顶高。
@@ -1970,13 +1971,25 @@ class App:
                            bg=C_BG, font=F_BODY, anchor='w',
                            command=self._sync_hv_mode).pack(anchor='w', padx=8, pady=(2, 0))
 
-        # ---- 当前选择的长说明（跟着选择变）----
-        self.lbl_mode_state = tk.Label(box, text='', bg=C_BG, fg=C_TEXT2,
-                                       font=F_CAPTION, wraplength=520,
-                                       justify='left')
-        self.lbl_mode_state.pack(anchor='w', padx=8, pady=(2, 0))
+        # ---- ② reg：当前登记值（跟着选择变）----
+        #   判据"这个数是谁给的？" → 触发/增压都是**人选后登记的**：程序只能读回
+        #   自己写进 json 的字，没法跟硬件核对（一个是 SR430 内部时序选择、
+        #   一个是电源面板机械拨杆）⇒ 归 reg 类，并把「登记于 <时间>」
+        #   一并显示出来（规范 §四第②条：reg 必须能看到登记时间，否则
+        #   事后无法判断这个登记是不是本次实验前填的）。
+        self.lbl_mode_reg = tk.Label(box, text='', bg=C_BG,
+                                     fg=sem_fg('reg'), font=sem_font('reg'),
+                                     wraplength=520, justify='left')
+        self.lbl_mode_reg.pack(anchor='w', padx=8, pady=(2, 0))
+
+        # ---- ⑥ note：上面那两个选择各自的**后果**（解释给人听的，不是数据）----
+        self.lbl_mode_note = tk.Label(box, text='', bg=C_BG,
+                                      fg=sem_fg('note'), font=sem_font('note'),
+                                      wraplength=520, justify='left')
+        self.lbl_mode_note.pack(anchor='w', padx=8, pady=(1, 0))
         tk.Label(box, text='改动即刻写入 光学条件.json，并随每次扫描写进数据文件头。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION, wraplength=520,
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+                 wraplength=520,
                  justify='left').pack(anchor='w', padx=8, pady=(2, 0))
         self._sync_hv_mode(save=False)
 
@@ -2011,7 +2024,9 @@ class App:
                     fg=(C_WARN if local else sem_fg('note')))
             except Exception:                        # noqa: BLE001
                 pass
-        if getattr(self, 'lbl_mode_state', None) is not None:
+        # 登记值 → ② reg（带登记时间）；选择后果 → ⑥ note。两类分开显示，
+        # 免得"人选的值"和"程序补的说明"混成一团（2026-10-09 风格统一第五批）。
+        if getattr(self, 'lbl_mode_reg', None) is not None:
             try:
                 _tm = (sp_optics.trig_mode_text() if sp_optics
                        else ('模式 B · 内部自触发（AUX1）' if t == 'B'
@@ -2019,14 +2034,25 @@ class App:
                 _hm = (sp_optics.hv_mode_text() if sp_optics
                        else ('Remote · 程序控压（AUX2）' if h == 'remote'
                              else 'Local · 面板电位器手动'))
-                _tn = ('时间轴无物理零点 ⇒ 只能看相对漂移，**不能据此下寿命结论**'
+                try:                                 # 登记时间来自 光学条件.json
+                    _ts = ((sp_optics.load().get('updated') or '') if sp_optics
+                           else '')
+                except Exception:                    # noqa: BLE001
+                    _ts = ''
+                self.lbl_mode_reg.configure(
+                    text=marked('reg', '触发 = %s　|　增压 = %s（登记于 %s）'
+                                % (_tm, _hm, _ts or '—')))
+            except Exception:                        # noqa: BLE001
+                pass
+        if getattr(self, 'lbl_mode_note', None) is not None:
+            try:
+                _tn = ('模式 B 无物理零点 ⇒ 时间轴只能比较相对时间，不能据此下寿命结论'
                        if t == 'B' else
-                       '⚠ 采集路径尚未上机验证 —— 当前只登记，实际采集仍走模式 B')
-                _hn = ('高压经 AUX2 设定并可回读核对，数据头里的 HV 可信'
+                       '⚠ 模式 A 采集路径尚未上机验证 —— 当前只登记，实际采集仍走模式 B')
+                _hn = ('Remote 下高压经 AUX2 设定并可回读核对，数据头里的 HV 可信'
                        if h == 'remote' else
-                       '程序读不到真实高压 ⇒ 数据头里的 HV 不可信，高压按钮已置灰')
-                self.lbl_mode_state.configure(
-                    text='触发：%s —— %s\n增压：%s —— %s' % (_tm, _tn, _hm, _hn))
+                       'Local 下程序读不到真实高压 ⇒ 数据头里的 HV 不可信，高压按钮已置灰')
+                self.lbl_mode_note.configure(text='· %s\n· %s' % (_tn, _hn))
             except Exception:                        # noqa: BLE001
                 pass
 
@@ -2050,9 +2076,9 @@ class App:
                       bg=C_CARD, activebackground=C_HOVER,
                       command=lambda p=path, n=text: self._open_dir(p, n)
                       ).pack(side='left', padx=(0, 5))
-        tk.Label(f1, text='诊断日志按天分文件、**保留 180 天**（判据是文件名里的日期），'
+        tk.Label(f1, text='诊断日志按天分文件、保留 180 天（判据是文件名里的日期），'
                           '与测量数据分目录存放。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
                  wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(2, 6))
 
         f2 = tk.LabelFrame(box, text=' 版本 ', bg=C_BG, font=F_EMPH_B)
@@ -2061,7 +2087,7 @@ class App:
         self.lbl_ver.pack(anchor='w', padx=8, pady=4)
         tk.Label(f2, text='现场核对"包里是不是当前源码"：'
                           'py32\\python.exe tools\\check_dist_drift.py',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
                  wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(0, 6))
         self._refresh_ver()
 
@@ -2074,7 +2100,7 @@ class App:
                   command=self._prune_logs).pack(side='left', padx=(0, 5))
         tk.Label(f3, text='正常不必手动清 —— 程序每次启动会自动清一次。'
                           '这里留个入口，是为了"磁盘快满了想立刻腾点空间"。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
                  wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(2, 6))
 
     def _open_dir(self, path, what):
