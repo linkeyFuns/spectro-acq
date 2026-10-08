@@ -73,10 +73,16 @@ def main():
     legacy = len(re.findall(r'font=F_CAPTION,\s*\n?\s*[^)]*fg=C_SUB', gui))
     legacy += len(re.findall(r'fg=C_SUB,\s*font=F_CAPTION', gui))
     print('⑤ 语义样式层：sem() %d 处，marked() %d 处；'
-          '仍按 (F_CAPTION + C_SUB) 直接配的约 %d 处（分批改造中）'
-          % (sem_use, marked_use, legacy))
+          '仍按 (F_CAPTION + C_SUB) 直接配的约 %d 处%s'
+          % (sem_use, marked_use, legacy,
+             '（分批改造中）' if legacy else '（已全量归位）'))
     if sem_use == 0:
         print('   ⚠ 还没有任何地方走 sem() —— 规范写了没人用等于没写')
+    elif not legacy:
+        # 2026-10-09：第六批把最后 21 处 legacy 清完，这里是"改完了"的确认。
+        # ⚠ 这条不是"以后可以不管"：新加的任何说明文字，只要自己配 F_CAPTION + C_SUB，
+        #   这个数立刻从 0 涨回去 —— 涨了就是有人绕过了语义层。
+        print('   ✅ 六类文字已全部走 sem()/marked()（新代码也必须走，否则此数会涨回）')
 
     print()
     if problems:

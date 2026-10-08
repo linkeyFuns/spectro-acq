@@ -525,15 +525,18 @@ class App:
                                      state='readonly', values=list(SCAN_STEPS))
         self.cbo_step.pack(side='left')
         self.cbo_step.bind('<<ComboboxSelected>>', lambda _e: self._scan_refresh_estimate())
-        tk.Label(r1, text='',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left', padx=(6, 0))
+        # 占位间隔（**不是文字**）：空 Frame 顶开 6 px。别再用空 Label 冒充 ——
+        # 那既让人以为"这里该有句话"，又会被样式守卫当成没归位的说明文字统计。
+        tk.Frame(r1, bg=C_BG, width=6, height=1).pack(side='left', padx=(6, 0))
 
         # 次要行：nrec / BWTH / 存全 bin —— 默认即可（只有弱信号才需要动），不占主输入的位置
         r2 = tk.Frame(pf, bg=C_BG)
         r2.pack(fill='x', padx=8, pady=(4, 0))
         for label, var, wdt in (('累加 nrec', self.var_nrec, 4),
                                 ('采集窗 BWTH', self.var_bwth, 4)):
-            tk.Label(r2, text=label, bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(
+            # ③ param：输入框左边的**字段名** ⇒ 与主行「步长 nm」同款（F_BODY + 主文字色）。
+            #   原来是说明灰（比它右边要填的框还淡），看着像注释不像要填的项。
+            tk.Label(r2, text=label, bg=C_BG, fg=C_TEXT, font=F_BODY).pack(
                 side='left', padx=(6, 2))
             tk.Entry(r2, textvariable=var, width=wdt, justify='center',
                      font=F_BODY).pack(side='left')
@@ -549,15 +552,17 @@ class App:
                        selectcolor=C_CARD, font=F_CAPTION
                        ).pack(side='left', padx=(12, 0))
         tk.Label(r2, text='信号弱就加大 nrec',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left', padx=(8, 0))
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='left', padx=(8, 0))
 
         # ★ 2026-10-07 暗本底与扫描分离：暗本底不再每次扫描都重采。
         #   默认「用已存基线」= 读 暗本底基线.json（点「暗本底基线」测一次即可长期复用）。
         #   换光源 / 换高压 / 动过光路后，选「现场重采」对齐一次，或回校准页重测基线。
         r2c = tk.Frame(pf, bg=C_BG)
         r2c.pack(fill='x', padx=8, pady=(4, 0))
-        tk.Label(r2c, text='暗本底', bg=C_BG, fg=C_SUB,
-                 font=F_CAPTION).pack(side='left', padx=(6, 2))
+        # ③ param：这也是"要选的项"的名字（与上面两个字段名同类）
+        tk.Label(r2c, text='暗本底', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(6, 2))
         self.var_bg = tk.StringVar(value='none')
         for val, txt in (('scan', '扣扫描基线'), ('fixed', '扣定波长基线'), ('none', '不扣')):
             tk.Radiobutton(r2c, text=txt, value=val, variable=self.var_bg,
@@ -584,7 +589,10 @@ class App:
         # 这里只做匹配检查 —— 不匹配就黄字提醒"该去换片了"，不代替用户切。
         r2b = tk.Frame(pf, bg=C_BG)
         r2b.pack(fill='x', padx=8, pady=(2, 0))
-        self.lbl_gr_note = tk.Label(r2b, text='', bg=C_BG, fg=C_SUB, font=F_CAPTION)
+        # ⑥ note 作底；一旦有结论就由 _scan_refresh_grating 覆盖成 C_OK / C_WARN ——
+        #   这是**三态状态行**（属日志色系），与「连接与高压」页 lbl_hv_mode 同一处理。
+        self.lbl_gr_note = tk.Label(r2b, text='', bg=C_BG, fg=sem_fg('note'),
+                                    font=sem_font('note'))
         self.lbl_gr_note.pack(anchor='w')
 
         r3 = tk.Frame(pf, bg=C_BG)
@@ -619,8 +627,9 @@ class App:
         r4.pack(fill='x', padx=8, pady=(3, 6))
         self.var_scan_state = tk.StringVar(
             value='未扫描。先「进光预检」确认进光稳（光纤必须固定，不能手持），再开始扫描。')
-        tk.Label(r4, textvariable=self.var_scan_state, bg=C_BG, fg=C_SUB,
-                 font=F_CAPTION, justify='left').pack(anchor='w')
+        # ⑥ note：状态行 = 说明"现在到哪一步了"（不是数据本身）
+        tk.Label(r4, textvariable=self.var_scan_state, bg=C_BG, fg=sem_fg('note'),
+                 font=sem_font('note'), justify='left').pack(anchor='w')
 
         # ---- 框架②：扫描曲线（占满剩余空间）----
         self._build_curve(box)
@@ -636,8 +645,9 @@ class App:
                          ('打开输出目录', self.do_open_outdir)):
             tk.Button(re_, text=text, command=cb, font=F_BODY, bg=C_CARD,
                       activebackground=C_HOVER).pack(side='left', padx=(0, 6))
-        self.lbl_export = tk.Label(re_, text='扫描完成后可导出', bg=C_BG, fg=C_SUB,
-                                   font=F_CAPTION)
+        # ⑥ note 作底；有数据后由事件覆盖成 C_OK / C_WARN（三态状态行，日志色系）
+        self.lbl_export = tk.Label(re_, text='扫描完成后可导出', bg=C_BG,
+                                   fg=sem_fg('note'), font=sem_font('note'))
         self.lbl_export.pack(side='left', padx=(6, 0))
 
     # ---------- 曲线框（扫描页 / 时间扫描页共用） ----------
@@ -665,8 +675,10 @@ class App:
         cv.bind('<Leave>', lambda _e, s=src: self._curve_hover_off(s))
 
         var_info = tk.StringVar(value='最近点 —　峰值 —　进度 —　（曲线为扣暗本底后的计数率）')
-        tk.Label(box, textvariable=var_info, bg=C_BG, fg=C_SUB,
-                 font=F_CAPTION, anchor='w').pack(fill='x', padx=8, pady=(0, 4))
+        # ① readout：这一行是**实测值**（最近点 / 峰值 / 已画点数）⇒ 等宽 + 主文字色，
+        #   否则数字一跳整行左右晃（与顶部主读数同一处理）
+        tk.Label(box, textvariable=var_info, bg=C_BG, fg=sem_fg('readout'),
+                 font=sem_font('readout'), anchor='w').pack(fill='x', padx=8, pady=(0, 4))
 
         if src == 'tscan':
             self.tscan_box = box
@@ -889,7 +901,7 @@ class App:
             return
         fit, g, why = self._scan_grating_check()
         if g == 0:
-            lbl.config(text='', fg=C_SUB)
+            lbl.config(text='', fg=sem_fg('note'))
             return
         name = GRATING_NAMES.get(g, '光栅 %s' % g)
         if fit:
@@ -977,7 +989,7 @@ class App:
         self.var_scan_state.set(
             '扫描中：%g→%g nm / %g nm / %d 点 / nrec=%d / BWTH=%d ｜ %s'
             % (p['start'], p['stop'], p['step'], p['n'], p['nrec'], p['bwth'], gtxt))
-        self.lbl_export.config(text='扫描中…', fg=C_SUB)
+        self.lbl_export.config(text='扫描中…', fg=sem_fg('note'))
         self._log('启动扫描：%s' % args, 'scan')
         if p['save_bins']:
             self._log('本次额外保存每点的 1024 个 bin（3D 矩阵，含时间轴表头）→ '
@@ -1068,8 +1080,8 @@ class App:
         tk.Label(r1, text='波长 nm', bg=C_BG, font=F_BODY).pack(side='left', padx=(6, 2))
         tk.Entry(r1, textvariable=self.var_twl, width=8, justify='center',
                  font=F_BODY).pack(side='left')
-        tk.Label(r1, text='（cur = 用当前波长不动）', bg=C_BG, fg=C_SUB,
-                 font=F_CAPTION).pack(side='left', padx=(4, 10))
+        tk.Label(r1, text='（cur = 用当前波长不动）', bg=C_BG, fg=sem_fg('note'),
+                 font=sem_font('note')).pack(side='left', padx=(4, 10))
         tk.Button(r1, text='取当前波长', command=self.do_tscan_use_current,
                   font=F_BODY, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(0, 10))
@@ -1086,21 +1098,24 @@ class App:
         for label, var, wdt in (('间隔 秒', self.var_tinterval, 5),
                                 ('累加 nrec', self.var_tnrec, 4),
                                 ('采集窗 BWTH', self.var_tbwth, 4)):
-            tk.Label(r2, text=label, bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(
+            # ③ param：字段名与主行「点数 n / 时长 秒」同款（F_BODY + 主文字色）
+            tk.Label(r2, text=label, bg=C_BG, fg=C_TEXT, font=F_BODY).pack(
                 side='left', padx=(6, 2))
             tk.Entry(r2, textvariable=var, width=wdt, justify='center',
                      font=F_BODY).pack(side='left')
             var.trace_add('write', lambda *a: self._tscan_refresh_estimate())
         tk.Label(r2, text='（间隔 = 每点之间额外等待）',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left', padx=(6, 0))
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='left', padx=(6, 0))
 
         # ★ 2026-10-07 暗本底三态，与扫描页同口径（默认「用已存基线」）。
         #   ★ 必须独占一行：原来与「间隔/nrec/BWTH」挤在同一行，
         #     冒烟测试实测溢出 94 px（需要 890 / 可用 796）—— 1366×768 工控机上会截断。
         r2b = tk.Frame(pf, bg=C_BG)
         r2b.pack(fill='x', padx=8, pady=(3, 0))
-        tk.Label(r2b, text='暗本底', bg=C_BG, fg=C_SUB,
-                 font=F_CAPTION).pack(side='left', padx=(6, 2))
+        # ③ param：与扫描页同名同款
+        tk.Label(r2b, text='暗本底', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(6, 2))
         for val, txt in (('fixed', '扣定波长基线'), ('none', '不扣')):
             tk.Radiobutton(r2b, text=txt, value=val, variable=self.var_tbg,
                            bg=C_BG, fg=C_SUB, activebackground=C_BG,
@@ -1112,7 +1127,8 @@ class App:
                   font=F_CAPTION, bg=C_CARD, activebackground=C_HOVER
                   ).pack(side='left', padx=(2, 6))
         tk.Label(r2b, text='（默认不扣；换高压/光源后重测）',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left', padx=(0, 0))
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='left', padx=(0, 0))
 
         r3 = tk.Frame(pf, bg=C_BG)
         r3.pack(fill='x', padx=8, pady=(5, 0))
@@ -1142,8 +1158,9 @@ class App:
         r4.pack(fill='x', padx=8, pady=(3, 6))
         self.var_tscan_state = tk.StringVar(
             value='未开始。点数 n 与时长 秒 谁先到听谁的（两个都为 0 会被拒绝）。')
-        tk.Label(r4, textvariable=self.var_tscan_state, bg=C_BG, fg=C_SUB,
-                 font=F_CAPTION, justify='left').pack(anchor='w')
+        # ⑥ note：与扫描页状态行同类
+        tk.Label(r4, textvariable=self.var_tscan_state, bg=C_BG, fg=sem_fg('note'),
+                 font=sem_font('note'), justify='left').pack(anchor='w')
         tk.Label(r4, text='内部触发：只用于秒级以上慢过程，不可测寿命',
                  bg=C_BG, fg=C_WARN, font=F_CAPTION, justify='left').pack(anchor='w')
 
@@ -1162,8 +1179,9 @@ class App:
                          ('打开输出目录', self.do_open_outdir)):
             tk.Button(re_, text=text, command=cb, font=F_BODY, bg=C_CARD,
                       activebackground=C_HOVER).pack(side='left', padx=(0, 6))
+        # ⑥ note 作底；有数据后由事件覆盖成 C_OK / C_WARN（三态状态行，日志色系）
         self.lbl_tscan_export = tk.Label(re_, text='时间扫描完成后可导出', bg=C_BG,
-                                         fg=C_SUB, font=F_CAPTION)
+                                         fg=sem_fg('note'), font=sem_font('note'))
         self.lbl_tscan_export.pack(side='left', padx=(6, 0))
         self._tscan_refresh_estimate()
 
@@ -1325,7 +1343,7 @@ class App:
         if p['dur'] > 0:
             stop = (stop + ' 或 ' if stop else '') + '跑满 %g s' % p['dur']
         self.var_tscan_state.set('时间扫描中：波长 %s ｜ 停止条件 %s' % (p['wl'], stop))
-        self.lbl_tscan_export.config(text='时间扫描中…', fg=C_SUB)
+        self.lbl_tscan_export.config(text='时间扫描中…', fg=sem_fg('note'))
         self._log('启动时间扫描：%s' % args, 'scan')
         self.send('tscan:' + args)
 
@@ -2253,7 +2271,9 @@ class App:
         self.var_bottom_mode = tk.StringVar(value='波长扫描')
         tk.Label(row3, textvariable=self.var_bottom_mode, bg=C_BG, fg=C_PRIMARY,
                  font=F_CAPTION).pack(side='left', padx=(10, 4))
-        self.lbl_bottom_state = tk.Label(row3, text='', bg=C_BG, fg=C_SUB, font=F_CAPTION)
+        # ⑥ note：常驻状态行，内容与各页状态行同源（_sync_bottom_state 只改文字）
+        self.lbl_bottom_state = tk.Label(row3, text='', bg=C_BG, fg=sem_fg('note'),
+                                         font=sem_font('note'))
         self.lbl_bottom_state.pack(side='left', fill='x', expand=True)
         # 两个任务状态行任一变化，都同步到底部
         self.var_scan_state.trace_add('write', lambda *a: self._sync_bottom_state())
@@ -2419,8 +2439,10 @@ class App:
         # 工具条第 1 行：级别复选框（用该级别自己的颜色写，一眼知道勾的是哪一级）
         bar = tk.Frame(logbox, bg=C_BG)
         bar.pack(fill='x', padx=8, pady=(4, 2))
-        tk.Label(bar, text='显示', bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(
-            side='left', padx=(0, 4))
+        # ⑥ note：这是"这一排控件是干什么的"的说明标签。⚠ 刻意不归 param ——
+        #   它不是采集参数，不该长得像"要填/要改的数"。
+        tk.Label(bar, text='显示', bg=C_BG, fg=sem_fg('note'),
+                 font=sem_font('note')).pack(side='left', padx=(0, 4))
         self.log_filter = {}
         for lv, lname, lcolor, ldefault in LOG_LEVELS:
             lvar = tk.BooleanVar(value=ldefault)
@@ -2435,8 +2457,8 @@ class App:
         # 工具条第 2 行：搜索 / 清空 / 导出 / 自动滚动
         bar2 = tk.Frame(logbox, bg=C_BG)
         bar2.pack(fill='x', padx=8, pady=(0, 2))
-        tk.Label(bar2, text='搜索', bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(
-            side='left', padx=(0, 4))
+        tk.Label(bar2, text='搜索', bg=C_BG, fg=sem_fg('note'),
+                 font=sem_font('note')).pack(side='left', padx=(0, 4))
         self.var_search = tk.StringVar()
         ent = tk.Entry(bar2, textvariable=self.var_search, width=12, font=F_CAPTION)
         ent.pack(side='left', padx=(0, 4))
@@ -2447,7 +2469,7 @@ class App:
                   font=F_CAPTION).pack(side='left', padx=2)
         self.var_autoscroll = tk.BooleanVar(value=True)
         tk.Checkbutton(bar2, text='自动滚动', variable=self.var_autoscroll,
-                       bg=C_BG, fg=C_SUB, font=F_CAPTION,
+                       bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
                        activebackground=C_BG, selectcolor=C_CARD, bd=0,
                        highlightthickness=0).pack(side='left', padx=(8, 0))
 
@@ -2591,8 +2613,8 @@ class App:
         #   面板上 "Y = .. cnts" 就是光标那根柱子的计数；峰值那根按下 [PEAK] 后 Y 应等于我们的峰值
         row_hint = tk.Frame(head, bg=C_BG)
         row_hint.pack(fill='x', padx=10, pady=(4, 6))
-        tk.Label(row_hint, text='每项：仪器值 ｜ 待写入 ｜ 范围', bg=C_BG, fg=C_SUB,
-                 font=F_CAPTION).pack(side='left')
+        tk.Label(row_hint, text='每项：仪器值 ｜ 待写入 ｜ 范围', bg=C_BG,
+                 fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
         self.var_panel = tk.StringVar(
             value='　｜　面板对表：Y(光标 bin) = —　峰值 bin = —（采一次样或点「读取配置」后显示）')
         # ① readout：这一行是**从仪器读回来**跟面板对表的数 ⇒ 等宽 + 深色，
@@ -2674,7 +2696,8 @@ class App:
         foot = tk.LabelFrame(box, text=' 写入 ', bg=C_BG, font=F_EMPH_B)
         foot.pack(fill='x', pady=(0, 2))
         tk.Label(foot, text='只写有差异的项，写完自动回读核对。',
-                 bg=C_BG, fg=C_SUB, font=F_CAPTION).pack(side='left', padx=8, pady=6)
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='left', padx=8, pady=6)
         tk.Button(foot, text='应用修改（写后自动读回核对）', command=self.do_sr430_set,
                   bg=C_CARD, font=F_BODY_B
                   ).pack(side='right', padx=8, pady=6)
