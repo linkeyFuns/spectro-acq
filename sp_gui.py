@@ -53,6 +53,19 @@ try:
 except Exception:
     sp_config = None
 
+# ★ 单实例锁（2026-10-09）：sp_lock.py 在 py32\ 下，而上面刚把所有 py32 路径
+#   从 sys.path 里剔掉了（32 位的 _socket.pyd 会把 64 位进程搞崩）⇒ 不能 import。
+#   但 sp_lock 只依赖 ctypes / json / os / sys（纯标准库），所以**按文件路径**加载它，
+#   既拿到这份逻辑，又不把 py32 加回搜索路径。
+try:
+    import importlib.util as _ilu
+    _lock_spec = _ilu.spec_from_file_location(
+        '_sp_lock_gui', _os.path.join(_ROOT, 'py32', 'sp_lock.py'))
+    sp_lock = _ilu.module_from_spec(_lock_spec)
+    _lock_spec.loader.exec_module(sp_lock)
+except Exception:
+    sp_lock = None
+
 try:
     import sp_log             # 统一日志落盘（<根>/日志/），见该文件头注释
 except Exception:
@@ -3923,13 +3936,46 @@ class App:
 
     def on_close(self):
         """关窗即可 —— **常驻服务继续运行，仪器保持连接**，下次打开秒连。
-        离开前把高压归零（安全默认）；服务在无客户端 8 秒后也会自动归零。"""
+
+        ★ 2026-10-09 修：原来**无条件**先发 `hv:0` 再断开。
+          如果这会儿正在扫描 / 监测，`hv:0` 会把高压**当场归零** ⇒
+          后面采到的点全是"无增益"的假数据，而界面已经关了、用户根本看不到 ——
+          与 2026-09-23 那次"扫描中途高压被归零、出一批假数据"是同一个坑，
+          只不过这次是用户点"关闭"自己踩出来的
+          （daemon 的 watchdog 本来有"忙时不归零"的保护，这一行把它绕过去了）。
+          ⇒ 忙的时候**先问一句**：让任务跑完 / 就此停掉，交给用户选，别由程序瞎猜。
+        """
+        busy, who = self._instr_busy()
+        _stop_it = False
+        if busy:
+            _ans = messagebox.askyesnocancel(
+                '任务还在跑',
+                '「%s」还在进行中。\n\n'
+                '   【是】让它在后台跑完 —— 服务会继续采完并保存，'
+                '高压保持不动\n'
+                '        （关掉界面不影响它，下次打开还能接着看）\n'
+                '   【否】立刻停止它，然后归零高压、关闭界面\n'
+                '   【取消】不关了，回到界面\n\n'
+                '⚠ 之所以要问：直接归零高压会让任务剩下的点变成"无增益"的假数据，'
+                '而界面关了你看不到任何提示。' % who)
+            if _ans is None:                  # 取消 → 不关
+                return
+            _stop_it = (_ans is False)        # 否 → 停止任务
+
         self.closing = True
         try:
             if self.sock is not None:
                 try:
-                    self.sock.sendall(b'hv:0\n')
-                    time.sleep(0.4)
+                    if _stop_it:
+                        # 中止（不是终止）：当前点采完即停，已采到的点都保留
+                        self.send('cancel')
+                        time.sleep(0.5)
+                    if not busy or _stop_it:
+                        # ★ 只有"没任务在跑"或"用户明确要求停"才归零高压。
+                        #   "让它跑完"的情形交给 watchdog —— 它知道忙时不该归零，
+                        #   等任务结束、无客户端满 8 秒后自己会归。
+                        self.sock.sendall(b'hv:0\n')
+                        time.sleep(0.4)
                     self.sock.sendall(b'quit\n')    # 只断开本客户端，服务不退出
                     time.sleep(0.4)
                 except Exception:
@@ -3950,6 +3996,36 @@ def main():
         if _del:
             sp_log.write('gui', '日志清理：删除 %d 个超过 %d 天的旧日志（保留 %d 个）'
                                 % (_del, sp_log.KEEP_DAYS, _kept))
+    # ★★ 2026-10-09 加：界面只许开一个。
+    #   双击两次 bat（或以为没起来又开一次）就会有两个界面，而它们**都连着同一个
+    #   常驻服务**。后果不是"多一个窗口"这么轻：
+    #     · 「仪器占用」的互斥门禁（_instr_busy）是**同一个进程内**的，跨界面无效
+    #       ⇒ 界面 B 点「开始扫描」不会被告知"仪器正忙"，命令只是排到队尾，
+    #          B 却已经显示"扫描中"；
+    #     · 更糟的是 B 点「停止」—— 控制命令是**就地生效**的（apply_control），
+    #       会把**界面 A 正在跑的扫描**停掉，A 这边看到的是"扫描莫名中断"。
+    #   ⚠ 不能用 daemon 那把锁（服务常驻、一直持着它）；这里是**界面自己的**一把。
+    if sp_lock is not None:
+        _ok_lk, _holder_lk = sp_lock.acquire('gui', name='gui')
+        if not _ok_lk:
+            try:
+                _r = tk.Tk()
+                _r.withdraw()
+                messagebox.showwarning(
+                    '光谱仪控制台',
+                    '已经有「一个界面在跑」（进程 %s，%s）。\n\n'
+                    '两个界面会互相打架：这边点的「停止」会把那边正在跑的扫描停掉，\n'
+                    '而"仪器占用"的互斥只管得住「同一个界面内」，管不到另一个。\n\n'
+                    '请先用已经在跑的那个界面 —— 它就在任务栏里。'
+                    % (_holder_lk.get('pid'), _holder_lk.get('owner', 'gui')))
+                _r.destroy()
+            except Exception:
+                pass
+            return 0
+        # 进程退出时归还（on_close / 崩溃 / 控制台 Ctrl+C 都走得到）。
+        # 硬杀（任务管理器结束）时残留的锁文件由 holder() 按 pid 存活自动清理。
+        import atexit
+        atexit.register(sp_lock.release, 'gui')
     try:
         root = tk.Tk()
         App(root)

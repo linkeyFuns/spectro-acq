@@ -698,10 +698,9 @@ class Worker:
         self.keepalive_stop.clear()
 
         def loop():
-            fail = 0
+            fail_s = 0          # 单色仪连续失败次数
+            fail_g = 0          # SR430 连续失败次数
             while not self.keepalive_stop.wait(interval):
-                if not self.sham_ok or self.cif is None:
-                    continue
                 # 正在跑任务时不打扰：长任务用显式标志（task_running），
                 # 监测用 mon['on']。
                 # ★ 2026-10-07 修 bug：原来这里写的是 `self.abort_seq`，
@@ -713,33 +712,69 @@ class Worker:
                 recent_abort = (time.time() - self.abort_at) < 10.0
                 if self.task_running or recent_abort or self.mon['on']:
                     continue
-                try:
-                    wl = ctypes.c_float(0)
-                    rc = self.cif.ShamrockGetWavelength(0, ctypes.byref(wl)) & 0xFFFFFFFF
-                except Exception:
-                    rc = -1
-                if rc != SHAMROCK_OK:
-                    fail += 1
-                    if fail >= 3:
-                        emit({'t': 'issue', 'msg': '单色仪保活失败（连续 %d 次）→ 建议点'
-                                                   '"连接/重连"，或运行 fix_mono_usb_admin.bat'
-                                                   % fail})
-                        self.sham_ok = False
-                        self.sham_err = 'keepalive'
-                        # ★★ 2026-10-08：光把 sham_ok 置 False 不够 ——
-                        #   界面顶部的「● 单色仪 已连接」是**上一次 status 事件**
-                        #   留下的文字，不推新事件它就一直是绿的。
-                        #   现场表现就是"仪器已经没了/被关了，界面还显示已连接"。
-                        #   这里当场补推一次 status，让灯立刻变红。
-                        #   with io_lock：status 要读 AUX2?，必须与其它 GPIB 访问串行。
-                        try:
-                            with self.io_lock:
-                                self.send_status()
-                        except Exception:        # noqa: BLE001
-                            pass
-                        fail = 0
-                else:
-                    fail = 0
+
+                # ---------------- 单色仪 ----------------
+                if self.sham_ok and self.cif is not None:
+                    try:
+                        wl = ctypes.c_float(0)
+                        rc = self.cif.ShamrockGetWavelength(0, ctypes.byref(wl)) & 0xFFFFFFFF
+                    except Exception:
+                        rc = -1
+                    if rc != SHAMROCK_OK:
+                        fail_s += 1
+                        if fail_s >= 3:
+                            emit({'t': 'issue', 'msg': '单色仪保活失败（连续 %d 次）→ 建议点'
+                                                       '"连接/重连"，或运行 fix_mono_usb_admin.bat'
+                                                       % fail_s})
+                            self.sham_ok = False
+                            self.sham_err = 'keepalive'
+                            # ★★ 2026-10-08：光把 sham_ok 置 False 不够 ——
+                            #   界面顶部的「● 单色仪 已连接」是**上一次 status 事件**
+                            #   留下的文字，不推新事件它就一直是绿的。
+                            #   现场表现就是"仪器已经没了/被关了，界面还显示已连接"。
+                            #   这里当场补推一次 status，让灯立刻变红。
+                            #   with io_lock：status 要读 AUX2?，必须与其它 GPIB 访问串行。
+                            try:
+                                with self.io_lock:
+                                    self.send_status()
+                            except Exception:        # noqa: BLE001
+                                pass
+                            fail_s = 0
+                    else:
+                        fail_s = 0
+
+                # ---------------- SR430 ----------------
+                # ★ 2026-10-09 补：原来**只探单色仪**，SR430 完全没人看着。
+                #   而 gpib_ok 只在 open_gpib()（也就是主动点"连接/重连"）时才更新 ——
+                #   一旦连上，SR430 后来掉电 / 关机 / 被拔掉 GPIB 线，gpib_ok
+                #   **永远是 True**，界面顶部「● SR430 已连接」就一直绿着。
+                #   （fun 2026-10-09 现场报的"关掉仪器，状态栏还显示已连接"就是这条。）
+                #   ⇒ 这里对称补上：连续 3 次问不到 *IDN? 判掉线，并当场补推 status。
+                #   ⚠ 用短超时（TMO=10 ≈ 1 s）：设备不在时 ibtmo 会等到超时才返回，
+                #     不能让探活自己把心跳线程卡住。
+                if self.gpib_ok and self.g is not None:
+                    try:
+                        with self.io_lock:
+                            self.drain_gpib()
+                            idn = self.qy('*IDN?', timeout=10)
+                    except Exception:                # noqa: BLE001
+                        idn = None
+                    if not (idn and idn.strip()):
+                        fail_g += 1
+                        if fail_g >= 3:
+                            emit({'t': 'issue', 'msg': 'SR430 探活连续 %d 次无响应 → '
+                                                       '已判为「已掉线」（顶部状态已置'
+                                                       '"未连接"）。请检查 SR430 电源与 GPIB 线，'
+                                                       '再点"连接 / 重连"。' % fail_g})
+                            self.gpib_ok = False
+                            try:
+                                with self.io_lock:
+                                    self.send_status()
+                            except Exception:        # noqa: BLE001
+                                pass
+                            fail_g = 0
+                    else:
+                        fail_g = 0
 
         self.keepalive_th = threading.Thread(target=loop, daemon=True)
         self.keepalive_th.start()
@@ -1013,6 +1048,11 @@ class Worker:
         else:
             emit({'t': 'issue', 'msg': '单色仪连接失败（%s）→ 重插 USB 后重试' % self.sham_err})
         self.send_status()
+        # ★ 2026-10-09：心跳原来只在**单色仪**打开成功后才启动（open_shamrock 末尾），
+        #   ⇒ "只连上 SR430、单色仪没连上"时心跳根本不跑，SR430 掉线也就没人发现。
+        #   这里按"任一设备连上"统一启动一次（start_keepalive 内部幂等：活着就直接返回）。
+        if self.gpib_ok or self.sham_ok:
+            self.start_keepalive()
 
     def send_status(self):
         hv = 0.0
@@ -2726,6 +2766,7 @@ class Worker:
         # ★ seq0 已在函数入口拍好（见上），这里不再重复拍 —— 重复拍会把中止序号吃掉
         self.task_name = '波长扫描'          # task_running 由 @long_task 管（见装饰器注释）
         ok_pts = fail_pts = skip_pts = 0
+        consec_fail = 0              # 连续读数失败（与时间扫描同口径，见下）
         bg_peak = 0.0            # 峰点处用的基线值（逐波长扣减时不是常数）
         t_start = time.time()
         peak_nm, peak_cps = None, 0.0
@@ -2785,8 +2826,28 @@ class Worker:
                     t_c = time.time()
                     if tot is None:
                         fail_pts += 1
-                        emit({'t': 'log', 'msg': '  %.3f nm 读数失败，跳过' % w})
+                        consec_fail += 1
+                        emit({'t': 'log', 'msg': '  %.3f nm 读数失败，跳过（连续第 %d 次）'
+                                                 % (w, consec_fail)})
+                        # ★ 2026-10-09：与时间扫描拉到同一口径 —— 连续失败到上限就停，
+                        #   不再一个点一个点地白跑下去。
+                        #   典型场景：**扫描中途** SR430 掉电 / 拔 GPIB 线 / 高压没了
+                        #   （心跳探活在长任务期间是让路的，所以这段时间没人报"掉线"）。
+                        #   原来这里只"跳过"，于是一份几百点的扫描会**每个点都失败**
+                        #   却照样扫到结束（几十分钟），最后出一份几乎空的文件，
+                        #   只在日志里逐行刷"读数失败" —— 人根本不会去看，
+                        #   还以为"扫完了、只是信号弱"。
+                        #   ⚠ 阈值常量沿用 TSCAN_MAX_FAIL（名字带 TSCAN 是历史原因，
+                        #     用意就是"最大连续失败"，两边应当同口径）。
+                        if consec_fail >= self.TSCAN_MAX_FAIL:
+                            emit({'t': 'issue', 'msg': '连续 %d 个点读不到计数 → 停止扫描。'
+                                                       '常见原因：SR430 掉电 / GPIB 线松了 / '
+                                                       '高压未加 / 触发没被接受（光没进来）。'
+                                                       '已采到的 %d 个点已保存。'
+                                                       % (consec_fail, ok_pts)})
+                            break
                         continue
+                    consec_fail = 0
                     # ★ 2026-09-26：前两点打印分段计时，用来定位耗时去向。
                     #   期望：设波长+settle ≈ 1.3 s，准备 ≈ 0.4 s，触发等待 ≈ 0.4 s，
                     #   收尾+读数 ≈ 0.3 s ⇒ 合计 ≈ 2.4 s。

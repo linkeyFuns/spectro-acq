@@ -18,6 +18,19 @@ import sys
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCK = os.path.join(BASE, '.spectro_lock.json')
 
+
+def lock_path(name=None):
+    """锁文件路径。
+
+    ⚠ `name=None` → 默认的**仪器占用锁**：daemon / worker / console 共用一把，
+      它们互斥是有意的（同一台仪器只能被一个程序握着）。
+      传 `name` → 另一把独立的锁（互不干扰）。2026-10-09 加，给 64 位 GUI 用：
+      界面不能去抢 daemon 那把（服务常驻、一直持锁），但它自己也该防双开。
+    """
+    if not name:
+        return LOCK
+    return os.path.join(BASE, '.spectro_%s_lock.json' % name)
+
 PROCESS_SYNCHRONIZE = 0x00100000
 WAIT_TIMEOUT = 258
 
@@ -39,10 +52,10 @@ def _alive(pid):
         k.CloseHandle(h)
 
 
-def holder():
+def holder(name=None):
     """返回当前持锁者信息 dict，无锁或已失效返回 None（失效锁自动清理）"""
     try:
-        with open(LOCK, 'r', encoding='utf-8') as f:
+        with open(lock_path(name), 'r', encoding='utf-8') as f:
             info = json.load(f)
     except (OSError, ValueError):
         return None
@@ -50,31 +63,32 @@ def holder():
     if pid and _alive(pid):
         return info
     try:
-        os.remove(LOCK)
+        os.remove(lock_path(name))
     except OSError:
         pass
     return None
 
 
-def acquire(owner):
-    h = holder()
+def acquire(owner, name=None):
+    h = holder(name)
     if h:
         return False, h
     info = {'pid': os.getpid(), 'owner': owner, 'ppid': os.getppid()}
     try:
-        with open(LOCK, 'w', encoding='utf-8') as f:
+        with open(lock_path(name), 'w', encoding='utf-8') as f:
             json.dump(info, f, ensure_ascii=False)
     except OSError:
         pass
     return True, info
 
 
-def release():
+def release(name=None):
+    p = lock_path(name)
     try:
-        with open(LOCK, 'r', encoding='utf-8') as f:
+        with open(p, 'r', encoding='utf-8') as f:
             info = json.load(f)
         if int(info.get('pid', 0)) == os.getpid():
-            os.remove(LOCK)
+            os.remove(p)
     except (OSError, ValueError):
         pass
 

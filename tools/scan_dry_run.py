@@ -2795,6 +2795,48 @@ def main():
               any(e.get('t') == 'status' and e.get('sham') is False for e in _ev33k),
               '收到事件 %r' % [e.get('t') for e in _ev33k][:12])
 
+        # ---- 33h SR430 掉线检测（2026-10-09 补；fun 现场报的现象）----
+        # 33g 只管单色仪。SR430 这一侧**原来完全没人看着**：
+        #   gpib_ok 只在 open_gpib()（= 主动点"连接/重连"）时才更新，
+        #   一旦连上，SR430 后来掉电 / 关机 / 被拔 GPIB 线，gpib_ok 永远是 True
+        #   ⇒ 界面顶部「● SR430 已连接」一直绿着。
+        #   现场原话："在仪器连接期间关闭仪器，状态栏依然显示仪器连接"。
+        _w33h = sp_worker.Worker()
+        _w33h.gpib_ok = True
+        _w33h.sham_ok = False          # 只连上 SR430、单色仪没连 —— 也必须探
+        _w33h.cif = None
+        _w33h.g = object()             # 非 None 即可（探活判的是 gpib_ok）
+        _w33h.drain_gpib = lambda maxn=40: 0
+        _w33h.qy = lambda c, timeout=None: None      # 设备不在：*IDN? 问不到
+        _ev33h = []
+        sp_worker.emit = _ev33h.append
+        try:
+            _w33h.start_keepalive(interval=0.01)
+            real_sleep(0.4)                          # 让它连续失败 3 次
+            _w33h.keepalive_stop.set()
+        finally:
+            sp_worker.emit = _emit33
+        check('33h★ SR430 掉电/拔线 → 心跳判掉线并推 status(sr430=False)'
+              '（gpib_ok 原来只在主动连接时更新，掉了就永远绿）',
+              any(e.get('t') == 'status' and e.get('sr430') is False for e in _ev33h),
+              '收到事件 %r' % [e.get('t') for e in _ev33h][:12])
+        check('33h 掉线提醒点明"电源与 GPIB 线"（别只说"失败"）',
+              any(e.get('t') == 'issue' and u'GPIB' in e.get('msg', '')
+                  and u'掉线' in e.get('msg', '') for e in _ev33h),
+              [e.get('msg', '')[:70] for e in _ev33h if e.get('t') == 'issue'])
+        _src33h = io.open(os.path.join(BASE, 'py32', 'sp_worker.py'),
+                          encoding='utf-8').read()
+        check('33h 心跳不再只在**单色仪**连上后才启动'
+              '（原来 SR430 单独连上时心跳根本不跑）',
+              'if self.gpib_ok or self.sham_ok:' in _src33h
+              and 'start_keepalive()' in _src33h.split('def do_connect')[1][:2500])
+        # ⚠ 这条要钉死 `self.qy('*IDN?', timeout=10)` 这个**整体**：
+        #   只分别查 "'*IDN?'" 和 "timeout=10" 会假绿 —— 旧代码里这两样各自都有
+        #   （open_gpib 问过 *IDN?、probe 里有 communicate(timeout=10)），拼一起才是探活。
+        check('33h★ 探活走短超时 qy(*IDN?, timeout=10)'
+              '（设备不在时 ibtmo 会等满，不能让探活卡住心跳线程）',
+              "self.qy('*IDN?', timeout=10)" in _src33h)
+
         # ---- 33f GUI：常驻服务消失必须被检测到并切换状态 ----
         _srcg33 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
         check('33f GUI 有断连收口 _disconnected（清 socket + 状态灯转红 + 复位任务态）',
@@ -2929,6 +2971,55 @@ def main():
               and '_apply_busy_ui()' in _fn_seg(_g34, '_drain'))
         check('35h 监测自己的「停止」键不被自己的忙态灰掉（own= 语义）',
               "own='mon'" in _g34 and 'exclude=(own,)' in _g34)
+
+        # ---- 35i / 35j：非标准操作（2026-10-09，"全面检查非标准操作"扫出来的）----
+        #   ① **双开界面**：双击两次 bat（或以为没起来又开一次）就会有两个界面，
+        #      而它们连的是同一个常驻服务。_instr_busy 的互斥是**进程内**的，
+        #      跨界面完全无效 ⇒ 界面 B 点「开始扫描」不会被拦（命令只是排到队尾，
+        #      B 却已显示"扫描中"）；更糟的是 B 点「停止」—— 控制命令**就地生效**，
+        #      会把界面 A 正在跑的扫描停掉，A 这边看到的是"扫描莫名中断"。
+        #   ② **扫描中途关窗**：原来 on_close **无条件**先发 hv:0 ⇒ 高压当场归零，
+        #      任务剩下的点全是"无增益"的假数据，而界面已经关了、用户看不到 ——
+        #      与 2026-09-23 那次事故同坑，只不过这次是用户自己点出来的。
+        check('35i★ 界面有单实例锁（双击两次 bat 不会开出两个互相打架的界面）',
+              "sp_lock.acquire('gui', name='gui')" in _g34
+              and 'atexit.register' in _g34, '')
+        check('35i 界面用的是**自己那把**锁，不是 daemon 那把'
+              '（服务常驻、一直持着仪器占用锁，GUI 去抢必然失败）',
+              "name='gui'" in _g34, '')
+        check('35j★ 关窗时若任务还在跑 → 先问一句（不再无条件归零高压）',
+              'def on_close(' in _g34 and '_instr_busy()' in _g34
+              and 'askyesnocancel' in _g34, '')
+        check('35j★ 选"让它跑完"时不发 hv:0（交给 watchdog：它知道忙时不该归零）',
+              'if not busy or _stop_it:' in _g34
+              and "self.send('cancel')" in _g34, '')
+
+        # ---- 35k 波长扫描：连续读失败要提前停（2026-10-09）----
+        #   扫描**中途** SR430 掉电 / 拔 GPIB 线：心跳探活在长任务期间是让路的，
+        #   那段时间没人报"掉线"。而 do_scan 原来对失败点只做"跳过" ⇒
+        #   一份几百点的扫描会**每个点都失败**却照样扫到结束（几十分钟），
+        #   最后出一份几乎空的文件，只在日志里逐行刷"读数失败"。
+        #   人看到的是"扫完了"，真相是"一个点都没采到"。
+        #   ⇒ 与时间扫描拉到同一口径：连续失败到上限就停，并说清可能的原因。
+        _w35k = make_worker(FakeInstrument(), tmp)
+        _w35k.read_records = lambda nrec: None      # 模拟"读不到计数"
+        _ev35k = []
+        sp_worker.emit = _ev35k.append
+        try:
+            _w35k.do_scan({'start': 400, 'stop': 460, 'step': 1, 'nrec': 1,
+                           'bwth': 14, 'bg_sub': 'none', 'tag': 'allfail35k'})
+        finally:
+            sp_worker.emit = _emit16
+        _d35k = [e for e in _ev35k if e.get('t') == 'scan_done']
+        check('35k★ 波长扫描连续读失败 → 提前停止（61 个点不会一个个白跑到底）',
+              bool(_d35k) and _d35k[-1].get('fail', 99) <= 10
+              and _d35k[-1].get('points', 99) == 0,
+              'fail=%s points=%s' % (_d35k[-1].get('fail') if _d35k else '?',
+                                     _d35k[-1].get('points') if _d35k else '?'))
+        check('35k 停止时说清可能原因（掉电 / GPIB 线 / 高压 / 触发没被接受）',
+              any(e.get('t') == 'issue' and u'GPIB' in e.get('msg', '')
+                  and u'停止扫描' in e.get('msg', '') for e in _ev35k),
+              [e.get('msg', '')[:70] for e in _ev35k if e.get('t') == 'issue'])
 
         sp_worker.emit = _emit16
 
