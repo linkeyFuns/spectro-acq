@@ -2141,12 +2141,28 @@ class App:
         # 免得"人选的值"和"程序补的说明"混成一团（2026-10-09 风格统一第五批）。
         if getattr(self, 'lbl_mode_reg', None) is not None:
             try:
-                _tm = (sp_optics.trig_mode_text() if sp_optics
-                       else ('模式 B · 内部自触发（AUX1）' if t == 'B'
-                             else '模式 A · 外部 TTL 边沿触发'))
-                _hm = (sp_optics.hv_mode_text() if sp_optics
-                       else ('Remote · 程序控压（AUX2）' if h == 'remote'
-                             else 'Local · 面板电位器手动'))
+                # ★ 登记行显示的是**界面当前选中的值**（t / h），不是再去盘上读一遍。
+                #   原来这里读 sp_optics.trig_mode_text() / hv_mode_text() —— 那是**盘上的值**。
+                #   两者平时一致（页面初始化时 var 就是从 acq_mode() 灌进来的；
+                #   改选项时 save=True 先存盘再显示），但 save=False 的两处
+                #   （页面构建收尾、测试注入）会不一致：界面选了 Local，
+                #   登记行却显示盘上的 Remote —— 显示与选择脱节。
+                #   ⇒ "选了什么"归控件，"什么时候登记的"才归盘（下面的 _ts）。
+                if sp_optics:
+                    def _lab19f(table, key, fb):
+                        for _k, _lab in table:
+                            if _k == key:
+                                return _lab
+                        return fb
+                    _tm = _lab19f(sp_optics.TRIG_MODES, t,
+                                  '模式 B · 内部自触发（AUX1）')
+                    _hm = _lab19f(sp_optics.HV_MODES, h,
+                                  'Remote · 程序控压（AUX2）')
+                else:
+                    _tm = ('模式 B · 内部自触发（AUX1）' if t == 'B'
+                           else '模式 A · 外部 TTL 边沿触发')
+                    _hm = ('Remote · 程序控压（AUX2）' if h == 'remote'
+                           else 'Local · 面板电位器手动')
                 try:                                 # 登记时间来自 光学条件.json
                     _ts = ((sp_optics.load().get('updated') or '') if sp_optics
                            else '')

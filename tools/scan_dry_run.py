@@ -322,6 +322,28 @@ def main():
     _bg_in_real_before = _list_bg(_real_base)
     sp_worker.BASE = tmp
 
+    # ★★ 2026-10-09：把 sp_optics 读的那份「光学条件.json」也沙箱到 tmp。
+    #   发现经过：真机跑完一趟，工作区的 光学条件.json 被写成
+    #   trig_mode=A / hv_mode=local（用户现场的实际接法）。第二天开发机跑这份自测，
+    #   用例 5 与 19e 一共 4 项**变红** —— 但 sp_worker 一行都没改。
+    #   根因：sp_worker 里有 4 处 `sp_optics.acq_mode()`（L2064/2125/2442/3032）
+    #   直接读真实文件，而 hv_mode=local 时会走「读不到真实高压」分支，
+    #   把 `elif 无高压` / `elif 条件正常` 两条**全部短路掉**。
+    #   ⇒ 测试断言绑的是"被测代码的行为"，却偷偷掺进了"这台机器当时的登记值"。
+    #     这不是 bug 而是**噪声**：真机上拨一下开关，开发机的自检就红，
+    #     久而久之没人再看红 —— 正好把真错误一起藏了。
+    #   ⇒ 全程把 FILE 指向 tmp 并写入**确定内容**；末尾断言真实文件一个字节没动。
+    _real_opt_file = sp_optics.FILE
+    _real_opt_base = sp_optics.BASE
+    sp_optics.BASE = tmp
+    sp_optics.FILE = os.path.join(tmp, u'光学条件.json')
+    with open(sp_optics.FILE, 'w', encoding='utf-8') as _f:
+        _f.write(u'{"exit_slit_manual": "25", "trig_mode": "B", '
+                 u'"hv_mode": "remote", "updated": "2026-10-09 00:00", "note": ""}')
+    _opt_real_before = (_real_opt_file,
+                        os.path.getsize(_real_opt_file)
+                        if os.path.exists(_real_opt_file) else None)
+
     try:
         print('=' * 64)
         print(' 波长扫描离线自测（不连仪器）')
@@ -1620,6 +1642,63 @@ def main():
         check('19e 波长标定 do_wlcal 仍保留高压硬检查（标定需要真实信号）',
               "abs(hv) < 800" in src_wlcal and 'bad.append' in src_wlcal.split('abs(hv) < 800')[1][:80],
               '')
+
+        # ---- 19f 真机实际接法的那条分支（2026-10-09 补）----
+        # 用例 34i 只查了"源码里有没有『增压方式登记为』这句话"。但**字符串在**
+        # ≠ 分支能走到、≠ 文案对得上。而真机的 光学条件.json 此刻登记的就是
+        #   trig_mode=A（外部 TTL 触发）+ hv_mode=local（面板电位器手动增压）
+        # ⇒ **真机每次扫描走的都是这条分支，而它从来没有被执行验证过**。
+        #
+        # 这条分支的判据很硬（sp_worker.py L2439 的注释）：
+        #   Local 时 AUX2 只是**残留值**，拿它去判"未达工作点"= 拿不可信的数下结论
+        #   （实际可能已经手动加到 −1000 V）。所以必须：
+        #     ① 说"程序读不到真实高压"；
+        #     ② **绝不能**顺带报"无增益"（会让人以为真没高压）；
+        #     ③ **绝不能**报"条件正常"（那是假的安心）。
+        print()
+        print('[19f] 真机接法（Local 手动增压 / 模式 A 外触发）下的提醒口径')
+        _opt19f = open(sp_optics.FILE, encoding='utf-8').read()
+        try:
+            def _set_mode19f(trig, hvmode):
+                with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+                    json.dump({'exit_slit_manual': '25', 'trig_mode': trig,
+                               'hv_mode': hvmode, 'updated': '', 'note': ''},
+                              f, ensure_ascii=False)
+
+            # 真机的实际登记值：模式 A + Local
+            _set_mode19f('A', 'local')
+            _w_l, _m_l, _d_l = scan_with_hv(0, 'localhv')
+            check('19f★ hv_mode=local 时扫完，并报「程序读不到真实高压」',
+                  bool(_d_l) and u'读不到真实高压' in _m_l, _m_l[-110:])
+            check('19f local 时点明读数只是 AUX2 残留值、不可信',
+                  u'残留值' in _m_l and u'不可信' in _m_l, _m_l[-110:])
+            check('19f★ local 时**不报**"无增益"（残留值不能当成"真没高压"）',
+                  u'无增益' not in _m_l, _m_l[-110:])
+            check('19f★ local 时**不报**"条件正常"（那是假的安心）',
+                  u'条件正常' not in _m_l, _m_l[-110:])
+            check('19f 触发登记为模式 A 时不背模式 B 的帽子（不报"无物理零点"）',
+                  u'时间轴无物理零点' not in _m_l, _m_l[-90:])
+
+            # 时间扫描同口径（do_tscan 有自己的一份分支，容易写漏）
+            ev19f = []
+            sp_worker.emit = ev19f.append
+            w19f = make_worker(FakeInstrument(), tmp)
+            w19f.do_tscan({'wl': 'cur', 'n': 3, 'nrec': 1, 'bwth': 14})
+            m19ft = '\n'.join(e.get('msg', '') for e in ev19f)
+            check('19f 时间扫描同口径：local 时也说"读不到真实高压"',
+                  u'读不到真实高压' in m19ft, m19ft[-110:])
+            check('19f 时间扫描 local 时同样**不报**"无增益"',
+                  u'无增益' not in m19ft, m19ft[-110:])
+
+            # 换回模式 B + Remote：该报的都得报（别把 B 的提示也一起短路了）
+            _set_mode19f('B', 'remote')
+            _w_b, _m_b, _d_b = scan_with_hv(-1000, 'modeb')
+            check('19f 模式 B + Remote 时如实报"无物理零点、不能下寿命结论"',
+                  u'模式 B' in _m_b and u'寿命结论' in _m_b, _m_b[-90:])
+        finally:
+            with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+                f.write(_opt19f)
+            sp_worker.emit = lambda obj: None
         # ---------- 用例 20：2026-10-07 P0 三项修复的回归（别再退化）----------
         # 这三项都是"看起来没事、实际功能已废/有安全隐患"的类型：
         #   ① emit({...}, tag='ok') → TypeError，整段收尾事件丢失
@@ -2852,10 +2931,24 @@ def main():
               "own='mon'" in _g34 and 'exclude=(own,)' in _g34)
 
         sp_worker.emit = _emit16
+
+        # ---- 19g 沙箱没有被哪个用例偷偷拨回去（2026-10-09 加）----
+        # 用例 29 会临时把 sp_optics.FILE 指到自己的沙箱再还原；只要有一个用例
+        # 还原错了（还原成真实路径），后面所有用例就又开始读真机登记值。
+        # 这条断言盯的是"沙箱本身还活着"，不是某个具体用例。
+        check('★ 全程 sp_optics 仍指向沙箱（没有用例把它拨回真实的 光学条件.json）',
+              sp_optics.FILE == os.path.join(tmp, u'光学条件.json'),
+              sp_optics.FILE)
     finally:
         sp_worker.time.sleep = real_sleep
         sp_worker.BASE = _real_base            # ★ 先摘掉 BASE 沙箱，再删 tmp
         _bg_in_real_after = _list_bg(_real_base)
+        # ★ 先摘掉 sp_optics 沙箱，再删 tmp（否则 FILE 指向一个即将消失的目录）
+        sp_optics.BASE = _real_opt_base
+        sp_optics.FILE = _real_opt_file
+        _opt_real_after = (_real_opt_file,
+                           os.path.getsize(_real_opt_file)
+                           if os.path.exists(_real_opt_file) else None)
         shutil.rmtree(tmp, ignore_errors=True)
 
     # ---------- 用例 36：发布包清单完整性（import 闭包 ⊆ 拷贝清单）（2026-10-09）----------
@@ -2894,6 +2987,9 @@ def main():
     check('★ 自测全程没动过真实 BASE 下的基线文件（BASE 已沙箱化）',
           _bg_in_real_after == _bg_in_real_before,
           '前 %s → 后 %s' % (_bg_in_real_before, _bg_in_real_after))
+    check('★ 自测全程没动过真实的 光学条件.json（读取已沙箱化）',
+          _opt_real_after == _opt_real_before,
+          '前 %s → 后 %s' % (_opt_real_before, _opt_real_after))
 
     print()
     print('=' * 64)
