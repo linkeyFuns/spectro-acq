@@ -163,6 +163,25 @@ def main():
     sp_gui.filedialog = types.SimpleNamespace(
         asksaveasfilename=lambda *a, **k: '', askopenfilename=lambda *a, **k: '')
 
+    # ★ 2026-10-10：把 sp_optics 读的「光学条件.json」沙箱到临时目录。
+    #   为什么必须：真机上登记的 `hv_mode=local` 会让 Local 分支弹「登记本次实际高压」
+    #   对话框 —— 测试会卡死在弹窗上；而且那属于"断言绑了这台机器当时的登记值"
+    #   （与 scan_dry_run 的 sp_optics 沙箱同一条纪律：测试不许读真机状态）。
+    import tempfile as _tempfile
+    import sp_optics as _sp_optics
+    _opt_tmp = _tempfile.mkdtemp(prefix='gui_smoke_optics_')
+    _opt_real = _sp_optics.FILE
+    _sp_optics.FILE = os.path.join(_opt_tmp, '光学条件.json')
+    with open(_sp_optics.FILE, 'w', encoding='utf-8') as _f:
+        _f.write('{"exit_slit_manual": "25", "trig_mode": "B", "hv_mode": "remote",'
+                 ' "updated": "2026-10-10 00:00", "note": ""}')
+
+    # 高压登记对话框打桩：默认回一个合法值（只在 hv_mode=local 时才会被调用）。
+    # 用可变列表当"返回值开关"，便于后面逐个用例改。
+    _hv_reply = ['-1000']
+    sp_gui.simpledialog = types.SimpleNamespace(
+        askstring=lambda *a, **k: _hv_reply[0])
+
     print('1) 建无头窗口 + 实例化 App …')
     root = tk.Tk()
     root.withdraw()
@@ -870,8 +889,11 @@ def main():
     chk(len(app.scan_pts) == n_scan_before,
         '时间扫描不会污染波长扫描曲线（仍 %d 点）' % len(app.scan_pts))
     svg_t = app._curve_plot_svg(src='tscan')
-    chk('<polyline' in svg_t and '时间 s' in svg_t,
-        '时间扫描 SVG 含折线且 x 轴标「时间 s」')
+    # ⚠ 2026-10-11：轴标签改成「时间 (s)」（量/单位分离的学术写法）。
+    #   断言**分开**绑"量名"和"单位"，不绑整串 —— 原来写死 '时间 s'，
+    #   改成带括号就得回来改测试（同"别把强调记号一起写死"那条教训）。
+    chk('<polyline' in svg_t and '时间' in svg_t and '(s)' in svg_t,
+        '时间扫描 SVG 含折线且 x 轴标注「时间 (s)」')
 
     # ⑤ 正常收尾：落盘路径 + 摘要含稳定性指标
     app._handle({'t': 'tscan_done', 'file': 'x.csv', 'points': 5, 'fail': 0,
@@ -1130,6 +1152,96 @@ def main():
     _legacy_cap = [w for w in _walk(app.root) if isinstance(w, _ctrl)
                    and 'F_CAPTION' in str(w.cget('font'))]
     chk(not _legacy_cap, '没有控件还挂在 F_CAPTION(8pt) 档（原遗留）')
+
+    # ---- 9) Local 手动增压：每次采集登记「本次实际高压」（★ 2026-10-10 fun）----
+    print('\n9) Local 手动增压：每次采集登记「本次实际高压」…')
+    import json as _json
+
+    def _set_sandbox_hvmode(mode):
+        with open(_sp_optics.FILE, 'r', encoding='utf-8') as _f:
+            _d = _json.loads(_f.read())
+        _d['hv_mode'] = mode
+        with open(_sp_optics.FILE, 'w', encoding='utf-8') as _f:
+            _f.write(_json.dumps(_d, ensure_ascii=False))
+
+    _hv_sent = []
+    app.send = _hv_sent.append
+    app.scan_active = False
+    app.tscan_active = False
+    app.aux_task = ''
+    app.pre_last_bad = False
+    app.var_gr.set('2')                 # 光栅匹配，避免弹"不匹配"确认框
+    try:
+        # ① Remote：不弹窗、不登记（命令里 hv_manual=0）
+        _set_sandbox_hvmode('remote')
+        _hv_reply[0] = '-1000'
+        del _hv_sent[:]
+        app.do_scan_start()
+        _c1 = _hv_sent[-1] if _hv_sent else ''
+        chk('hv_manual=0' in _c1,
+            'Remote 模式：不登记（命令 hv_manual=0）｜%s' % (_c1[:92] or '（没发出）'))
+        app.scan_active = False
+        app._scan_busy(False)
+
+        # ② Local + 填了值 → 命令带 hv_manual=-1000
+        _set_sandbox_hvmode('local')
+        _hv_reply[0] = '-1000'
+        del _hv_sent[:]
+        app.do_scan_start()
+        _c2 = _hv_sent[-1] if _hv_sent else ''
+        chk('hv_manual=-1000' in _c2,
+            'Local 模式：弹窗登记后命令带 hv_manual=-1000｜%s' % (_c2[:92] or '（没发出）'))
+        app.scan_active = False
+        app._scan_busy(False)
+
+        # ③ Local + 取消 → 一个命令都不发（宁可不跑，也不写假数进数据头）
+        _hv_reply[0] = None
+        del _hv_sent[:]
+        app.do_scan_start()
+        chk(not _hv_sent, 'Local 模式：取消登记 → 不发任何命令')
+
+        # ④ Local + 填了非数字 → 同样不发命令
+        _hv_reply[0] = 'abc'
+        del _hv_sent[:]
+        app.do_scan_start()
+        chk(not _hv_sent, 'Local 模式：填的不是数字 → 不发命令')
+
+        # ⑤ 时间扫描页同样登记
+        _set_sandbox_hvmode('local')
+        _hv_reply[0] = '-950'
+        del _hv_sent[:]
+        app.do_tscan_start()
+        _c5 = _hv_sent[-1] if _hv_sent else ''
+        chk('hv_manual=-950' in _c5,
+            '时间扫描页同样登记（命令带 hv_manual=-950）｜%s' % (_c5[:92] or '（没发出）'))
+        app.tscan_active = False
+        app._tscan_busy(False)
+
+        # ⑥ 暗本底两个入口也登记（基线也要同高压口径才可相减）
+        _hv_reply[0] = '-1000'
+        app.aux_task = ''
+        del _hv_sent[:]
+        app.do_darkbase()
+        _c6 = _hv_sent[-1] if _hv_sent else ''
+        chk(_c6.startswith('darkbase:') and 'hv_manual=-1000' in _c6,
+            '暗本底基线入口登记｜%s' % (_c6[:92] or '（没发出）'))
+        app.aux_task = ''
+        del _hv_sent[:]
+        app.do_darkscan()
+        _c7 = _hv_sent[-1] if _hv_sent else ''
+        chk(_c7.startswith('darkscan:') and 'hv_manual=-1000' in _c7,
+            '暗本底扫描入口登记｜%s' % (_c7[:92] or '（没发出）'))
+        app.aux_task = ''
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 9 节执行异常：%s' % _e)
+        scan_ok = False
+    finally:
+        # 还原沙箱 mode 与真实路径（本机真实文件一个字节没动过）
+        try:
+            _set_sandbox_hvmode('remote')
+            _sp_optics.FILE = _opt_real
+        except Exception:                              # noqa: BLE001
+            pass
 
     ok = ok and scan_ok
     root.destroy()

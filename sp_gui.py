@@ -41,7 +41,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 try:
     import sp_optics          # 人工登记的光学条件（与界面同目录）
@@ -191,6 +191,9 @@ PRECHECK_CV_LIMIT = 5.0     # 预检 CV 上限（%）——超过就是"进光�
 #   转塔 3 位只装了 2 片（第 3 位空）。切换耗时 56~62 s。
 GRATING_BLAZE = {1: 300.0, 2: 850.0}
 GRATING_NAMES = {1: '光栅 1（闪耀 300 nm）', 2: '光栅 2（闪耀 850 nm）'}
+# ★ 转塔切换的机械耗时（实测 56~62 s，取上界）。**只用于耗时预估**，不做等待逻辑。
+#   ⚠️ 与后端 sp_worker.GRATING_SWITCH_S 是同一个实测值，改一处记得改另一处。
+GRATING_SWITCH_S = 62.0
 # 光栅的**选择**在「单色仪与光路」模块（下拉 1 / 2），扫描页只读它做匹配检查。
 
 
@@ -279,7 +282,7 @@ CURVE_LABEL_H = 10               # 单行文字包围盒高度（8 px 字号 + �
 CURVE_CHAR_W = 4.5               # 保守字宽（用于估算包围盒，宁可估宽不估窄）
 
 
-def curve_geom(w, h, nm0, nm1, vmax, xlabel='波长 nm'):
+def curve_geom(w, h, nm0, nm1, vmax, xlabel='波长 (nm)'):
     """纯几何：画布尺寸 + 数据范围 → "数据 → 像素"映射与刻度间隔。
 
     只看数值、不碰任何控件，所以能在无界面环境里被验证脚本直接调用。
@@ -620,6 +623,34 @@ class App:
                                  font=sem_font('reg'))
         self.lbl_bg_note.pack(side='left', padx=(2, 0))
 
+        # ★ 2026-10-10（fun 要求）：波长扫描页的「光栅策略」预设置 —— 两种模式。
+        #   ① 不换光栅：全程沿用当前片（= 旧行为）
+        #   ② 按波长自动换：λ ≤ 分界用光栅 1、λ > 分界用光栅 2，**扫描中途自动切一次**，
+        #      并在分界处插入 1 个重叠点（同波长两片各测一次）供两段归一化拼接。
+        #   ⚠️ 代价必须写在界面上：切一次 +56~62 s；两段效率口径不同，分界处有台阶。
+        r2g = tk.Frame(pf, bg=C_BG)
+        r2g.pack(fill='x', padx=8, pady=(4, 0))
+        tk.Label(r2g, text='光栅策略', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(6, 2))
+        self.var_grswitch = tk.BooleanVar(value=False)   # False=不换（默认）；True=按波长自动换
+        for _val, _txt in ((False, '不换光栅'), (True, '按波长自动换')):
+            tk.Radiobutton(r2g, text=_txt, value=_val, variable=self.var_grswitch,
+                           bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                           selectcolor=C_CARD, font=F_BTN,
+                           command=self._scan_refresh_estimate
+                           ).pack(side='left', padx=(0, 8))
+        tk.Label(r2g, text='分界', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(4, 2))
+        # ③ param：分界波长是**要填的可变参数**；预填模型交叉点（两片闪耀波长中值）
+        self.var_grcross = tk.StringVar(value='%.1f' % grating_cross_nm())
+        _e_gc = tk.Entry(r2g, textvariable=self.var_grcross, width=7,
+                         justify='center', font=F_BODY)
+        _e_gc.pack(side='left')
+        self.var_grcross.trace_add('write', lambda *a: self._scan_refresh_estimate())
+        # ⑥ note：这句是"分界怎么用"的说明（不是数据），字号与其它说明一致
+        tk.Label(r2g, text='nm（≤ 用光栅 1 / > 用光栅 2）', bg=C_BG,
+                 fg=sem_fg('note'), font=sem_font('note')).pack(side='left', padx=(4, 0))
+
         # 光栅匹配提示：光栅**选择**在「单色仪与光路」模块（转塔是它的物理归属），
         # 这里只做匹配检查 —— 不匹配就黄字提醒"该去换片了"，不代替用户切。
         r2b = tk.Frame(pf, bg=C_BG)
@@ -740,14 +771,14 @@ class App:
                         cv=getattr(self, 'tscan_canvas', None),
                         pts=getattr(self, 'tscan_pts', []),
                         rng=getattr(self, 'tscan_range', (0.0, 60.0)),
-                        xlabel='时间 s', xfmt='%.1f s',
+                        xlabel='时间 (s)', xfmt='%.1f s',
                         ph='tscan_placeholder',
                         info=getattr(self, 'var_tscan_curve_info', None))
         return dict(src='scan',
                     cv=getattr(self, 'curve_canvas', None),
                     pts=getattr(self, 'scan_pts', []),
                     rng=getattr(self, 'scan_range', (600.0, 700.0)),
-                    xlabel='波长 nm', xfmt='%.2f nm',
+                    xlabel='波长 (nm)', xfmt='%.2f nm',
                     ph='curve_placeholder',
                     info=getattr(self, 'var_curve_info', None))
 
@@ -763,6 +794,54 @@ class App:
             self._curve_redraw(src)
         except Exception:                    # noqa: BLE001
             pass
+
+    # ================= 本次实际高压（Local 手动增压登记）=================
+    def _ask_hv_manual(self, what='本次采集'):
+        """Local 手动增压时登记「本次实际高压」→ (是否继续, 值 V)。
+
+        ★ 为什么必须每次登记（fun 2026-10-10）：「每次手动调节是不一样的」——
+          面板电位器每次升到的值都不同，而程序**读不到**它（AUX2 那个读数与
+          实际高压无关）。不登记，数据头里的 HV 就是 AUX2 残留值，
+          事后无法判断两份数据能不能互比、基线能不能拿来扣。
+        口径：
+          · Remote 模式 → 不弹窗，返回 (True, 0.0)：高压由程序设定并读回，以实测为准；
+          · 取消 / 填的不是数字 / 超出 PMT 上限 → (False, 0.0)，调用方**不启动** ——
+            宁可不跑，也不往数据头里写一个假数。
+        """
+        try:
+            _hvmode = sp_optics.acq_mode()[1]
+        except Exception:                       # noqa: BLE001
+            _hvmode = 'remote'
+        if _hvmode != 'local':
+            return True, 0.0
+        last = getattr(self, '_hv_manual_last', '') or '-1000'
+        v = simpledialog.askstring(
+            '登记本次实际高压',
+            '增压方式登记为「Local（面板电位器手动）」：\n'
+            '程序既设不动、也读不到高压，数据头里的值只会是 AUX2 的残留值。\n\n'
+            '请填%s时电源面板上的实际高压（V）：\n'
+            '（照面板读数填，含符号，例如 -1000）' % what,
+            initialvalue=last, parent=self.root)
+        if v is None:
+            self._log('已取消（未登记本次实际高压）', 'warn')
+            return False, 0.0
+        try:
+            fv = float(str(v).strip())
+        except (TypeError, ValueError):
+            self._log('本次实际高压填的不是数字（%r）→ 已取消' % v, 'issue')
+            messagebox.showwarning('登记无效', '实际高压必须是数字（V），例如 -1000。')
+            return False, 0.0
+        _vmax = float(getattr(sp_optics, 'PMT_V_MAX', 1250.0))
+        if abs(fv) > _vmax:
+            self._log('本次实际高压 %.0f V 超出 PMT 上限 %.0f V → 已取消' % (fv, _vmax), 'issue')
+            messagebox.showwarning(
+                '超出 PMT 上限',
+                '登记的 %.0f V 超过 PMT 允许上限 %.0f V，请核对面板读数。' % (fv, _vmax))
+            return False, 0.0
+        self._hv_manual_last = '%g' % fv
+        self._log('本次实际高压登记：%.0f V（Local 手动增压）→ 将写进数据头、并参与基线条件核对'
+                  % fv, 'scan')
+        return True, fv
 
     # ================= 扫描：参数与启动 =================
     def _scan_params(self):
@@ -796,10 +875,24 @@ class App:
             save_bins = 1 if self.var_bins.get() else 0
         except (tk.TclError, AttributeError):
             save_bins = 0
+        # ★ 2026-10-10：光栅策略 —— 不换=0；按波长自动换=分界波长 nm（必须 > 0）。
+        try:
+            auto_gr = bool(self.var_grswitch.get())
+        except (tk.TclError, AttributeError):
+            auto_gr = False
+        gr_switch = 0.0
+        if auto_gr:
+            try:
+                gr_switch = float(self.var_grcross.get())
+            except (ValueError, tk.TclError):
+                return None, '光栅分界波长必须是数字'
+            if gr_switch <= 0:
+                return None, '光栅分界波长必须 > 0'
         return dict(start=start, stop=stop, step=step, nrec=nrec, bwth=bwth,
-                    n=n, bg_sub=bg_sub, save_bins=save_bins), None
+                    n=n, bg_sub=bg_sub, save_bins=save_bins,
+                    gr_switch=gr_switch), None
 
-    def _scan_estimate(self, n, nrec, bwth, bg_sub=2):
+    def _scan_estimate(self, n, nrec, bwth, bg_sub=2, gr_switch=0.0):
         """估算总耗时（秒）。
 
         ★ 不硬编码总时间：按 `固定成本 + nrec × (采集窗 + 轮询余量)` 算出来。
@@ -809,11 +902,15 @@ class App:
           所以这里也按 DEFAULT_BWTH 估才不会高估。
         ★ bg_sub=1（现场重采 5 点暗本底）额外加 5 × (窗口 + 0.9) s，
           2（读已存基线）与 0 不加时间。
+        ★ 2026-10-10：gr_switch>0（按波长自动换光栅）**至少**多一次机械切换
+          （56~62 s）；这里保守地加一次 —— 若当前已在目标片上则不会切，属高估。
         """
         b = BWTH_WINDOW[bwth if bwth >= 0 else DEFAULT_BWTH]
         sec = n * (SCAN_FIX_S + nrec * (b + SCAN_POLL_OVERHEAD_S))
         if bg_sub == 1:
             sec += 5 * (b + 0.9)
+        if gr_switch and gr_switch > 0:
+            sec += GRATING_SWITCH_S
         return sec
 
     def _scan_refresh_estimate(self):
@@ -831,13 +928,18 @@ class App:
             self.lbl_scan_est.config(text=marked('derived', '参数：%s' % err),
                                      fg=C_WARN)
             return
-        sec = self._scan_estimate(p['n'], p['nrec'], p['bwth'], p.get('bg_sub', 2))
+        sec = self._scan_estimate(p['n'], p['nrec'], p['bwth'], p.get('bg_sub', 2),
+                                  p.get('gr_switch', 0.0))
         span = p['stop'] - p['start']
         speed = (span / sec * 60.0) if sec > 0 else 0.0
+        # ★ 2026-10-10：自动换光栅时，点数会多 1 个（分界重叠点），估算里体现出来
+        _n_txt = '%d 点' % p['n']
+        if p.get('gr_switch', 0.0) > 0 and p['start'] < p['gr_switch'] < p['stop']:
+            _n_txt = '%d 点+1 重叠' % p['n']
         self.lbl_scan_est.config(
             text=marked('derived',
-                        '%d 点 · 估算 %s · 等效扫速 ≈ %.0f nm/min'
-                        % (p['n'], _fmt_dur(sec), speed)),
+                        '%s · 估算 %s · 等效扫速 ≈ %.0f nm/min'
+                        % (_n_txt, _fmt_dur(sec), speed)),
             fg=C_DERIVED)
         self._refresh_bg_note(p.get('bg_sub', 'none'))
 
@@ -933,9 +1035,27 @@ class App:
         return fit, g, why
 
     def _scan_refresh_grating(self):
-        """刷新光栅匹配提示：不匹配就黄字明说（不硬拦，但要让操作者看见）。"""
+        """刷新光栅提示：不匹配就黄字明说（不硬拦，但要让操作者看见）。"""
         lbl = getattr(self, 'lbl_gr_note', None)
         if lbl is None:
+            return
+        # ★ 2026-10-10：选了「按波长自动换」就不再报"不匹配" —— 两段各自用最优片，
+        #   这里改为显示"分界在哪、会不会切、代价是什么"，让人一眼看到将产生双光栅数据。
+        try:
+            p, err = self._scan_params()
+        except Exception:                    # noqa: BLE001
+            p, err = None, 'err'
+        if not err and p and p.get('gr_switch', 0.0) > 0:
+            _sw = p['gr_switch']
+            _lo, _hi = min(p['start'], p['stop']), max(p['start'], p['stop'])
+            if _lo < _sw < _hi:
+                lbl.config(text='光栅策略：按波长自动换（分界 %.1f nm）— 扫描中途切 1 次'
+                                '（+56~62 s），分界处插重叠点；跨分界不可当一条连续谱'
+                           % _sw, fg=C_WARN)
+            else:
+                _which = 1 if _hi <= _sw else 2
+                lbl.config(text='光栅策略：按波长自动换（分界 %.1f nm）— 本波段均落在'
+                                '光栅 %d 高效区，不跨分界' % (_sw, _which), fg=C_OK)
             return
         fit, g, why = self._scan_grating_check()
         if g == 0:
@@ -1058,37 +1178,67 @@ class App:
                     % PRECHECK_CV_LIMIT):
                 self._log('已取消（进光预检未通过）', 'issue')
                 return
-        # ★ 光栅匹配：光栅**在「单色仪与光路」模块选**，这里只检查"选的那片与本次波段对不对"
-        #   （实测数据头已证实：过去 600~700 nm 一直跑在光栅 1「闪耀 300 nm」上，
-        #    效率只有光栅 2 的 1/2 左右 —— 这个检查不能省，但它不代替用户切光栅）
-        fit, g, gwhy = self._scan_grating_check()
-        if g in (1, 2) and not fit:
-            if not messagebox.askokcancel(
-                    '光栅与波段不匹配',
-                    '当前光栅为 %s，本次扫描 %g→%g nm：\n%s\n\n'
-                    '用错光栅不会损坏仪器，但信号会明显变弱'
-                    '（600~700 nm 上光栅 2 约为光栅 1 的 2 倍）。\n\n'
-                    '换片请到「单色仪与光路」模块（切换需 56~62 s）。\n\n'
-                    '仍用当前光栅扫吗？'
-                    % (GRATING_NAMES.get(g, '光栅 %d' % g), p['start'], p['stop'], gwhy)):
-                self._log('已取消（光栅与波段不匹配）', 'issue')
-                return
-        elif g in (1, 2):
-            self._log('光栅：%s（由「单色仪与光路」模块设定，本次沿用）'
-                      % GRATING_NAMES.get(g, '光栅 %d' % g), 'scan')
+        # ★ 光栅匹配 / 策略（2026-10-10 新增"按波长自动换"）：
+        #   自动换模式下"用哪片"由分界规则决定 ⇒ 不再检查"当前所选片是否配这个波段"，
+        #   但仍如实告知：本波段跨不跨分界、会切几次、以及"接缝不可比"这个代价。
+        g = 0
+        auto_gr = p.get('gr_switch', 0.0) > 0
+        if auto_gr:
+            _sw = p['gr_switch']
+            _lo, _hi = min(p['start'], p['stop']), max(p['start'], p['stop'])
+            if _lo < _sw < _hi:
+                self._log('光栅策略：按波长自动换 — 分界 %.1f nm；本波段跨分界，'
+                          '扫描中途将切 1 次光栅（+56~62 s），并在分界处插入 1 个重叠点'
+                          % _sw, 'scan')
+                self._log('注意：两段光栅不同（效率口径不同），曲线在分界处会有「台阶」——'
+                          '跨分界不可直接当一条连续谱用；重叠点供两段归一化拼接', 'warn')
+            else:
+                _which = 1 if _hi <= _sw else 2
+                self._log('光栅策略：按波长自动换 — 分界 %.1f nm；本波段不跨分界，'
+                          '准备阶段选一次光栅 %d（若当前不是该片需 56~62 s）'
+                          % (_sw, _which), 'scan')
+        else:
+            # （旧行为）光栅**在「单色仪与光路」模块选**，这里只检查"选的那片与本次波段对不对"
+            #   实测数据头已证实：过去 600~700 nm 一直跑在光栅 1「闪耀 300 nm」上，
+            #   效率只有光栅 2 的 1/2 左右 —— 这个检查不能省，但它不代替用户切光栅。
+            fit, g, gwhy = self._scan_grating_check()
+            if g in (1, 2) and not fit:
+                if not messagebox.askokcancel(
+                        '光栅与波段不匹配',
+                        '当前光栅为 %s，本次扫描 %g→%g nm：\n%s\n\n'
+                        '用错光栅不会损坏仪器，但信号会明显变弱'
+                        '（600~700 nm 上光栅 2 约为光栅 1 的 2 倍）。\n\n'
+                        '换片请到「单色仪与光路」模块（切换需 56~62 s）；'
+                        '或在本页把「光栅策略」选成「按波长自动换」让它自己切。\n\n'
+                        '仍用当前光栅扫吗？'
+                        % (GRATING_NAMES.get(g, '光栅 %d' % g), p['start'], p['stop'], gwhy)):
+                    self._log('已取消（光栅与波段不匹配）', 'issue')
+                    return
+            elif g in (1, 2):
+                self._log('光栅：%s（由「单色仪与光路」模块设定，本次沿用）'
+                          % GRATING_NAMES.get(g, '光栅 %d' % g), 'scan')
         tag = time.strftime('gui%H%M%S')
+        # ★ 2026-10-10（fun）：Local 手动增压 → **每次扫描**登记本次实际高压。
+        #   放在这里（参数校验 / 仪器忙 / 光栅检查都过了之后）—— 取消则一个命令都不发。
+        _ok_hv, _hvman = self._ask_hv_manual('本次波长扫描')
+        if not _ok_hv:
+            return
         # ★ 2026-10-07：bg_sub 不再写死 1，改由界面上的「暗本底」单选决定
         #   2=用已存基线（默认）/1=现场重采/0=不扣
-        args = ('start=%g,stop=%g,step=%g,nrec=%d,bwth=%d,grating=0,'
-                'bg_sub=%s,save_bins=%d,tag=%s'
+        # ★ 2026-10-10：gr_switch>0 由后端按波长分段自动换光栅（见「光栅策略」）
+        args = ('start=%g,stop=%g,step=%g,nrec=%d,bwth=%d,grating=0,gr_switch=%g,'
+                'hv_manual=%g,bg_sub=%s,save_bins=%d,tag=%s'
                 % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth'],
-                   p['bg_sub'], p['save_bins'], tag))
+                   p.get('gr_switch', 0.0), _hvman, p['bg_sub'], p['save_bins'], tag))
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0          # ★ 扫描峰值按"本次扫描"重新计（否则会带进扫描前单次读数/监测的旧峰值）
         self.scan_active = True
         self.scan_paused = False
         self._scan_busy(True)
-        gtxt = (GRATING_NAMES.get(g) if g in (1, 2) else '沿用当前光栅')
+        if auto_gr:
+            gtxt = '光栅按波长自动换（分界 %.1f nm）' % p['gr_switch']
+        else:
+            gtxt = (GRATING_NAMES.get(g) if g in (1, 2) else '沿用当前光栅')
         self.var_scan_state.set(
             '扫描中：%g→%g nm / %g nm / %d 点 / nrec=%d / BWTH=%d ｜ %s'
             % (p['start'], p['stop'], p['step'], p['n'], p['nrec'], p['bwth'], gtxt))
@@ -1097,7 +1247,7 @@ class App:
         if p['save_bins']:
             self._log('本次额外保存每点的 1024 个 bin（3D 矩阵，含时间轴表头）→ '
                       '文件较大，扫描完会另行提示文件名', 'scan')
-        if g in (1, 2):
+        if not auto_gr and g in (1, 2):
             self._log('光栅：%s（若与当前不同，后端会先切光栅并回读校验，需 56~62 s）'
                       % gtxt, 'scan')
         self.send('scan:' + args)
@@ -1439,9 +1589,13 @@ class App:
         if p['dur'] > 0:
             span = min(span, p['dur']) if span else p['dur']
         tag = time.strftime('ts%H%M%S')
-        args = ('wl=%s,n=%d,dur=%g,interval=%g,nrec=%d,bwth=%d,bg_sub=%s,tag=%s'
+        # ★ 2026-10-10（fun）：Local 手动增压 → 每次采集登记本次实际高压
+        _ok_hv, _hvman = self._ask_hv_manual('本次时间扫描')
+        if not _ok_hv:
+            return
+        args = ('wl=%s,n=%d,dur=%g,interval=%g,nrec=%d,bwth=%d,hv_manual=%g,bg_sub=%s,tag=%s'
                 % (p['wl'], p['n'], p['dur'], p['interval'], p['nrec'], p['bwth'],
-                   p['bg_sub'], tag))
+                   _hvman, p['bg_sub'], tag))
         self._curve_reset(0.0, max(span, 1.0), src='tscan')
         self.peak = 0.0
         self.tscan_active = True
@@ -3318,6 +3472,17 @@ class App:
                 self._log('峰位 %.2f nm，峰值 %.0f cps（扣暗本底后）'
                           % (ev['peak_nm'], ev.get('peak_cps') or 0), 'ok')
             self._log('数据：%s' % (ev.get('file') or '?'), 'scan')
+            # ★ 2026-10-10：双光栅分段扫描要当场说清"这份数据混了两种条件"，
+            #   否则后处理的人会把分界处的台阶当成谱线/仪器异常。
+            if (ev.get('gr_switch') or 0) > 0:
+                if ev.get('gr_switches'):
+                    self._log('本次为「双光栅分段」扫描（分界 %.1f nm）：文件里含两片光栅的数据，'
+                              '以 # [光栅 N] 注释行分段；跨分界的曲线有台阶，'
+                              '分界重叠点可用于两段归一化拼接。'
+                              % ev['gr_switch'], 'warn')
+                else:
+                    self._log('光栅策略：按波长自动换（分界 %.1f nm），本波段未跨分界，'
+                              '全程只用一片。' % ev['gr_switch'], 'scan')
             if ev.get('terminated'):
                 self._log('已终止：当前采到的那一点作废、未落盘。'
                           '如果这次测的不代表你要的工况（参数填错/光路被碰/样品变了），'
@@ -3788,9 +3953,14 @@ class App:
                 '将采 30 点（约 70 秒）暗本底。\n\n开始前请遮光：关灯、遮住光纤收光端。\n'
                 '建议高压保持工作点 −1000 V，这样基线可与实测数据直接相减。\n\n继续？'):
             return
+        # ★ 2026-10-10：Local 手动增压时登记本次实际高压 —— 基线也要跟着登记，
+        #   否则 Local 下"基线与本次数据可不可相减"根本判不了（两边都是假数）。
+        _ok_hv, _hvman = self._ask_hv_manual('本次暗本底采集')
+        if not _ok_hv:
+            return
         self.pbar['value'] = 0
         self.aux_task = '暗本底基线'
-        self.send('darkbase:30')
+        self.send('darkbase:n=30,hv_manual=%g' % _hvman)
 
     def do_darkscan(self):
         """逐波长暗本底基线（★ 2026-10-07，fun 提的设计）。
@@ -3824,13 +3994,17 @@ class App:
                 % (p['start'], p['stop'], p['step'], p['n'],
                    p['n'] * 2.4, p['bwth'] if p['bwth'] >= 0 else DEFAULT_BWTH)):
             return
+        # ★ 2026-10-10：Local 手动增压登记 —— 放在"清曲线 / 置任务态"之前，取消时不留痕迹
+        _ok_hv, _hvman = self._ask_hv_manual('本次暗本底扫描')
+        if not _ok_hv:
+            return
         self.pbar['value'] = 0
         # 曲线先清空，否则会和上一次扫描的谱混在一起（基线要能单独看）
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0
         self.aux_task = '暗本底扫描基线'     # ★ 计入"仪器忙"，跑完/被拒由事件与兜底复位
-        self.send('darkscan:start=%g,stop=%g,step=%g,nrec=%d,bwth=%d'
-                  % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth']))
+        self.send('darkscan:start=%g,stop=%g,step=%g,nrec=%d,bwth=%d,hv_manual=%g'
+                  % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth'], _hvman))
         self.var_scan_state.set('正在测暗本底扫描基线（遮光，勿动仪器）…')
         self._log('启动暗本底扫描基线：%.0f→%.0f nm / %.2f nm / %d 点'
                   % (p['start'], p['stop'], p['step'], p['n']), 'scan')

@@ -166,6 +166,14 @@ STD_FLIPPER = 1
 #   G1 = 1200 l/mm 闪耀 300 nm（UV 最优）｜G2 = 1200 l/mm 闪耀 850 nm（可见-近红外最优）
 #   两片效率分界 ≈ 575 nm = (300+850)/2
 GRATING_LABEL = {1: '闪耀 300 nm', 2: '闪耀 850 nm'}
+# ★ 光栅切换的机械耗时（2026-09-27 实测 56~62 s）。⚠️ 只用于**耗时预估**：
+#   真实等待以 SDK 阻塞调用返回为准（它不返回就是还没切完），这里不参与任何等待逻辑。
+GRATING_SWITCH_S = 62.0
+# ★ 波长扫描「按波长自动换光栅」的默认分界 = 两片闪耀波长的算术中值
+#   （= 575 nm，推导见 sp_gui.grating_cross_nm / docs/contract/核查_光栅闪耀波长与扫描波段匹配.md）。
+#   规则固定：λ ≤ 分界 → 光栅 1（闪耀 300 nm）；λ > 分界 → 光栅 2（闪耀 850 nm）。
+#   ⚠️ 方向不可反 —— 短波配 UV 闪耀片、长波配可见-近红外闪耀片，反了就是全程跑在低效区。
+GRATING_CROSS_NM = (300.0 + 850.0) / 2.0
 
 # ---- AUX1 触发同步输出电平（AUX1 已接 trigger in，2026-09-23 用户确认静止值 0 V）----
 # ★ 规格核对（2026-09-27，对照 SR430 手册触发输入硬性要求，逐项满足）：
@@ -275,10 +283,16 @@ def long_task(fn):
     def wrapper(self, *a, **kw):
         prev = self.task_running
         self.task_running = True
+        # ★ 2026-10-10：本次实际高压（人工登记）也跟着长任务走 —— 进任务先归零，
+        #   由函数体按参数设置，出任务恢复原值。否则上一个任务登记的高压会
+        #   残留进下一个任务的数据头（那比不登记更危险：写的是别的工况的值）。
+        prev_hv = getattr(self, 'hv_manual', 0.0)
+        self.hv_manual = 0.0
         try:
             return fn(self, *a, **kw)
         finally:
             self.task_running = prev
+            self.hv_manual = prev_hv
     wrapper._is_long_task = True      # 供用例 21 用 AST/属性枚举
     return wrapper
 
@@ -294,6 +308,14 @@ class Worker:
         self.g = None
         self.ud = 0
         self.cif = None
+        # ★ 2026-10-10（fun）：**本次实际高压**（人工登记，V）。
+        #   为什么需要：增压方式登记为 Local（面板电位器手动）时，程序既设不动也读不到
+        #   高压 —— 数据头里那个 HV 只是 AUX2 的**残留值**。而 PMT 增益直接随高压变，
+        #   事后拿到 CSV 根本不知道当时加了多少 ⇒ 无法判断两份数据能不能互比。
+        #   0 = 未登记（Remote 模式正常态；Local 模式未登记时数据头会明确标"不可信"）。
+        #   生命周期：每个长任务由 @long_task 复位为 0，只有函数体显式设置才生效，
+        #   跑完自动恢复 —— 避免上一个任务的值残留到下一个任务的文件头。
+        self.hv_manual = 0.0
         # ★ 必须是可重入锁（RLock），不是 Lock（2026-09-23 现场踩到死锁）：
         #   read_records() 会 `with io_lock:` 包住整段采集，
         #   而它内部又要调 fv('SCAN?')，fv() 自己也 `with io_lock:`。
@@ -1718,13 +1740,20 @@ class Worker:
         return y0 + (y1 - y0) * (wl_nm - x0) / (x1 - x0), 'scan(%.1fnm)' % wl_nm
 
     @long_task
-    def do_darkbase(self, n=30, note=''):
+    def do_darkbase(self, n=30, note='', hv_manual=0.0):
         # ★★ 控制序号**第一行**就拍（2026-10-08）—— 与其余长任务统一口径。
         #   本函数原来只用裸 `self.abort_seq != seq0` 判断，**完全不认终止**
         #   ⇒ 在这里点「终止」是静默无效的（按钮有日志回执，扫描照样跑到底）。
         #   现在两套计数器都认，并且分别报出"中止 / 终止"。
         seq0 = self.abort_seq
         term0 = self.terminate_seq
+        # ★ 2026-10-10（fun）：本次实际高压（人工登记）。Local 手动增压时必须登记 ——
+        #   否则这份基线存的高压只是 AUX2 残留值，日后拿它做条件核对等于拿假数比假数。
+        #   放在 seq0/term0 之后、任何 _meta_line()/_cond_now() 之前。
+        try:
+            self.hv_manual = float(hv_manual or 0.0)
+        except (TypeError, ValueError):
+            self.hv_manual = 0.0
         # ★ 2026-10-09：监测在跑时拒绝（与 do_scan 同一道门禁）
         if self.mon.get('on'):
             emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再测暗本底基线'
@@ -1811,7 +1840,8 @@ class Worker:
 
     # ---------- 随波长扫描的暗本底基线（fun 2026-10-07 提的设计）----------
     @long_task
-    def do_darkscan(self, start=400.0, stop=700.0, step=5.0, nrec=1, bwth=-1, tag=''):
+    def do_darkscan(self, start=400.0, stop=700.0, step=5.0, nrec=1, bwth=-1, tag='',
+                    hv_manual=0.0):
         """★ 逐波长测暗本底 → 暗本底扫描基线.csv（每个波长一个暗值）。
 
         为什么需要（fun 的设计是对的）：暗计数**本身依赖波长**
@@ -1838,6 +1868,12 @@ class Worker:
         #   拍晚了，"准备阶段"里按下的中止/终止会被静默吞掉。
         seq0 = self.abort_seq
         term0 = self.terminate_seq
+        # ★ 2026-10-10（fun）：本次实际高压（人工登记）—— 同 do_darkbase，
+        #   Local 手动增压不登记的话，这条基线的高压口径就是错的。
+        try:
+            self.hv_manual = float(hv_manual or 0.0)
+        except (TypeError, ValueError):
+            self.hv_manual = 0.0
         # ★ 2026-10-09：监测在跑时拒绝（与 do_scan 同一道门禁）
         if self.mon.get('on'):
             emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再测暗本底扫描基线'
@@ -2064,15 +2100,42 @@ class Worker:
                     % (len(rows), rows[0][0], rows[-1][0], mean,
                        ('（tag=%s）' % tag) if tag else ''))
 
+    def _hv_manual_eff(self):
+        """本次**生效**的人工登记高压（V，负值）；0.0 = 没有可用登记值。
+
+        ★ 2026-10-10（fun）：仅当增压方式登记为 `local`（面板电位器手动）时才认它 ——
+          那种情况下程序既设不动也读不到高压，数据头里的 HV 只是 AUX2 残留值。
+          Remote 模式下高压由程序经 AUX2 设定并读回，实测值才是真的，
+          登记值没有意义（也不该覆盖实测值）。
+        """
+        try:
+            if sp_optics.acq_mode()[1] != 'local':
+                return 0.0
+        except Exception:
+            return 0.0
+        try:
+            v = float(self.hv_manual or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        return (-abs(v)) if v else 0.0
+
     def _meta_line(self, title):
         """测量条件快照，写进数据文件头"""
         parts = [title, time.strftime('%Y-%m-%d %H:%M:%S')]
-        try:
-            a = self.fv('AUX2?')
-            if a is not None:
-                parts.append('HV=%.0fV(AUX2=%.3f)' % (-abs(a) * HV_SCALE, a))
-        except Exception:
-            pass
+        _hvm = self._hv_manual_eff()
+        if _hvm:
+            # ★ 2026-10-10：Local 手动增压 + 操作者已登记 → 写**登记值**。
+            #   写 AUX2 那一刻的读数等于写一个与真实高压无关的假数
+            #   （这就是"数据头 HV 记错、基线核对失效"的根源）。
+            #   格式仍保持 `HV=NNNV`，读方 _parse_cond_text 一个字都不用改。
+            parts.append('HV=%.0fV(人工登记,Local手动增压)' % _hvm)
+        else:
+            try:
+                a = self.fv('AUX2?')
+                if a is not None:
+                    parts.append('HV=%.0fV(AUX2=%.3f)' % (-abs(a) * HV_SCALE, a))
+            except Exception:
+                pass
         if self.sham_ok:
             gr = ctypes.c_int(0); self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
             wl = ctypes.c_float(0); self.cif.ShamrockGetWavelength(0, ctypes.byref(wl))
@@ -2106,7 +2169,10 @@ class Worker:
             if _tm == 'B':
                 parts.append('时间轴=模式B无物理零点(不可作寿命结论)')
             if _hm == 'local':
-                parts.append('高压=Local手动增压,程序读不到,上列HV不可信')
+                if _hvm:
+                    parts.append('高压=Local手动增压；上列HV为操作者登记的本次实际值(非程序读取)')
+                else:
+                    parts.append('高压=Local手动增压,程序读不到,且未登记实际高压,上列HV不可信')
         except Exception:
             pass
         parts.append('BWTH=%s bins=%d window=%.3fs' % (self.qy('BWTH?') or '?', NBINS, self.rec_window))
@@ -2131,12 +2197,19 @@ class Worker:
         ① 测完基线时存进文件 ② 扫描前拿出来与基线条件比对。
         """
         d = {}
-        try:
-            a = self.fv('AUX2?')
-            if a is not None:
-                d['hv'] = round(-abs(a) * HV_SCALE, 1)
-        except Exception:
-            pass
+        _hvm = self._hv_manual_eff()
+        if _hvm:
+            # ★ 2026-10-10：Local 手动增压时用**操作者登记的本次实际高压**参与条件比对。
+            #   否则两边拿的都是 AUX2 残留值 —— 等于"两个假数相比"，
+            #   基线核对会显示"一致"，而真实高压可能差了 200 V。
+            d['hv'] = round(_hvm, 1)
+        else:
+            try:
+                a = self.fv('AUX2?')
+                if a is not None:
+                    d['hv'] = round(-abs(a) * HV_SCALE, 1)
+            except Exception:
+                pass
         if self.sham_ok:
             try:
                 gr = ctypes.c_int(0); self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
@@ -2362,6 +2435,18 @@ class Worker:
                                #   光更强可减小（更快），有弱信号段可加大（更稳）。
                                #   传 -1 表示"按实测光强自动选"（见 pick_bwth）。
         'grating': 0,         # 0 = 用当前光栅不动；1/2 = 切到该光栅（切换耗时 56~62 s）
+        # ★ 2026-10-10（fun 要求）：扫描过程中**按波长自动换光栅**（预设置选项）。
+        #   0 = 不换（沿用上面 grating 的语义）；
+        #   >0 = 分界波长 nm：λ ≤ 分界用光栅 1、λ > 分界用光栅 2，跨过分界时自动切一次。
+        #   与 'grating' 互斥：给了 gr_switch>0 就忽略 'grating'（由分界规则自动决定每片）。
+        #   ⚠️ 代价：①每次切换 +56~62 s；②两段**光栅不同** ⇒ 效率口径不同，曲线在分界处
+        #      有"台阶"，且本文件里混了两种测量条件 —— 数据头会写明，跨分界不可当一条连续谱用。
+        'gr_switch': 0.0,
+        # ★ 2026-10-10（fun）：本次**实际高压**（人工登记，V）。
+        #   仅当增压方式=Local（面板电位器手动）时有意义 —— 那时程序读不到真实高压，
+        #   数据头里的 HV 只是 AUX2 残留值。每次手动调压都不一样 ⇒ 必须每次登记。
+        #   0 = 未登记（Remote 模式正常如此；Local 未登记时数据头会明确标"不可信"）。
+        'hv_manual': 0.0,
         'settle': 0.9,        # 波长到位后稳定时间
         'bg_sub': 'none',     # 暗本底：'none'=不扣 / 'fixed'=扣定波长基线 / 'scan'=扣逐波长基线
                            #   ★ 2026-10-07（fun 重构）：原来是 0/1/2 三态且 1=每次现场采 5 点。
@@ -2374,6 +2459,48 @@ class Worker:
         'tag': '',            # 文件名后缀（如 'coarse' / 'fine'）
         'resume_from': '',    # 指定要续扫的 CSV 路径（留空 = 新建）
     }
+
+    def _switch_grating(self, target, seq0, term0, stage=''):
+        """把转塔切到 target（1 或 2）→ True = 可以继续；False = 本次任务应停止。
+
+        ★ 为什么抽成一个方法（2026-10-10 fun 要"扫描中按波长自动换光栅"）：
+          扫描前要切一次、扫描中途按波长还要再切 —— 两处的"回读校验 + 判停止"逻辑
+          必须**逐字一致**，复制两份早晚改漏一处。do_scan 是唯一调用者。
+
+        三个必须遵守的点（都是踩过的坑）：
+          ① `ShamrockSetGrating` 的返回码**不可信** ⇒ 切完必须 `ShamrockGetGrating` 回读确认；
+          ② 它是 SDK **阻塞调用**（56~62 s 期间不返回），这段"黑箱时间"里按下的
+             中止 / 终止如果不判，会被**静默吞掉** ⇒ 切完立刻判一次；
+          ③ 回读失败/被停止都要让调用方**干净退出**（不能继续往下扫，那样会用错光栅）。
+        """
+        gr_now = ctypes.c_int(0)
+        self.cif.ShamrockGetGrating(0, ctypes.byref(gr_now))
+        if gr_now.value == int(target):
+            return True                     # 已经是目标片，不切（省 1 分钟）
+        emit({'t': 'log', 'msg': '切换光栅 %d → %d%s（需 56~62 秒，请勿操作仪器）…'
+                                 % (gr_now.value, int(target), stage)})
+        # 注意：ShamrockSetGrating 阻塞 56~62 s，这里不设超时参数 —— 等它自己返回即可。
+        self.set('ShamrockSetGrating', 0, int(target))
+        ok_g = False
+        for _ in range(12):
+            time.sleep(5)
+            chk = ctypes.c_int(0)
+            self.cif.ShamrockGetGrating(0, ctypes.byref(chk))
+            if chk.value == int(target):
+                ok_g = True
+                break
+        if not ok_g:
+            emit({'t': 'issue', 'msg': '光栅切换后回读校验失败（期望 %d）→ 任务中止，'
+                                       '请手动确认转塔位置' % int(target)})
+            return False
+        emit({'t': 'log', 'msg': '光栅已确认切到 %d' % int(target)})
+        # ★ 切完立刻判停止 —— 上面这段阻塞时间里按下的中止/终止不能被吞（准备阶段同理）。
+        if self.stop_requested(seq0, term0):
+            self._pre_task_abort = True
+            emit({'t': 'log', 'msg': '收到%s请求 → 光栅已切换，但不再继续'
+                                     % ('「终止」' if self.terminated(term0) else '中止')})
+            return False
+        return True
 
     @long_task
     def do_scan(self, cfg=None):
@@ -2414,44 +2541,69 @@ class Worker:
                                                % (k, v, c[k])})
         start, stop, step = c['start'], c['stop'], c['step']
         nrec = max(1, int(c['nrec']))
+        # ★ 2026-10-10：本次实际高压（人工登记）。必须在任何 _meta_line() / _cond_now()
+        #   之前设置 —— 它们据此决定数据头写"登记值"还是"AUX2 残留值"。
+        try:
+            self.hv_manual = float(c.get('hv_manual') or 0.0)
+        except (TypeError, ValueError):
+            self.hv_manual = 0.0
 
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能扫描（先「连接 / 重连」）'})
             return
 
-        # ---- 光栅切换（可选，耗时 56~62 s，必须回读校验）----
-        if c['grating'] in (1, 2):
-            gr_now = ctypes.c_int(0)
-            self.cif.ShamrockGetGrating(0, ctypes.byref(gr_now))
-            if gr_now.value != c['grating']:
-                emit({'t': 'log', 'msg': '切换光栅 %d → %d（需 56~62 秒，请勿操作仪器）…'
-                                         % (gr_now.value, c['grating'])})
-                # 注意：ShamrockSetGrating 是阻塞调用，机械动作 56~62 s 期间不返回，
-                # 所以这里不需要（也没有）超时参数 —— 等它自己返回即可。
-                self.set('ShamrockSetGrating', 0, int(c['grating']))
-                # ★ SetGrating 返回码不可信 —— 必须回读校验（踩过的坑）
-                ok_g = False
-                for _ in range(12):
-                    time.sleep(5)
-                    chk = ctypes.c_int(0)
-                    self.cif.ShamrockGetGrating(0, ctypes.byref(chk))
-                    if chk.value == c['grating']:
-                        ok_g = True
-                        break
-                if not ok_g:
-                    emit({'t': 'issue', 'msg': '光栅切换后回读校验失败（期望 %d）→ 扫描中止，'
-                                               '请手动确认转塔位置' % c['grating']})
-                    return
-                emit({'t': 'log', 'msg': '光栅已确认切到 %d' % c['grating']})
-                # ★ 2026-10-07：光栅切换本身不可中断（SDK 阻塞调用 56~62 s），
-                #   但切完要立刻看中止 —— 否则"扫描前的准备阶段"里按中止会被吞掉。
-                # ★ 2026-10-08：终止同样要判（原来只判中止 ⇒ 准备阶段点终止无效）。
-                if self.stop_requested(seq0, term0):
-                    self._pre_task_abort = True
-                    emit({'t': 'log', 'msg': '收到%s请求 → 光栅已切换，但扫描不再启动'
-                                             % ('「终止」' if self.terminated(term0)
-                                                else '中止')})
-                    return
+        # ---- 波长序列（★ 2026-10-10 上移：光栅分段必须先知道波长序列）----
+        if step <= 0:
+            emit({'t': 'issue', 'msg': '步长必须 > 0'})
+            return
+        if stop < start:
+            start, stop = stop, start
+        # 生成波长序列（含浮点容差，避免 0.1 步长漏掉终点）
+        n = int(round((stop - start) / step)) + 1
+        if n < 2:
+            emit({'t': 'issue', 'msg': '点数太少（检查起止与步长）'})
+            return
+        wls = [round(start + i * step, 6) for i in range(n)]
+        if c['reverse']:
+            wls = wls[::-1]
+
+        # ---- 光栅分段（★ 2026-10-10 fun：扫描过程中**按波长自动换光栅**）----
+        # 两种模式：
+        #   ① 不换光栅  gr_switch<=0 → 沿用当前光栅（或按 grating=1/2 在扫描前切一次）
+        #   ② 按波长换  gr_switch>0  → λ ≤ 分界用光栅 1、λ > 分界用光栅 2，跨段时自动切一次
+        # ★ 为什么是"分段整块切"而不是"每点查光栅"：切换一次要 56~62 s（机械动作），
+        #   只有整段共用一个光栅才划算 —— 每点切等于把扫描时间乘以几十倍。
+        gr_sw = float(c['gr_switch'] or 0.0)
+        if gr_sw > 0 and c['grating'] in (1, 2):
+            emit({'t': 'issue', 'msg': '「按波长自动换光栅」与「指定光栅 %d」同时给了 → '
+                                       '忽略“指定光栅”，按分界规则自动决定每段用哪片'
+                                       % c['grating']})
+        tasks = []          # 每项 {'w': 波长, 'g': 目标光栅(0=不动), 'ov': 是否分界重叠点}
+        if gr_sw > 0:
+            prev_g, prev_w = 0, None
+            for w in wls:
+                g = 1 if w <= gr_sw else 2
+                if prev_g and g != prev_g and prev_w is not None:
+                    # ★ 分界重叠点：分界前最后一个波长，用**新光栅**再测一次。
+                    #   两段光栅不同 ⇒ 效率口径不同（600~700 nm 上 G2 约为 G1 的 2 倍），
+                    #   这一个点给出"同波长、两片各测一次"的实测比值，后处理才能把两段
+                    #   拼平；否则曲线在分界处必然出现、且事后无法消除的"台阶"。
+                    tasks.append({'w': prev_w, 'g': g, 'ov': True})
+                tasks.append({'w': w, 'g': g, 'ov': False})
+                prev_g, prev_w = g, w
+        else:
+            _g_pre = int(c['grating']) if c['grating'] in (1, 2) else 0
+            tasks = [{'w': w, 'g': _g_pre, 'ov': False} for w in wls]
+        n_tasks = len(tasks)
+        # 扫描**中途**的切换次数（不含准备阶段切第一段那一次）—— 用于耗时预估
+        _sg = [t['g'] for t in tasks if not t['ov']]
+        sw_count = sum(1 for _a, _b in zip(_sg, _sg[1:]) if _a != _b)
+
+        # ---- 光栅准备：先切到**第一段**需要的那片（耗时 56~62 s，必须回读校验）----
+        if tasks and tasks[0]['g']:
+            if not self._switch_grating(tasks[0]['g'], seq0, term0):
+                self._pre_task_abort = True
+                return
 
         # ---- 前置条件：全部改为**提醒**，不再硬拦（fun 2026-10-07）----
         #★ 原来这里是 `bad.append` + return（摆镜/狭缝/高压任一不对就中止）。
@@ -2482,11 +2634,18 @@ class Worker:
         _trig, _hvmode = sp_optics.acq_mode()
         no_hv = abs(hv) < 800
         if _hvmode == 'local':
-            emit({'t': 'issue', 'msg': '★ 增压方式登记为 「Local（面板电位器手动）」：'
-                                       '程序读不到真实高压，这里显示的 %.0f V 只是 AUX2 的'
-                                       '残留值、「不可信」。\n'
-                                       '   请把面板上的真实高压记进实验记录（本批数据的'
-                                       '文件头里 HV 同样不可信）；想让程序接管请拨 Remote。' % hv})
+            _hvm = self._hv_manual_eff()
+            if _hvm:
+                emit({'t': 'log', 'msg': '增压方式=Local（面板手动）：本次实际高压已登记 '
+                                         '%.0f V → 写进数据头，并参与基线条件核对' % _hvm})
+            else:
+                emit({'t': 'issue', 'msg': '★ 增压方式登记为 「Local（面板电位器手动）」：'
+                                           '程序读不到真实高压，这里显示的 %.0f V 只是 AUX2 的'
+                                           '残留值、「不可信」。\n'
+                                           '   而本次「没有登记」实际高压 → 数据头里的 HV 同样'
+                                           '不可信，事后无法判断两份数据能不能互比。\n'
+                                           '   （界面在 Local 模式下会强制登记；脚本直连请带 '
+                                           'hv_manual=<V>）' % hv})
         elif no_hv:
             emit({'t': 'issue', 'msg': '★ 高压=%.0f V（未达工作点 −1000 V）—— 扫描继续，'
                                        '但 PMT 无增益，测到的基本是暗噪声/杂散光；'
@@ -2541,20 +2700,7 @@ class Worker:
                        int(50000 * self.rec_window),
                        100.0 / max(int(50000 * self.rec_window), 1) ** 0.5)})
 
-        if step <= 0:
-            emit({'t': 'issue', 'msg': '步长必须 > 0'})
-            return
-        if stop < start:
-            start, stop = stop, start
-
-        # ---- 生成波长序列（含浮点容差，避免 0.1 步长漏掉终点）----
-        n = int(round((stop - start) / step)) + 1
-        if n < 2:
-            emit({'t': 'issue', 'msg': '点数太少（检查起止与步长）'})
-            return
-        wls = [round(start + i * step, 6) for i in range(n)]
-        if c['reverse']:
-            wls = wls[::-1]
+        # （波长序列与光栅分段已在上面算好 —— ★ 2026-10-10 上移，见上方注释）
 
         # ---- 暗本底（fun 2026-10-07 重构：从"三态预采"改为"基线选择"）----
         #  ★ 之前是 0/1/2 三态且 1=每次现场重采 —— 现在只有**基线选择**：
@@ -2709,6 +2855,17 @@ class Worker:
                                 b = ''
                         if a and b and a != b:
                             diffs.append('%s %s → %s' % (label, a, b))
+                    # ★ 2026-10-10：光栅**策略**也要核对 —— 分界不同 ⇒ 段划分不同，
+                    #   同一个波长在两份数据里可能落在不同光栅上，接起来没有意义。
+                    #   （不换模式记 0、自动换记分界值；文件里没这行时按 0 兜底，
+                    #     这样「旧文件（不换）+ 新请求（自动换）」也能被抓出来。）
+                    try:
+                        _a_grs = float(hdr.get('gr_switch', '0') or 0)
+                    except (TypeError, ValueError):
+                        _a_grs = 0.0
+                    _b_grs = float(c['gr_switch'] or 0.0)
+                    if abs(_a_grs - _b_grs) > 1e-6:
+                        diffs.append('光栅分界 %.4f → %.4f' % (_a_grs, _b_grs))
                     if diffs:
                         emit({'t': 'issue',
                               'msg': '⚠ 续扫条件与文件头不同：%s\n'
@@ -2728,14 +2885,27 @@ class Worker:
         # ★ 2026-09-26：改用提速后的固定等待 + 二进制读数成本
         per_pt = (SCAN_MOVE_S + c['settle'] + SCAN_FIX_FAST_S
                   + nrec * (self.rec_window + 0.05) + SCAN_BINB_S)
-        est_s = n * per_pt
+        # ★ 2026-10-10：点数用 tasks 长度（按波长自动换光栅时可能比 n 多 1 个分界重叠点），
+        #   并把"扫描中途切光栅"的时间也估进去（每次 56~62 s，按 GRATING_SWITCH_S 计）。
+        _sw_s = sw_count * GRATING_SWITCH_S
+        est_s = n_tasks * per_pt + _sw_s
         emit({'t': 'log', 'msg': '═' * 58})
-        emit({'t': 'log', 'msg': '波长扫描开始：%.2f → %.2f nm，步长 %.3f nm，%d 点，'
-                                 '每点 %d 条' % (wls[0], wls[-1], step, n, nrec)})
-        emit({'t': 'log', 'msg': '预计耗时约 %s（每点约 %.1f 秒，按现场实测成本估算）'
+        _ov_note = ('（含分界重叠点，共 %d 点）' % n_tasks) if n_tasks != n else ''
+        emit({'t': 'log', 'msg': '波长扫描开始：%.2f → %.2f nm，步长 %.3f nm，%d 点%s，'
+                                 '每点 %d 条' % (wls[0], wls[-1], step, n, _ov_note, nrec)})
+        emit({'t': 'log', 'msg': '预计耗时约 %s（每点约 %.1f 秒；切换光栅 %d 次各加约 %.0f 秒）'
                                  % (('%.0f 秒' % est_s) if est_s < 90
                                     else ('%.0f 分钟（%.1f 小时）' % (est_s / 60.0, est_s / 3600.0)),
-                                    per_pt)})
+                                    per_pt, sw_count, GRATING_SWITCH_S)})
+        if gr_sw > 0:
+            emit({'t': 'log', 'msg': '光栅策略：按波长自动换 — 分界 %.1f nm'
+                                     '（λ ≤ 分界用光栅 1 / λ > 分界用光栅 2）%s'
+                                     % (gr_sw, '；本波段跨分界，扫描中途将切 1 次'
+                                        if sw_count else
+                                        '；本波段不跨分界，仅准备阶段选一次片')})
+            emit({'t': 'log', 'msg': '⚠ 两段光栅不同 ⇒ 效率口径不同，曲线在分界处会有台阶；'
+                                     '分界处已插入重叠点（同波长两片各测一次）供归一化拼接，'
+                                     '但「跨分界的数据不可直接当一条连续谱用」'})
         emit({'t': 'log', 'msg': '触发模式：内部 AUX1（模式 B）— 不需要 HiPIMS 触发线'})
         emit({'t': 'log', 'msg': '文件：%s' % os.path.basename(csv_path)})
         emit({'t': 'log', 'msg': '═' * 58})
@@ -2776,32 +2946,56 @@ class Worker:
                     f.write('# %s\n' % self._meta_line('波长扫描（光谱）'))
                     f.write('# 触发模式=内部AUX1(模式B)  start=%.4f stop=%.4f step=%.4f nrec=%d\n'
                             % (start, stop, step, nrec))
+                    # ★ 2026-10-10：「按波长自动换光栅」时，grating_req 写策略而非片号 ——
+                    #   因为本文件里会出现**两片**光栅的数据，只写一个数会误导读数据的人。
+                    _gr_req = ('自动(按波长, 分界 %.4f nm)' % gr_sw) if gr_sw > 0 \
+                        else (c['grating'] or '当前')
                     f.write('# T_BIN=%.6gs window=%.6gs nbins=%d bg_mode=%s bg_at_start=%.1f bg_src=%s grating_req=%s\n'
                             % (self.t_bin, self.rec_window, NBINS, bg_mode, bg0,
-                               bg_src, c['grating'] or '当前'))
+                               bg_src, _gr_req))
+                    if gr_sw > 0:
+                        # gr_switch= 这个 key 是**给续扫校验用的**（见下方续扫段）：
+                        # 分界不同 ⇒ 段划分不同，两份数据接不起来。
+                        f.write('# gr_switch=%.4f  （光栅策略=按波长自动换：λ≤分界→光栅1/闪耀300nm，'
+                                'λ>分界→光栅2/闪耀850nm；扫描中途切换 %d 次；分界重叠点 1 个）\n'
+                                % (gr_sw, sw_count))
+                        f.write('# ⚠ 本文件含「两种光栅」的数据（效率口径不同）⇒ 以 # [光栅 N] '
+                                '注释行分段；跨分界「不可直接当一条连续谱」（分界处有台阶），'
+                                '重叠点供两段归一化拼接\n')
                     f.write('# BWTH=%d read_mode=%s（2026-09-26 提速：二进制读数 + 按光强选窗口；'
                             '2026-10-07 自动选档封顶 BWTH<=%d）\n'
                             % (self.bwth, SCAN_READ_MODE, MAX_AUTO_BWTH))
                     f.write('# ⚠️ 本文件为光谱（光强 vs 波长），内部触发下的时间轴无意义，'
                             '不可用于时间分辨/寿命结论\n')
+                    # ★ 2026-10-11：补一行"这一列是什么"，并加上 cps_sigma 列。
+                    #   光子计数是随机过程 —— N 个计数的统计不确定度是 √N，
+                    #   所以 cps 本身自带不确定度，数据文件应当把它带上，
+                    #   否则任何下游分析（不只是本项目的出图脚本）都只能当它是精确值。
+                    f.write('# cps_sigma = cps/√N（N=total_counts，泊松计数统计）：'
+                            'N 越小它越大，是测量固有的分辨能力，不是"误差估计"\n')
                     f.write('wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,peak_bin_idx,'
-                            'nrec,elapsed_s\n')
+                            'nrec,elapsed_s,cps_sigma\n')
                 f.flush()
                 done_seq = 0
-                for i, w in enumerate(wls):
+                # ★ 2026-10-10：主循环改为遍历 **tasks**（波长 × 目标光栅），不再是裸 wls。
+                #   不换模式时 tasks 与 wls 一一对应，行为与改前完全一致（回归靠用例 1/37 钉住）。
+                cur_g = tasks[0]['g'] if tasks else 0   # 当前生效光栅（准备阶段已切好）
+                marked_g = None                          # 已写进文件头的"当前段光栅"
+                for idx, t in enumerate(tasks):
+                    w, want_g, is_ov = t['w'], t['g'], t['ov']
                     if self.terminated(term0):
                         emit({'t': 'log', 'msg': '收到「终止」请求 → 立即停止，'
                                                  '当前点作废（第 %d/%d 点未采集）'
-                                                 % (i + 1, n)})
+                                                 % (idx + 1, n_tasks)})
                         break
                     if self.aborted(seq0):
                         emit({'t': 'log', 'msg': '收到中止请求 → 扫描在第 %d/%d 点停止'
-                                                 % (i + 1, n)})
+                                                 % (idx + 1, n_tasks)})
                         break
                     # ★ 暂停闸门：在"设波长"之前停，所以不会移动单色仪，
                     #   也不会动 SR430 —— 暂停期间仪器状态干净，随时可继续。
-                    self._pause_i, self._pause_n, self._pause_nm = i + 1, n, w
-                    self._pause_pos = '%d/%d  %.2f nm' % (i + 1, n, w)
+                    self._pause_i, self._pause_n, self._pause_nm = idx + 1, n_tasks, w
+                    self._pause_pos = '%d/%d  %.2f nm' % (idx + 1, n_tasks, w)
                     # ★ 2026-10-08：必须把 term0 一起交进去 —— 否则"暂停中点终止"
                     #   会被闸门吞掉（见 wait_if_paused 的注释）。
                     if self.wait_if_paused(seq0, term0):
@@ -2809,9 +3003,32 @@ class Worker:
                     # ★ 2026-10-08：与续扫读文件时同一口径 —— 都用 round(w,4) 当键，
                     #   否则 start+i*step 的浮点误差（如 400.10000000000002）
                     #   会让"已完成"的点判不出来，重测一遍、同一波长写两行。
-                    if round(w, 4) in done:
+                    # ★ 2026-10-10：**重叠点不参与"已完成"判定** —— 它与上一段末端
+                    #   同波长，若也去查 done 会被误判为"已采过"而整段丢失。
+                    if not is_ov and round(w, 4) in done:
                         skip_pts += 1
                         continue
+                    # ★ 2026-10-10 段切换：目标光栅与当前不同 → 先切（56~62 s）再设波长。
+                    #   放在暂停闸门**之后**：暂停期间不该动仪器（切光栅是大动作）。
+                    #   切完必须重新设波长 —— 换片后单色仪的波长-驱动关系变了。
+                    if want_g and want_g != cur_g:
+                        emit({'t': 'log', 'msg': '── 进入光栅 %d 段（%.4f nm 起），'
+                                                 '先切光栅…' % (want_g, w)})
+                        if not self._switch_grating(want_g, seq0, term0,
+                                                    stage='（扫描中，请勿操作仪器）'):
+                            break
+                        cur_g = want_g
+                    # ★ 段 / 重叠点写进 CSV 注释行（'#' 开头 ⇒ 出图与解析脚本一律忽略，
+                    #   不改变 8 列结构；但人从上往下读能立刻看出"哪几行属于哪片光栅"）。
+                    #   顺序：先写"本段用哪片"的段头，再写（若是）重叠点说明。
+                    if want_g and want_g != marked_g:
+                        f.write('# [光栅 %d] 自 %.4f nm 起本段使用光栅 %d\n'
+                                % (want_g, w, want_g))
+                        marked_g = want_g
+                    if is_ov:
+                        f.write('# [重叠点] %.4f nm 用光栅 %d 再测一次'
+                                '（与上一段同波长、两片各一次，供两段效率归一化拼接）\n'
+                                % (w, want_g))
 
                     t_a = time.time()
                     rc = self.set('ShamrockSetWavelength', 0, ctypes.c_float(w))
@@ -2851,7 +3068,7 @@ class Worker:
                     # ★ 2026-09-26：前两点打印分段计时，用来定位耗时去向。
                     #   期望：设波长+settle ≈ 1.3 s，准备 ≈ 0.4 s，触发等待 ≈ 0.4 s，
                     #   收尾+读数 ≈ 0.3 s ⇒ 合计 ≈ 2.4 s。
-                    if i < 2:
+                    if idx < 2:
                         tm = getattr(self, 'last_timing', (0.0, 0.0, 0.0))
                         emit({'t': 'log',
                               'msg': '  [计时] %.1f nm：设波长+settle=%.2f s | 准备=%.2f s | '
@@ -2874,8 +3091,10 @@ class Worker:
                                                  '（已采 %d 点保留）' % (w, ok_pts)})
                         break
                     bg_here, _src_here = self.bg_at(w, bg_mode)
-                    f.write('%.4f,%.1f,%.1f,%d,%d,%d,%d,%.1f\n'
-                            % (w, cps, cps - bg_here, total, pk, pidx, n_got, el))
+                    # σ = √N /(nrec·window) = cps/√N（见文件头的列说明）
+                    _sig = (cps / (float(total) ** 0.5)) if total > 0 else 0.0
+                    f.write('%.4f,%.1f,%.1f,%d,%d,%d,%d,%.1f,%.1f\n'
+                            % (w, cps, cps - bg_here, total, pk, pidx, n_got, el, _sig))
                     f.flush()                      # ★ 逐点落盘 → 断了也不丢
                     if bins_f:
                         bins_f.write('%s\n' % ','.join(
@@ -2897,19 +3116,19 @@ class Worker:
                     #     cps        未扣本底计数率
                     #     cps_net    扣本底后的计数率（画曲线用这个）
                     emit({'t': 'tick',
-                          'i': i + 1, 'n': n, 'nm': w,
+                          'i': idx + 1, 'n': n_tasks, 'nm': w,
                           'cps': cps, 'cps_net': cps - bg_here,
                           'msg': '%d/%d  %.2f nm  %.0f cps'
-                                 % (i + 1, n, w, cps - bg_here)})
-                    if done_seq % 10 == 0 or i == n - 1:
+                                 % (idx + 1, n_tasks, w, cps - bg_here)})
+                    if done_seq % 10 == 0 or idx == n_tasks - 1:
                         emit({'t': 'progress', 'what': 'scan',
-                              'done': i + 1, 'total': n,
+                              'done': idx + 1, 'total': n_tasks,
                               'text': '%.2f nm  %.0f cps（扣本底 %.0f）'
                                       % (w, cps, cps - bg_here)})
                     if ok_pts % 25 == 0:
                         emit({'t': 'log', 'msg': '  已完成 %d/%d 点，已用 %.1f 分钟，'
                               '当前 %.2f nm → %.0f cps'
-                              % (i + 1, n, el / 60.0, w, cps)})
+                              % (idx + 1, n_tasks, el / 60.0, w, cps)})
 
                 if new_peak := (peak_nm is not None):
                     f.write('# peak_nm=%.4f peak_cps_bg_sub=%.1f bg_mode=%s bg_at_peak=%.1f\n'
@@ -2929,6 +3148,10 @@ class Worker:
         if bins_path:
             emit({'t': 'log', 'msg': '全 bin（3D 矩阵，含时间轴表头）：%s' % bins_path})
         emit({'t': 'log', 'msg': '═' * 58})
+        if gr_sw > 0 and sw_count:
+            emit({'t': 'log', 'msg': '本次为双光栅分段扫描（分界 %.1f nm）——两段效率口径不同，'
+                                     '跨分界的数据不可直接当一条连续谱用；分界重叠点可用来归一化'
+                                     % gr_sw})
         # ★ 2026-10-07：回读扫描结束时的真实波长。
         #   界面「单色仪与光路」页的波长框不会自动跟扫描走（它是可编辑输入框），
         #   导致扫完 700 nm 后那边还显示 500 nm。这里把实际值带回去给界面同步。
@@ -2949,6 +3172,11 @@ class Worker:
               #   被砍时提示可以走断点续扫接着来。
               'aborted': bool(self.aborted(seq0)) or self._pre_task_abort,
               'terminated': bool(self.terminated(term0)),
+              # ★ 2026-10-10：光栅分段信息随结果一起回传，界面据此提示"这是一份双光栅数据"。
+              'gr_switch': gr_sw, 'gr_switches': sw_count,
+              'points_total': n_tasks,
+              # ★ 2026-10-10：回传本次登记的实际高压（0 = 未登记/Remote 模式）
+              'hv_manual': self._hv_manual_eff(),
               'bins_file': bins_path})
         log_to_file('波长扫描 %.1f→%.1f nm 步长 %.3f：成功 %d 点，峰位 %s，用时 %.1f 分钟'
                     % (start, stop, step, ok_pts,
@@ -2985,6 +3213,8 @@ class Worker:
                            #   时间扫描波长不动 ⇒ 用 'fixed'（定波长基线）即可，
                            #   'scan'（逐波长）在这里退化成 fixed。默认不扣。
         'tag': '',         # 文件名后缀
+        # ★ 2026-10-10（fun）：本次实际高压（人工登记，V）—— 同 do_scan，Local 手动增压用
+        'hv_manual': 0.0,
     }
 
     # 连续读数失败多少次就停。
@@ -3028,6 +3258,11 @@ class Worker:
                                                % (k, v, c[k])})
 
         # ---- 参数解析与合法性 ----
+        # ★ 2026-10-10：本次实际高压（人工登记）—— 必须早于任何 _meta_line()/_cond_now()
+        try:
+            self.hv_manual = float(c.get('hv_manual') or 0.0)
+        except (TypeError, ValueError):
+            self.hv_manual = 0.0
         wl_req = c['wl']
         if isinstance(wl_req, str) and wl_req.strip().lower() in ('cur', 'current', ''):
             wl_set = None                       # 不动波长
@@ -3092,9 +3327,15 @@ class Worker:
         # ★ 与 do_scan 同口径：Local 手动增压时读不到真实高压，不能拿残留值下结论。
         _trig2, _hvmode2 = sp_optics.acq_mode()
         if _hvmode2 == 'local':
-            emit({'t': 'issue', 'msg': '★ 增压方式登记为 「Local（面板电位器手动）」：'
-                                       '程序读不到真实高压（显示的 %.0f V 只是 AUX2 残留值）'
-                                       '—— 请把面板真实高压记进实验记录。' % hv})
+            _hvm2 = self._hv_manual_eff()
+            if _hvm2:
+                emit({'t': 'log', 'msg': '增压方式=Local（面板手动）：本次实际高压已登记 '
+                                         '%.0f V → 写进数据头，并参与基线条件核对' % _hvm2})
+            else:
+                emit({'t': 'issue', 'msg': '★ 增压方式登记为 「Local（面板电位器手动）」：'
+                                           '程序读不到真实高压（显示的 %.0f V 只是 AUX2 残留值）'
+                                           '—— 本次「没有登记」实际高压，数据头里的 HV 同样'
+                                           '不可信；脚本直连请带 hv_manual=<V>。' % hv})
         elif abs(hv) < 800:
             emit({'t': 'issue', 'msg': '★ 高压=%.0f V（未达工作点 −1000 V）—— '
                                        '时间扫描继续，但 PMT 无增益，测到的基本是暗噪声；'
@@ -3327,7 +3568,8 @@ class Worker:
                   'elapsed_s': el, 'wl_nm': wl_act, 'bg': bg, 'aborted': aborted,
                   'terminated': terminated,
                   'discarded': True, 'mean': None, 'cv': None, 'slope': None,
-                  'drift_pct': None, 'first': None, 'last': None})
+                  'drift_pct': None, 'first': None, 'last': None,
+                  'hv_manual': self._hv_manual_eff()})
             emit({'t': 'issue', 'msg': '有效点不足 3 个，未生成数据文件'
                                        + ('（已终止）' if terminated
                                           else ('（已中止）' if aborted else ''))})
@@ -3366,6 +3608,7 @@ class Worker:
               'elapsed_s': el, 'wl_nm': wl_act, 'bg': bg, 'aborted': aborted,
               'terminated': terminated,
               'discarded': False,
+              'hv_manual': self._hv_manual_eff(),
               'mean': mean, 'std': std, 'cv': cv,
               'min': min(ys), 'max': max(ys),
               'first': first, 'last': last,
@@ -3704,14 +3947,31 @@ def _c_mon_stop(w, arg):
 # ------------------------------- 基线 ----------------------------------
 @command('darkbase', 'prefix')
 def _c_darkbase(w, arg):
-    """定波长暗本底基线：`darkbase` 或 `darkbase:<点数>`（默认 30 点）。"""
+    """定波长暗本底基线：`darkbase` / `darkbase:<点数>`（默认 30 点）。
+
+    ★ 2026-10-10：支持 `darkbase:n=30,hv_manual=-1000` —— Local 手动增压时
+      登记本次实际高压（会写进基线条件，供后续扫描核对可不可比）。
+    """
     n = 30
-    if arg:
-        try:
-            n = int(arg)
-        except ValueError:
-            pass
-    w.do_darkbase(n)
+    _hvm = 0.0
+    _arg = (arg or '').strip()
+    if _arg:
+        if '=' in _arg:
+            _p = parse_kv(_arg)
+            try:
+                n = int(float(_p.get('n', 30)))
+            except (TypeError, ValueError):
+                n = 30
+            try:
+                _hvm = float(_p.get('hv_manual', 0) or 0)
+            except (TypeError, ValueError):
+                _hvm = 0.0
+        else:
+            try:
+                n = int(_arg)
+            except ValueError:
+                pass
+    w.do_darkbase(n, hv_manual=_hvm)
 
 
 @command('darkscan', 'prefix')
@@ -3719,24 +3979,27 @@ def _c_darkscan(w, arg):
     """逐波长暗本底基线（fun 2026-10-07）。
 
         darkscan:start=400,stop=700,step=5,nrec=1,bwth=14[,tag=hv0_shut25]
+                 [,hv_manual=-1000]
 
     与 darkbase（定波长、一个数）的区别：这条扫整段，每个波长一个暗值。
 
     ★ 正式基线固定写 `暗本底扫描基线.csv`，**会被下一次 darkscan 覆盖**（有意为之）；
       要留证就传 `tag=`，会在 `现场验证_SR430快照/` 另存一份带时间戳的副本。
       tag 只保留字母/数字/中文与 `_-`；最长 24 字符（它要进文件名）。
+    ★ 2026-10-10：`hv_manual=` 登记本次实际高压（Local 手动增压用；写进基线条件）。
     """
     pd_ = parse_kv(arg)
     try:
         _s, _e = float(pd_.get('start', 400)), float(pd_.get('stop', 700))
         _st, _nr = float(pd_.get('step', 5)), int(float(pd_.get('nrec', 1)))
         _bw = int(float(pd_.get('bwth', -1)))
+        _hvm = float(pd_.get('hv_manual', 0) or 0)
     except (TypeError, ValueError):
         emit({'t': 'issue', 'msg': 'darkscan 参数格式错：%s' % ('darkscan:' + arg)})
         return
     _tag = ''.join(ch for ch in str(pd_.get('tag', '') or '')
                    if ch.isalnum() or ch in '_-')[:24]
-    w.do_darkscan(_s, _e, _st, max(1, _nr), _bw, _tag)
+    w.do_darkscan(_s, _e, _st, max(1, _nr), _bw, _tag, _hvm)
 
 
 # ------------------------------- 标定 ----------------------------------
@@ -3777,8 +4040,18 @@ def _c_tscan(w, arg):
 def _c_scan(w, arg):
     """波长扫描。语法：
 
-        scan:start=200,stop=800,step=2,nrec=1,grating=0,bg_sub=1,save_bins=0
+        scan:start=200,stop=800,step=2,nrec=1,grating=0,gr_switch=0,bg_sub=1,save_bins=0
              [,tag=coarse][,resume_from=<绝对路径>]
+
+    光栅（两种模式，二选一）：
+      · `grating=0`  沿用当前光栅（默认）；`grating=1/2` 扫描前切到该片一次。
+      · `gr_switch=<nm>` 扫描中**按波长自动换光栅**：λ≤分界用光栅 1、λ>分界用光栅 2，
+        跨分界时自动切一次（+56~62 s）并在分界处插入 1 个重叠点
+        （同波长两片各测一次，供两段效率归一化拼接）。给了它就以它为准。
+
+    高压：`hv_manual=<V>` 登记**本次实际高压**（仅当增压方式=Local 手动增压时有意义）——
+      那种模式下程序读不到面板上的高压，不登记则数据头只能写 AUX2 残留值（不可信），
+      且基线条件核对会拿两个假数相比。Remote 模式下此参数被忽略（以实测为准）。
 
     纯 `scan` 或 `scan:dry` 走默认 200→800 / 2 nm。
     """

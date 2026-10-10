@@ -1,18 +1,34 @@
 # -*- coding: utf-8 -*-
-"""波长扫描结果出图 + 判读。
+"""波长扫描结果出图 + 判读（学术出版取向）。
 
 用法：
     python tools/plot_spectrum.py <spectrum_*.csv>              # 出 PNG，同名
     python tools/plot_spectrum.py <csv> <out.png>               # 指定输出
     python tools/plot_spectrum.py --latest                      # 自动找最新一个
     python tools/plot_spectrum.py <csv> --log                   # 纵轴用对数（弱信号段看得清）
+    python tools/plot_spectrum.py <csv> --pdf                   # 额外出一份**矢量** PDF
+    python tools/plot_spectrum.py <csv> --dpi 600               # 提高位图分辨率（默认 300）
+    python tools/plot_spectrum.py <csv> --no-err                # 不画不确定度带
 
 图分两联：
-  · 上：cps vs 波长（原始 + 扣本底），标出峰位
+  · 上：cps vs 波长（原始 + 扣本底），带 **±1σ 计数统计不确定度**，标出峰位
   · 下：单 bin 峰值 vs 波长（与 SR430 面板 y=cnts 同口径，可人工对表复核）
 
 为什么纵轴要有对数选项：200→800 nm 跨了光栅效率与 PMT 响应的巨大变化，
 线性轴下 UV 段往往被压成一条平线 —— 对数轴才能同时看清强弱两端。
+
+============================================================================
+★ 为什么图上有"不确定度带"（2026-10-11 加）
+============================================================================
+光子计数是**随机过程**：同一条件下再测一次，得到的计数不一样。单个数据点
+累计到 N 个计数时，它的统计不确定度是 √N（泊松分布），对应到计数率就是
+
+        σ(cps) = √N / (nrec × window) = cps / √N
+
+这不是"误差估计"，是**测量本身固有的分辨能力**。以前这张图只画一条线，
+读者（包括三个月后的自己）会误以为线上每个点都是精确的 —— 实际
+N=30 时相对不确定度是 18%，N=3000 时是 1.8%。带上 ±1σ，一眼就能看出
+哪些起伏是真谱线、哪些只是统计涨落。
 
 ⚠️ 本文件是"光谱"（光强 vs 波长）。内部 AUX1 触发（模式 B）下时间轴无意义，
    这份数据不可用于任何时间分辨 / 寿命结论。
@@ -21,6 +37,7 @@ import argparse
 import glob
 import io
 import os
+import re
 import sys
 
 import numpy as np
@@ -28,16 +45,65 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
-plt.rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei', 'DejaVu Sans']
-plt.rcParams['axes.unicode_minus'] = False
-
 SNAP_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         '现场验证_SR430快照')
 
+# ============================================================================
+#  学术排版（2026-10-11 加）
+#
+#  取向：中文期刊惯例 —— 衬线正文字体。刻度**朝内**且四边都有（期刊几乎都这么
+#  要求，朝外的刻度在双栏图里会被相邻内容挤掉）；不要网格线（线图加网格属于
+#  "图表垃圾"，且灰度打印后会变成一片灰底）；线宽 ≥1.5 pt（再细在缩小排版后会断）。
+#
+#  ⚠⚠ 字体顺序踩过的坑（2026-10-11 实测）：
+#    直觉写法是 ['Times New Roman', 'SimSun'] —— 指望"西文用 Times、中文回退宋体"。
+#    但 matplotlib **不做逐字形回退**：它选定列表里第一个存在的字体后就不再换，
+#    于是中文全部缺字形，画成方框（实测报 "Glyph 23792 (峰) missing from
+#    font(s) Times New Roman"）。
+#    ⇒ 只能选一个**同时覆盖中西文**的字体排在最前：宋体（SimSun）本身是衬线，
+#      自带西文字形，也正是中文期刊的正文标准字体。希腊字母走 mathtext(stix)。
+# ============================================================================
+ACADEMIC_RC = {
+    'font.family': 'serif',
+    'font.serif': ['SimSun', 'NSimSun', 'Times New Roman', 'DejaVu Serif'],
+    'mathtext.fontset': 'stix',          # 公式里的希腊字母也走衬线
+    'axes.unicode_minus': False,         # 负号用 ASCII 连字符，宋体缺 U+2212 字形
+    'font.size': 10,
+    'axes.labelsize': 11,
+    'axes.titlesize': 11,
+    'xtick.labelsize': 9,
+    'ytick.labelsize': 9,
+    'legend.fontsize': 9,
+    'axes.linewidth': 1.0,               # 边框线宽（pt）
+    'lines.linewidth': 1.5,
+    'xtick.direction': 'in',             # ★ 刻度朝内
+    'ytick.direction': 'in',
+    'xtick.top': True,                   # ★ 四边都有刻度
+    'ytick.right': True,
+    'xtick.major.size': 5,
+    'ytick.major.size': 5,
+    'xtick.minor.size': 3,
+    'ytick.minor.size': 3,
+    'xtick.minor.visible': True,
+    'ytick.minor.visible': True,
+    'savefig.dpi': 300,                  # ★ 出版级位图（原来 130，投稿会被退回）
+    'figure.dpi': 100,
+}
+plt.rcParams.update(ACADEMIC_RC)
+
+# 检出限：峰高于基线多少倍 σ 才算"真峰"（3σ 是通用检出限，5σ 才算确认）
+SNR_DETECT = 3.0
+
 
 def load(path):
-    """读扫描 CSV。返回 (wls, cps, cps_sub, peak_bin, meta)"""
-    wls, cps, csub, pk = [], [], [], []
+    """读扫描 CSV。返回 (wls, cps, csub, pk, tot, nrec, sig, meta)
+
+    tot  = 该点累计的总计数（泊松统计的 N）
+    nrec = 每点记录条数
+    sig  = 文件里带的 cps_sigma 列（2026-10-11 起写入）；旧文件没有 → nan，
+           调用方会退回自己按泊松公式算。
+    """
+    wls, cps, csub, pk, tot, nrec, sig = [], [], [], [], [], [], []
     meta = []
     with io.open(path, encoding='utf-8') as f:
         header_cols = None
@@ -58,9 +124,48 @@ def load(path):
                 cps.append(float(p[1]))
                 csub.append(float(p[2]) if len(p) > 2 and p[2] else 0.0)
                 pk.append(float(p[4]) if len(p) > 4 and p[4] else 0.0)
+                tot.append(float(p[3]) if len(p) > 3 and p[3] else 0.0)
+                nrec.append(float(p[6]) if len(p) > 6 and p[6] else 1.0)
+                sig.append(float(p[8]) if len(p) > 8 and p[8] else float('nan'))
             except (ValueError, IndexError):
                 continue
-    return wls, cps, csub, pk, meta
+    return (np.array(wls), np.array(cps), np.array(csub), np.array(pk),
+            np.array(tot), np.array(nrec), np.array(sig), meta)
+
+
+def sigma_cps(cps, tot):
+    """计数率的标准不确定度：σ = √N/(nrec·window) = cps/√N（泊松）。
+
+    N=0 的点给 nan（画不出来，也不该当成 0 误差 —— 那是"没测到"，
+    不是"测得极准"）。
+    """
+    n = np.maximum(np.asarray(tot, dtype=float), 0.0)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        s = np.where(n > 0, np.asarray(cps, dtype=float) / np.sqrt(n), np.nan)
+    return s
+
+
+def cond_summary(meta):
+    """从 CSV 头里挑出"决定这份数据能不能与别次比较"的那几项。
+
+    学术图的图注里必须写清条件，否则图不可复用。这里做成图上的一行小字，
+    免得图被单独拷走之后条件就丢了。
+    """
+    blob = '\n'.join(meta)
+    out = []
+
+    def grab(pat, lab, fmt='%s'):
+        m = re.search(pat, blob)
+        if m:
+            out.append(lab + (fmt % m.group(1)))
+    grab(r'HV=(-?[\d.]+)', 'HV ', '%s V')
+    grab(r'slit=([\d.]+)', 'slit ', '%s um')
+    grab(r'grating=(\d+)', 'grating ', '%s')
+    grab(r'BWTH=(\d+)', 'BWTH ', '%s')
+    grab(r'nrec=(\d+)', 'nrec ', '%s')
+    grab(r'window=([\d.]+)', 'win ', '%s s')
+    grab(r'bg_mode=(\w+)', 'bg ', '%s')
+    return '  '.join(out)
 
 
 def main():
@@ -69,6 +174,9 @@ def main():
     ap.add_argument('out', nargs='?', help='输出 PNG 路径')
     ap.add_argument('--latest', action='store_true', help='自动取最新一个 spectrum_*.csv')
     ap.add_argument('--log', action='store_true', help='纵轴用对数')
+    ap.add_argument('--pdf', action='store_true', help='额外出一份矢量 PDF（投稿用）')
+    ap.add_argument('--dpi', type=int, default=300, help='位图分辨率（默认 300）')
+    ap.add_argument('--no-err', action='store_true', help='不画 ±1 sigma 不确定度带')
     args = ap.parse_args()
 
     path = args.csv
@@ -76,93 +184,152 @@ def main():
         cands = sorted(glob.glob(os.path.join(SNAP_DIR, 'spectrum_*.csv')))
         cands = [c for c in cands if '_bins' not in c]
         if not cands:
-            print('✗ 没找到 spectrum_*.csv（在 %s）' % SNAP_DIR)
+            print('[x] 没找到 spectrum_*.csv（在 %s）' % SNAP_DIR)
             return 1
         path = cands[-1]
         print('自动选择: %s' % path)
 
     if not os.path.exists(path):
-        print('✗ 文件不存在: %s' % path)
+        print('[x] 文件不存在: %s' % path)
         return 1
 
-    wls, cps, csub, pk, meta = load(path)
+    wls, cps, csub, pk, tot, nrec, sig_f, meta = load(path)
     if len(wls) < 2:
-        print('✗ 有效数据点太少（%d）' % len(wls))
+        print('[x] 有效数据点太少（%d）' % len(wls))
         return 1
+    # 优先用数据文件里自带的不确定度列；旧文件（没有这一列）就按泊松公式现算。
+    use_file_sig = np.any(np.isfinite(sig_f))
 
-    wls = np.array(wls)
-    cps = np.array(cps)
-    csub = np.array(csub)
-    pk = np.array(pk)
-
-    # 峰位：用扣本底后的曲线，且排除边界点（边界峰不可信）
+    # ---- 峰位：用扣本底后的曲线，且排除边界点（边界峰不可信）----
     y = csub - np.nanmin(csub) if np.all(np.isfinite(csub)) else csub
     i_pk = int(np.argmax(y))
-    peak_ok = 0 < i_pk < len(wls) - 1
+    in_range = 0 < i_pk < len(wls) - 1
     peak_nm = wls[i_pk]
     peak_v = csub[i_pk]
 
+    # ★ 显著性（2026-10-11）：最强起伏是不是**真谱线**，不能只凭"它是最大值"。
+    #   判据：峰高于基线中位数的幅度 ÷ 该点的统计不确定度 ≥ SNR_DETECT(3σ)。
+    #   不满足就明确说"未检出显著峰"，而不是报一个噪声尖峰当结果。
+    sig = sig_f if use_file_sig else sigma_cps(csub, tot)
+    sig_typ = float(np.nanmedian(sig)) if np.any(np.isfinite(sig)) else 0.0
+    base = float(np.nanmedian(csub))
+    snr = ((peak_v - base) / sig_typ) if sig_typ > 0 else float('inf')
+    peak_ok = bool(in_range and snr >= SNR_DETECT)
+
+    # ★ 峰位不确定度（2026-10-11）：峰位受**步长**限制，不是无限精确。
+    #   以前直接打印 "%.2f nm"，步长 2 nm 时这等于宣称 0.01 nm 的精度 ——
+    #   那是虚假精度。峰位不确定度取半个步长，有效数字也跟着步长走。
+    d = np.diff(np.sort(wls))
+    step = float(np.median(np.abs(d))) if len(d) else 0.0
+    peak_u = step / 2.0 if step > 0 else float('nan')
+    _dec = max(0, int(round(-np.log10(step)))) if step > 0 else 2
+
     out = args.out or os.path.splitext(path)[0] + '.png'
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8), sharex=True,
+    # 双栏期刊正文宽约 7 in；两联 3:1
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7.0, 5.6), sharex=True,
                                    gridspec_kw={'height_ratios': [3, 1]})
 
-    ax1.plot(wls, cps, '-', lw=0.8, color='#9aa5b1', label='原始 cps', zorder=1)
-    ax1.plot(wls, csub, '-', lw=1.6, color='#1f6feb', label='扣暗本底', zorder=2)
+    # ---- 上联：计数率 ----
+    #   ⚠ 误差带**最后**画（zorder=1 保证压在最下层），这样图例里
+    #     "原始 / 扣本底 / ±1σ" 的顺序才是数据在前、带宽在后 ——
+    #     反过来（带宽排第一）会让人以为主结果是那个带。
+    ax1.plot(wls, cps, '-', lw=1.0, color='#9aa5b1', label='原始 cps', zorder=3)
+    ax1.plot(wls, csub, '-', lw=1.6, color='#1f6feb', label='扣暗本底', zorder=4)
+    if not args.no_err and np.any(np.isfinite(sig)):
+        lo = csub - sig
+        hi = csub + sig
+        if args.log:
+            lo = np.where(lo > 0, lo, np.nan)      # 对数轴下界不能 ≤0
+        ax1.fill_between(wls, lo, hi, color='#1f6feb', alpha=0.28,
+                         lw=0, zorder=1, label=r'$\pm 1\sigma$（计数统计）')
     if peak_ok:
         ax1.axvline(peak_nm, color='#d1242f', ls='--', lw=1, alpha=0.7)
-        ax1.plot([peak_nm], [peak_v], 'v', color='#d1242f', ms=9, zorder=5)
-        ax1.annotate('峰 %.2f nm\n%.0f cps' % (peak_nm, peak_v),
-                     xy=(peak_nm, peak_v), xytext=(12, 18),
-                     textcoords='offset points', fontsize=10, color='#d1242f',
-                     arrowprops=dict(arrowstyle='->', color='#d1242f', lw=1))
-    ax1.set_ylabel('计数率 (cps)')
-    ax1.grid(alpha=0.25, lw=0.6)
-    ax1.legend(fontsize=9, loc='best')
+        ax1.plot([peak_nm], [peak_v], 'v', color='#d1242f', ms=8, zorder=5)
+        # 峰位一定在**最高处**（它就是最大值），所以标注只能往**下**走，
+        # 否则必然顶出坐标框、和上面的内容打架（2026-10-11 实测）。
+        # 再按峰在左半/右半决定文字往哪边偏，避免盖住峰两侧的曲线。
+        _mid = (float(wls.min()) + float(wls.max())) / 2.0
+        _right = peak_nm <= _mid
+        ax1.annotate('%.*f nm' % (_dec, peak_nm),
+                     xy=(peak_nm, peak_v),
+                     xytext=(16 if _right else -16, -26),
+                     textcoords='offset points', fontsize=9, color='#d1242f',
+                     ha='left' if _right else 'right',
+                     arrowprops=dict(arrowstyle='->', color='#d1242f', lw=0.8,
+                                     shrinkA=0, shrinkB=2))
+    ax1.set_ylabel(u'计数率 (counts s$^{-1}$)')
     if args.log:
         ax1.set_yscale('log')
-    title = os.path.basename(path)
-    if not peak_ok:
-        # 注意：图里别用 ⚠ / ✅ 这类符号 —— Microsoft YaHei 没有这些字形，
-        # 会画成方框并抛 UserWarning。用纯文字。
-        title += '   [注意] 峰位落在边界，不可信'
-    ax1.set_title(title, fontsize=11)
+    ax1.legend(frameon=False, loc='best')
 
-    ax2.plot(wls, pk, '-', lw=1.2, color='#8250df')
-    ax2.set_xlabel('波长 (nm)')
-    ax2.set_ylabel('单 bin 峰值\n(cnts)')
-    ax2.grid(alpha=0.25, lw=0.6)
+    # ⚠ 不把文件名塞进标题（2026-10-11）：
+    #   文件名很长，横在顶上会和"峰位标注"撞在一起（峰往往就在最高处），
+    #   而且学术图本来就不该用文件名当标题 —— 图题在图注里写。
+    #   文件名与测量条件一起放到图脚的脚注。
+    # ⚠ 峰位落在边界是**结论不可信**级别的事，必须仍然显眼：放图内红字。
+    if not in_range:
+        ax1.text(0.012, 0.97, '峰位落在边界，不可信', transform=ax1.transAxes,
+                 ha='left', va='top', fontsize=9, color='#d1242f')
+
+    # ---- 下联：单 bin 峰值 ----
+    ax2.plot(wls, pk, '-', lw=1.3, color='#8250df')
+    ax2.set_xlabel(u'波长 $\\lambda$ (nm)')
+    ax2.set_ylabel(u'单 bin 峰值 (counts)')
     if args.log:
         ax2.set_yscale('log')
 
-    # 光栅切换台阶提示：相邻点比值突变
+    # ---- 光栅切换台阶提示：相邻点比值突变 ----
     if len(csub) > 3:
         with np.errstate(divide='ignore', invalid='ignore'):
             ratio = csub[1:] / np.maximum(csub[:-1], 1e-9)
-        # 只看"跳变幅度大且两侧都非零"的（光栅效率台阶或谱线）
         jump = np.where((ratio > 3) | (ratio < 1 / 3.0))[0]
         for j in jump[:3]:
             if 0 < j + 1 < len(wls):
                 ax1.axvline(wls[j + 1], color='#bf8700', ls=':', lw=0.8, alpha=0.6)
 
-    fig.tight_layout()
-    fig.savefig(out, dpi=130)
-    print('✓ 图: %s' % out)
+    # ---- 图脚脚注：测量条件 + 数据文件（图被单独拷走后条件不能跟着丢）----
+    #   rect 给底部留出空间，脚注才不会压到 x 轴标签。
+    _foot = cond_summary(meta)
+    _foot = (_foot + ('\n' if _foot else '')) + os.path.basename(path)
+    fig.tight_layout(rect=(0.0, 0.055, 1.0, 1.0))
+    fig.text(0.5, 0.012, _foot, ha='center', va='bottom',
+             fontsize=6.5, color='#444444', linespacing=1.4)
+
+    fig.savefig(out, dpi=args.dpi)
+    print(u'[ok] 图: %s  (%d dpi)' % (out, args.dpi))
+    if args.pdf:
+        pdf = os.path.splitext(out)[0] + '.pdf'
+        fig.savefig(pdf)                 # 矢量：投稿/排版不失真
+        print(u'[ok] 矢量图: %s' % pdf)
+    plt.close(fig)
 
     print()
-    print(' ── 数据概况 ──')
-    print('  点数      : %d' % len(wls))
-    print('  波长范围  : %.2f → %.2f nm' % (wls.min(), wls.max()))
-    print('  cps 范围  : %.1f → %.1f' % (cps.min(), cps.max()))
-    print('  峰位      : %.2f nm @ %.1f cps (扣本底)%s'
-          % (peak_nm, peak_v, '' if peak_ok else '  ⚠ 边界，不可信'))
+    print(u' ── 数据概况 ──')
+    print(u'  点数        : %d' % len(wls))
+    print(u'  波长范围    : %.2f → %.2f nm' % (wls.min(), wls.max()))
+    print(u'  步长        : %.4f nm' % step)
+    print(u'  cps 范围    : %.1f → %.1f' % (cps.min(), cps.max()))
+    print(u'  典型 1σ     : %.1f cps（计数统计，中位）' % sig_typ)
+    if peak_ok:
+        print(u'  峰位        : %.*f ± %.*f nm  @ %.1f cps（扣本底）'
+              % (_dec, peak_nm, _dec, peak_u, peak_v))
+        print(u'  峰显著性    : %.1f sigma（≥%.0f 视为检出）' % (snr, SNR_DETECT))
+    else:
+        print(u'  峰位        : 未检出显著峰 —— 最强起伏仅 %.1f sigma'
+              u'（<%.0f，属统计涨落），最强点 %.2f nm'
+              % (snr, SNR_DETECT, peak_nm))
+    print(u'  注：峰位不确定度取半个步长（%.4f nm）—— 步长决定了峰位能定多准，'
+          u'不是无限精确。' % step)
     for m in meta:
         if 'bg=' in m or 'start=' in m:
             print('  %s' % m.strip('# ').strip())
     print()
-    print(' 判读提示：')
-    print('  · 曲线整体单调下滑 → 光栅效率/PMT 响应的正常色散，不是光路坏了')
-    print('  · 某处突然掉很多再恢复 → 那里可能跨了光栅闪烁区或存在滤光片边界')
-    print('  · 要精扫某个窗口：用 scan:start=..,stop=..,step=0.1,nrec=5 重扫那一小段')
+    print(u' 判读提示：')
+    print(u'  · 曲线整体单调下滑 → 光栅效率/PMT 响应的正常色散，不是光路坏了')
+    print(u'  · 某处突然掉很多再恢复 → 那里可能跨了光栅闪耀区或存在滤光片边界')
+    print(u'  · 起伏是否可信：看它有没有明显高出 ±1σ 带 —— 带内的起伏是统计涨落')
+    print(u'  · 要压低噪声：加 nrec（重复次数）比拉长窗口更有效（σ ∝ 1/√N）')
+    print(u'  · 要精扫某个窗口：用 scan:start=..,stop=..,step=0.1,nrec=5 重扫那一小段')
     return 0
 
 

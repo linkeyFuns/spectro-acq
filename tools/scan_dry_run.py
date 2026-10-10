@@ -291,12 +291,38 @@ def patch_snapshot(tmp):
     sp_worker.SNAP_DIR = tmp
 
 
-def _list_bg(d):
-    """列出某个目录下的基线文件（用来事后证明"测试没碰过真实基线"）。"""
+def _fp_bg(d):
+    """真实 BASE 下基线文件的**指纹**：[(名, 大小, mtime_ns), ...]。
+
+    ★ 2026-10-10：原来只 `sorted(os.listdir())` 列出文件名 —— 那份指纹**抓不到
+      "内容被覆盖"**：用例 38 曾把真机测的 暗本底基线.json 整个换成测试合成值，
+      文件名还在、列表一模一样 ⇒ 末尾 ★ 断言照样绿。
+      现在把大小与 mtime 一起入指纹（mtime_ns 精确到纳秒，重写必变）。
+    用来事后证明"测试没碰过真实基线"。
+    """
+    out = []
     try:
-        return sorted(n for n in os.listdir(d) if n.startswith(u'暗本底'))
+        for n in sorted(os.listdir(d)):
+            if not n.startswith(u'暗本底'):
+                continue
+            p = os.path.join(d, n)
+            try:
+                st = os.stat(p)
+                out.append((n, st.st_size, st.st_mtime_ns))
+            except OSError:
+                out.append((n, None, None))
     except OSError:
-        return []
+        pass
+    return out
+
+
+def _fp_one(path):
+    """单文件指纹：(路径, 大小, mtime_ns)；不存在 → (路径, None, None)。"""
+    try:
+        st = os.stat(path)
+        return (path, st.st_size, st.st_mtime_ns)
+    except OSError:
+        return (path, None, None)
 
 
 def main():
@@ -319,7 +345,7 @@ def main():
     #     ③ "测试会改我的实测数据"这件事本身就不该存在。
     #   ⇒ 全程把 BASE 指向 tmp；末尾断言仓库根目录一个字节没动（已实测验证）。
     _real_base = sp_worker.BASE
-    _bg_in_real_before = _list_bg(_real_base)
+    _bg_in_real_before = _fp_bg(_real_base)
     sp_worker.BASE = tmp
 
     # ★★ 2026-10-09：把 sp_optics 读的那份「光学条件.json」也沙箱到 tmp。
@@ -340,9 +366,26 @@ def main():
     with open(sp_optics.FILE, 'w', encoding='utf-8') as _f:
         _f.write(u'{"exit_slit_manual": "25", "trig_mode": "B", '
                  u'"hv_mode": "remote", "updated": "2026-10-09 00:00", "note": ""}')
-    _opt_real_before = (_real_opt_file,
-                        os.path.getsize(_real_opt_file)
-                        if os.path.exists(_real_opt_file) else None)
+    _opt_real_before = _fp_one(_real_opt_file)
+    # ★★ 2026-10-10（血的教训）：「撤销沙箱」以前**只写在 finally 里**，
+    #   而用例 36/37/38 是**在 finally 之后**追加的 —— 那几条用例跑的时候沙箱
+    #   已经撤掉、tmp 也删了，于是它们直接读写**真实文件**：
+    #   用例 38（Local 高压登记）把真机登记的 光学条件.json 改成 hv_mode=remote、
+    #   并把真机测的 暗本底基线.json 覆盖成测试合成值。
+    #   更糟的是末尾两条 ★ 断言取 after 指纹的时机在写入之前 ⇒ 全绿，什么都没拦到。
+    #   ⇒ 抽成**幂等**函数：异常路径（finally）与正常路径（用例跑完）都调，
+    #     后调用者拿到真正的 after 值；用例 36/37/38 从此也在沙箱内。
+    _bg_in_real_after = None
+    _opt_real_after = None
+
+    def _undo_sandbox():
+        nonlocal _bg_in_real_after, _opt_real_after
+        sp_worker.BASE = _real_base            # ★ 先摘掉 BASE 沙箱，再删 tmp
+        _bg_in_real_after = _fp_bg(_real_base)
+        # ★ 先摘掉 sp_optics 沙箱，再删 tmp（否则 FILE 指向一个即将消失的目录）
+        sp_optics.BASE = _real_opt_base
+        sp_optics.FILE = _real_opt_file
+        _opt_real_after = _fp_one(_real_opt_file)
 
     try:
         print('=' * 64)
@@ -506,11 +549,16 @@ def main():
         #   （pyexpat 报"不是有效的 Win32 应用程序"）。出图本身与 py32 无关。
         import subprocess
         png = os.path.join(tmp, 'plot_test.png')
+        # ★ 2026-10-11：CSV 多了第 9 列 cps_sigma（泊松统计不确定度），
+        #   load() 的返回也从 5 项变 8 项 —— 这里一并断言新列真被读到了，
+        #   否则"列没写进去"或"读错列"都不会有人发现。
         code = (
             'import sys; sys.path.insert(0, %r);\n'
+            'import numpy as np;\n'
             'import plot_spectrum as P;\n'
-            'wl,c,csub,pk,meta = P.load(%r);\n'
-            'print(len(wl), len(c), len(pk), len(meta), max(pk))\n'
+            'wl,c,csub,pk,tot,nrec,sig,meta = P.load(%r);\n'
+            'print(len(wl), len(c), len(pk), len(meta), max(pk),\n'
+            '      int(bool(np.any(np.isfinite(sig)))))\n'
             % (os.path.join(BASE, 'tools'), os.path.join(tmp, csvs[0]))
         )
         plot_py = None
@@ -537,6 +585,9 @@ def main():
                       and int(parts[2]) == 301 and float(parts[4]) > 0,
                       '输出 %s' % r2.stdout.strip())
                 check('元数据行被读到', int(parts[3]) >= 3, '%s 行' % parts[3])
+                check('★ CSV 带统计不确定度列 cps_sigma（泊松 √N），且读到非空',
+                      len(parts) >= 6 and parts[5] == '1',
+                      '输出 %s' % r2.stdout.strip())
             # 真出一张图，确认 end-to-end 能落 PNG
             r3 = subprocess.run([plot_py, os.path.join(BASE, 'tools', 'plot_spectrum.py'),
                                  os.path.join(tmp, csvs[0]), png],
@@ -1342,7 +1393,7 @@ def main():
         #   光栅切换 + 自动选档探针 + 采暗本底之后，那三段最长 62 秒）。
         _SIDE = ('self.set(', 'self.wr(', 'self.cif.', 'time.sleep(',
                  'self.read_records(', 'self.read_once(', 'ShamrockSetGrating',
-                 'self.fv(', 'self.qy(')
+                 'self._switch_grating(', 'self.fv(', 'self.qy(')
 
         def _first_side(src):
             hits = [src.find(m) for m in _SIDE]
@@ -1352,9 +1403,13 @@ def main():
         i_side = _first_side(src_scan)
         check('17e do_scan 源码：seq0 早于任何耗时/有副作用的动作',
               0 <= i_seq < i_side, 'seq0@%d 首个动作@%d' % (i_seq, i_side))
+        # ★ 2026-10-10：光栅切换（含扫描中途按波长换）已抽进 `_switch_grating`，
+        #   do_scan 里不再直接出现 ShamrockSetGrating —— 锚点改为对 `_switch_grating(`
+        #   的**调用点**。语义不变：seq0 必须早于它，否则准备阶段/中段按中止会被吞。
         check('17e do_scan 源码：seq0 出现在光栅切换之前',
-              i_seq < src_scan.find('ShamrockSetGrating'),
-              'seq0@%d SetGrating@%d' % (i_seq, src_scan.find('ShamrockSetGrating')))
+              i_seq < src_scan.find('self._switch_grating('),
+              'seq0@%d _switch_grating@%d'
+              % (i_seq, src_scan.find('self._switch_grating(')))
         src_ts = _insp.getsource(sp_worker.Worker.do_tscan)
         its = src_ts.find('seq0 = self.abort_seq')
         check('17e do_tscan 源码：seq0 也拍在最前（早于任何耗时动作）',
@@ -2132,11 +2187,14 @@ def main():
              ({'start': '400', 'stop': '410', 'step': '2', 'nrec': '1'},)),
             ('tscan:wl=cur,n=5', 'do_tscan', ({'wl': 'cur', 'n': '5'},)),
             ('darkscan:start=400,stop=405,step=5', 'do_darkscan',
-             (400.0, 405.0, 5.0, 1, -1, '')),
+             (400.0, 405.0, 5.0, 1, -1, '', 0.0)),
             ('darkscan:start=400,stop=405,step=5,tag=hv0_shut25', 'do_darkscan',
-             (400.0, 405.0, 5.0, 1, -1, 'hv0_shut25')),
+             (400.0, 405.0, 5.0, 1, -1, 'hv0_shut25', 0.0)),
             ('darkscan:tag=hv0:shut*25', 'do_darkscan',
-             (400.0, 700.0, 5.0, 1, -1, 'hv0shut25')),
+             (400.0, 700.0, 5.0, 1, -1, 'hv0shut25', 0.0)),
+            # ★ 2026-10-10：hv_manual 必须原样传到后端（Local 手动增压的本次实际高压）
+            ('darkscan:start=400,stop=405,hv_manual=-1000', 'do_darkscan',
+             (400.0, 405.0, 5.0, 1, -1, '', -1000.0)),
             ('optics:wl=500,slit=10', 'do_optics',
              ({'wl': '500', 'slit': '10'},)),
             ('aux2:7.240', 'do_aux2', ('7.240',)),
@@ -3032,15 +3090,14 @@ def main():
               sp_optics.FILE)
     finally:
         sp_worker.time.sleep = real_sleep
-        sp_worker.BASE = _real_base            # ★ 先摘掉 BASE 沙箱，再删 tmp
-        _bg_in_real_after = _list_bg(_real_base)
-        # ★ 先摘掉 sp_optics 沙箱，再删 tmp（否则 FILE 指向一个即将消失的目录）
-        sp_optics.BASE = _real_opt_base
-        sp_optics.FILE = _real_opt_file
-        _opt_real_after = (_real_opt_file,
-                           os.path.getsize(_real_opt_file)
-                           if os.path.exists(_real_opt_file) else None)
-        shutil.rmtree(tmp, ignore_errors=True)
+        # ★★ 2026-10-10（两次踩坑后的结论）：**这里绝不能撤销沙箱**。
+        #   本 try 块只覆盖到用例 35，而用例 36/37/38 是在 try **之后**追加的 ——
+        #   finally 一执行就等于让那三条用例在"沙箱已撤"状态下跑，
+        #   它们会直接读写真实文件（用例 38 曾把真机登记的 光学条件.json 改成
+        #   hv_mode=remote、把真机测的 暗本底基线.json 覆盖成合成值）。
+        #   ⇒ 沙箱只由**末尾**那一次 `_undo_sandbox()` 撤销（全部用例跑完之后）。
+        #     中途抛异常时保持沙箱（真实文件反而更安全），tmp 交给系统回收。
+        pass
 
     # ---------- 用例 36：发布包清单完整性（import 闭包 ⊆ 拷贝清单）（2026-10-09）----------
     # 用例 32 查的是"清单里声明的东西在不在"（**单向**）。它查不出**反向**的漏：
@@ -3075,6 +3132,279 @@ def main():
             if _td36 in sys.path:
                 sys.path.remove(_td36)
 
+    # ---------- 用例 37：波长扫描「按波长自动换光栅」（★ 2026-10-10 fun）----------
+    # 需求：波长扫描加"光栅策略"预设置 —— ①不换光栅（旧行为）②在给定波长处换光栅。
+    # 钉死的点：①不换模式**行为必须与改前完全一致**（无重叠点、不动转塔、无段注释）；
+    #          ②自动换：λ≤分界用光栅 1、λ>分界用光栅 2，跨段切一次；
+    #          ③分界处插 1 个重叠点（同波长两片各测一次）；
+    #          ④落盘不改 8 列，只加 '#' 注释（出图/解析自动忽略）；文件头能供续扫校验。
+    print()
+    print('[37] 扫描中按波长自动换光栅（分段 + 重叠点 + 落盘标注）')
+    _emit37 = sp_worker.emit
+
+    def _scan37(cfg, tag):
+        """跑一次扫描 → (fake, CSV 全文, 事件列表)。"""
+        fk = FakeInstrument()
+        wk = make_worker(fk, tmp)
+        evs = []
+        sp_worker.emit = evs.append
+        try:
+            wk.do_scan(cfg)
+        finally:
+            sp_worker.emit = _emit37
+        txt = ''
+        for x in os.listdir(tmp):
+            if x.endswith('_%s.csv' % tag):
+                with io.open(os.path.join(tmp, x), encoding='utf-8') as f:
+                    txt = f.read()
+                break
+        return fk, txt, evs
+
+    def _rows37(txt):
+        out = []
+        for line in txt.splitlines():
+            if line.startswith('#') or line.startswith('wavelength'):
+                continue
+            p = line.strip().split(',')
+            if len(p) >= 2 and p[0]:
+                out.append(float(p[0]))
+        return out
+
+    def _done37(evs):
+        d = [e for e in evs if e.get('t') == 'scan_done']
+        return d[0] if d else {}
+
+    # --- 37a 不换模式：跨分界但策略=不换 ⇒ 行为与改前一致 ---
+    fk37a, tx37a, _ = _scan37({'start': 400, 'stop': 700, 'step': 50, 'nrec': 1,
+                               'bg_sub': 'none', 'gr_switch': 0, 'tag': 'g0'}, 'g0')
+    r37a = _rows37(tx37a)
+    check('37a 不换光栅：点数 = 栅格长度 7（无重叠点）', len(r37a) == 7, '实际 %d' % len(r37a))
+    check('37a 不换光栅：全程不动转塔（仍为 1）', fk37a.grating == 1,
+          'grating=%s' % fk37a.grating)
+    check('37a 不换光栅：文件里没有任何光栅段/重叠点注释（旧行为零变化）',
+          '[光栅' not in tx37a and '[重叠点]' not in tx37a)
+
+    # --- 37b 自动换：400→700（跨 575）⇒ 550 是 G1 段末点，须由 G2 重测一次 ---
+    fk37b, tx37b, ev37b = _scan37(
+        {'start': 400, 'stop': 700, 'step': 50, 'nrec': 1, 'bg_sub': 'none',
+         'gr_switch': 575.0, 'tag': 'gs'}, 'gs')
+    r37b = _rows37(tx37b)
+    check('37b 自动换：点数 = 7 + 1 个分界重叠点 = 8', len(r37b) == 8, '实际 %d' % len(r37b))
+    check('37b 自动换：重叠点 = 分界前最后一点 550（两片各测一次）',
+          r37b.count(550.0) == 2, '550 出现 %d 次' % r37b.count(550.0))
+    check('37b 自动换：转塔真的切到了光栅 2', fk37b.grating == 2,
+          'grating=%s' % fk37b.grating)
+    check('37b 自动换：有 [光栅 1] / [光栅 2] 两条段注释（逐行可判归属）',
+          '# [光栅 1] 自 400.0000 nm' in tx37b and '# [光栅 2] 自 550.0000 nm' in tx37b,
+          repr([l for l in tx37b.splitlines() if l.startswith('# [光栅')][:3]))
+    check('37b 自动换：重叠点有专门注释（说明用途=两段归一化拼接）',
+          '[重叠点]' in tx37b and '归一化' in tx37b)
+    check('37b 自动换：文件头写 gr_switch=575.0000（供续扫校验分界是否一致）',
+          '# gr_switch=575.0000' in tx37b)
+    check('37b 自动换：文件头警告"含两种光栅/不可当一条连续谱"',
+          '不可直接当一条连续谱' in tx37b)
+    check('37b 自动换：grating_req 写成策略而非某个片号（避免误读成单片数据）',
+          '自动(按波长' in tx37b and 'grating_req=1' not in tx37b)
+    _d37b = _done37(ev37b)
+    check('37b 自动换：scan_done 带 gr_switch / gr_switches=1 / points_total=8',
+          abs(_d37b.get('gr_switch', 0) - 575.0) < 1e-6
+          and _d37b.get('gr_switches') == 1 and _d37b.get('points_total') == 8,
+          repr(_d37b))
+
+    # --- 37c 分界落在波段之外 ⇒ 只有一段，无重叠点、无中途切换 ---
+    fk37c, tx37c, ev37c = _scan37(
+        {'start': 400, 'stop': 560, 'step': 40, 'nrec': 1, 'bg_sub': 'none',
+         'gr_switch': 575.0, 'tag': 'gsub'}, 'gsub')
+    r37c = _rows37(tx37c)
+    check('37c 分界在波段外：点数不变（无重叠点）', len(r37c) == 5, '实际 %d' % len(r37c))
+    check('37c 分界在波段外：仍只用光栅 1（准备阶段就选对，无需中途切）',
+          fk37c.grating == 1, 'grating=%s' % fk37c.grating)
+    check('37c 分界在波段外：中途切换次数 = 0', _done37(ev37c).get('gr_switches') == 0,
+          repr(_done37(ev37c)))
+
+    # --- 37d 反向扫描：分段按"波长顺序"判定，重叠点应是 G2 段末点 600 ---
+    fk37d, tx37d, _ = _scan37(
+        {'start': 400, 'stop': 700, 'step': 50, 'nrec': 1, 'bg_sub': 'none',
+         'gr_switch': 575.0, 'reverse': 1, 'tag': 'grev'}, 'grev')
+    r37d = _rows37(tx37d)
+    check('37d 反向扫描：仍为 8 点（1 个重叠点）', len(r37d) == 8, '实际 %d' % len(r37d))
+    check('37d 反向扫描：重叠点 = 600（反向时 G2 段末点）', r37d.count(600.0) == 2,
+          '600 出现 %d 次；全部=%s' % (r37d.count(600.0), r37d))
+
+    # --- 37e 同时给 gr_switch 与 grating ⇒ 自动优先，且明确提示"忽略指定光栅" ---
+    _fk37e, tx37e, ev37e = _scan37(
+        {'start': 400, 'stop': 700, 'step': 50, 'nrec': 1, 'bg_sub': 'none',
+         'grating': 2, 'gr_switch': 575.0, 'tag': 'gboth'}, 'gboth')
+    check('37e gr_switch 与 grating 同时给 → 明确提示"忽略指定光栅"',
+          any(e.get('t') == 'issue' and '忽略' in e.get('msg', '') for e in ev37e),
+          repr([e.get('msg', '')[:40] for e in ev37e if e.get('t') == 'issue'][:3]))
+    check('37e 仍按自动分段执行（8 点）', len(_rows37(tx37e)) == 8,
+          '实际 %d' % len(_rows37(tx37e)))
+
+    # --- 37f 源码锚点：主循环必须走 tasks（否则"自动换"根本没接进去）---
+    _src37 = _insp.getsource(sp_worker.Worker.do_scan)
+    check('37f do_scan 主循环遍历 tasks（波长 × 目标光栅）', 'for idx, t in enumerate(tasks)' in _src37)
+    check('37f do_scan 有分段切换调用（want_g != cur_g → _switch_grating）',
+          'want_g != cur_g' in _src37 and '_switch_grating' in _src37)
+
+    # ---------- 用例 38：Local 手动增压的「本次实际高压」登记（★ 2026-10-10 fun）----------
+    # 需求（fun）："手动增压模式应该在每次扫描时加一个登记，因为每次调节是不一样的"。
+    # 钉死：① Local + 已登记 → 数据头写**登记值**（而不是与真实高压无关的 AUX2 残留值）；
+    #      ② Local + 未登记 → 数据头明说"未登记、上列 HV 不可信" + issue；
+    #      ③ Remote 模式 → **忽略**登记值（以实测为准），防"登记值覆盖真值"；
+    #      ④ 基线条件比对用登记值（否则是拿两个假数相比）；
+    #      ⑤ 长任务结束复位（不残留进下一个任务的数据头）；
+    #      ⑥ 时间扫描 / 暗本底基线同样登记。
+    print()
+    print('[38] Local 手动增压：每次采集登记「本次实际高压」')
+    _emit38 = sp_worker.emit
+
+    def _set_hvmode38(mode):
+        with io.open(sp_optics.FILE, encoding='utf-8') as f:
+            d = json.load(f)
+        d['hv_mode'] = mode
+        with io.open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+            json.dump(d, f, ensure_ascii=False)
+
+    def _run38(cfg):
+        fk = FakeInstrument()
+        wk = make_worker(fk, tmp)
+        # ★ make_worker 把 _meta_line 打了桩（其余用例只关心点数/序列），
+        #   本用例要**验数据头内容** ⇒ 恢复真实实现。
+        wk._meta_line = types.MethodType(sp_worker.Worker._meta_line, wk)
+        evs = []
+        sp_worker.emit = evs.append
+        try:
+            wk.do_scan(cfg)
+        finally:
+            sp_worker.emit = _emit38
+        txt = ''
+        tg = '_%s.csv' % cfg['tag']
+        for x in os.listdir(tmp):
+            if x.endswith(tg):
+                with io.open(os.path.join(tmp, x), encoding='utf-8') as f:
+                    txt = f.read()
+                break
+        return wk, fk, txt, evs
+
+    # --- 38a Local + 已登记 → 写登记值 ---
+    _set_hvmode38('local')
+    _w38a, _fk38a, tx38a, ev38a = _run38(
+        {'start': 400, 'stop': 402, 'step': 1, 'nrec': 1, 'bg_sub': 'none',
+         'hv_manual': -1000, 'tag': 'hv38a'})
+    check('38a Local+已登记：数据头写登记值（带"人工登记"标记）',
+          'HV=-1000V(人工登记,Local手动增压)' in tx38a,
+          repr([l for l in tx38a.splitlines() if 'HV=' in l][:1]))
+    check('38a Local+已登记：说明上列 HV 是操作者登记的（不是程序读的）',
+          '上列HV为操作者登记的本次实际值' in tx38a)
+    check('38a Local+已登记：日志说明会参与基线条件核对',
+          any('已登记' in e.get('msg', '') for e in ev38a if e.get('t') == 'log'),
+          repr([e.get('msg', '')[:36] for e in ev38a if e.get('t') == 'log'][:3]))
+    check('38a Local+已登记：scan_done 回传 hv_manual=-1000',
+          abs(_done37(ev38a).get('hv_manual', 0) + 1000) < 1e-6,
+          repr(_done37(ev38a).get('hv_manual')))
+
+    # --- 38b Local + 未登记 → 明说不可信（不静默）---
+    _w38b, _fk38b, tx38b, ev38b = _run38(
+        {'start': 400, 'stop': 402, 'step': 1, 'nrec': 1, 'bg_sub': 'none', 'tag': 'hv38b'})
+    check('38b Local+未登记：数据头写明"未登记 / 上列 HV 不可信"',
+          '未登记实际高压' in tx38b and '上列HV不可信' in tx38b,
+          repr([l for l in tx38b.splitlines() if '未登记' in l][:1]))
+    check('38b Local+未登记：发 issue 提醒（脚本直连也不会静默跑过）',
+          any(e.get('t') == 'issue' and '没有登记' in e.get('msg', '') for e in ev38b))
+    check('38b Local+未登记：不回传登记值（hv_manual=0）',
+          not _done37(ev38b).get('hv_manual'))
+
+    # --- 38c Remote → 忽略登记值（以实测为准）---
+    _set_hvmode38('remote')
+    _w38c, _fk38c, tx38c, ev38c = _run38(
+        {'start': 400, 'stop': 402, 'step': 1, 'nrec': 1, 'bg_sub': 'none',
+         'hv_manual': -999, 'tag': 'hv38c'})
+    check('38c Remote+传了 hv_manual：忽略登记值，仍写 AUX2 实测值',
+          'AUX2=' in tx38c and '人工登记' not in tx38c,
+          repr([l for l in tx38c.splitlines() if 'HV=' in l][:1]))
+    check('38c Remote：scan_done.hv_manual 为 0（登记值未生效）',
+          not _done37(ev38c).get('hv_manual'))
+
+    # --- 38d 基线条件比对用登记值 ---
+    _set_hvmode38('local')
+    w38d = make_worker(FakeInstrument(), tmp)
+    w38d.hv_manual = -1100.0
+    check('38d Local：_cond_now 的高压 = 登记值（不是 AUX2 残留值）',
+          abs(w38d._cond_now().get('hv', 0) + 1100) < 1e-6,
+          repr(w38d._cond_now().get('hv')))
+    w38d.hv_manual = 0.0
+    check('38d Local 未登记：退回 AUX2 换算值（保持旧口径，不报错）',
+          abs(w38d._cond_now().get('hv', 0) + 1000) < 40,
+          repr(w38d._cond_now().get('hv')))
+
+    # --- 38e 长任务结束复位（不残留进下一个任务）---
+    w38e = make_worker(FakeInstrument(), tmp)
+    sp_worker.emit = lambda obj: None
+    w38e.do_scan({'start': 400, 'stop': 401, 'step': 1, 'nrec': 1,
+                  'bg_sub': 'none', 'hv_manual': -1234, 'tag': 'hv38e'})
+    sp_worker.emit = _emit38
+    check('38e 长任务结束 → hv_manual 复位为 0（下次任务不会沿用上次的登记值）',
+          w38e.hv_manual == 0.0, repr(w38e.hv_manual))
+
+    # --- 38f 时间扫描同样登记 ---
+    w38f = make_worker(FakeInstrument(), tmp)
+    evs38f = []
+    sp_worker.emit = evs38f.append
+    try:
+        w38f.do_tscan({'wl': 'cur', 'n': 3, 'nrec': 1, 'bg_sub': 'none',
+                       'hv_manual': -1000, 'tag': 'hv38f'})
+    finally:
+        sp_worker.emit = _emit38
+    _d38f = [e for e in evs38f if e.get('t') == 'tscan_done']
+    check('38f 时间扫描：tscan_done 带 hv_manual=-1000',
+          bool(_d38f) and abs(_d38f[0].get('hv_manual', 0) + 1000) < 1e-6,
+          repr(_d38f[0].get('hv_manual')) if _d38f else 'no event')
+
+    # --- 38g 暗本底基线也登记（进 cond，供后续扫描核对可比性）---
+    w38g = make_worker(FakeInstrument(), tmp)
+    sp_worker.emit = lambda obj: None
+    w38g.do_darkbase(3, hv_manual=-1050)
+    sp_worker.emit = _emit38
+    _cond38 = {}
+    try:
+        with io.open(os.path.join(sp_worker.BASE, '暗本底基线.json'), encoding='utf-8') as f:
+            _cond38 = (json.load(f).get('cond') or {})
+    except (OSError, ValueError):
+        pass
+    check('38g 暗本底基线：登记的高压进了 cond（否则 Local 下基线核对=假数比假数）',
+          abs(float(_cond38.get('hv', 0) or 0) + 1050) < 1e-6,
+          repr(_cond38.get('hv')))
+
+    # --- 38h 命令层：darkbase 支持 n=..,hv_manual=.. ---
+    class _Spy38(object):
+        def __init__(self):
+            self.calls = []
+
+        def __getattr__(self, name):
+            def _rec(*a, **k):
+                self.calls.append((name, a, k))
+                return None
+            return _rec
+
+    _s38 = _Spy38()
+    sp_worker.dispatch(_s38, 'darkbase:n=3,hv_manual=-1000')
+    _db38 = [c for c in _s38.calls if c[0] == 'do_darkbase']
+    check('38h 命令层：darkbase 的 n=..,hv_manual=.. 原样传到 do_darkbase',
+          bool(_db38) and _db38[-1][1] == (3,) and _db38[-1][2].get('hv_manual') == -1000.0,
+          repr(_db38))
+    # 还原沙箱里的增压方式（后续不再有用例依赖它，但别留下脏状态）
+    _set_hvmode38('remote')
+
+    # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
+    #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
+    #   而 ★ 断言取的 after 值早于那次写入 ⇒ 全绿放行（这次踩到的正是这个坑）。
+    _undo_sandbox()
+    shutil.rmtree(tmp, ignore_errors=True)
+    check('★ 撤销沙箱后 sp_optics 已指回真实的 光学条件.json',
+          sp_optics.FILE == _real_opt_file,
+          '实际 %s' % sp_optics.FILE)
+
     check('★ 自测全程没动过真实 BASE 下的基线文件（BASE 已沙箱化）',
           _bg_in_real_after == _bg_in_real_before,
           '前 %s → 后 %s' % (_bg_in_real_before, _bg_in_real_after))
@@ -3088,7 +3418,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（36 组用例）')
+    print(' ✓ 全部通过（38 组用例）')
     print('=' * 64)
     return 0
 

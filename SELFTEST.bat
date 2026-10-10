@@ -10,7 +10,7 @@ rem    [1/6] GUI style        no hardcoded fonts / colors
 rem    [2/6] GUI smoke test   builds the real UI headless
 rem    [3/6] Log levels       three-tier color classification
 rem    [4/6] Curve text       tick/label geometry (imports real sp_gui)
-rem    [5/6] Backend dry run  36 cases, fake instrument
+rem    [5/6] Backend dry run  38 cases, fake instrument
 rem    [6/6] Package drift    release package vs current sources
 rem
 rem  Steps 1-4 need a 64-bit Python WITH tkinter; step 5 uses the
@@ -99,7 +99,7 @@ echo [4/6] Curve text geometry (tick / label overlap, imports real sp_gui)
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [5/6] Backend dry run (36 cases, fake instrument)
+echo [5/6] Backend dry run (38 cases, fake instrument)
 "%~dp0py32\python.exe" -u "%~dp0tools\scan_dry_run.py"
 if errorlevel 1 set "FAIL=1"
 

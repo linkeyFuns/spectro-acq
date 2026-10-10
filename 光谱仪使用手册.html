@@ -1191,6 +1191,11 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 <td>0 = 用当前光栅不动；1/2 = 切到该光栅（<strong>切换要等 56~62 秒</strong>）</td>
 </tr>
 <tr>
+<td><code>gr_switch</code></td>
+<td>0</td>
+<td><strong>扫描中按波长自动换光栅</strong>：填分界波长 nm（λ≤分界用光栅 1、λ&gt;分界用光栅 2）；<code>0</code> = 不换（见下节）</td>
+</tr>
+<tr>
 <td><code>bg_sub</code></td>
 <td>scan</td>
 <td>暗本底：<code>scan</code>=扣逐波长扫描基线（波长扫描用）｜<code>fixed</code>=扣定波长基线｜<code>none</code>=不扣</td>
@@ -1220,8 +1225,75 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 <td>0</td>
 <td>1 = 从 stop 向 start 反着扫</td>
 </tr>
+<tr>
+<td><code>hv_manual</code></td>
+<td>0</td>
+<td><strong>手动增压（Local）时登记本次实际高压</strong>（V）；<code>0</code> = 未登记（见下节）</td>
+</tr>
 </tbody>
 </table>
+<h4 id="local-2026-10-10">手动增压（Local）：每次采集登记「本次实际高压」（★ 2026-10-10）</h4>
+<p>用面板电位器手动升压时（面板拨到 Local），<strong>程序读不到你加到了多少伏</strong> ——
+数据文件头里那个 HV 只是控制线的残留值，跟真实高压没有关系。
+而 PMT 的增益直接随高压变：高压差几百伏，两批数据的计数率就没有可比性。</p>
+<p>所以，只要增压方式登记为「Local」，<strong>每次</strong>点开始（波长扫描 / 时间扫描 /
+测定波长基线 / 测本波段基线）都会弹一个框，要你填面板上的实际电压：</p>
+<ul>
+<li>填了 → 写进数据文件头，并参与"暗本底基线是不是在当前条件下测的"这项核对；</li>
+<li>取消 / 填成非数字 / 超过 PMT 上限 1250 V → <strong>不会开始采集</strong>
+  （宁可不跑，也不往数据里写一个假数）；</li>
+<li>增压方式登记为 Remote（程序控压）→ 不弹框，以程序实测值为准。</li>
+</ul>
+<p>⚠️ 输入框会<strong>预填上次填过的值</strong>，但<strong>每次实际都不一样</strong>（这正是要每次登记的原因）——
+填之前先看一眼面板。</p>
+<p>脚本 / 命令行直连时用 <code>hv_manual=&lt;V&gt;</code>：</p>
+<pre><code>scan:start=400,stop=700,step=2,hv_manual=-1000
+darkbase:n=30,hv_manual=-1000
+</code></pre>
+<p>不登记也能跑，但数据头会明确写「未登记实际高压、上列 HV 不可信」——
+别拿这种数据去和别人比。</p>
+<h4 id="2026-10-10">光栅策略：一次扫描里自动换光栅（★ 2026-10-10）</h4>
+<p>单色仪转塔上有两片光栅，各有各的高效波段：</p>
+<table>
+<thead>
+<tr>
+<th>光栅</th>
+<th>闪耀波长</th>
+<th>高效区</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>光栅 1</td>
+<td>300 nm</td>
+<td>UV 段（≤ 约 575 nm）</td>
+</tr>
+<tr>
+<td>光栅 2</td>
+<td>850 nm</td>
+<td>可见-近红外段（&gt; 约 575 nm）</td>
+</tr>
+</tbody>
+</table>
+<p>两片的效率大约在 <strong>575 nm</strong> 处相等（即两个闪耀波长的中值）。
+以前一次扫描只能用一片：扫 600~700 nm 时如果停在光栅 1 上，
+信号只有用光栅 2 的一半左右 —— 而且<strong>看不出来</strong>（谱形还是对的，只是整体偏低）。</p>
+<p>现在波长扫描页多了「光栅策略」这一行，两种选法：</p>
+<ul>
+<li><strong>不换光栅</strong>（默认）：全程用当前那片，和以前一样。</li>
+<li><strong>按波长自动换</strong>：填一个分界波长（预填 575 nm，可改）。
+  比它<strong>短</strong>的一段用光栅 1、比它<strong>长</strong>的一段用光栅 2，
+  扫到分界处<strong>自动切一次</strong>（切换一次约 1 分钟，扫描总时长相应变长）。</li>
+</ul>
+<p>⚠️ 三个要记住的点：</p>
+<ol>
+<li><strong>一次扫描里会出现两片光栅的数据。</strong> 两段的效率口径不同，曲线在分界处会有
+   一个"台阶" —— <strong>跨分界的数据不能直接当成一条连续的谱</strong>看待。</li>
+<li>为了能事后把两段拼平，程序会在分界处<strong>多测一个重叠点</strong>：同一个波长用两片各测一次，
+   给出实测比值（这多花一个点的时间）。数据文件里用 <code>#</code> 注释行标出每段属于哪片光栅，
+   出图与解析脚本会自动忽略这些注释行 —— 原来的数据列一个没变。</li>
+<li>如果扫描范围<strong>整个落在分界的一侧</strong>，就只在开始前选一次片，中途不切，不会多花时间。</li>
+</ol>
 <h4 id="2026-10-07_2">暗本底：两类基线，按场景选（★ 2026-10-07 重构）</h4>
 <p><strong>为什么要分两类</strong>：暗计数<strong>本身随波长变</strong>（PMT 量子效率、滤光片透过率、
 光栅闪耀都随 λ 变）。拿"一个固定波长的暗值"去扣 400~700 整段，<strong>物理上是错的</strong>。</p>
@@ -1731,6 +1803,11 @@ py32\python.exe -u py32\sp_client.py aux2:0                # 高压归零
 <td><code>tag</code></td>
 <td>空</td>
 <td>文件名后缀，如 <code>drift</code> / <code>warmup</code></td>
+</tr>
+<tr>
+<td><code>hv_manual</code></td>
+<td>0</td>
+<td><strong>手动增压（Local）时登记本次实际高压</strong>（V）；<code>0</code> = 未登记（见波长扫描页那节）</td>
 </tr>
 </tbody>
 </table>
