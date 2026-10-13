@@ -287,9 +287,14 @@ CURVE_TITLE_DY = 22              # 轴标题单独占底部一行（与刻度分
 CURVE_YLABEL_DX = 6              # y 轴数字与轴线之间的间隙
 CURVE_LABEL_H = 10               # 单行文字包围盒高度（8 px 字号 + 余量）
 CURVE_CHAR_W = 4.5               # 保守字宽（用于估算包围盒，宁可估宽不估窄）
+# ★ 2026-10-13（fun："步长小的时候曲线上的点太密集"）：相邻数据点的像素间距
+#   小于它时不再逐点画圆点（0.01 nm 步长下 100 nm 有一万个点，逐点画圆必然糊成
+#   一片、且每 tick 重画上万个圆会卡），改为只高亮"当前测量点"；
+#   间距足够时才逐点画小圆点（保留每点可见的细节）。
+CURVE_MARKER_MIN_GAP = 6         # 逐点画圆点的最小像素间距（px）
 
 
-def curve_geom(w, h, nm0, nm1, vmax, xlabel='波长 (nm)'):
+def curve_geom(w, h, nm0, nm1, vmax, xlabel='波长 (nm)', vmin=0.0):
     """纯几何：画布尺寸 + 数据范围 → "数据 → 像素"映射与刻度间隔。
 
     只看数值、不碰任何控件，所以能在无界面环境里被验证脚本直接调用。
@@ -299,17 +304,26 @@ def curve_geom(w, h, nm0, nm1, vmax, xlabel='波长 (nm)'):
     pad_l, pad_r, pad_t, pad_b = CURVE_PAD
     x0, y0, x1, y1 = pad_l, pad_t, w - pad_r, h - pad_b
     vtop = max(vmax * 1.12, 1.0)
+    # ★ 2026-10-13（fun："显示值留下负值，扣除基底可能有负"）：
+    #   扣暗本底后的 cps 完全可能为负（本底是估计值，统计涨落会越过 0）。
+    #   旧 sy() 把负值一律钳到底部轴线 ⇒ 负值贴边成一条线、看不出大小。
+    #   现在下界 vbot 也随数据最小值下探（仅当真有负值时才低于 0）；
+    #   vmin=0（默认）时 vbot=0、span=vtop，与旧行为逐像素一致。
+    vbot = min(vmin * 1.12, 0.0)
+    span = vtop - vbot
+    if span <= 0:
+        span = 1.0
 
     def sx(nm):
         return x0 + (nm - nm0) / (nm1 - nm0) * (x1 - x0)
 
     def sy(v):
-        return y1 - max(min(v, vtop), 0.0) / vtop * (y1 - y0)
+        return y1 - (max(min(v, vtop), vbot) - vbot) / span * (y1 - y0)
 
     return dict(w=w, h=h, x0=x0, y0=y0, x1=x1, y1=y1, nm0=nm0, nm1=nm1,
-                vtop=vtop, sx=sx, sy=sy, xlabel=xlabel,
+                vtop=vtop, vbot=vbot, sx=sx, sy=sy, xlabel=xlabel,
                 xstep=_nice_step_for_width(nm1 - nm0, x1 - x0),
-                ystep=_nice_step(vtop, 5))
+                ystep=_nice_step(span, 5))
 
 
 def _fmt_dur(sec):
@@ -1776,10 +1790,35 @@ class App:
         if h is None:
             h = max(cv.winfo_height(), 100)
         nm0, nm1 = S['rng']
-        vmax = max([v for _n, v in S['pts']], default=0.0)
-        g = curve_geom(w, h, nm0, nm1, vmax, S['xlabel'])
-        g.update(pts=S['pts'], cv=cv, xfmt=S['xfmt'], src=src)
+        _vals = [v for _n, v in S['pts']]
+        vmax = max(_vals, default=0.0)
+        vmin = min(_vals, default=0.0)      # ★ 2026-10-13：允许负值（扣本底可能为负）
+        g = curve_geom(w, h, nm0, nm1, vmax, S['xlabel'], vmin)
+        # ★ 2026-10-13：相邻点像素间距决定 marker 画法 —— 太密就只高亮当前点。
+        _gap = (g['x1'] - g['x0']) / max(len(S['pts']) - 1, 1)
+        g.update(pts=S['pts'], cv=cv, xfmt=S['xfmt'], src=src,
+                 dense=_gap < CURVE_MARKER_MIN_GAP)
         return g
+
+    @staticmethod
+    def _curve_yticks(L):
+        """y 轴刻度值：以 0 为锚向两侧展开（2026-10-13 起 vbot 可能为负）。
+
+        Canvas 与 SVG 导出共用这一份，保证屏幕与导出的刻度一致；
+        0 基线（扣本底后的零点）一定是刻度点，绘制时画成实线。
+        vbot=0（无负值）时退化为 [0 … vtop]，与旧行为一致。
+        """
+        ys = L['ystep']
+        out = [0.0]
+        v = ys
+        while v <= L['vtop'] + 1e-9:
+            out.append(v)
+            v += ys
+        v = -ys
+        while v >= L['vbot'] - 1e-9:
+            out.append(v)
+            v -= ys
+        return out
 
     def _curve_redraw(self, src='scan'):
         """重画曲线（坐标轴 + 网格 + 折线 + 峰值标注）。点数少，整幅重画最简单也最稳。"""
@@ -1811,14 +1850,13 @@ class App:
             cv.create_text(x + dx, L['y1'] + CURVE_TICK_DY, anchor=anc, fill=C_SUB,
                            font=F_CAPTION, text='%g' % round(nm, 6))
             nm += L['xstep']
-        v = 0.0
-        while v <= L['vtop'] + 1e-9:
+        # ★ 2026-10-13：y 刻度以 0 为锚向两侧展开（vbot 可能为负），负值区也有刻度可循。
+        for v in self._curve_yticks(L):
             y = L['sy'](v)
             cv.create_line(L['x0'], y, L['x1'], y,
-                           fill=C_LINE, dash=None if v == 0 else (2, 3))
+                           fill=C_LINE, dash=None if abs(v) < 1e-9 else (2, 3))
             cv.create_text(L['x0'] - CURVE_YLABEL_DX, y, anchor='e', fill=C_SUB,
                            font=F_CAPTION, text='%g' % round(v, 6))
-            v += L['ystep']
         # 轴
         cv.create_line(L['x0'], L['y0'], L['x0'], L['y1'], fill=C_TEXT)
         cv.create_line(L['x0'], L['y1'], L['x1'], L['y1'], fill=C_TEXT)
@@ -1838,10 +1876,21 @@ class App:
                 flat += [L['sx'](_nm), L['sy'](_v)]
             if len(flat) >= 4:
                 cv.create_line(*flat, fill=C_PRIMARY, width=2, smooth=False)
-            for _nm, _v in pts:
-                x, y = L['sx'](_nm), L['sy'](_v)
-                cv.create_oval(x - 2, y - 2, x + 2, y + 2,
-                               fill=C_PRIMARY, outline=C_PRIMARY)
+            # ★ 2026-10-13（fun："步长小的时候曲线上的点太密集"）：
+            #   间距不足 CURVE_MARKER_MIN_GAP 时不逐点画圆（会糊成一片），
+            #   只高亮"当前测量点"（最新一点，深色实心圆，随扫描移动）；
+            #   间距足够时才逐点画小圆点，保留每点可见的细节。
+            if L.get('dense'):
+                _cm, _cv = pts[-1]
+                x, y = L['sx'](_cm), L['sy'](_cv)
+                # 当前点 = C_TEXT 深色实心圆：与蓝线、红峰值圈都区分开，且不新增语义色
+                cv.create_oval(x - 3, y - 3, x + 3, y + 3,
+                               fill=C_TEXT, outline=C_TEXT)
+            else:
+                for _nm, _v in pts:
+                    x, y = L['sx'](_nm), L['sy'](_v)
+                    cv.create_oval(x - 2, y - 2, x + 2, y + 2,
+                                   fill=C_PRIMARY, outline=C_PRIMARY)
             # 峰值标注
             pnm, pv = max(pts, key=lambda t: t[1])
             x, y = L['sx'](pnm), L['sy'](pv)
@@ -1920,15 +1969,15 @@ class App:
                      'text-anchor="middle">%g</text>' % (x, L['y1'] + 14, C_SUB,
                                                          round(nm, 6)))
             nm += L['xstep']
-        v = 0.0
-        while v <= L['vtop'] + 1e-9:
+        # ★ 2026-10-13：y 刻度以 0 为锚向两侧展开（与屏幕一致，vbot 可能为负）。
+        for v in self._curve_yticks(L):
             y = L['sy'](v)
+            _sw = '1' if abs(v) < 1e-9 else '0.5'      # 0 基线略粗
             o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" '
-                     'stroke-width="0.5"/>' % (L['x0'], y, L['x1'], y, C_LINE))
+                     'stroke-width="%s"/>' % (L['x0'], y, L['x1'], y, C_LINE, _sw))
             o.append('<text x="%.1f" y="%.1f" font-size="11" fill="%s" '
                      'text-anchor="end">%g</text>' % (L['x0'] - 8, y + 4, C_SUB,
                                                       round(v, 6)))
-            v += L['ystep']
         o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" '
                  'stroke-width="1"/>' % (L['x0'], L['y0'], L['x0'], L['y1'], C_TEXT))
         o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" '

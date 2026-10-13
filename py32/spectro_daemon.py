@@ -309,9 +309,26 @@ def main():
     try:
         srv.bind((HOST, args.port))
     except OSError as e:
-        hub.emit({'t': 'issue', 'msg': '端口 %d 被占用：%r' % (args.port, e)})
-        print('端口 %d 被占用（可能有残留进程）→ 请重启电脑或换个端口：--port 47654'
-              % args.port, flush=True)
+        # ★ 2026-10-13：区分「被占用」与「被安全软件拦 listen」——两者处置完全相反。
+        #   原来一律报"被占用 → 重启/换端口"，会把 fun 带去找残留进程、重启电脑（白费）。
+        #   WSAEACCES(10013) = 权限不允许 = 本机火绒/AliPaladin 等过滤驱动拦了 listen；
+        #   WSAEADDRINUSE(10048) = 端口真有别的进程在听（这才该查残留 / 换端口）。
+        _we = getattr(e, 'winerror', None)
+        if _we == 10013:
+            _msg = ('端口 %d 无法监听（权限不允许 winerr=10013）。最常见成因：'
+                    'WSL2/Hyper-V/Docker 运行时动态保留的一段端口恰好盖住了它。'
+                    '先判别（管理员运行）：netsh int ipv4 show excludedportrange protocol=tcp，'
+                    '看 %d 是否落在某段内（尤其带 * 的 Hyper-V 动态段）；是则重启可恢复，'
+                    '或换一个冷门端口（改 spectro_daemon.py 的 PORT，并同步 sp_gui 的 DAEMON_PORT）。'
+                    '少数情况才是安全软件（如火绒 HipsDaemon）拦截监听 —— 需在其联网控制放行 python.exe。'
+                    % (args.port, args.port))
+        elif _we == 10048:
+            _msg = ('端口 %d 被占用（可能有残留进程）→ 换端口：--port 47654，或重启电脑。'
+                    % args.port)
+        else:
+            _msg = '端口 %d 监听失败：%r' % (args.port, e)
+        hub.emit({'t': 'issue', 'msg': _msg})
+        print(_msg, flush=True)
         sp_lock.release()
         time.sleep(3)
         sys.exit(4)

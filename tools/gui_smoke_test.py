@@ -532,6 +532,27 @@ def main():
     app._curve_add(500.0, 1.0)
     chk(len(app.scan_pts) == 20, '逆序点被忽略（仍 %d 点）' % len(app.scan_pts))
 
+    # 5c-2 步长小 → 点密集：只高亮当前点，不逐点画圆（fun 2026-10-13）
+    def _ovals():
+        return [i for i in app.curve_canvas.find_all()
+                if app.curve_canvas.type(i) == 'oval']
+    app._curve_reset(600.0, 700.0)
+    app.scan_pts = [(600.0 + k * 0.05, (k % 7 - 3) * 100.0)   # 含负值：扣本底可能为负
+                    for k in range(2000)]
+    app._curve_redraw('scan')
+    _ov = _ovals()
+    chk(len(_ov) == 2, '密集(2000 点)只画 2 个圆：当前点 + 峰值圈（实际 %d）' % len(_ov))
+    _cur = [i for i in _ov if app.curve_canvas.itemcget(i, 'fill') == sp_gui.C_TEXT]
+    chk(len(_cur) == 1, '当前点用深色实心圆高亮（实际 %d）' % len(_cur))
+    _neg = [app.curve_canvas.itemcget(i, 'text')
+            for i in app.curve_canvas.find_all()
+            if app.curve_canvas.type(i) == 'text'
+            and app.curve_canvas.itemcget(i, 'text').startswith('-')]
+    chk(bool(_neg), '负值上屏：出现负 y 刻度（%s）' % (_neg[:3],))
+    app._curve_reset(600.0, 700.0)                  # 恢复稀疏场景给后续 SVG 用例
+    for k in range(20):
+        app._curve_add(600.0 + k, 1000.0 + k * 50)
+
     class _Ev:
         x, y = 300, 150
     try:

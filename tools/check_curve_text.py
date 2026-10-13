@@ -161,6 +161,18 @@ ck(sp_gui._nice_step_for_width(300.0, 200 - CURVE_PAD[0] - CURVE_PAD[1])
    '_nice_step_for_width 本身随像素宽单调变化（真实函数）')
 
 print()
+print('== 负值场景（fun 2026-10-13：扣暗本底后 cps 可能为负，负值必须可见）==')
+_g = sp_gui.curve_geom(500, 200, 400.0, 700.0, 5000.0, '波长 nm', -3000.0)
+ck(_g['vbot'] < 0, '有负值时 vbot<0（Y 轴下探容纳负值）', 'vbot=%g' % _g['vbot'])
+ck(_g['sy'](-2000.0) < _g['y1'] - 1e-6, '负值点画在底部轴线之上（不再被钳成一条线）',
+   'sy(-2000)=%.1f y1=%.1f' % (_g['sy'](-2000.0), _g['y1']))
+_yticks = sp_gui.App._curve_yticks(_g)
+ck(0.0 in _yticks and any(t < 0 for t in _yticks),
+   'y 刻度以 0 为锚、含负值', str(sorted(_yticks)))
+ck(all(_g['vbot'] - 1e-6 <= t <= _g['vtop'] + 1e-6 for t in _yticks),
+   'y 刻度不越出 [vbot, vtop]')
+
+print()
 if FAILS:
     print('FAIL %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
     raise SystemExit(1)
