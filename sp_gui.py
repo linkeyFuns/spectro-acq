@@ -160,7 +160,14 @@ CURVE_MIN_H = 180           # 曲线画布**最小**高；实际高度 = 窗口�
 #   也不要求填"扫速"（速度是步长与采集参数算出来的结果，作为派生信息显示即可）。
 #   步长给固定档位，避免填出不合理的步长。
 #   ⚠️ 档位上限 = 要分辨的最窄谱线宽度：粗扫用 5~10，精扫回到 0.1~0.5，否则漏峰/峰形失真。
-SCAN_STEPS = ('10', '5', '2', '1', '0.5', '0.2', '0.1')
+# ★ 2026-10-13（fun 要求）：加入 0.01 nm 档。
+#   能不能加：后端对步长只校验 >0（浮点），SDK 的 ShamrockSetWavelength 接受任意
+#   正浮点 ⇒ 命令层无障碍；真正的约束在物理与时间：
+#     · 0.01 nm 远细于**波长标定精度**（Hg-Ar 标定按 0.1 nm 步长做）与机械重复精度，
+#       它给出的是"更密的栅格"，不是"更高的分辨率" —— 只该用于极窄谱线的加密采样；
+#     · 每点耗时与步长几乎无关（≈2.5 s），所以 100 nm 扫下来约 7 小时。
+#   面板说明行会把这两条代价直接写出来（见 _scan_step_note）。
+SCAN_STEPS = ('10', '5', '2', '1', '0.5', '0.2', '0.1', '0.01')
 
 # ★ 耗时估算用：SR430 各档 bin 宽（秒），索引 = BWTH(0~19)，窗口 = 1024 × bin 宽。
 #   与 py32/sp_worker.py 的 BIN_WIDTH **同源**（两侧解释器不同，没法 import）。
@@ -496,6 +503,14 @@ class App:
         self._build_sr430_panel(self.tab_sr)
         self._build_tab_svc()
         self._build_tab_diag()
+        # ★ 2026-10-13：所有页建完后再刷新一次扫描估算 —— 放在这里是因为
+        #   `_scan_refresh_grating` 要读「单色仪与光路」页的 var_gr（本函数后面才建）。
+        #   原来只有"用户改过某个输入框"才刷新（trace 不认初始值）⇒ 打开界面时
+        #   「→ N 点 · 估算 …」与各步长耗时说明都是空的，要动一下键盘才出现。
+        try:
+            self._scan_refresh_estimate()
+        except Exception:                    # noqa: BLE001
+            pass
         # ★ 2026-10-07（fun）：切页签时同步底部状态行。
         #   波长扫描与时间扫描各有一条状态，切页后底部要跟着换成对应那条，
         #   否则会看到上一页的字（以为在看时间扫描，实际是波长扫描的结果）。
@@ -661,6 +676,17 @@ class App:
                                     font=sem_font('note'))
         self.lbl_gr_note.pack(anchor='w')
 
+        # ★ 2026-10-13（fun 要求）：把**各步长档的每步耗时**写进面板说明。
+        #   为什么单独一行：选步长时真正要回答的是"这一步要多久、总共多久"。
+        #   每点耗时由采集参数算出来（不写死数字），随 nrec / BWTH 变化自动刷新；
+        #   0.01 nm 档的物理代价（标定精度 0.1 nm 级、总耗时以小时计）也一并写明 ——
+        #   按 CONTRIBUTING 铁律 18，给出步长就要同时给出它的真实分辨率，不报虚假精度。
+        r2t = tk.Frame(pf, bg=C_BG)
+        r2t.pack(fill='x', padx=8, pady=(2, 0))
+        self.lbl_step_time = tk.Label(r2t, text='', bg=C_BG, fg=sem_fg('note'),
+                                      font=sem_font('note'), justify='left')
+        self.lbl_step_time.pack(anchor='w')
+
         r3 = tk.Frame(pf, bg=C_BG)
         r3.pack(fill='x', padx=8, pady=(5, 0))
         self.btn_scan = tk.Button(r3, text='▶ 开始扫描', command=self.do_scan_start,
@@ -685,11 +711,19 @@ class App:
                                       bg=C_CARD, activebackground=C_HOVER)
         self.btn_precheck.pack(side='left', padx=(0, 8))
         self._reg_busy_btn(self.btn_precheck)
+
+        # ★ 2026-10-13：估算行从按钮行（r3）**移到自己的行**。
+        #   起因：建界面时就填充估算（见 _build_modules 末尾）之后，2b 行宽检查
+        #   实测按钮行 = 5 个按钮 + 估算文字 = 844 px > 左栏可用 796 px
+        #   ⇒ 工控机上估算行的尾巴会被容器右边缘切掉。按钮行单独 644 px 放得下，
+        #   估算行单独约 200 px 也放得下 ⇒ 拆两行，各行都不超限。
+        r3b = tk.Frame(pf, bg=C_BG)
+        r3b.pack(fill='x', padx=8, pady=(3, 0))
         # ⑤ derived：点数 / 估算耗时 / 等效扫速都是**算出来的**，不是仪器给的
         #   ⇒ 走派生样式 + 「→ 」前缀（颜色会失真，前缀不会）
-        self.lbl_scan_est = tk.Label(r3, text='', bg=C_BG, fg=sem_fg('derived'),
+        self.lbl_scan_est = tk.Label(r3b, text='', bg=C_BG, fg=sem_fg('derived'),
                                      font=sem_font('derived'))
-        self.lbl_scan_est.pack(side='left')
+        self.lbl_scan_est.pack(anchor='w')
 
 
         r4 = tk.Frame(pf, bg=C_BG)
@@ -913,8 +947,39 @@ class App:
             sec += GRATING_SWITCH_S
         return sec
 
+    def _scan_step_note(self):
+        """面板说明：各步长档的「每步（每点）耗时」与参考总耗时（fun 2026-10-13）。
+
+        ★ 数字全部由 `_scan_estimate` 现算（当前 nrec / BWTH），不写死 ——
+          nrec 或采集窗一改，说明行跟着变，不会变成"过期口径"。
+        ★ 每点耗时与步长几乎无关（机械定位 0.35 s + 稳定 0.9 s + 固定等待 + 读数，
+          步长只影响定位距离那零点几秒）⇒ 步长改变的是**总时长**与等效扫速，
+          所以这里对每个档位给"扫 100 nm（如 600→700）要多久"。
+        ★ 0.01 nm 档额外写明物理代价：标定精度只有 0.1 nm 级、机械重复更粗，
+          它给的是更密的栅格而不是更高的分辨率（CONTRIBUTING 铁律 18）。
+        """
+        try:
+            p, err = self._scan_params()
+        except Exception:                    # noqa: BLE001
+            p, err = None, '参数无法解析'
+        if err or not p:
+            return '每步（每点）耗时 = 固定成本 + nrec×采集窗，见下方「→ 」估算行'
+        per = self._scan_estimate(1, p['nrec'], p['bwth'])
+        _bw = p['bwth'] if p['bwth'] >= 0 else DEFAULT_BWTH
+        # 参考跨度 100 nm（最常用的 600→700）：点数 = 100/步长 + 1
+        parts = []
+        for s in SCAN_STEPS:
+            st = float(s)
+            n = int(round(100.0 / st)) + 1
+            parts.append('%g≈%s' % (st, _fmt_dur(n * per)))
+        return ('每点约 %.1f s（nrec=%d·BWTH=%d，与步长几乎无关）\n'
+                '扫 100 nm 总耗时：%s\n'
+                '步长 0.01 nm 远细于波长标定精度（0.1 nm 级）与机械重复精度，'
+                '仅作极窄峰加密采样；该档总耗时以小时计，别当成真实分辨率。'
+                % (per, p['nrec'], _bw, '｜'.join(parts)))
+
     def _scan_refresh_estimate(self):
-        """参数变化 → 更新「点数 · 估算耗时 · 等效扫速」+ 光栅匹配提示。
+        """参数变化 → 更新「点数 · 估算耗时 · 等效扫速」+ 光栅匹配提示 + 步长耗时说明。
 
         （每敲一个字符都会调，必须容错。）
         ★ 扫速是**派生量**：由步长与采集参数算出来，界面不要求输入（2026-09-27 简化）。
@@ -942,6 +1007,11 @@ class App:
                         % (_n_txt, _fmt_dur(sec), speed)),
             fg=C_DERIVED)
         self._refresh_bg_note(p.get('bg_sub', 'none'))
+        # ★ 2026-10-13：各步长每步耗时说明（随 nrec / BWTH 现算）
+        try:
+            self.lbl_step_time.config(text=self._scan_step_note())
+        except (tk.TclError, AttributeError):
+            pass
 
     def _read_fixed_baseline(self):
         """读暗本底基线.json（定波长基线）；读不到返回 None"""
@@ -3451,6 +3521,20 @@ class App:
                     self.var_wl.set('%g' % float(wl_end))
                     self._log('单色仪当前波长 → %.2f nm（已同步到「单色仪与光路」页）'
                               % wl_end, 'scan')
+                except (ValueError, tk.TclError, AttributeError):
+                    pass
+            # ★ 2026-10-13（fun：「两次扫描之间仪器是否先归到扫描设置的配置」自查）：
+            #   「按波长自动换」的扫描结束后，转塔停在新片上，而本页光栅下拉还显示
+            #   旧片号 ⇒ 下一次「不换光栅」扫描的"波段↔片号"匹配检查拿旧片号去比，
+            #   该报警的可能不报（例：转塔实际在光栅 2、界面还写 1，扫 600~700 会
+            #   误判"匹配"）。后端结束时会回读转塔实际位置，这里同步过来。
+            gr_end = ev.get('grating')
+            if gr_end in (1, 2):
+                try:
+                    if str(self.var_gr.get()) != str(gr_end):
+                        self.var_gr.set('%d' % gr_end)
+                        self._log('单色仪转塔当前光栅 → %d（已同步到「单色仪与光路」页）'
+                                  % gr_end, 'scan')
                 except (ValueError, tk.TclError, AttributeError):
                     pass
             self.pbar['value'] = 0

@@ -3396,6 +3396,116 @@ def main():
     # 还原沙箱里的增压方式（后续不再有用例依赖它，但别留下脏状态）
     _set_hvmode38('remote')
 
+    # ---------- 用例 39：0.01 nm 步长档 + 自动选档探针归位 + 转塔光栅回传
+    #               （★ 2026-10-13 fun：能否加 0.01 步长 / 两次扫描之间是否先归位）----------
+    # 钉死：① 0.01 nm 栅格**精确无漂移**（round(...,6) 口径，长跨度也不累积误差）；
+    #      ② 自动选档（bwth=-1，界面默认）探针在**本次起始波长**上读光强，
+    #         不继承上一次扫描的停留位置（否则"本次用多大采集窗"取决于上次扫到哪儿）；
+    #      ③ scan_done 回传转塔**实际所在**光栅（GUI 据此同步「单色仪与光路」页，
+    #         防"界面片号 vs 实际片号"漂移导致下一次匹配检查失真）。
+    print()
+    print('[39] 0.01 nm 步长 / 探针归位到起始波长 / 转塔光栅回传')
+
+    # --- 39a 0.01 nm 栅格：短跨度逐点对、长跨度不漂移不重复 ---
+    fk39a, tx39a, ev39a = _scan37({'start': 600.0, 'stop': 600.05, 'step': 0.01,
+                                   'nrec': 1, 'bg_sub': 'none', 'tag': 's39a'}, 's39a')
+    r39a = _rows37(tx39a)
+    _want39a = [round(600.0 + i * 0.01, 6) for i in range(6)]
+    check('39a 0.01 nm 步长：600→600.05 得 6 点', len(r39a) == 6,
+          '实际 %d 点：%s' % (len(r39a), r39a))
+    check('39a 0.01 nm 栅格逐点精确（600.00~600.05，无漂移）',
+          len(r39a) == 6 and all(abs(a - b) < 1e-9 for a, b in zip(r39a, _want39a)),
+          repr(r39a))
+    fk39a2, tx39a2, _ = _scan37({'start': 500.0, 'stop': 500.30, 'step': 0.01,
+                                 'nrec': 1, 'bg_sub': 'none', 'tag': 's39a2'}, 's39a2')
+    r39a2 = _rows37(tx39a2)
+    check('39a2 0.01 nm 长跨度 0.30 nm：31 点、首尾正确、无重复',
+          len(r39a2) == 31 and abs(r39a2[0] - 500.0) < 1e-9
+          and abs(r39a2[-1] - 500.30) < 1e-9 and len(set(r39a2)) == 31,
+          '实际 %d 点，末值 %s' % (len(r39a2), r39a2[-1] if r39a2 else None))
+    # 39a2 的事件列表没留下（_scan37 第三个返回值被丢），补跑一次拿 scan_done
+    fk39a3 = FakeInstrument()
+    wk39a3 = make_worker(fk39a3, tmp)
+    _evs39a3 = []
+    sp_worker.emit = _evs39a3.append
+    try:
+        wk39a3.do_scan({'start': 500.0, 'stop': 500.30, 'step': 0.01, 'nrec': 1,
+                        'bg_sub': 'none', 'tag': 's39a3'})
+    finally:
+        sp_worker.emit = _emit37
+    _d39a3 = _done37(_evs39a3)
+    check('39a2 scan_done 点数 = 31（小步长不丢点、不早停）',
+          _d39a3.get('points') == 31, repr(_d39a3.get('points')))
+
+    # --- 39b 自动选档探针：必须先把单色仪归到本次起始波长 ---
+    fk39b = FakeInstrument()
+    wk39b = make_worker(fk39b, tmp)
+    fk39b.wl = 500.0                      # 假设上一次扫描停在 500 nm（遗留位置）
+    _probe_wls = []
+    _ro39b = wk39b.read_once
+
+    def _spy39b(**kw):
+        _probe_wls.append(fk39b.wl)       # 探针读数那一刻，单色仪在哪
+        return _ro39b(**kw)
+    wk39b.read_once = _spy39b
+    _evs39b = []
+    sp_worker.emit = _evs39b.append
+    try:
+        wk39b.do_scan({'start': 600.0, 'stop': 601.0, 'step': 0.5, 'nrec': 1,
+                       'bwth': -1, 'bg_sub': 'none', 'tag': 's39b'})
+    finally:
+        sp_worker.emit = _emit37
+    check('39b 自动选档探针先归到本次起始波长 600（不继承上次停留位置 500）',
+          len(_probe_wls) == 1 and abs(_probe_wls[0] - 600.0) < 1e-6,
+          '探针时波长 = %s（上次遗留 500）' % (_probe_wls[:2],))
+    check('39b 探针归位有日志说明（不是静默移动）',
+          any('起始波长' in e.get('msg', '') for e in _evs39b if e.get('t') == 'log'),
+          repr([e.get('msg', '')[:40] for e in _evs39b if e.get('t') == 'log'][:3]))
+    # 归位只挪到第一个点，不破坏栅格：数据文件第一个点仍是起始波长
+    _tx39b = ''
+    for _x in os.listdir(tmp):
+        if _x.endswith('_s39b.csv'):
+            with io.open(os.path.join(tmp, _x), encoding='utf-8') as _f:
+                _tx39b = _f.read()
+            break
+    check('39b 归位后第一点仍是起始波长 600.00（栅格没被探针带偏）',
+          _rows37(_tx39b)[:1] == [600.0], repr(_rows37(_tx39b)[:3]))
+
+    # --- 39c scan_done 回传转塔实际光栅 ---
+    _evs39c = []
+    fk39c = FakeInstrument()
+    wk39c = make_worker(fk39c, tmp)
+    sp_worker.emit = _evs39c.append
+    try:
+        # 不换光栅模式：假仪器初始就在光栅 1 ⇒ 结束时应回传 1
+        wk39c.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+                       'bg_sub': 'none', 'tag': 's39c1'})
+    finally:
+        sp_worker.emit = _emit37
+    check('39c 不换光栅：scan_done 回传转塔当前片 1',
+          _done37(_evs39c).get('grating') == 1, repr(_done37(_evs39c).get('grating')))
+    _evs39d = []
+    fk39d = FakeInstrument()
+    wk39d = make_worker(fk39d, tmp)
+    sp_worker.emit = _evs39d.append
+    try:
+        # 自动换光栅：400→700 跨 575 ⇒ 结束时应停在光栅 2
+        wk39d.do_scan({'start': 400, 'stop': 700, 'step': 50, 'nrec': 1,
+                       'bg_sub': 'none', 'gr_switch': 575.0, 'tag': 's39c2'})
+    finally:
+        sp_worker.emit = _emit37
+    check('39c 自动换光栅扫完：scan_done 回传转塔实际停在光栅 2',
+          _done37(_evs39d).get('grating') == 2, repr(_done37(_evs39d).get('grating')))
+
+    # --- 39d 源码锚点：探针归位与光栅回传都得在代码里（防被"优化"掉）---
+    _src39 = _insp.getsource(sp_worker.Worker.do_scan)
+    check('39d do_scan：自动选档探针前有 ShamrockSetWavelength 归位',
+          '自动选档探针：单色仪先归到本次起始波长' in _src39
+          and _src39.index('ShamrockSetWavelength', _src39.index('want_bwth = int'))
+          < _src39.index('probe = self.read_once()'))
+    check('39d do_scan：scan_done 事件带 grating 字段（转塔实际位置）',
+          "'grating': gr_end" in _src39 and 'ShamrockGetGrating' in _src39)
+
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
     #   而 ★ 断言取的 after 值早于那次写入 ⇒ 全绿放行（这次踩到的正是这个坑）。
@@ -3418,7 +3528,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（38 组用例）')
+    print(' ✓ 全部通过（39 组用例）')
     print('=' * 64)
     return 0
 

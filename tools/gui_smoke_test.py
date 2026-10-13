@@ -637,12 +637,35 @@ def main():
         % (list(app.cbo_gr.cget('values')),))
     chk(list(app.cbo_step.cget('values')) == list(sp_gui.SCAN_STEPS),
         '扫描页步长是档位下拉（%s）' % (list(app.cbo_step.cget('values')),))
-    chk(list(sp_gui.SCAN_STEPS) == ['10', '5', '2', '1', '0.5', '0.2', '0.1'],
-        '步长档位 = 10/5/2/1/0.5/0.2/0.1（实际 %s）' % (list(sp_gui.SCAN_STEPS),))
+    chk(list(sp_gui.SCAN_STEPS) == ['10', '5', '2', '1', '0.5', '0.2', '0.1', '0.01'],
+        '步长档位 = 10/5/2/1/0.5/0.2/0.1/0.01（0.01 为 2026-10-13 新增，实际 %s）'
+        % (list(sp_gui.SCAN_STEPS),))
     chk(not hasattr(app, 'cbo_preset'),
         '★ 已去掉「粗扫 / 精扫」类别预设下拉')
     chk(not hasattr(app, 'var_speed'),
         '★ 扫速不作为输入（它是派生量，只显示不填写）')
+
+    # 5b' ★ 2026-10-13（fun）：各步长每步耗时写进面板说明（lbl_step_time）
+    _set('600', '700', '2', '1', '14')
+    app._scan_refresh_estimate()
+    _st_note = app.lbl_step_time.cget('text')
+    chk('每点' in _st_note and '0.01' in _st_note,
+        '步长说明行含每点耗时与 0.01 档：%s' % _st_note.split('\n')[0][:56])
+    _st1 = _st_note
+    _set('600', '700', '2', '3', '14')
+    app._scan_refresh_estimate()
+    _st3 = app.lbl_step_time.cget('text')
+    chk(_st1 != _st3 and 'nrec=3' in _st3,
+        'nrec 变化 → 每点耗时说明跟着变（派生量不写死）')
+    chk('≈' in _st3 and '小时' in _st3,
+        '说明行给出各步长参考总耗时（含小时档）')
+    chk(app.lbl_step_time.winfo_reqwidth() <= 796,
+        '说明行宽度 %d px 不超左栏可用宽 796' % app.lbl_step_time.winfo_reqwidth())
+    _set('600', '700', '2', '1', '14')
+    app._scan_refresh_estimate()
+    chk('51 点' in app.lbl_scan_est.cget('text'),
+        '★ 建界面即填充估算行（原来要动一下键盘才出现）：%s'
+        % app.lbl_scan_est.cget('text'))
 
     # ★ 端到端：光栅由单色仪模块定 ⇒ 命令里 grating=0（沿用），扫描页不再指定 1/2
     app.var_gr.set('2')            # 匹配，避免 do_scan_start 弹确认框把扫描取消掉
@@ -741,6 +764,21 @@ def main():
     chk(app.var_wl.get() == '700',
         '★ scan_done 带 wl_nm=700 → 「单色仪与光路」页波长框同步为 700（实际 %s）'
         % app.var_wl.get())
+    # ⑫ ★ 2026-10-13（fun：「两次扫描之间是否先归位」自查）：转塔实际光栅回传同步
+    #    「按波长自动换」扫描结束后转塔停在新片上，界面下拉还显示旧片号 ⇒
+    #    下一次「不换光栅」扫描的匹配检查拿旧片号去比（该报的可能不报）。
+    app.var_gr.set('1')
+    app._handle({'t': 'scan_done', 'file': 'x.csv', 'points': 5, 'fail': 0, 'skip': 0,
+                 'elapsed_s': 12.0, 'wl_nm': 700.0, 'peak_nm': 538.0, 'peak_cps': 1.0,
+                 'bg': 0.0, 'grating': 2})
+    chk(app.var_gr.get() == '2',
+        '★ scan_done 带回转塔实际光栅 2 → 界面下拉同步为 2（实际 %s）' % app.var_gr.get())
+    app.var_gr.set('1')
+    app._handle({'t': 'scan_done', 'file': 'x.csv', 'points': 5, 'fail': 0, 'skip': 0,
+                 'elapsed_s': 12.0, 'wl_nm': 700.0, 'peak_nm': 538.0, 'peak_cps': 1.0,
+                 'bg': 0.0})
+    chk(app.var_gr.get() == '1',
+        '★ 老事件不带 grating → 不动界面下拉（向后兼容）')
     # ⑩ 页签名已改
     tabs = [app.nb.tab(i, 'text') for i in range(app.nb.index('end'))]
     chk(any('波长扫描' in t for t in tabs),

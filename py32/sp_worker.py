@@ -2675,6 +2675,25 @@ class Worker:
                 emit({'t': 'log', 'msg': '收到%s请求 → 扫描未启动'
                                          % ('「终止」' if self.terminated(term0) else '中止')})
                 return
+            # ★ 2026-10-13（fun：「两次扫描之间仪器要先归到扫描设置的配置」）：
+            #   探针原来在**上一次遗留的波长**上读光强 —— 而 bwth=-1 是界面默认，
+            #   于是"本次波段该用多大采集窗"竟取决于上次扫描停在哪儿。典型两种错法：
+            #     上次在弱信号段收尾 → 窗口选大 → 本次全程白慢（每点慢 1~2 s）；
+            #     上次停在暗区/峰尖 → 窗口选小 → 本次弱信号段计数不足、信噪比差。
+            #   修法：探针前先把单色仪归到**本次起始波长**（栅格第一个点），
+            #   让选窗依据来自本次波段的光强。代价 0.35 s 定位 + settle，一次性。
+            #   ⚠ 归位失败不拦扫描（第一点处会重设波长并如实报错），只提示"可能偏保守"。
+            _probe_w = wls[0]
+            _rc = self.set('ShamrockSetWavelength', 0, ctypes.c_float(_probe_w))
+            if _rc == SHAMROCK_OK:
+                time.sleep(c['settle'])
+                emit({'t': 'log', 'msg': '自动选档探针：单色仪先归到本次起始波长 '
+                                         '%.4f nm（不继承上一次扫描的停留位置）'
+                                         % _probe_w})
+            else:
+                emit({'t': 'log', 'msg': '自动选档探针：设波长失败(rc=%s)，'
+                                         '仍在当前位置探针 → 窗口选择可能偏保守'
+                                         % (_rc,)})
             probe = self.read_once()
             cps_probe = probe[0] if probe else 0.0
             if cps_probe > 0:
@@ -3155,17 +3174,31 @@ class Worker:
         # ★ 2026-10-07：回读扫描结束时的真实波长。
         #   界面「单色仪与光路」页的波长框不会自动跟扫描走（它是可编辑输入框），
         #   导致扫完 700 nm 后那边还显示 500 nm。这里把实际值带回去给界面同步。
+        # ★ 2026-10-13（fun：「两次扫描之间仪器是否先归到扫描设置的配置」自查）：
+        #   同样的问题也在**光栅**上 —— 「按波长自动换」的扫描结束后转塔停在新片上，
+        #   而界面「单色仪与光路」页的光栅下拉还显示旧片号。后果：下一次选「不换光栅」
+        #   的扫描做"波段↔片号"匹配检查时拿旧片号去比 —— 该报警的可能不报、不该报的
+        #   乱报（例：转塔实际停在光栅 2，界面还写 1，扫 600~700 会误判"匹配"）。
+        #   修法：结束时光栅也回读，随 scan_done 带回，让界面显示跟随实际转塔。
         wl_end = None
+        gr_end = None
         try:
             if self.sham_ok:
                 _wl = ctypes.c_float(0)
                 if self.cif.ShamrockGetWavelength(0, ctypes.byref(_wl)) == SHAMROCK_OK:
                     wl_end = round(_wl.value, 4)
+                _gr = ctypes.c_int(0)
+                if self.cif.ShamrockGetGrating(0, ctypes.byref(_gr)) == SHAMROCK_OK:
+                    gr_end = int(_gr.value)
         except Exception:
             wl_end = None
+            gr_end = None
         emit({'t': 'scan_done', 'file': csv_path, 'points': ok_pts,
               'fail': fail_pts, 'skip': skip_pts, 'elapsed_s': el,
               'wl_nm': wl_end,
+              # ★ 2026-10-13：转塔**实际所在**的光栅（None=读不到）——
+              #   界面据此同步「单色仪与光路」页的下拉，见上方注释。
+              'grating': gr_end,
               'peak_nm': peak_nm, 'peak_cps': peak_cps, 'bg': bg0, 'bg_mode': bg_mode,
               'paused_at': self._pause_pos if self.pause_req else '',
               # ★ 2026-10-07：与 tscan 口径统一 —— 界面据此区分"跑完了"和"被砍了"，
