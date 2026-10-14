@@ -182,6 +182,100 @@ def slots_to_um(text):
     return slit_from_slots(n)
 
 
+# ============================================================
+#  Shamrock 光学件的合法取值表（★ 2026-10-14 fun：输入控件限值 + 滤光片轮改下拉）
+#
+#  为什么放在这个模块：界面（64 位）与后端（32 位）必须用**同一份口径**，
+#    而两侧解释器不能互相 import（CONTRIBUTING 铁律 7）⇒ 放共用的 sp_optics。
+#
+#  依据（全部连机实读，不是抄手册）：
+#    · 滤光片轮 **6 位**（Andor SDK 常量 SHAMROCK_FILTERMAX=6）；
+#      2026-09-20 总检用 ShamrockGetFilterInfo 逐位读出名称 = Filter 1 ~ Filter 6
+#      —— SDK 不返回自定义名称 ⇒ 没有"型号"可列，只能按**位号**限制；
+#      本机当前在第 1 位。各位实际装什么镜片**现场未拆查**
+#      （手册原话：现场拆看 / 查采购单）⇒ 换位前先确认该位装的是什么。
+#    · 光栅转塔 **3 位**（SHAMROCK_TURRETMAX=3），本机只装 2 片
+#      （闪耀 300 / 850 nm，第 3 位空置）⇒ 合法值只有 1 / 2。
+#    · 电动入口狭缝宽度可设范围 **10~2500 µm**（Andor 用户指南 §4.6）。
+#    · 波长 **0~2000 nm**（2026-09-20 总检读出侧出口软限 = 0~2000 nm）。
+# ============================================================
+FILTER_MIN = 1
+FILTER_MAX = 6
+# 下拉用的位号（字符串：直接进 ttk.Combobox 的 values）
+FILTER_POSITIONS = tuple(str(i) for i in range(FILTER_MIN, FILTER_MAX + 1))
+FILTER_DEFAULT = '1'
+# 光栅：本机 2 片（第 3 位空置）
+GRATING_POSITIONS = ('1', '2')
+# 电动入口狭缝宽度量程（µm）
+SLIT_UM_MIN = 10.0
+SLIT_UM_MAX = 2500.0
+# 波长量程（nm，侧出口软限）
+WL_MIN = 0.0
+WL_MAX = 2000.0
+
+
+def _num(text):
+    """字符串 → float；不是数字（含空串 / None）返回 None。"""
+    try:
+        return float(str(text).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def filter_validate(text):
+    """滤光片位号 → (ok, 值, 说明)。
+
+    合法 = 1~6 的**整数**位号；0、7、-1、'abc'、'1.5' 一律拒绝 ——
+    越界值下发到 SDK 只会静默失败（返回错误码），而界面还显示"成功"。
+    """
+    v = _num(text)
+    if v is None:
+        return False, None, '必须是数字位号（1~%d）' % FILTER_MAX
+    if abs(v - round(v)) > 1e-9:
+        return False, None, '必须是整数位号（1~%d），不支持小数' % FILTER_MAX
+    i = int(round(v))
+    if not (FILTER_MIN <= i <= FILTER_MAX):
+        return False, None, ('位号 %d 超出滤光片轮量程 1~%d（该轮共 %d 位，'
+                             '本机现用第 1 位）' % (i, FILTER_MAX, FILTER_MAX))
+    return True, i, '第 %d 位' % i
+
+
+def grating_validate(text):
+    """光栅位号 → (ok, 值, 说明)。转塔 3 位只装 2 片 ⇒ 合法值 1 / 2。"""
+    v = _num(text)
+    if v is None:
+        return False, None, '必须是数字位号（1 或 2）'
+    if abs(v - round(v)) > 1e-9:
+        return False, None, '必须是整数位号（1 或 2）'
+    i = int(round(v))
+    if i not in (1, 2):
+        return False, None, ('位号 %d 不合法：转塔共 3 位，本机只装 2 片'
+                             '（第 3 位空置）⇒ 只能选 1 或 2' % i)
+    return True, i, '光栅 %d' % i
+
+
+def slit_validate(text):
+    """电动入口狭缝宽度（µm）→ (ok, 值, 说明)。量程 10~2500 µm。"""
+    v = _num(text)
+    if v is None:
+        return False, None, '必须是数字（µm）'
+    if not (SLIT_UM_MIN - 1e-9 <= v <= SLIT_UM_MAX + 1e-9):
+        return False, None, ('%.4g µm 超出可设范围 %g~%g µm'
+                             % (v, SLIT_UM_MIN, SLIT_UM_MAX))
+    return True, v, '%.4g µm' % v
+
+
+def wl_validate(text):
+    """波长（nm）→ (ok, 值, 说明)。量程 0~2000 nm（侧出口软限）。"""
+    v = _num(text)
+    if v is None:
+        return False, None, '必须是数字（nm）'
+    if not (WL_MIN - 1e-9 <= v <= WL_MAX + 1e-9):
+        return False, None, ('%.4g nm 超出单色仪量程 %g~%g nm'
+                             % (v, WL_MIN, WL_MAX))
+    return True, v, '%.4g nm' % v
+
+
 def _mode_label(table, key, default, unknown):
     for k, label in table:
         if k == key:

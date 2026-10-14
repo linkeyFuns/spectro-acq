@@ -154,6 +154,10 @@ class FakeInstrument:
         # ★ 可覆盖的光学状态（测硬前置条件用；默认都在标准位）
         self.flipper2 = 1# 出口摆镜位置
         self.slit_um = 10.0       # 入缝宽度
+        # ★ 2026-10-14：optics 下发表（滤光片位 / 入缝设定值 / SDK 返回值覆盖）
+        self.filter = 1           # 当前滤光片位（SetFilter 会改它）
+        self.slit_um_set = None   # SetAutoSlitWidth 收到的宽度
+        self.rc_over = {}         # {'filter': 错误码} → 让对应 SDK 调用返回错误码
         # ★ 2026-09-27：链路自检要逐项比对标准值，假仪器得能回答这些查询，
         #   否则 ② 那一段全是 None（虽然不判故障，但测不出"参数对不对"这条逻辑）。
         self.std = {'OUTP?': 1.0, 'TRLV?': -0.2, 'TRSL?': 1.0, 'DCLV?': -0.002,
@@ -279,6 +283,16 @@ def make_worker(fake, snap_dir):
         def ShamrockSetGrating(dev, g):
             fake.grating = g
             return sp_worker.SHAMROCK_OK
+
+        @staticmethod
+        def ShamrockSetFilter(dev, f):
+            fake.filter = f
+            return fake.rc_over.get('filter', sp_worker.SHAMROCK_OK)
+
+        @staticmethod
+        def ShamrockSetAutoSlitWidth(dev, s, w):
+            fake.slit_um_set = w.value
+            return fake.rc_over.get('slit', sp_worker.SHAMROCK_OK)
 
     w.cif = Cif()
     w.set = lambda name, *a: getattr(Cif, name)(*a) if hasattr(Cif, name) else None
@@ -3506,6 +3520,91 @@ def main():
     check('39d do_scan：scan_done 事件带 grating 字段（转塔实际位置）',
           "'grating': gr_end" in _src39 and 'ShamrockGetGrating' in _src39)
 
+    # ---------- 用例 40：optics 下发前限值校验（★ 2026-10-14 fun：
+    #              滤光片轮输入改下拉 + 全输入控件排查）----------
+    # 钉死：① 合法值照常下发；② 非法值（越界/非数字/小数位号）**整体拒绝**，
+    #         一个 SDK 都不调（原子性：混合输入里合法的那个也不生效）；
+    #      ③ SDK 返回错误码时日志必须带警示（不许假装成功）；
+    #      ④ 界面与后端同源（sp_optics 校验器），源码锚点防漂移。
+    print()
+    print('[40] optics 限值校验（滤光片轮下拉 + 同源校验 + SDK 返回值检查）')
+    _emit40 = sp_worker.emit
+
+    def _opt40(params, rc_over=None):
+        """跑一次 do_optics → (fake, 事件列表)。"""
+        fk = FakeInstrument()
+        if rc_over:
+            fk.rc_over.update(rc_over)
+        wk = make_worker(fk, tmp)
+        evs = []
+        sp_worker.emit = evs.append
+        try:
+            wk.do_optics(params)
+        finally:
+            sp_worker.emit = _emit40
+        return fk, evs
+
+    # --- 40a 合法值：四项全下发，假仪器状态跟着变 ---
+    fk40a, ev40a = _opt40({'wl': 500, 'slit': 10, 'grating': 2, 'filter': 3})
+    check('40a 合法值全部下发（wl/slit/grating/filter 都动了仪器）',
+          fk40a.wl == 500.0 and fk40a.grating == 2 and fk40a.filter == 3
+          and getattr(fk40a, 'slit_um_set', None) == 10.0,
+          'wl=%s grating=%s filter=%s slit=%s'
+          % (fk40a.wl, fk40a.grating, fk40a.filter, fk40a.slit_um_set))
+    check('40a 合法值不产生 issue', not any(e.get('t') == 'issue' for e in ev40a),
+          repr([e.get('msg', '')[:40] for e in ev40a if e.get('t') == 'issue']))
+
+    # --- 40b 非法值：整体拒绝 + 一个 SDK 都不调 ---
+    _bad40 = (({'filter': 0}, 'filter=0（没有 0 位）'),
+              ({'filter': 7}, 'filter=7（轮只有 6 位）'),
+              ({'filter': -1}, 'filter=-1（负位号）'),
+              ({'filter': 'abc'}, "filter='abc'（非数字）"),
+              ({'filter': 1.5}, 'filter=1.5（小数位号）'),
+              ({'grating': 3}, 'grating=3（第 3 位空置）'),
+              ({'grating': 'x'}, "grating='x'（非数字）"),
+              ({'slit': 5}, 'slit=5 µm（低于 10 µm 下限）'),
+              ({'slit': 3000}, 'slit=3000 µm（超 2500 µm 上限）'),
+              ({'slit': 'wide'}, "slit='wide'（非数字）"),
+              ({'wl': -5}, 'wl=-5 nm（低于 0）'),
+              ({'wl': 5000}, 'wl=5000 nm（超 2000）'),
+              ({'wl': 'nan?'}, "wl='nan?'（非数字）"))
+    for _p40, _lab40 in _bad40:
+        fk40, ev40 = _opt40(dict(_p40))
+        _iss40 = [e.get('msg', '') for e in ev40 if e.get('t') == 'issue']
+        check('40b %s → 拒绝且有 issue 说明' % _lab40, bool(_iss40),
+              'events=%s' % [e.get('t') for e in ev40][:4])
+        check('40b %s → 未调任何 SDK（仪器状态没变）' % _lab40,
+              fk40.filter == 1 and fk40.grating == 1 and fk40.wl == 500.0
+              and getattr(fk40, 'slit_um_set', None) is None,
+              'filter=%s grating=%s wl=%s slit=%s'
+              % (fk40.filter, fk40.grating, fk40.wl, fk40.slit_um_set))
+
+    # --- 40c 原子性：一个合法 + 一个非法 ⇒ 合法的也不生效 ---
+    fk40c, ev40c = _opt40({'wl': 546, 'filter': 9})
+    check('40c 混合输入（wl=546 合法 + filter=9 非法）整体拒绝：wl 也没下发',
+          fk40c.wl == 500.0 and fk40c.filter == 1
+          and any('filter' in e.get('msg', '') for e in ev40c if e.get('t') == 'issue'),
+          'wl=%s filter=%s' % (fk40c.wl, fk40c.filter))
+
+    # --- 40d SDK 返回错误码：日志必须带警示（不能假装成功）---
+    fk40d, ev40d = _opt40({'filter': 3}, rc_over={'filter': sp_worker.SHAMROCK_OK + 1})
+    _msgs40d = [e.get('msg', '') for e in ev40d if e.get('t') == 'log']
+    check('40d SDK 返回错误码（20203）：日志带「SDK 返回」警示',
+          any('SDK 返回' in m for m in _msgs40d), repr(_msgs40d[:3]))
+    fk40e, ev40e = _opt40({'filter': 3}, rc_over={'filter': None})
+    check('40d SDK 无返回（None）：日志同样带警示',
+          any('SDK 调用无返回' in e.get('msg', '')
+              for e in ev40e if e.get('t') == 'log'))
+
+    # --- 40e 源码锚点：四项同源校验 + 返回值检查都在 do_optics 里 ---
+    _src40 = _insp.getsource(sp_worker.Worker.do_optics)
+    check('40e do_optics 对 wl/slit/grating/filter 四项都走 sp_optics 同源校验',
+          all(k in _src40 for k in ('wl_validate', 'slit_validate',
+                                    'grating_validate', 'filter_validate')))
+    check('40e do_optics 检查 SDK 返回值（不再丢弃）', '_sham_ok_note' in _src40)
+    check('40e do_scan 对非法 grating 明示 issue（不再静默当 0）',
+          '不合法：只支持' in _insp.getsource(sp_worker.Worker.do_scan))
+
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
     #   而 ★ 断言取的 after 值早于那次写入 ⇒ 全绿放行（这次踩到的正是这个坑）。
@@ -3528,7 +3627,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（39 组用例）')
+    print(' ✓ 全部通过（40 组用例）')
     print('=' * 64)
     return 0
 

@@ -1,5 +1,7 @@
 {
  "exit_slit_manual": "25",
- "updated": "2026-10-08 13:09",
+ "trig_mode": "B",
+ "hv_mode": "local",
+ "updated": "2026-10-10 10:42",
  "note": ""
 }

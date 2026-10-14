@@ -24,6 +24,8 @@ BASE = sp_paths.BASE                          # ★ 不再写死绝对路径
 sys.path.insert(0, os.path.join(BASE, 'py32'))
 import sp_lock  # noqa: E402  单实例锁：同一台仪器只能被一个程序占用
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（与 sp_worker 共用）
+sys.path.insert(0, BASE)                   # sp_optics 在根目录
+import sp_optics  # noqa: E402  光学件合法取值表 + 校验器（GUI/后端/控制台同源）
 DLL_DIR = sp_paths.DLL_DIR
 LOG_PATH = sp_paths.LOG_PATH
 SNAP_DIR = sp_paths.SNAP_DIR
@@ -482,27 +484,46 @@ def do_optics():
     if not INS.sham_ok:
         info('   单色仪未连接')
         return
-    info('\n留空=不改。')
+    info('\n留空=不改。合法范围：波长 0~2000 nm｜狭缝 10~2500 µm｜光栅 1/2｜滤光片 1~6 位')
     wl = input('   波长 nm (当前见自检): ').strip()
     sl = input('   狭缝 µm: ').strip()
     gr = input('   光栅 (1/2，1=1200l/mm@300nm): ').strip()
     fl = input('   滤光片位 (1-6): ').strip()
-    if wl:
-        r = INS.sham('ShamrockSetWavelength', 0, ctypes.c_float(float(wl)))
-        info('   波长 → %s nm (rc=%s)' % (wl, r))
-    if sl:
-        INS.sham('ShamrockSetAutoSlitWidth', 0, 1, ctypes.c_float(float(sl)))
+    # ★ 2026-10-14（fun）：与 GUI / 后端同源校验（sp_optics）—— 非法值一律不动仪器。
+    #   改之前这里裸 float()/int()：填 abc 直接 traceback；填 99 位 SDK 报错却看不出来。
+    vals, bad = {}, []
+    for key, text, fn in (('wl', wl, sp_optics.wl_validate),
+                          ('slit', sl, sp_optics.slit_validate),
+                          ('grating', gr, sp_optics.grating_validate),
+                          ('filter', fl, sp_optics.filter_validate)):
+        if not text:
+            continue
+        ok, v, why = fn(text)
+        if ok:
+            vals[key] = v
+        else:
+            bad.append('%s：%s' % (key, why))
+    if bad:
+        for b in bad:
+            info('   ✗ %s' % b)
+        info('   已阻止下发（一个参数都没改）。合法范围见上方首行。')
+        return
+    if 'wl' in vals:
+        r = INS.sham('ShamrockSetWavelength', 0, ctypes.c_float(vals['wl']))
+        info('   波长 → %g nm (rc=%s)' % (vals['wl'], r))
+    if 'slit' in vals:
+        INS.sham('ShamrockSetAutoSlitWidth', 0, 1, ctypes.c_float(vals['slit']))
         time.sleep(0.4)
         sw = ctypes.c_float(0); INS.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
         info('   狭缝 → %.1f µm' % sw.value)
-    if gr:
-        INS.sham('ShamrockSetGrating', 0, int(gr))
+    if 'grating' in vals:
+        r = INS.sham('ShamrockSetGrating', 0, int(vals['grating']))
         time.sleep(0.3)
-        info('   光栅 → %s' % gr)
-    if fl:
-        INS.sham('ShamrockSetFilter', 0, int(fl))
+        info('   光栅 → %d (rc=%s)' % (vals['grating'], r))
+    if 'filter' in vals:
+        r = INS.sham('ShamrockSetFilter', 0, int(vals['filter']))
         time.sleep(0.3)
-        info('   滤光片 → %s' % fl)
+        info('   滤光片 → 第 %d 位 (rc=%s)' % (vals['filter'], r))
     log('光学参数调整 wl=%s slit=%s grating=%s filter=%s' % (wl or '-', sl or '-', gr or '-', fl or '-'))
 
 

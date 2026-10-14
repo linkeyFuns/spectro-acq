@@ -203,6 +203,20 @@ GRATING_NAMES = {1: '光栅 1（闪耀 300 nm）', 2: '光栅 2（闪耀 850 nm�
 GRATING_SWITCH_S = 62.0
 # 光栅的**选择**在「单色仪与光路」模块（下拉 1 / 2），扫描页只读它做匹配检查。
 
+# ---- 光学件合法取值（★ 2026-10-14 fun：输入控件限值 + 滤光片轮改下拉）----
+# 单一来源 = sp_optics.py 的「Shamrock 光学件合法取值表」（界面与 32 位后端共用，
+# 两侧解释器不能互相 import ⇒ 从这里取来供界面校验/下拉用）。
+# sp_optics 导入失败时用**同一组字面量**兜底 —— 校验不能因为模块缺失而消失
+# （兜底值必须与 sp_optics 保持一致；冒烟测试会比对两边）。
+FILTER_POSITIONS = (tuple(getattr(sp_optics, 'FILTER_POSITIONS', ()))
+                    or ('1', '2', '3', '4', '5', '6'))
+GRATING_POSITIONS = (tuple(getattr(sp_optics, 'GRATING_POSITIONS', ()))
+                     or ('1', '2'))
+WL_MIN = float(getattr(sp_optics, 'WL_MIN', 0.0))
+WL_MAX = float(getattr(sp_optics, 'WL_MAX', 2000.0))
+SLIT_UM_MIN = float(getattr(sp_optics, 'SLIT_UM_MIN', 10.0))
+SLIT_UM_MAX = float(getattr(sp_optics, 'SLIT_UM_MAX', 2500.0))
+
 
 def grating_cross_nm():
     """两片光栅效率相等的分界波长 = 两个闪耀波长的**算术中值**。
@@ -906,6 +920,11 @@ class App:
             return None, '步长必须 > 0'
         if stop <= start:
             return None, '终止波长必须大于起始波长'
+        # ★ 2026-10-14（fun）：起止波长必须在单色仪量程内（侧出口软限 0~2000 nm）。
+        #   原来不查：填 3000 nm 后端每个点都设不上（SDK 拒绝），扫描"跑完"却
+        #   几乎采不到点 —— 典型的"不报错、结果悄悄不可信"。
+        if not (WL_MIN <= start <= WL_MAX) or not (WL_MIN <= stop <= WL_MAX):
+            return None, '起止波长必须在 %g~%g nm（单色仪量程）' % (WL_MIN, WL_MAX)
         if nrec < 1:
             return None, 'nrec 必须 ≥ 1'
         if not (-1 <= bwth <= 19):
@@ -2741,8 +2760,19 @@ class App:
         self.cbo_gr.pack(side='left')
         self.cbo_gr.bind('<<ComboboxSelected>>', lambda _e: self._scan_refresh_estimate())
         tk.Label(r_par, text='滤光片位', bg=C_BG, font=F_BODY).pack(side='left', padx=(8, 2))
-        tk.Entry(r_par, textvariable=self.var_fl, width=5, font=F_BODY,
-                 justify='center').pack(side='left')
+        # ★ 2026-10-14（fun）：滤光片轮由**自由填写**改为**只读下拉** —— 转塔只有 6 个
+        #   物理位，手填 0 / 7 / 99 时后端 SDK 只返回一个错误码（还被丢掉），
+        #   日志照样打"滤光片 → 99 位" ⇒ 界面像成功、仪器没动、数据头记下假位号。
+        #   下拉只给合法位号（1~6，与后端 sp_optics 同源），从入口消除无效值；
+        #   与光栅下拉同一模式（state='readonly'，防止手打）。
+        self.cbo_fl = ttk.Combobox(r_par, textvariable=self.var_fl, width=5,
+                                   state='readonly', values=FILTER_POSITIONS,
+                                   font=F_BODY)
+        self.cbo_fl.pack(side='left')
+        self.cbo_fl.bind('<<ComboboxSelected>>', lambda _e: self._scan_refresh_estimate())
+        # ⑥ note：轮子一共几位（为什么最多填到 6）；各位实际装什么镜片现场未拆查
+        tk.Label(r_par, text='（轮共 6 位）', bg=C_BG, fg=sem_fg('note'),
+                 font=sem_font('note')).pack(side='left', padx=(4, 0))
         r_btn = tk.Frame(opt, bg=C_BG)
         r_btn.pack(fill='x', padx=8, pady=(4, 6))
         self.btn_optics = tk.Button(r_btn, text='应用光学参数', command=self.do_optics,
@@ -4226,17 +4256,51 @@ class App:
             self._log('已清空出口手动狭缝的登记值（自检会提示"未登记"）', 'issue')
 
     def do_optics(self):
+        """把「单色仪与光路」页的光学参数下发到仪器。
+
+        ★ 2026-10-14（fun）：下发前**逐项校验**，非法值一个字节都不发。
+          为什么必须在界面拦：后端 do_optics 有同源校验（sp_optics），但
+          "波长填 abc"在后端只是一条 issue 日志，在界面是一句当场看不懂的
+          报错 —— 在填写的当地把合法范围说清楚，成本最低。
+          合法范围（sp_optics 单一来源，后端共用）：
+            波长 0~2000 nm｜入缝 10~2500 µm｜光栅 1/2（第 3 位空置）｜滤光片 1~6 位
+        """
+        if sp_optics is None:
+            messagebox.showerror('不可用', '校验模块（sp_optics.py）未载入，'
+                                           '请确认它和工作区根目录的 sp_gui.py 在一起')
+            return
         wl, sl = self.var_wl.get().strip(), self.var_slit.get().strip()
         gr, fl = self.var_gr.get().strip(), self.var_fl.get().strip()
+        vals, bad = {}, []
+        for key, text, fn in (('wl', wl, sp_optics.wl_validate),
+                              ('slit', sl, sp_optics.slit_validate),
+                              ('grating', gr, sp_optics.grating_validate),
+                              ('filter', fl, sp_optics.filter_validate)):
+            if not text:
+                continue                      # 留空 = 该项不改（老行为）
+            ok, v, why = fn(text)
+            if ok:
+                vals[key] = v
+            else:
+                bad.append('%s：%s' % ({'wl': '波长', 'slit': '入缝',
+                                       'grating': '光栅', 'filter': '滤光片'}[key], why))
+        if bad:
+            msg = '；'.join(bad)
+            self._log('光学参数被拒（未下发）：%s' % msg, 'issue')
+            messagebox.showwarning(
+                '参数不合法',
+                '以下项不合法，已阻止下发：\n\n%s\n\n合法范围：\n'
+                '· 波长 %g~%g nm\n· 入缝 %g~%g µm\n'
+                '· 光栅 1 / 2（转塔第 3 位空置）\n· 滤光片 1~%d 位'
+                % (msg, sp_optics.WL_MIN, sp_optics.WL_MAX,
+                   sp_optics.SLIT_UM_MIN, sp_optics.SLIT_UM_MAX,
+                   sp_optics.FILTER_MAX))
+            return
         parts = []
-        if wl:
-            parts.append('wl=%s' % wl)
-        if sl:
-            parts.append('slit=%s' % sl)
-        if gr:
-            parts.append('grating=%s' % gr)
-        if fl:
-            parts.append('filter=%s' % fl)
+        for key in ('wl', 'slit', 'grating', 'filter'):
+            if key in vals:
+                v = vals[key]
+                parts.append('%s=%s' % (key, ('%g' % v) if isinstance(v, float) else v))
         if parts:
             self.send('optics:' + ','.join(parts))
             self._log('光学参数已下发：%s' % ','.join(parts))

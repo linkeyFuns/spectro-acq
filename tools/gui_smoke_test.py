@@ -666,6 +666,53 @@ def main():
     chk(not hasattr(app, 'var_speed'),
         '★ 扫速不作为输入（它是派生量，只显示不填写）')
 
+    # ★ 2026-10-14（fun）：滤光片轮由自由填写改**只读下拉**（转塔 6 个物理位，
+    #   手填 0/7/99 时后端 SDK 只返回错误码还被丢掉 ⇒ 假成功）。合法位号与后端
+    #   同源（sp_optics），这里比对两边防漂移。
+    chk(list(app.cbo_fl.cget('values')) == list(sp_gui.FILTER_POSITIONS),
+        '滤光片位是下拉且只有合法位号（实际 %s）'
+        % (list(app.cbo_fl.cget('values')),))
+    chk(str(app.cbo_fl.cget('state')) == 'readonly',
+        '滤光片下拉只读（防止手打非法值），实际 state=%s' % app.cbo_fl.cget('state'))
+    chk(list(sp_gui.FILTER_POSITIONS) == ['1', '2', '3', '4', '5', '6'],
+        '滤光片合法位号 = 1~6（SDK SHAMROCK_FILTERMAX=6；总检实读各位名称 Filter 1~6）')
+    _src_opt = open(os.path.join(ROOT, 'sp_optics.py'), encoding='utf-8').read()
+    chk('FILTER_MAX = 6' in _src_opt and 'def filter_validate' in _src_opt,
+        '后端 sp_optics 持同一份滤光片量表与校验器（界面/后端同源）')
+
+    # do_optics：非法值一个字节都不发；合法值照常发
+    _sent40 = []
+    app.send = _sent40.append
+    app.var_wl.set('500'); app.var_slit.set('10')
+    app.var_gr.set('2'); app.var_fl.set('3')
+    app.do_optics()
+    chk(bool(_sent40) and 'optics:' in _sent40[-1]
+        and 'filter=3' in _sent40[-1] and 'wl=500' in _sent40[-1],
+        '合法光学参数照常下发：%s' % (_sent40[-1] if _sent40 else '（没发出）'))
+    for _bad_wl in ('abc', '-5', '5000'):
+        _sent40[:] = []
+        app.var_wl.set(_bad_wl)
+        app.do_optics()
+        chk(not _sent40, '波长填 %r → 被拒，未下发' % _bad_wl)
+    for _bad_fl in ('0', '7', 'abc'):
+        _sent40[:] = []
+        app.var_wl.set('500'); app.var_fl.set(_bad_fl)
+        app.do_optics()
+        chk(not _sent40, '滤光片位填 %r → 被拒，未下发（下拉双保险）' % _bad_fl)
+    for _bad_sl in ('5', '3000'):
+        _sent40[:] = []
+        app.var_fl.set('3'); app.var_slit.set(_bad_sl)
+        app.do_optics()
+        chk(not _sent40, '入缝填 %r µm → 被拒，未下发（量程 10~2500）' % _bad_sl)
+    for _bad_gr in ('3', '0'):
+        _sent40[:] = []
+        app.var_slit.set('10'); app.var_gr.set(_bad_gr)
+        app.do_optics()
+        chk(not _sent40, '光栅填 %r → 被拒，未下发（第 3 位空置，只能 1/2）' % _bad_gr)
+    # 还原常用值，别把脏状态留给后面的用例
+    app.var_wl.set('500'); app.var_slit.set('10')
+    app.var_gr.set('2'); app.var_fl.set('1')
+
     # 5b' ★ 2026-10-13（fun）：各步长每步耗时写进面板说明（lbl_step_time）
     _set('600', '700', '2', '1', '14')
     app._scan_refresh_estimate()

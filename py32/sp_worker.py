@@ -96,6 +96,20 @@ NBINS = 1024
 REC_WINDOW = NBINS * T_BIN
 SHAMROCK_OK = 20202
 
+
+def _sham_ok_note(rc):
+    """Shamrock SDK 的 Set* 返回值 → 日志后缀（'' = 正常；否则带警示）。
+
+    ★ 2026-10-14（fun）：do_optics 原来把返回值**全丢掉** —— filter=99 这类
+      越界值 SDK 返回错误码，日志却打"滤光片 → 99 位"，界面看着像成功了，
+      仪器根本没动，数据头还记下假位号。返回值必须看。
+    """
+    if rc is None:
+        return ' ⚠ SDK 调用无返回，仪器可能未动作'
+    if rc != SHAMROCK_OK:
+        return ' ⚠ SDK 返回 %s（成功应为 %d），仪器可能未动作' % (rc, SHAMROCK_OK)
+    return ''
+
 # ---- 扫描单点成本（★ 2026-09-23 现场计时校准 / 2026-09-26 提速修订）----
 # 【提速前·实测】（本机 SR-2357 + SR430，nrec=1，BWTH=16）：
 #   连续 2 nm 移动 0.18~0.35 s（首次上电/长行程那次约 6 s，属一次性）
@@ -1579,25 +1593,61 @@ class Worker:
         self.send_status()
 
     def do_optics(self, params):
+        """光学条件下发：`optics:wl=500,slit=10,grating=1,filter=1`。
+
+        ★★ 2026-10-14（fun）：下发前逐项校验，任何一项非法都**整体拒绝**。
+          改之前的两个坑：
+          ① 裸 float()/int() —— 'abc' 直接抛异常（dispatch 兜底成一条
+             "命令异常"issue，现场看不懂）；
+          ② filter=99 这类越界值 SDK 返回错误码但**返回值被丢掉**，日志照样打
+             "滤光片 → 99 位" ⇒ 界面显示成功、仪器没动、数据头记下假位号。
+          合法范围与界面**同源**（sp_optics.Shamrock 光学件合法取值表）；
+          全部通过才动仪器 —— 不做"一半生效一半没生效"的半吊子状态。
+        """
         if not self.sham_ok:
             emit({'t': 'issue', 'msg': '单色仪未连接'})
             return
-        if 'wl' in params:
-            self.set('ShamrockSetWavelength', 0, ctypes.c_float(float(params['wl'])))
-            emit({'t': 'log', 'msg': '波长 → %s nm' % params['wl']})
-        if 'slit' in params:
-            self.set('ShamrockSetAutoSlitWidth', 0, 1, ctypes.c_float(float(params['slit'])))
+        vals, errs = {}, []
+        for key, fn in (('wl', sp_optics.wl_validate),
+                        ('slit', sp_optics.slit_validate),
+                        ('grating', sp_optics.grating_validate),
+                        ('filter', sp_optics.filter_validate)):
+            if key not in params:
+                continue
+            ok, v, why = fn(params[key])
+            if ok:
+                vals[key] = v
+            else:
+                errs.append('%s：%s' % (key, why))
+        if errs:
+            for e in errs:
+                emit({'t': 'issue', 'msg': '光学参数被拒 —— %s' % e})
+            emit({'t': 'log',
+                  'msg': '本次 optics 未下发任何参数。合法范围：波长 %g~%g nm｜'
+                         '入缝 %g~%g µm｜光栅 1/2（第 3 位空置）｜滤光片 1~%d 位'
+                         % (sp_optics.WL_MIN, sp_optics.WL_MAX,
+                            sp_optics.SLIT_UM_MIN, sp_optics.SLIT_UM_MAX,
+                            sp_optics.FILTER_MAX)})
+            return
+        if 'wl' in vals:
+            rc = self.set('ShamrockSetWavelength', 0, ctypes.c_float(vals['wl']))
+            emit({'t': 'log', 'msg': '波长 → %g nm%s' % (vals['wl'], _sham_ok_note(rc))})
+        if 'slit' in vals:
+            rc = self.set('ShamrockSetAutoSlitWidth', 0, 1, ctypes.c_float(vals['slit']))
             time.sleep(0.4)
-            sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
-            emit({'t': 'log', 'msg': '狭缝 → %.1f µm' % sw.value})
-        if 'grating' in params:
-            self.set('ShamrockSetGrating', 0, int(params['grating']))
+            sw = ctypes.c_float(0)
+            self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
+            emit({'t': 'log', 'msg': '狭缝 → %.1f µm（读回）%s'
+                                     % (sw.value, _sham_ok_note(rc))})
+        if 'grating' in vals:
+            rc = self.set('ShamrockSetGrating', 0, int(vals['grating']))
             time.sleep(0.3)
-            emit({'t': 'log', 'msg': '光栅 → %s' % params['grating']})
-        if 'filter' in params:
-            self.set('ShamrockSetFilter', 0, int(params['filter']))
+            emit({'t': 'log', 'msg': '光栅 → %d%s' % (vals['grating'], _sham_ok_note(rc))})
+        if 'filter' in vals:
+            rc = self.set('ShamrockSetFilter', 0, int(vals['filter']))
             time.sleep(0.3)
-            emit({'t': 'log', 'msg': '滤光片 → %s 位' % params['filter']})
+            emit({'t': 'log', 'msg': '滤光片 → 第 %d 位%s'
+                                     % (vals['filter'], _sham_ok_note(rc))})
         log_to_file('光学参数调整 %s' % params)
 
     # ---------- 暗本底基线 ----------
@@ -2592,6 +2642,12 @@ class Worker:
                 tasks.append({'w': w, 'g': g, 'ov': False})
                 prev_g, prev_w = g, w
         else:
+            # ★ 2026-10-14：grating 只接受 0(不动)/1/2 —— 以前 3 / 99 / -1 被
+            #   **静默当 0**（沿用当前片），人以为按指定片扫了。现在明说不合法。
+            if c['grating'] not in (0, 1, 2):
+                emit({'t': 'issue', 'msg': 'scan 的 grating=%r 不合法：只支持 '
+                                           '0(沿用当前) / 1 / 2，本次按"不动"处理'
+                                           % c['grating']})
             _g_pre = int(c['grating']) if c['grating'] in (1, 2) else 0
             tasks = [{'w': w, 'g': _g_pre, 'ov': False} for w in wls]
         n_tasks = len(tasks)

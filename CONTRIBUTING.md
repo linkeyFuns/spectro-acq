@@ -85,7 +85,7 @@ py32\python.exe tools\audit_silent_except.py   :: 全仓 except: pass 清单（�
    起点终点相等被前置检查先拦下。
 3. **打桩会遮蔽源码检查。** `scan_dry_run` 把 `emit` / `log_to_file` / `_meta_line`
    打了桩，用 `inspect.getsource` 会拿到**桩**而不是真函数 —— 要查源码就读文件文本。
-4. **用例编号连续**（现 **39 组**，都在 `tools\scan_dry_run.py`）。
+4. **用例编号连续**（现 **40 组**，都在 `tools\scan_dry_run.py`）。
    加用例请顺手把 `SELFTEST.bat` / `README.md` / `文件清单.md` 里的组数一起改。
 5. **断言不许绑"这台机器当时的登记值"。**（2026-10-09 血的教训）
    `sp_worker` 里有 4 处 `sp_optics.acq_mode()`（L2064/2125/2442/3032），
