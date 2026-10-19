@@ -45,6 +45,7 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from matplotlib.ticker import LogLocator, LogFormatter, NullFormatter
 
 SNAP_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         '现场验证_SR430快照')
@@ -318,21 +319,19 @@ def plot_cal(out_dir=None):
         ax.plot(xx, a + b * xx, '--', color='#bf8700', lw=1.2, zorder=3,
                 label=u'线性拟合')
     ax.plot(xs, ys, 'o', color='#1f6feb', ms=6, zorder=5, label=u'实测 Δ')
-    # 标签统一排版（避开拟合线与零线；最右点标签改放左侧，防超出轴区）：
-    #   最右点 → 左上；点在拟合线下 → 右下；在上 → 右上。
+    # 标签统一排版：三点一律放在数据点**正下方**（垂直位置一致、水平居中），
+    #   细引线连接；拟合线自左下向右上，点下方的区域天然不压线
+    #   （轴范围 240–590 / -0.020–0.082 保证最右点标签不出界）。
     for x, y, e in zip(xs, ys, es):
-        if b is not None and abs(x - xs[-1]) < 1e-9:
-            _dx, _dy, _ha = -13, 9, 'right'
-        elif b is not None and y < a + b * x:
-            _dx, _dy, _ha = 13, -15, 'left'
-        else:
-            _dx, _dy, _ha = 13, 9, 'left'
         ax.annotate(u'%+.3f ± %.3f' % (y, e), (x, y), textcoords='offset points',
-                    xytext=(_dx, _dy), ha=_ha, fontsize=8.5, color='#1f3860')
+                    xytext=(0, -20), ha='center', va='top', fontsize=8.5,
+                    color='#1f3860',
+                    arrowprops=dict(arrowstyle='-', color='#8b949e', lw=0.5,
+                                    shrinkA=0, shrinkB=3))
     if b is not None:
         ax.text(0.985, 0.05, u'Δ = %.1e·λ %+.3f' % (b, a), transform=ax.transAxes,
                 ha='right', va='bottom', fontsize=8.5, color='#8a6d1a')
-    ax.set_xlim(238, 568)
+    ax.set_xlim(240, 590)
     ax.set_ylim(-0.020, 0.082)
     ax.set_xlabel(u'标称谱线波长 (nm)')
     ax.set_ylabel(u'波长偏差 Δ (nm)')
@@ -357,7 +356,15 @@ def plot_cal(out_dir=None):
             _stp = float(np.median(np.diff(wls)))
             fig3, ax = plt.subplots(figsize=(7.0, 3.4))
             ax.plot(wls, cps, '-', lw=1.2, color='#1f6feb', zorder=4)
+            # 纵轴规范（fun 2026-10-19）：对数轴只标 10 的整数次幂（10^1/10^2/10^3），
+            #   2~9 的次刻度只画线不标数 —— 默认 LogFormatter 会把 60/200/600 混成
+            #   "6×10¹、2×10²" 与 minor 的 "6×2" 式标签，刻度带不工整。
             ax.set_yscale('log')
+            ax.yaxis.set_major_locator(LogLocator(base=10.0, subs=(1.0,)))
+            ax.yaxis.set_minor_locator(LogLocator(base=10.0, subs=tuple(range(2, 10))))
+            ax.yaxis.set_major_formatter(LogFormatter(base=10.0, labelOnlyBase=False))
+            ax.yaxis.set_minor_formatter(NullFormatter())
+            ax.set_ylim(40, 1000)
             ax.axvline(wls[i_pk], color='#d1242f', ls='--', lw=0.9, alpha=0.75,
                        zorder=3)
             # 波长标记有效数字跟步长走（1 nm 步长 → 标整数）；附峰高把峰"画清楚"
