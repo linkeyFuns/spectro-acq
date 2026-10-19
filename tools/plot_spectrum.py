@@ -50,44 +50,39 @@ SNAP_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
                         '现场验证_SR430快照')
 
 # ============================================================================
-#  学术排版（2026-10-11 加）
+#  学术排版（2026-10-19 起改 Nature 取向，fun 要求"Arial + Nature 作图规范"）
 #
-#  取向：中文期刊惯例 —— 衬线正文字体。刻度**朝内**且四边都有（期刊几乎都这么
-#  要求，朝外的刻度在双栏图里会被相邻内容挤掉）；不要网格线（线图加网格属于
-#  "图表垃圾"，且灰度打印后会变成一片灰底）；线宽 ≥1.5 pt（再细在缩小排版后会断）。
-#
-#  ⚠⚠ 字体顺序踩过的坑（2026-10-11 实测）：
-#    直觉写法是 ['Times New Roman', 'SimSun'] —— 指望"西文用 Times、中文回退宋体"。
-#    但 matplotlib **不做逐字形回退**：它选定列表里第一个存在的字体后就不再换，
-#    于是中文全部缺字形，画成方框（实测报 "Glyph 23792 (峰) missing from
-#    font(s) Times New Roman"）。
-#    ⇒ 只能选一个**同时覆盖中西文**的字体排在最前：宋体（SimSun）本身是衬线，
-#      自带西文字形，也正是中文期刊的正文标准字体。希腊字母走 mathtext(stix)。
+#  ★ 字体：Arial（Nature 图表标准无衬线字体），中文回退微软雅黑。
+#    matplotlib ≥3.6 的 font fallback：font.family **必须直接给 list**
+#    （写 'sans-serif' 字符串不触发逐字形回退，实测中文全缺字形报
+#    "Glyph missing from font(s) Arial"）。list 方式下 Arial 覆盖西文/数字/
+#    希腊字母，中文字形由雅黑接管（3.11 实测 0 警告）。Arial 缺失退 DejaVu Sans。
+#    ⚠ 历史坑（2026-10-11 衬线时期）：曾写 ['Times New Roman','SimSun'] 想
+#    "西文 Times、中文回退宋体"，结果中文全方框——当时靠"宋体排最前"绕开。
 # ============================================================================
 ACADEMIC_RC = {
-    'font.family': 'serif',
-    'font.serif': ['SimSun', 'NSimSun', 'Times New Roman', 'DejaVu Serif'],
-    'mathtext.fontset': 'stix',          # 公式里的希腊字母也走衬线
-    'axes.unicode_minus': False,         # 负号用 ASCII 连字符，宋体缺 U+2212 字形
-    'font.size': 10,
-    'axes.labelsize': 11,
-    'axes.titlesize': 11,
-    'xtick.labelsize': 9,
-    'ytick.labelsize': 9,
-    'legend.fontsize': 9,
-    'axes.linewidth': 1.0,               # 边框线宽（pt）
-    'lines.linewidth': 1.5,
-    'xtick.direction': 'in',             # ★ 刻度朝内
+    'font.family': ['Arial', 'Microsoft YaHei', 'SimHei', 'DejaVu Sans'],
+    'mathtext.fontset': 'dejavusans',
+    'axes.unicode_minus': True,
+    'font.size': 9,
+    'axes.labelsize': 10,
+    'axes.titlesize': 10.5,
+    'xtick.labelsize': 8.5,
+    'ytick.labelsize': 8.5,
+    'legend.fontsize': 8.5,
+    'axes.linewidth': 0.8,
+    'lines.linewidth': 1.2,
+    'xtick.direction': 'in',
     'ytick.direction': 'in',
-    'xtick.top': True,                   # ★ 四边都有刻度
+    'xtick.top': True,
     'ytick.right': True,
-    'xtick.major.size': 5,
-    'ytick.major.size': 5,
-    'xtick.minor.size': 3,
-    'ytick.minor.size': 3,
+    'xtick.major.size': 4,
+    'ytick.major.size': 4,
+    'xtick.minor.size': 2,
+    'ytick.minor.size': 2,
     'xtick.minor.visible': True,
     'ytick.minor.visible': True,
-    'savefig.dpi': 300,                  # ★ 出版级位图（原来 130，投稿会被退回）
+    'savefig.dpi': 300,
     'figure.dpi': 100,
 }
 plt.rcParams.update(ACADEMIC_RC)
@@ -219,6 +214,18 @@ def _cal_peak_info(path):
             bool(int(tr.group(1))) if tr else False)
 
 
+def _wl_txt(wl, step):
+    """波长标记的有效数字跟着步长走（测量值表示规范）：
+    步长 1 nm → 标整数（365 nm）；0.1 nm → 两位小数（253.65 nm）；更细 → 三位。
+    ★ 铁律（2026-10-11）：步长决定峰位能标多准，写 365.0 nm 而步长 1 nm
+      属于虚假精度；反之 253.650 nm 而步长 0.1 nm 是噪音位数。"""
+    if step >= 1:
+        return u'%.0f nm' % wl
+    if step >= 0.1:
+        return u'%.2f nm' % wl
+    return u'%.3f nm' % wl
+
+
 def plot_cal(out_dir=None):
     out_dir = out_dir or SNAP_DIR
     groups = _cal_groups()
@@ -259,18 +266,20 @@ def plot_cal(out_dir=None):
             runs.append(dict(wls=wls, cps=cps, csub=csub,
                              peak_nm=peak_nm, delta=delta))
         cols = ['#1f6feb', '#d1242f']
-        ax.plot(runs[0]['wls'], runs[0]['cps'], '-', lw=0.7, color='#c8cfd8', zorder=2)
+        # 图例标全：每条线都有归属（原始计数 / 两次扣背景）
+        ax.plot(runs[0]['wls'], runs[0]['cps'], '-', lw=0.7, color='#c8cfd8', zorder=2,
+                label=u'原始计数（第 1 次）')
         for i, r in enumerate(runs):
-            ax.plot(r['wls'], r['csub'], '-', lw=1.4, color=cols[i % 2], zorder=4,
-                    label=u'第 %d 次' % (i + 1))
+            ax.plot(r['wls'], r['csub'], '-', lw=1.2, color=cols[i % 2], zorder=4,
+                    label=u'第 %d 次（扣背景）' % (i + 1))
         deltas = [r['delta'] for r in runs if r['delta'] is not None]
         d_mean = float(np.mean(deltas)) if deltas else float('nan')
         d_half = float((max(deltas) - min(deltas)) / 2.0) if len(deltas) > 1 else 0.0
         ax.set_title(u'Hg %.2f nm　Δ = %+.3f ± %.3f nm'
                      % (center, d_mean, d_half), fontsize=10.5, loc='left')
         ax.set_ylabel(u'计数率 (cps)')
-        ax.legend(frameon=False, loc='upper right', fontsize=8, ncol=2,
-                  handlelength=1.4, columnspacing=1.0)
+        ax.legend(frameon=False, loc='upper right', fontsize=8, ncol=1,
+                  handlelength=1.6)
         ax.set_xlim(center - 2.25, center + 2.25)
     axes[-1].set_xlabel(u'波长 (nm)')
     fig.tight_layout(rect=(0.0, 0.032, 1.0, 1.0))
@@ -306,17 +315,25 @@ def plot_cal(out_dir=None):
     if len(xs) >= 2:
         b, a = np.polyfit(xs, ys, 1)
         xx = np.linspace(xs.min() - 12, xs.max() + 12, 50)
-        ax.plot(xx, a + b * xx, '--', color='#bf8700', lw=1.3, zorder=3,
+        ax.plot(xx, a + b * xx, '--', color='#bf8700', lw=1.2, zorder=3,
                 label=u'线性拟合')
-    ax.plot(xs, ys, 'o', color='#1f6feb', ms=6.5, zorder=5, label=u'实测 Δ')
+    ax.plot(xs, ys, 'o', color='#1f6feb', ms=6, zorder=5, label=u'实测 Δ')
+    # 标签统一排版（避开拟合线与零线；最右点标签改放左侧，防超出轴区）：
+    #   最右点 → 左上；点在拟合线下 → 右下；在上 → 右上。
     for x, y, e in zip(xs, ys, es):
-        # 不确定度以文字随标签给出（不用误差棒）；标签避开拟合线一侧
-        _dy = 9 if (b is None or y >= a + b * x) else -16
+        if b is not None and abs(x - xs[-1]) < 1e-9:
+            _dx, _dy, _ha = -13, 9, 'right'
+        elif b is not None and y < a + b * x:
+            _dx, _dy, _ha = 13, -15, 'left'
+        else:
+            _dx, _dy, _ha = 13, 9, 'left'
         ax.annotate(u'%+.3f ± %.3f' % (y, e), (x, y), textcoords='offset points',
-                    xytext=(11, _dy), fontsize=8.5, color='#1f3860')
+                    xytext=(_dx, _dy), ha=_ha, fontsize=8.5, color='#1f3860')
     if b is not None:
         ax.text(0.985, 0.05, u'Δ = %.1e·λ %+.3f' % (b, a), transform=ax.transAxes,
                 ha='right', va='bottom', fontsize=8.5, color='#8a6d1a')
+    ax.set_xlim(238, 568)
+    ax.set_ylim(-0.020, 0.082)
     ax.set_xlabel(u'标称谱线波长 (nm)')
     ax.set_ylabel(u'波长偏差 Δ (nm)')
     ax.set_title(u'Hg 灯波长标定（光栅 1）', loc='left')
@@ -337,20 +354,21 @@ def plot_cal(out_dir=None):
         wls, cps, csub, pk, tot, nrec, sig_f, meta = load(cands[-1])
         if len(wls) >= 2:
             i_pk = int(np.argmax(cps))
+            _stp = float(np.median(np.diff(wls)))
             fig3, ax = plt.subplots(figsize=(7.0, 3.4))
-            ax.plot(wls, cps, '-', lw=1.4, color='#1f6feb', zorder=4)
+            ax.plot(wls, cps, '-', lw=1.2, color='#1f6feb', zorder=4)
             ax.set_yscale('log')
             ax.axvline(wls[i_pk], color='#d1242f', ls='--', lw=0.9, alpha=0.75,
                        zorder=3)
-            ax.annotate(u'%.1f nm' % wls[i_pk], (wls[i_pk], cps[i_pk]),
-                        textcoords='offset points', xytext=(10, -2),
-                        fontsize=9, color='#d1242f')
+            # 波长标记有效数字跟步长走（1 nm 步长 → 标整数）；附峰高把峰"画清楚"
+            ax.annotate(u'%s（%.0f cps）' % (_wl_txt(wls[i_pk], _stp), cps[i_pk]),
+                        (wls[i_pk], cps[i_pk]), textcoords='offset points',
+                        xytext=(10, -2), fontsize=9, color='#d1242f')
             ax.set_xlabel(u'波长 (nm)')
             ax.set_ylabel(u'计数率 (cps)')
             _rng = (u'%d–%d nm' % (round(wls.min()), round(wls.max()))
                     if wls.min() < wls.max() - 1 else u'%.0f nm 附近' % wls.min())
-            ax.set_title(u'Hg 灯宽扫光谱（%s，步长 %.2g nm）'
-                         % (_rng, float(np.median(np.diff(wls)))), loc='left')
+            ax.set_title(u'Hg 灯宽扫光谱（%s，步长 %.2g nm）' % (_rng, _stp), loc='left')
             fig3.tight_layout(rect=(0.0, 0.05, 1.0, 1.0))
             fig3.text(0.5, 0.008,
                       u'HV -1000 V（Local 面板登记）｜入缝 10 um｜光栅 1｜'
