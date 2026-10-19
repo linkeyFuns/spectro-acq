@@ -1850,6 +1850,62 @@ def main():
             with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
                 f.write(_opt19h)
             sp_worker.emit = lambda obj: None
+
+        # ---- 19i 波长标定的光栅期望值按波段匹配（2026-10-19，fun：标 546.07）----
+        # 原实现硬查"光栅必须=1"，与 do_scan 自动换栅规则（λ≤575→G1、λ>575→G2）
+        # 不一致：546.07 ≤ 575 本来就该用 G1（旧检查碰巧对），但 >575 的谱线
+        # （如 Hg 576.96/579.07 黄双线、660 nm）被错误地要求 G1 ⇒ 永远标不了。
+        # 改为按 center 与分界匹配。⚠ 方向不可反：短波配 UV 片、长波配近红外
+        #   片，反了全程跑低效区，峰可能弱到测不到（标定对象消失）——仍硬拒。
+        def wlcal_grating(center, grating):
+            ev = []
+            sp_worker.emit = ev.append
+            fake = FakeInstrument()
+            fake.grating = grating
+            wq = make_worker(fake, tmp)
+            _fv = wq.fv
+            # Remote 模式 + AUX2 工作点，排除 hv_manual 分支干扰
+            wq.fv = lambda c: (-1000.0 / sp_worker.HV_SCALE if c == 'AUX2?' else _fv(c))
+            wq.do_wlcal(center, 2.0, 0.1)
+            msgs = '\n'.join(e.get('msg', '') for e in ev)
+            done = [e for e in ev if e.get('t') == 'wlcal']
+            return msgs, (done[0] if done else {})
+
+        _opt19i = open(sp_optics.FILE, encoding='utf-8').read()
+        try:
+            with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+                json.dump({'exit_slit_manual': '25', 'trig_mode': 'B',
+                           'hv_mode': 'remote', 'updated': '', 'note': ''},
+                          f, ensure_ascii=False)
+            # 546.07 ≤ 575 → 期望 G1（与 do_scan 自动换栅同规则；"需 G2"是错误先验）
+            _, d_vis = wlcal_grating(546.07, 1)
+            check('19i★ 546.07 + 光栅 1 → 放行（≤575 归 G1，可见段标定本就可行）',
+                  bool(d_vis), '')
+            m_uv, d_uv = wlcal_grating(546.07, 2)
+            check('19i★ 546.07 + 光栅 2 → 拒（≤575 反配=低效区，峰可能消失）',
+                  not d_uv and '应为 1' in m_uv, m_uv[-80:])
+            # >575 的新能力：Hg 576.96/579.07 黄双线一带归 G2
+            _, d_600 = wlcal_grating(600.0, 2)
+            check('19i★ 600.00 + 光栅 2 → 放行（>575 归 G2，新覆盖能力）', bool(d_600), '')
+            m_600, d_600b = wlcal_grating(600.0, 1)
+            check('19i★ 600.00 + 光栅 1 → 拒（>575 反配）',
+                  not d_600b and '应为 2' in m_600, m_600[-80:])
+            # UV 段行为不变
+            _, d_g1 = wlcal_grating(253.65, 1)
+            check('19i★ 253.65 + 光栅 1 → 照旧放行（UV 段没被改坏）', bool(d_g1), '')
+            m_g2, d_g2 = wlcal_grating(253.65, 2)
+            check('19i★ 253.65 + 光栅 2 → 拒（UV 段硬检查没放松）',
+                  not d_g2 and '应为 1' in m_g2, m_g2[-80:])
+            # 边界：分界值本身归光栅 1（≤575 → G1）
+            _, d_b = wlcal_grating(575.0, 1)
+            check('19i 边界 575.0 nm → 期望光栅 1（≤分界）', bool(d_b), '')
+            m_b2, d_b2 = wlcal_grating(575.0, 2)
+            check('19i 边界 575.0 nm + 光栅 2 → 拒',
+                  not d_b2 and '应为 1' in m_b2, m_b2[-80:])
+        finally:
+            with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+                f.write(_opt19i)
+            sp_worker.emit = lambda obj: None
         # ---------- 用例 20：2026-10-07 P0 三项修复的回归（别再退化）----------
         # 这三项都是"看起来没事、实际功能已废/有安全隐患"的类型：
         #   ① emit({...}, tag='ok') → TypeError，整段收尾事件丢失

@@ -2426,8 +2426,17 @@ class Worker:
             a = self.fv('AUX2?')
             hv = -abs(a) * HV_SCALE if a is not None else 0.0
         bad = []
-        if gr.value != 1:
-            bad.append('光栅=%d（应为 1，闪耀 300 nm 覆盖 UV）' % gr.value)
+        # ★ 2026-10-19（fun）：光栅期望值按标定波长所在波段定，不再硬查"必须=1"——
+        #   原口径只覆盖 UV，可见段谱线（Hg 546.07）永远标不了。
+        #   规则与 do_scan 自动换栅同源：λ ≤ 575 nm 分界 → 光栅 1（闪耀 300）；
+        #   λ > 分界 → 光栅 2（闪耀 850）。⚠ 方向不可反：短波配 UV 片、长波配
+        #   近红外片，反了全程跑低效区，峰可能弱到测不到（标定对象直接消失）。
+        _gr_want = 1 if center <= GRATING_CROSS_NM else 2
+        if gr.value != _gr_want:
+            bad.append('光栅=%d（应为 %d：标定线 λ=%.2f nm %s分界 %.0f nm，应配%s）'
+                       % (gr.value, _gr_want, center,
+                          '≤' if _gr_want == 1 else '>',
+                          GRATING_CROSS_NM, GRATING_LABEL[_gr_want]))
         if fp.value != 1:
             bad.append('出口摆镜=%d（应为 1，否则光到不了 PMT）' % fp.value)
         if abs(sw.value - STD_SLIT) > 0.5:
