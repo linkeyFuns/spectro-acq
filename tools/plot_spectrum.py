@@ -242,50 +242,40 @@ def plot_cal(out_dir=None):
         return 1
 
     stamp = time.strftime('%Y%m%d')
-    foot_cal = (u'条件：HV -1000 V（Local 面板手动，人工登记）｜入缝 10 µm｜光栅 1'
-                u'（闪耀 300 nm）｜出口缝刻度 25｜标定步长 0.1 nm'
-                u'（峰位精度受半步长 0.05 nm 与电机重复 ~0.1 nm 限制）')
+    # 三张图共用的脚注：只留条件关键项，不写说教（图被拷走条件不丢即可）
+    foot_cal = (u'HV -1000 V（Local 面板登记）｜入缝 10 um｜光栅 1｜步长 0.1 nm'
+                u'｜灰线 = 原始计数，彩线 = 扣背景｜%s' % stamp)
 
     # ---------- 图 1：三联峰形 ----------
     n = len(usable)
-    fig, axes = plt.subplots(n, 1, figsize=(7.0, 2.45 * n), sharex=False)
+    fig, axes = plt.subplots(n, 1, figsize=(7.0, 2.3 * n), sharex=False)
     if n == 1:
         axes = [axes]
     for ax, (center, files) in zip(axes, usable):
         runs = []
         for p in files:
             wls, cps, csub, pk, tot, nrec, sig_f, meta = load(p)
-            m_win = re.search(r'window=([\d.]+)', '\n'.join(meta))
-            win = float(m_win.group(1)) if m_win else 1.0
             peak_nm, delta, trusted = _cal_peak_info(p)
             runs.append(dict(wls=wls, cps=cps, csub=csub,
-                             sig=np.sqrt(np.maximum(cps, 0.0) / win),
                              peak_nm=peak_nm, delta=delta))
         cols = ['#1f6feb', '#d1242f']
+        ax.plot(runs[0]['wls'], runs[0]['cps'], '-', lw=0.7, color='#c8cfd8', zorder=2)
         for i, r in enumerate(runs):
-            ax.plot(r['wls'], r['cps'], '-', lw=0.8, color='#9aa5b1', zorder=2)
-            ax.plot(r['wls'], r['csub'], '-', lw=1.5, color=cols[i % 2], zorder=4,
-                    label=u'第 %d 次：峰位 %.3f nm，Δ=%+.3f'
-                          % (i + 1, r['peak_nm'] or float('nan'),
-                             r['delta'] if r['delta'] is not None else float('nan')))
-        r0 = runs[0]
-        if np.all(np.isfinite(r0['sig'])):
-            ax.fill_between(r0['wls'], r0['csub'] - r0['sig'], r0['csub'] + r0['sig'],
-                            color='#1f6feb', alpha=0.25, lw=0, zorder=1,
-                            label=r'$\pm 1\sigma$（计数统计）')
+            ax.plot(r['wls'], r['csub'], '-', lw=1.4, color=cols[i % 2], zorder=4,
+                    label=u'第 %d 次' % (i + 1))
         deltas = [r['delta'] for r in runs if r['delta'] is not None]
         d_mean = float(np.mean(deltas)) if deltas else float('nan')
         d_half = float((max(deltas) - min(deltas)) / 2.0) if len(deltas) > 1 else 0.0
-        ax.axvline(center, color='#8250df', ls=':', lw=0.9, alpha=0.8)
-        ax.set_title(u'Hg %.2f nm　Δ = %+.3f ± %.3f nm（n=%d）'
-                     % (center, d_mean, d_half, len(deltas)), fontsize=10, loc='left')
-        ax.set_ylabel(u'扣背景计数率 (cps)')
-        ax.legend(frameon=False, loc='upper right', fontsize=8)
-        ax.set_xlim(center - 2.6, center + 2.6)
-    axes[-1].set_xlabel(u'波长 $\\lambda$ (nm)')
-    fig.tight_layout(rect=(0.0, 0.035, 1.0, 1.0))
-    fig.text(0.5, 0.008, foot_cal, ha='center', va='bottom',
-             fontsize=6.5, color='#444444', linespacing=1.4)
+        ax.set_title(u'Hg %.2f nm　Δ = %+.3f ± %.3f nm'
+                     % (center, d_mean, d_half), fontsize=10.5, loc='left')
+        ax.set_ylabel(u'计数率 (cps)')
+        ax.legend(frameon=False, loc='upper right', fontsize=8, ncol=2,
+                  handlelength=1.4, columnspacing=1.0)
+        ax.set_xlim(center - 2.25, center + 2.25)
+    axes[-1].set_xlabel(u'波长 (nm)')
+    fig.tight_layout(rect=(0.0, 0.032, 1.0, 1.0))
+    fig.text(0.5, 0.006, foot_cal, ha='center', va='bottom',
+             fontsize=6.5, color='#666666')
     p1 = os.path.join(out_dir, u'Hg标定_峰形三联图_%s.png' % stamp)
     fig.savefig(p1, dpi=300)
     fig.savefig(os.path.splitext(p1)[0] + '.pdf')
@@ -304,46 +294,73 @@ def plot_cal(out_dir=None):
             continue
         xs.append(center)
         ys.append(float(np.mean(deltas)))
-        es.append(float((max(deltas) - min(deltas)) / 2.0) if len(deltas) > 1 else 0.05)
+        es.append(float((max(deltas) - min(deltas)) / 2.0) if len(deltas) > 1 else 0.0)
     order = np.argsort(xs)
     xs = np.asarray(xs)[order]
     ys = np.asarray(ys)[order]
     es = np.asarray(es)[order]
 
-    fig2, ax = plt.subplots(figsize=(7.0, 4.2))
-    ax.axhspan(-0.1, 0.1, color='#9aa5b1', alpha=0.15, lw=0,
-               label=u'波长电机重复定位精度带（±0.1 nm）')
-    ax.axhline(0, color='#57606a', lw=0.8)
-    ax.errorbar(xs, ys, yerr=es, fmt='o', color='#1f6feb', ms=7, capsize=4,
-                lw=1.5, zorder=5, label=u'实测 Δ（均值，误差棒 = 两次复现半宽）')
-    for x, y in zip(xs, ys):
-        ax.annotate('%+.3f nm' % y, (x, y), textcoords='offset points',
-                    xytext=(9, 7), fontsize=9, color='#1f6feb')
+    fig2, ax = plt.subplots(figsize=(7.0, 4.0))
+    ax.axhline(0, color='#8b949e', lw=0.8, zorder=1)
+    b = a = None
     if len(xs) >= 2:
         b, a = np.polyfit(xs, ys, 1)
-        xx = np.linspace(xs.min() - 15, xs.max() + 15, 50)
-        ax.plot(xx, a + b * xx, '--', color='#bf8700', lw=1.2,
-                label=u'线性拟合：Δ = %.1e·λ %+.3f' % (b, a))
-    ax.set_xlabel(u'标称谱线波长 $\\lambda$ (nm)')
+        xx = np.linspace(xs.min() - 12, xs.max() + 12, 50)
+        ax.plot(xx, a + b * xx, '--', color='#bf8700', lw=1.3, zorder=3,
+                label=u'线性拟合')
+    ax.plot(xs, ys, 'o', color='#1f6feb', ms=6.5, zorder=5, label=u'实测 Δ')
+    for x, y, e in zip(xs, ys, es):
+        # 不确定度以文字随标签给出（不用误差棒）；标签避开拟合线一侧
+        _dy = 9 if (b is None or y >= a + b * x) else -16
+        ax.annotate(u'%+.3f ± %.3f' % (y, e), (x, y), textcoords='offset points',
+                    xytext=(11, _dy), fontsize=8.5, color='#1f3860')
+    if b is not None:
+        ax.text(0.985, 0.05, u'Δ = %.1e·λ %+.3f' % (b, a), transform=ax.transAxes,
+                ha='right', va='bottom', fontsize=8.5, color='#8a6d1a')
+    ax.set_xlabel(u'标称谱线波长 (nm)')
     ax.set_ylabel(u'波长偏差 Δ (nm)')
-    ax.set_title(u'Hg 灯波长标定：Δ = 实测峰位 - 标称值（光栅 1，2026-10-19）',
-                 loc='left')
-    ax.legend(frameon=False, loc='upper left', fontsize=8)
-    ax.text(0.99, 0.04,
-            u'全段 |Δ| ≤ %.2f nm < 0.1 nm 机械重复精度\n'
-            u'→ 标称波长可直接使用；或按最近谱线查表修正\n'
-            u'（要测 W 就设 W - Δ）' % float(np.max(np.abs(ys))),
-            transform=ax.transAxes, ha='right', va='bottom', fontsize=8.5,
-            color='#1a7f37',
-            bbox=dict(boxstyle='round,pad=0.35', fc='#f0f9f0', ec='#1a7f37', lw=0.6))
-    fig2.tight_layout(rect=(0.0, 0.05, 1.0, 1.0))
-    fig2.text(0.5, 0.012, foot_cal + u'　修正量约定：设 W → 设 (W - Δ)',
-              ha='center', va='bottom', fontsize=6.5, color='#444444')
+    ax.set_title(u'Hg 灯波长标定（光栅 1）', loc='left')
+    ax.legend(frameon=False, loc='upper left', fontsize=8.5, handlelength=1.6)
+    fig2.tight_layout(rect=(0.0, 0.045, 1.0, 1.0))
+    fig2.text(0.5, 0.008, foot_cal + u'｜Δ = 实测峰位 - 标称值',
+              ha='center', va='bottom', fontsize=6.5, color='#666666')
     p2 = os.path.join(out_dir, u'Hg标定_Delta-lambda曲线_%s.png' % stamp)
     fig2.savefig(p2, dpi=300)
     fig2.savefig(os.path.splitext(p2)[0] + '.pdf')
     plt.close(fig2)
     print(u'[ok] 图: %s（+ .pdf）' % p2)
+
+    # ---------- 图 3：最新宽扫（单联对数轴，与上两张同风格）----------
+    cands = [c for c in sorted(glob.glob(os.path.join(SNAP_DIR, 'spectrum_*.csv')))
+             if '_bins' not in c]
+    if cands:
+        wls, cps, csub, pk, tot, nrec, sig_f, meta = load(cands[-1])
+        if len(wls) >= 2:
+            i_pk = int(np.argmax(cps))
+            fig3, ax = plt.subplots(figsize=(7.0, 3.4))
+            ax.plot(wls, cps, '-', lw=1.4, color='#1f6feb', zorder=4)
+            ax.set_yscale('log')
+            ax.axvline(wls[i_pk], color='#d1242f', ls='--', lw=0.9, alpha=0.75,
+                       zorder=3)
+            ax.annotate(u'%.1f nm' % wls[i_pk], (wls[i_pk], cps[i_pk]),
+                        textcoords='offset points', xytext=(10, -2),
+                        fontsize=9, color='#d1242f')
+            ax.set_xlabel(u'波长 (nm)')
+            ax.set_ylabel(u'计数率 (cps)')
+            _rng = (u'%d–%d nm' % (round(wls.min()), round(wls.max()))
+                    if wls.min() < wls.max() - 1 else u'%.0f nm 附近' % wls.min())
+            ax.set_title(u'Hg 灯宽扫光谱（%s，步长 %.2g nm）'
+                         % (_rng, float(np.median(np.diff(wls)))), loc='left')
+            fig3.tight_layout(rect=(0.0, 0.05, 1.0, 1.0))
+            fig3.text(0.5, 0.008,
+                      u'HV -1000 V（Local 面板登记）｜入缝 10 um｜光栅 1｜'
+                      u'对数纵轴｜%s' % stamp,
+                      ha='center', va='bottom', fontsize=6.5, color='#666666')
+            p3 = os.path.join(out_dir, u'Hg标定_宽扫光谱_%s.png' % stamp)
+            fig3.savefig(p3, dpi=300)
+            fig3.savefig(os.path.splitext(p3)[0] + '.pdf')
+            plt.close(fig3)
+            print(u'[ok] 图: %s（+ .pdf）' % p3)
     return 0
 
 
