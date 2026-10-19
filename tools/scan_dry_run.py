@@ -1906,6 +1906,95 @@ def main():
             with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
                 f.write(_opt19i)
             sp_worker.emit = lambda obj: None
+
+        # ---- 19j 波长标定修正自动生效（2026-10-19，fun：把标定写进程序）----
+        # wl_cal：五点表（G1 三点插值 / G2 ≈常数），设 W → 设 W−Δ；
+        #   wlcal 标定扫描**不修正**（量原始偏差）；标定完自动回写配置。
+        print()
+        print('[19j] 波长标定修正（wl_cal）')
+        import wl_cal as _wlc19j
+        _wl_file_real = _wlc19j.WLCAL_FILE
+        _wlc19j.WLCAL_FILE = os.path.join(tmp, u'波长标定.json')
+        try:
+            # ① 数值：插值 / 钳位 / 分界 / 开关
+            check('19j G1 段中点插值（309.3 nm ≈ 253.65 与 365.02 两线均值 +0.0065）',
+                  abs(_wlc19j.delta_for(309.335, 1) - 0.0065) < 0.002,
+                  str(_wlc19j.delta_for(309.335, 1)))
+            check('19j G2 段 650 nm 处 ≈ +0.09（两点一致，段内近似常数）',
+                  abs(_wlc19j.delta_for(650, 2) - 0.090) < 0.002,
+                  str(_wlc19j.delta_for(650, 2)))
+            check('19j★ 分界 575 nm 归 G1、575.1 归 G2（按段取表，不跨段插值）',
+                  abs(_wlc19j.delta_for(575.0) - _wlc19j.delta_for(575.0, 1)) < 1e-9
+                  and abs(_wlc19j.delta_for(575.1) - _wlc19j.delta_for(575.1, 2)) < 1e-9,
+                  '')
+            check('19j 范围外钳端点不外推（100 nm → 首点 −0.003）',
+                  _wlc19j.delta_for(100, 1) == -0.003, str(_wlc19j.delta_for(100, 1)))
+            check('19j★ enabled=false → Δ=0（配置一键关停，回到老行为）',
+                  _wlc19j.delta_for(500, 1) != 0.0, '')
+            _d_off = _wlc19j.load()
+            _d_off['enabled'] = False
+            _wlc19j.save(_d_off)
+            check('19j★ 关停后 delta_for=0 / apply 原值透传',
+                  _wlc19j.delta_for(500, 1) == 0.0
+                  and _wlc19j.apply(500)[0] == 500.0, '')
+            _wlc19j.WLCAL_FILE = _wl_file_real          # 恢复真配置再重开
+            _wlc19j.WLCAL_FILE = os.path.join(tmp, u'波长标定.json')
+            os.path.exists(_wlc19j.WLCAL_FILE) and os.remove(_wlc19j.WLCAL_FILE)
+
+            # ② apply
+            _act, _dl, _g = _wlc19j.apply(500)
+            check('19j apply(500) → 实际值 = 500−Δ、段号 1、Δ>0',
+                  abs((500.0 - _act) - _dl) < 1e-9 and _g == 1 and _dl > 0,
+                  'act=%s dl=%s' % (_act, _dl))
+
+            # ③ do_scan 集成：下发值 = 标称 − Δ（fake.wl 记最后一次下发）
+            _fake19j = FakeInstrument()
+            _w19j = make_worker(_fake19j, tmp)
+            _ev19j = []
+            sp_worker.emit = _ev19j.append
+            _w19j.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                           'bwth': 14, 'bg_sub': 'none', 'tag': 'wlcal19j'})
+            _done19j = [e for e in _ev19j if e.get('t') == 'scan_done']
+            _dl502 = _wlc19j.delta_for(502, 1)
+            check('19j★ do_scan 下发值 = 标称 − Δ（自动修正生效）',
+                  bool(_done19j) and abs(_fake19j.wl - (502 - _dl502)) < 1e-4,
+                  'fake.wl=%s want=%s' % (_fake19j.wl, 502 - _dl502))
+
+            # ④ do_wlcal 不修正：量的就是原始偏差，下发的必须是标称网格值
+            _fake19k = FakeInstrument()
+            _w19k = make_worker(_fake19k, tmp)
+            _ev19k = []
+            sp_worker.emit = _ev19k.append
+            _w19k.do_wlcal(253.65, 0.4, 0.1)
+            _done19k = [e for e in _ev19k if e.get('t') == 'wlcal']
+            check('19j★ wlcal 标定扫描**不**应用修正（末点下发 = 标称 254.05）',
+                  bool(_done19k) and abs(_fake19k.wl - 254.05) < 1e-4,
+                  'fake.wl=%s' % _fake19k.wl)
+
+            # ⑤ 回写：替换同标称线 / 新线插入对应段 / 落盘生效
+            _msg, _d = _wlc19j.update_from_wlcal(546.07, 0.061)
+            _pts = {round(p[0], 2): p[1] for p in _d['grating1']}
+            check('19j★ 回写替换同标称线的 Δ（546.07 → +0.061）',
+                  _pts.get(546.07) == 0.061 and _msg.find('0.061') >= 0, _msg)
+            _msg2, _d2 = _wlc19j.update_from_wlcal(600.0, 0.05)
+            check('19j 新标称线插入所在段（600 → G2，且不影响 G1）',
+                  any(abs(p[0] - 600.0) < 1e-6 for p in _d2['grating2'])
+                  and not any(abs(p[0] - 600.0) < 1e-6 for p in _d2['grating1']),
+                  _msg2)
+            check('19j 回写落盘后 load 读到的就是新值',
+                  abs(_wlc19j.delta_for(546.07, 1) - 0.061) < 1e-9, '')
+
+            # ⑥ meta/cond 成对：wlcal= 配置版本（铁律：写读成对，用例 29 同款）
+            _ml19j = sp_worker.Worker._meta_line(_w19j, u'波长扫描（光谱）')
+            _pc19j = sp_worker._parse_cond_text(_ml19j)
+            check('19j★ wlcal= 配置版本写进数据头、parse 原样读回（成对维护）',
+                  _pc19j.get('wl_cal') is not None and len(_pc19j['wl_cal']) >= 8,
+                  _ml19j[-140:])
+            check('19j 标定配置进 cond 快照（配置更新会被基线比对提醒）',
+                  'wl_cal' in _w19j._cond_now(), str(_w19j._cond_now()))
+        finally:
+            _wlc19j.WLCAL_FILE = _wl_file_real
+            sp_worker.emit = lambda obj: None
         # ---------- 用例 20：2026-10-07 P0 三项修复的回归（别再退化）----------
         # 这三项都是"看起来没事、实际功能已废/有安全隐患"的类型：
         #   ① emit({...}, tag='ok') → TypeError，整段收尾事件丢失
@@ -3593,6 +3682,10 @@ def main():
           _d39a3.get('points') == 31, repr(_d39a3.get('points')))
 
     # --- 39b 自动选档探针：必须先把单色仪归到本次起始波长 ---
+    # ★ 2026-10-19：归位走 _set_wl，带标定修正 —— 600 nm 在 G2 段 Δ≈+0.09，
+    #   探针实际应停在 600−Δ（这正是"标定写进程序"生效的证据）。
+    import wl_cal as _wlc39b
+    _wlc39b_dl = _wlc39b.delta_for(600.0, 2)
     fk39b = FakeInstrument()
     wk39b = make_worker(fk39b, tmp)
     fk39b.wl = 500.0                      # 假设上一次扫描停在 500 nm（遗留位置）
@@ -3611,7 +3704,7 @@ def main():
     finally:
         sp_worker.emit = _emit37
     check('39b 自动选档探针先归到本次起始波长 600（不继承上次停留位置 500）',
-          len(_probe_wls) == 1 and abs(_probe_wls[0] - 600.0) < 1e-6,
+          len(_probe_wls) == 1 and abs(_probe_wls[0] - (600.0 - _wlc39b_dl)) < 1e-4,
           '探针时波长 = %s（上次遗留 500）' % (_probe_wls[:2],))
     check('39b 探针归位有日志说明（不是静默移动）',
           any('起始波长' in e.get('msg', '') for e in _evs39b if e.get('t') == 'log'),
@@ -3653,10 +3746,12 @@ def main():
           _done37(_evs39d).get('grating') == 2, repr(_done37(_evs39d).get('grating')))
 
     # --- 39d 源码锚点：探针归位与光栅回传都得在代码里（防被"优化"掉）---
+    # ★ 2026-10-19：归位改走 _set_wl（内含 ShamrockSetWavelength，且带标定修正），
+    #   锚点从裸 set 调用改为 helper 名 —— helper 不存在同样报警。
     _src39 = _insp.getsource(sp_worker.Worker.do_scan)
-    check('39d do_scan：自动选档探针前有 ShamrockSetWavelength 归位',
+    check('39d do_scan：自动选档探针前有 _set_wl 归位（内含设波长+标定修正）',
           '自动选档探针：单色仪先归到本次起始波长' in _src39
-          and _src39.index('ShamrockSetWavelength', _src39.index('want_bwth = int'))
+          and _src39.index('_set_wl(', _src39.index('want_bwth = int'))
           < _src39.index('probe = self.read_once()'))
     check('39d do_scan：scan_done 事件带 grating 字段（转塔实际位置）',
           "'grating': gr_end" in _src39 and 'ShamrockGetGrating' in _src39)
@@ -3686,12 +3781,17 @@ def main():
         return fk, evs
 
     # --- 40a 合法值：四项全下发，假仪器状态跟着变 ---
+    # ★ 2026-10-19：wl 下发带标定修正（500 → 500−Δ(500,G1)），这正是
+    #   "标定写进程序"生效的证据；其余三项不受影响。
+    import wl_cal as _wlc40
+    _dl40 = _wlc40.delta_for(500, 1)
     fk40a, ev40a = _opt40({'wl': 500, 'slit': 10, 'grating': 2, 'filter': 3})
     check('40a 合法值全部下发（wl/slit/grating/filter 都动了仪器）',
-          fk40a.wl == 500.0 and fk40a.grating == 2 and fk40a.filter == 3
+          abs(fk40a.wl - (500.0 - _dl40)) < 1e-4 and fk40a.grating == 2
+          and fk40a.filter == 3
           and getattr(fk40a, 'slit_um_set', None) == 10.0,
-          'wl=%s grating=%s filter=%s slit=%s'
-          % (fk40a.wl, fk40a.grating, fk40a.filter, fk40a.slit_um_set))
+          'wl=%s(标称500-Δ%.4f) grating=%s filter=%s slit=%s'
+          % (fk40a.wl, _dl40, fk40a.grating, fk40a.filter, fk40a.slit_um_set))
     check('40a 合法值不产生 issue', not any(e.get('t') == 'issue' for e in ev40a),
           repr([e.get('msg', '')[:40] for e in ev40a if e.get('t') == 'issue']))
 

@@ -1,0 +1,137 @@
+# -*- coding: utf-8 -*-
+"""波长标定修正 —— 把 Hg-Ar 灯标定结果写进光谱程序，自动生效（2026-10-19 fun 要求）
+
+标定结论（2026-10-19 五点实测，详见 docs/contract/仪器软硬件规格总表.md「波长标定」节）：
+
+    Δ = 实测峰位 − 标称值；修正规则：**设 W → 设 (W − Δ)**
+
+    光栅 1（λ ≤ 575 nm）：253.65 → −0.003｜365.02 → +0.016｜546.07 → +0.056
+                          （三点分段线性插值；范围外钳到端点，不外推）
+    光栅 2（λ > 575 nm）：576.96 → +0.091｜706.72 → +0.089（≈常数 +0.09）
+
+    ⚠ 两段是各自光栅的机械零位，**跨 575 nm 分界不连续** —— 按当前光栅选段，
+       不跨段插值（与 do_scan 自动换栅同一条分界规则）。
+
+界面（64 位）与后端（32 位 daemon）共用本模块（与 sp_optics 同一模式）。
+配置文件：<根>/波长标定.json；缺失/损坏时用内置默认表（DEFAULT），开箱即用。
+
+★ 边界：wlcal 标定扫描**不应用**本修正 —— 它量的就是原始偏差，修正了还怎么标。
+  本模块只服务"按标称值采谱"的路径（scan / tscan / darkscan / optics 设波长）。
+"""
+import io
+import json
+import os
+import time
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+WLCAL_FILE = os.path.join(BASE, '波长标定.json')
+
+# 内置默认表 = 2026-10-19 五点首标结果（配置文件缺失/损坏时的兜底）
+DEFAULT = {
+    'enabled': True,
+    'auto_update': True,          # wlcal 标定完是否自动回写配置
+    'updated': '2026-10-19',
+    'grating1': [[253.65, -0.003], [365.02, 0.016], [546.07, 0.056]],
+    'grating2': [[576.96, 0.091], [706.72, 0.089]],
+}
+
+# 光栅分界（与 sp_worker.GRATING_CROSS_NM 同值；本模块不 import 后端，避免环依赖）
+GRATING_CROSS_NM = 575.0
+
+
+def load():
+    """读配置；缺失/损坏 → 内置默认表（不因配置丢失而让修正 silently 失效）。"""
+    try:
+        with io.open(WLCAL_FILE, encoding='utf-8') as f:
+            d = json.load(f)
+        for k in ('grating1', 'grating2'):
+            pts = d.get(k)
+            if not pts or not isinstance(pts, list):
+                d[k] = [list(p) for p in DEFAULT[k]]
+            else:
+                d[k] = sorted([float(a), float(b)] for a, b in pts)
+        d.setdefault('enabled', True)
+        d.setdefault('auto_update', True)
+        d.setdefault('updated', '2026-10-19')
+        return d
+    except (IOError, ValueError, TypeError):
+        d = dict((k, (list(v) if isinstance(v, list) else v))
+                 for k, v in DEFAULT.items())
+        return d
+
+
+def save(d):
+    """写配置（人可读的 JSON；enabled/auto_update/updated 一并保留）。"""
+    d = dict(d)
+    d['updated'] = time.strftime('%Y-%m-%d %H:%M')
+    for k in ('grating1', 'grating2'):
+        d[k] = sorted([float(a), float(b)] for a, b in d.get(k, DEFAULT[k]))
+    with io.open(WLCAL_FILE, 'w', encoding='utf-8') as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    return d
+
+
+def grating_for(wl):
+    """按波长推断光栅段（与 do_scan 自动换栅同规则：λ ≤ 575 → G1，否则 G2）。"""
+    return 1 if float(wl) <= GRATING_CROSS_NM else 2
+
+
+def _interp(points, wl):
+    """分段线性插值；范围外**钳到端点**（不外推 —— 外推等于把未标定段当真值）。"""
+    if wl <= points[0][0]:
+        return points[0][1]
+    if wl >= points[-1][0]:
+        return points[-1][1]
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if x0 <= wl <= x1:
+            if x1 == x0:
+                return y0
+            return y0 + (y1 - y0) * (wl - x0) / (x1 - x0)
+    return points[-1][1]
+
+
+def delta_for(wl, grating=None):
+    """标称波长 wl 处的偏差 Δ（nm）。grating=None 时按波长推断段。
+
+    enabled=False（配置里手动关闭）时返回 0.0 —— 一键回到"不修正"老行为。
+    """
+    d = load()
+    if not d.get('enabled', True):
+        return 0.0
+    g = grating if grating in (1, 2) else grating_for(wl)
+    pts = d['grating1'] if g == 1 else d['grating2']
+    return _interp(pts, float(wl))
+
+
+def apply(wl, grating=None):
+    """标称 → 实际设定值。返回 (实际值, Δ, 段号)。
+
+    例：apply(500) → (499.990, +0.010, 1)（G1 段 500 nm 处插值 Δ）。
+    """
+    wl = float(wl)
+    dl = delta_for(wl, grating)
+    return wl - dl, dl, grating_for(wl)
+
+
+def update_from_wlcal(center, delta):
+    """wlcal 标定完回写配置：更新/新增该标称线的 Δ（fun：全自动 + 自动回写）。
+
+    策略：找与 center 差 <0.05 nm 的既有点 → 替换 Δ；否则插入并排序。
+    只动这一段（center 所在光栅段）的一个点，其他点与 enabled/auto_update 不动。
+    返回 (人读说明, 新配置 dict)。
+    """
+    d = load()
+    g = 'grating1' if float(center) <= GRATING_CROSS_NM else 'grating2'
+    pts = [list(p) for p in d[g]]
+    hit = False
+    for p in pts:
+        if abs(p[0] - float(center)) < 0.05:
+            p[1] = round(float(delta), 4)
+            hit = True
+            break
+    if not hit:
+        pts.append([round(float(center), 4), round(float(delta), 4)])
+    d[g] = sorted(pts, key=lambda p: p[0])
+    save(d)
+    return (u'%s 段 %.2f nm → Δ=%+.4f nm（后续扫描自动按新值修正）'
+            % ('G1' if g == 'grating1' else 'G2', float(center), float(delta))), d

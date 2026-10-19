@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(BASE, 'py32'))
 sys.path.insert(0, BASE)          # 根目录：sp_optics（人工登记的光学条件）
 import sp_lock  # noqa: E402  单实例锁：同一台仪器只能被一个程序占用
 import sp_optics  # noqa: E402  人工登记项（SDK 读不到的，如出口手动狭缝）
+import wl_cal  # noqa: E402  波长标定修正表（Hg-Ar 五点实测；设 W → 设 W−Δ）
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（三个程序共用，见该文件头注释）
 import sp_log  # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
 DLL_DIR = sp_paths.DLL_DIR        # 三级回退：环境变量 → <根>/dll → 开发工作区旧位置
@@ -48,6 +49,9 @@ COND_FIELDS = (
     ('flipper2',  '出口摆镜',   ''),
     ('exit_slit', '出口缝刻度', ''),
     ('bwth',      'BWTH',       ''),
+    # ★ 2026-10-19：标定配置版本也算测量条件 —— 配置更新（wlcal 回写/手工改）
+    #   后 Δ 映射变了，拿旧基线/旧谱比新数据会系统性错，必须提醒（只提醒不拦）。
+    ('wl_cal',    '标定配置',   ''),
     # ★ 2026-10-08（fun）：接线方式也算测量条件 —— 换个接法测到的不是同一个物理量，
     #   拿旧基线去扣同样没意义（与高压/狭缝同口径：只提醒，不拦）。
     ('trig_mode', '触发方式',   ''),
@@ -74,6 +78,8 @@ def _parse_cond_text(text):
         # 登记值可能是 '0（登记于 2026-09-23 09:50）' ⇒ 只取第一个 token
         ('exit_slit', r'出口缝刻度=([^\s（(]+)'),
         ('bwth',      r'BWTH=(\d+)'),
+        # 波长标定配置版本（2026-10-19 加）：值形如 '2026-10-19 22:45'（去空格后）
+        ('wl_cal',    r'wlcal=([0-9T:.\-]+)'),
     )
     for key, pat in pats:
         m = re.search(pat, text)
@@ -330,6 +336,8 @@ class Worker:
         #   生命周期：每个长任务由 @long_task 复位为 0，只有函数体显式设置才生效，
         #   跑完自动恢复 —— 避免上一个任务的值残留到下一个任务的文件头。
         self.hv_manual = 0.0
+        # 最后一次设波长时的标定修正量 Δ（nm；0=未修正/无修正）。数据头取用。
+        self.last_wl_delta = 0.0
         # ★ 必须是可重入锁（RLock），不是 Lock（2026-09-23 现场踩到死锁）：
         #   read_records() 会 `with io_lock:` 包住整段采集，
         #   而它内部又要调 fv('SCAN?')，fv() 自己也 `with io_lock:`。
@@ -497,6 +505,23 @@ class Worker:
                 return float(self.qy(c))
             except (TypeError, ValueError):
                 return None
+
+    def _set_wl(self, w):
+        """设波长，**自动应用五点标定修正**（2026-10-19 fun：标定结果写进程序）。
+
+        标称 W → 实际设 (W − Δ)，Δ 查 wl_cal（G1 三点插值 / G2 常数，配置可关）。
+        返回 (rc, Δ)。修正量同时记到 self.last_wl_delta，供数据头/日志取用。
+
+        ★ do_wlcal 标定扫描**不走这里**（它量的是原始偏差，修正了就没法标）——
+          wlcal 内部直接调 self.set('ShamrockSetWavelength', ...)。
+        ★ 修正失败（配置损坏等）不拦路：退回原值照常设，仪器优先于便利。
+        """
+        try:
+            w_set, dl, _g = wl_cal.apply(w)
+        except Exception:                               # noqa: BLE001
+            w_set, dl = float(w), 0.0
+        self.last_wl_delta = dl
+        return self.set('ShamrockSetWavelength', 0, ctypes.c_float(w_set)), dl
 
     # ---------- Shamrock ----------
     def probe_shamrock(self, timeout=120):
@@ -1630,8 +1655,10 @@ class Worker:
                             sp_optics.FILTER_MAX)})
             return
         if 'wl' in vals:
-            rc = self.set('ShamrockSetWavelength', 0, ctypes.c_float(vals['wl']))
-            emit({'t': 'log', 'msg': '波长 → %g nm%s' % (vals['wl'], _sham_ok_note(rc))})
+            rc, _dl = self._set_wl(vals['wl'])
+            _dl_note = (u'（标定修正 Δ=%+.3f nm）' % _dl) if _dl else u''
+            emit({'t': 'log', 'msg': '波长 → %g nm%s%s'
+                                  % (vals['wl'], _dl_note, _sham_ok_note(rc))})
         if 'slit' in vals:
             rc = self.set('ShamrockSetAutoSlitWidth', 0, 1, ctypes.c_float(vals['slit']))
             time.sleep(0.4)
@@ -1983,7 +2010,8 @@ class Worker:
                         else:
                             aborted = True
                         break
-                if self.set('ShamrockSetWavelength', 0, ctypes.c_float(w)) != SHAMROCK_OK:
+                _rc, _dl = self._set_wl(w)
+                if _rc != SHAMROCK_OK:
                     emit({'t': 'log', 'msg': '  %.1f nm 设波长失败，跳过' % w})
                     continue
                 time.sleep(0.6)
@@ -2226,6 +2254,13 @@ class Worker:
         except Exception:
             pass
         parts.append('BWTH=%s bins=%d window=%.3fs' % (self.qy('BWTH?') or '?', NBINS, self.rec_window))
+        # ---- 波长标定配置版本（2026-10-19）：配置更新 ⇒ 波长映射变了，
+        #   与旧数据/旧基线不可直接比（_parse_cond_text ↔ 本处成对，用例 29 钉死）
+        try:
+            _wlc = wl_cal.load()
+            parts.append('wlcal=%s' % (_wlc.get('updated', '?') or '?').replace(' ', 'T'))
+        except Exception:
+            pass
         return '  '.join(parts)
 
     # ============================================================
@@ -2280,6 +2315,11 @@ class Worker:
             _b = self.qy('BWTH?')
             if _b is not None:
                 d['bwth'] = str(int(_b))
+        except Exception:
+            pass
+        # 标定配置版本：与 _meta_line 的 wlcal= 成对（成对维护，改一侧跑用例 29）
+        try:
+            d['wl_cal'] = (wl_cal.load().get('updated') or '').replace(' ', 'T')
         except Exception:
             pass
         # 接线方式也进条件比对：换个接法测出来的东西不是同一个物理量，
@@ -2478,6 +2518,8 @@ class Worker:
                 emit({'t': 'log', 'msg': '收到中止请求，标定扫描停止'})
                 break
             w = round(x, 4)
+            # ★ 标定扫描**故意不走 _set_wl**（2026-10-19）：这里量的就是原始
+            #   偏差，应用了修正还怎么标？直接按网格标称值下发。
             rc = self.set('ShamrockSetWavelength', 0, ctypes.c_float(w))
             if rc is None or rc != SHAMROCK_OK:
                 x += step
@@ -2513,6 +2555,22 @@ class Worker:
               'bg': bg, 'delta': delta, 'trusted': ok, 'file': os.path.basename(csv_path)})
         log_to_file('波长标定 %.2f nm：峰位 %.4f，Δ=%+.4f nm%s'
                     % (center, peak_nm, delta, '' if ok else '（峰在边界，需复查）'))
+        # ★ 2026-10-19（fun：全自动 + 标定自动回写）—— 标定完把新 Δ 写进
+        #   wl_cal 配置，后续 scan/tscan/optics 设波长自动按新值修正。
+        #   三条纪律：① 峰在边界（不可信）不写；② auto_update 配置关着不写；
+        #   ③ 回写失败只提示、不影响本次标定结果（结果已在 CSV 里）。
+        if ok:
+            try:
+                _wlc = wl_cal.load()
+                if _wlc.get('auto_update', True):
+                    _msg, _ = wl_cal.update_from_wlcal(center, delta)
+                    emit({'t': 'log',
+                          'msg': '标定配置已自动更新：%s' % _msg})
+                    log_to_file('标定配置自动更新：%s' % _msg)
+            except Exception as e:                        # noqa: BLE001
+                emit({'t': 'log',
+                      'msg': '标定配置回写失败：%r（不影响本次标定结果，'
+                             '可手工编辑 波长标定.json）' % e})
 
     # ---------- 波长扫描（光谱采谱） ----------
     # 与 do_wlcal 的关系：do_wlcal 是"在已知谱线附近小范围扫，只为求偏差 Δ"；
@@ -2792,7 +2850,7 @@ class Worker:
             #   让选窗依据来自本次波段的光强。代价 0.35 s 定位 + settle，一次性。
             #   ⚠ 归位失败不拦扫描（第一点处会重设波长并如实报错），只提示"可能偏保守"。
             _probe_w = wls[0]
-            _rc = self.set('ShamrockSetWavelength', 0, ctypes.c_float(_probe_w))
+            _rc, _dl = self._set_wl(_probe_w)
             if _rc == SHAMROCK_OK:
                 time.sleep(c['settle'])
                 emit({'t': 'log', 'msg': '自动选档探针：单色仪先归到本次起始波长 '
@@ -3158,7 +3216,7 @@ class Worker:
                                 % (w, want_g))
 
                     t_a = time.time()
-                    rc = self.set('ShamrockSetWavelength', 0, ctypes.c_float(w))
+                    rc, _dl = self._set_wl(w)
                     if rc is None or rc != SHAMROCK_OK:
                         emit({'t': 'log', 'msg': '  %.3f nm 设波长失败(rc=%s)，跳过' % (w, rc)})
                         fail_pts += 1
@@ -3488,7 +3546,7 @@ class Worker:
         # ---- 波长就位 ----
         wl_act = 0.0
         if wl_set is not None:
-            rc = self.set('ShamrockSetWavelength', 0, ctypes.c_float(wl_set))
+            rc, _dl = self._set_wl(wl_set)
             if rc is None or rc != SHAMROCK_OK:
                 emit({'t': 'issue', 'msg': '设定波长 %.3f nm 失败(rc=%s) → 中止' % (wl_set, rc)})
                 return

@@ -2411,6 +2411,34 @@ class App:
                  justify='left').pack(anchor='w', padx=8, pady=(2, 0))
         self._sync_hv_mode(save=False)
 
+    def _sync_wl_cal(self):
+        """刷新「波长标定修正」状态行（2026-10-19，wl_cal 五点表）。
+
+        三态：已启用（绿常态）/ 未启用（黄：设波长按标称原值下发）/
+        读取失败（红）。 optics 应用后、页构建时各刷一次。
+        """
+        if getattr(self, 'lbl_wl_cal', None) is None:
+            return
+        try:
+            import wl_cal
+            d = wl_cal.load()
+            if not d.get('enabled', True):
+                self.lbl_wl_cal.configure(
+                    text=u'⚠ 波长标定修正未启用：设波长按标称原值下发'
+                         u'（要恢复就把 波长标定.json 的 enabled 改回 true）',
+                    fg=C_WARN)
+                return
+            g1, g2 = d['grating1'], d['grating2']
+            self.lbl_wl_cal.configure(
+                text=u'波长标定修正已启用（配置 %s）：设 W 自动设 W−Δ；'
+                     u'光栅 1（≤575 nm）Δ %+.3f ~ %+.3f nm；'
+                     u'光栅 2（>575 nm）Δ ≈ %+.3f nm'
+                     % (d.get('updated', '?'), g1[0][1], g1[-1][1], g2[0][1]),
+                fg=C_TEXT)
+        except Exception as e:                           # noqa: BLE001
+            self.lbl_wl_cal.configure(text=u'波长标定修正状态读取失败：%r' % e,
+                                      fg=C_BAD)
+
     def _sync_hv_mode(self, save=True):
         """增压/触发方式改动 → 存盘 + 联动（Local 时置灰高压按钮）。
 
@@ -2791,6 +2819,12 @@ class App:
                          '光栅：1 = 闪耀 300 nm（UV 段最优）　2 = 闪耀 850 nm（可见-近红外最优）'
                          '　·　两片效率分界约 %.0f nm　·　第 3 位空置' % grating_cross_nm()),
                  bg=C_BG, fg=sem_fg('const'), font=sem_font('const')).pack(anchor='w', padx=8, pady=(0, 6))
+        # ★ 2026-10-19：波长标定修正状态行（wl_cal 五点表）—— 是否启用、配置版本、
+        #   两段 Δ 概要。三态行（已启用/未启用/读取失败），颜色按语义、不走 sem()。
+        self.lbl_wl_cal = tk.Label(opt, text='', bg=C_BG, fg=C_TEXT,
+                                   font=F_CAPTION, wraplength=560, justify='left')
+        self.lbl_wl_cal.pack(anchor='w', padx=8, pady=(0, 6))
+        self._sync_wl_cal()
 
         # 出口手动狭缝：程序读不到（无电机/无编码器），只能人工读刻度后登记
         opt2 = tk.LabelFrame(box, text=' 出口狭缝（手动 · 程序读不到） ',
@@ -4312,7 +4346,9 @@ class App:
                 parts.append('%s=%s' % (key, ('%g' % v) if isinstance(v, float) else v))
         if parts:
             self.send('optics:' + ','.join(parts))
-            self._log('光学参数已下发：%s' % ','.join(parts))
+            self._log('光学参数已下发：%s（波长已按五点标定自动修正 W−Δ）'
+                      % ','.join(parts))
+            self._sync_wl_cal()
 
     def on_close(self):
         """关窗即可 —— **常驻服务继续运行，仪器保持连接**，下次打开秒连。
