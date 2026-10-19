@@ -2370,11 +2370,23 @@ class Worker:
         return wls[i] + 0.5 * (y0 - y2) / den * step, y1, True
 
     @long_task
-    def do_wlcal(self, center=253.65, span=2.0, step=0.1):
+    def do_wlcal(self, center=253.65, span=2.0, step=0.1, hv_manual=0.0):
         # ★★ 控制序号第一行就拍（2026-10-08）—— 与其余长任务统一。
         #   原来只在扫描循环前拍 seq0、且只用裸 abort_seq 比对，**不认终止**。
         seq0 = self.abort_seq
         term0 = self.terminate_seq
+        # ★ 2026-10-19（fun）：Local 手动增压时登记「本次面板实际高压」——
+        #   与 do_darkbase / do_scan 完全同一套机制（hv_manual）。
+        #   位置约束：seq0/term0 之后、任何 _meta_line()/_cond_now() 之前；
+        #   @long_task 装饰器负责进出任务时归零/恢复，防串味。
+        #   ★ 标定为什么也必须登记：Local 面板控压时 AUX2 与真实高压无关，
+        #     拿 AUX2 读数做前置判据 = 拿假数下结论（面板已到 −1000V 也会被
+        #     误拒；AUX2 残留 7.24V 而面板在 −500V 会被误过），数据头的 HV
+        #     同样是假数。详见 _hv_manual_eff() 的注释。
+        try:
+            self.hv_manual = float(hv_manual or 0.0)
+        except (TypeError, ValueError):
+            self.hv_manual = 0.0
         # ★ 2026-10-09：监测在跑时拒绝（与 do_scan 同一道门禁）
         if self.mon.get('on'):
             emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再做波长标定'
@@ -2387,8 +2399,32 @@ class Worker:
         gr = ctypes.c_int(0); self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
         fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
         sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
-        a = self.fv('AUX2?')
-        hv = -abs(a) * HV_SCALE if a is not None else 0.0
+        # 高压判据按增压方式分流（2026-10-19，fun：手动调高压模式下标定程序
+        # 不能读自动控制的值）：
+        #   Remote（程序控压）→ AUX2 实读，读数即真值，维持原硬检查；
+        #   Local（面板电位器）→ 程序读不到面板高压，只认 hv_manual 登记值；
+        #     未登记直接拒绝 —— 不拿 AUX2 假数放行，也不产出 HV 不可信的标定。
+        try:
+            _hvmode = sp_optics.acq_mode()[1]
+        except Exception:
+            _hvmode = 'remote'
+        hv_registered = False
+        if _hvmode == 'local':
+            _hvm = self._hv_manual_eff()
+            if not _hvm:
+                emit({'t': 'issue',
+                      'msg': '增压方式 = Local（面板电位器手动）：程序读不到面板上的真实高压，'
+                             '而波长标定的前置检查必须有一个可信的高压值。\n'
+                             '   请带上本次面板实际读数重跑：'
+                             'wlcal:253.65,2.0,0.1,hv_manual=-1000\n'
+                             '   （GUI「波长标定」会弹框登记；不登记不启动 —— '
+                             '宁可不跑，也不拿 AUX2 残留假数放行、写进数据头）'})
+                return
+            hv = _hvm
+            hv_registered = True
+        else:
+            a = self.fv('AUX2?')
+            hv = -abs(a) * HV_SCALE if a is not None else 0.0
         bad = []
         if gr.value != 1:
             bad.append('光栅=%d（应为 1，闪耀 300 nm 覆盖 UV）' % gr.value)
@@ -2397,7 +2433,8 @@ class Worker:
         if abs(sw.value - STD_SLIT) > 0.5:
             bad.append('狭缝=%.1f µm（应为 10）' % sw.value)
         if abs(hv) < 800:
-            bad.append('高压=%.0f V（应在工作点 −1000 V）' % hv)
+            bad.append('高压=%.0f V（应在工作点 −1000 V）%s'
+                       % (hv, '〔面板人工登记〕' if hv_registered else ''))
         if bad:
             for b in bad:
                 emit({'t': 'issue', 'msg': '前置条件不满足：' + b})
@@ -4104,11 +4141,28 @@ def _c_wlcal(w, arg):
 
         wlcal                  → 默认 253.65 / ±2 nm / 0.1 nm
         wlcal:253.65,2.0,0.1   → 中心, 半宽, 步长（**位置参数**，不是 k=v）
+        wlcal:253.65,2.0,0.1,hv_manual=-1000
+                               → 附带 Local 手动增压的本次面板实际高压登记
+                                 （Remote 模式该值被忽略，以 AUX2 实测为准）
     """
     center, span, step = 253.65, 2.0, 0.1
+    hv_manual = 0.0
     if arg:
         try:
-            ps = [float(x) for x in arg.split(',')]
+            # 位置参数与 k=v 混写：hv_manual 走 kv，其余按位置。
+            # ★ 2026-10-19：原来直接 float() 整个逗号列表 —— 带上 hv_manual=-1000
+            #   会解析失败并**静默退回默认值**（参数丢了还不报错）。
+            pos, hv_s = [], ''
+            for seg in arg.split(','):
+                if '=' in seg:
+                    k, v = seg.split('=', 1)
+                    if k.strip() == 'hv_manual':
+                        hv_s = v.strip()
+                else:
+                    pos.append(seg)
+            if hv_s:
+                hv_manual = float(hv_s)
+            ps = [float(x) for x in pos]
             center = ps[0]
             if len(ps) > 1:
                 span = ps[1]
@@ -4116,7 +4170,7 @@ def _c_wlcal(w, arg):
                 step = ps[2]
         except (ValueError, IndexError):
             pass
-    w.do_wlcal(center, span, step)
+    w.do_wlcal(center, span, step, hv_manual=hv_manual)
 
 
 # ------------------------------- 扫描 ----------------------------------

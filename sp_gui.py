@@ -4101,9 +4101,18 @@ class App:
                 '· 高压已在 −1000 V、狭缝 10 µm、光栅 1\n\n'
                 '继续？'):
             return
+        # ★ 2026-10-19：Local 手动增压时登记本次面板实际高压（与波长扫描/暗本底
+        #   共用同一个弹框 _ask_hv_manual；Remote 模式它直接放行、不弹窗）。
+        #   不登记 → 后端拒绝启动（Local 下 AUX2 是假数，不能当前置判据）。
+        ok, hvm = self._ask_hv_manual('本次波长标定')
+        if not ok:
+            return
         self.pbar['value'] = 0
         self.aux_task = '波长标定'
-        self.send('wlcal:253.65,2.0,0.1')
+        cmd = 'wlcal:253.65,2.0,0.1'
+        if hvm:
+            cmd += ',hv_manual=%g' % hvm
+        self.send(cmd)
 
     def do_darkbase(self):
         # ★ 2026-10-09：独占仪器的动作，先过统一门禁（原来一个检查都没有）

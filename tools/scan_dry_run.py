@@ -1779,6 +1779,77 @@ def main():
             with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
                 f.write(_opt19f)
             sp_worker.emit = lambda obj: None
+
+        # ---- 19h Local 手动增压下的波长标定：高压判据换成登记值（2026-10-19）----
+        # 背景（fun 原话）："手动调高压模式下的标定程序需要修改一下，该程序读取的
+        #   还是自动控制下的值"。do_wlcal 原本用 AUX2? 实读判高压 —— 那在 Local
+        #   面板控压下是**假数**：面板已到 −1000 V 也会被误拒（AUX2 无人驱动读 0），
+        #   AUX2 残留 7.24 V 而面板在 −500 V 会被误过；数据头 HV 同样是假数。
+        # 口径（与 do_darkbase / do_scan 同一套 hv_manual 机制）：
+        #   · Local  → 只认 hv_manual 登记值；未登记直接拒，不拿假数放行；
+        #   · Remote → AUX2 实读，维持原硬检查不变。
+        def wlcal_with(hvmode, aux2, hv_manual):
+            ev = []
+            sp_worker.emit = ev.append
+            fake = FakeInstrument()
+            fake.aux2 = aux2
+            wq = make_worker(fake, tmp)
+            _fv = wq.fv
+            wq.fv = lambda c: (aux2 if c == 'AUX2?' else _fv(c))
+            wq.do_wlcal(253.65, 2.0, 0.1, hv_manual=hv_manual)
+            msgs = '\n'.join(e.get('msg', '') for e in ev)
+            done = [e for e in ev if e.get('t') == 'wlcal']
+            return msgs, (done[0] if done else {})
+
+        _opt19h = open(sp_optics.FILE, encoding='utf-8').read()
+        try:
+            def _set_hvmode_19h(mode):
+                with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+                    json.dump({'exit_slit_manual': '25', 'trig_mode': 'B',
+                               'hv_mode': mode, 'updated': '', 'note': ''},
+                              f, ensure_ascii=False)
+
+            _set_hvmode_19h('local')
+            # ① 未登记 → 拒；且 AUX2 摆着 7.24 V（看着就像 −1000 V）也照拒 ——
+            #    证明判据已经不是 AUX2（这条最有判别力：改前它会放行）
+            m_nr, d_nr = wlcal_with('local', 7.24, 0.0)
+            check('19h★ local 未登记高压 → 拒绝标定（AUX2 摆 7.24V 也不放行）',
+                  not d_nr and 'hv_manual' in m_nr, m_nr[-90:])
+            check('19h local 拒绝文案点明"程序读不到面板真实高压"',
+                  '读不到' in m_nr, m_nr[-90:])
+            # ② local + 登记 −1000（AUX2=0）→ 过检查、扫完、出结果
+            m_r, d_r = wlcal_with('local', 0.0, -1000.0)
+            check('19h★ local + 登记 −1000 → 标定跑完出结果（AUX2=0 不再误拒）',
+                  bool(d_r), m_r[-90:])
+            check('19h★ 背景点正常读出（修复前这里就抛 TypeError，见 19e-2）',
+                  '背景点' in m_r, m_r[-90:])
+            # ③ local + 登记 −500（偏离工作点）→ 仍拒：登记值真的参与 ≥800V 检查
+            m_r5, d_r5 = wlcal_with('local', 0.0, -500.0)
+            check('19h★ local + 登记 −500 → 仍拒（登记值参与检查，不是摆设）',
+                  not d_r5 and '-500' in m_r5, m_r5[-90:])
+            # ④ Remote 路径不能被改坏：AUX2 工作点放行、AUX2=0 硬拒
+            _set_hvmode_19h('remote')
+            m_rem, d_rem = wlcal_with('remote', 7.24, 0.0)
+            check('19h★ Remote + AUX2 工作点 → 照旧放行', bool(d_rem), m_rem[-90:])
+            m_rem0, d_rem0 = wlcal_with('remote', 0.0, 0.0)
+            check('19h★ Remote + AUX2=0 → 照旧硬拒（前置检查没被放松）',
+                  not d_rem0 and '高压' in m_rem0, m_rem0[-90:])
+            # ⑤ _hv_manual_eff 口径：登记值只在 local 下生效
+            _set_hvmode_19h('local')
+            wq19h = make_worker(FakeInstrument(), tmp)
+            wq19h.hv_manual = -1000.0
+            check('19h local + 登记 → _hv_manual_eff 返回登记值（负号归一到面板口径）',
+                  wq19h._hv_manual_eff() == -1000.0, str(wq19h._hv_manual_eff()))
+            wq19h.hv_manual = 0.0
+            check('19h local 未登记 → _hv_manual_eff 返回 0（调用方据此拒绝）',
+                  wq19h._hv_manual_eff() == 0.0, str(wq19h._hv_manual_eff()))
+            _set_hvmode_19h('remote')
+            check('19h Remote 下登记值被忽略（以 AUX2 实测为准）',
+                  wq19h._hv_manual_eff() == 0.0, str(wq19h._hv_manual_eff()))
+        finally:
+            with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+                f.write(_opt19h)
+            sp_worker.emit = lambda obj: None
         # ---------- 用例 20：2026-10-07 P0 三项修复的回归（别再退化）----------
         # 这三项都是"看起来没事、实际功能已废/有安全隐患"的类型：
         #   ① emit({...}, tag='ok') → TypeError，整段收尾事件丢失
@@ -2208,6 +2279,9 @@ def main():
             ('hv:-1000', 'do_hv', (-1000.0,)),
             ('wlcal', 'do_wlcal', (253.65, 2.0, 0.1)),
             ('wlcal:546.07,1.5,0.05', 'do_wlcal', (546.07, 1.5, 0.05)),
+            # ★ 2026-10-19：hv_manual 混写不能把位置参数挤掉（改前 float('hv_manual=-1000')
+            #   抛异常 → 静默退回默认值，296.73 会变成 253.65 还不报错）
+            ('wlcal:296.73,hv_manual=-980', 'do_wlcal', (296.73, 2.0, 0.1)),
             ('scan:start=400,stop=410,step=2,nrec=1', 'do_scan',
              ({'start': '400', 'stop': '410', 'step': '2', 'nrec': '1'},)),
             ('tscan:wl=cur,n=5', 'do_tscan', ({'wl': 'cur', 'n': '5'},)),
