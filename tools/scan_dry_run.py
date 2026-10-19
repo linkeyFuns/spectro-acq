@@ -1711,6 +1711,17 @@ def main():
         check('19e 波长标定 do_wlcal 仍保留高压硬检查（标定需要真实信号）',
               "abs(hv) < 800" in src_wlcal and 'bad.append' in src_wlcal.split('abs(hv) < 800')[1][:80],
               '')
+        # ---- 19e-2 read_once 解包（2026-10-19 修 GUI 标定按钮必崩）----
+        # 现象：点「波长标定」约 14 秒后结束、无结果。根因：read_once() 返回
+        #   (cps, 总计数) 二元组，do_wlcal 整段按旧约定当标量用 ⇒ 背景点
+        #   '%.0f' % (cps, tot) 抛 TypeError；counts.append(c) 存 tuple 会让
+        #   find_peak 的 c - bg 再抛一次。
+        # 为什么 40 组用例没抓到：上面的路由用例只测 dispatch→参数解析，
+        #   不跑函数体；这条静态断言把"解包必须落在源码里"钉住。
+        check('19e-2★ do_wlcal 背景点按 b[0] 解包 read_once',
+              'bg = b[0] if b else 0.0' in src_wlcal, '')
+        check('19e-2★ do_wlcal 扫描循环按 c[0] 存 cps',
+              'counts.append(c[0])' in src_wlcal, '')
 
         # ---- 19f 真机实际接法的那条分支（2026-10-09 补）----
         # 用例 34i 只查了"源码里有没有『增压方式登记为』这句话"。但**字符串在**

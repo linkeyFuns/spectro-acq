@@ -2411,7 +2411,11 @@ class Worker:
         self.set('ShamrockSetWavelength', 0, ctypes.c_float(bg_wl))
         time.sleep(1.2)
         b = self.read_once()
-        bg = b if b else 0.0
+        # ★ 2026-10-19：read_once() 返回 (cps, 总计数) **二元组**（见其定义），
+        #   必须取 [0]。原来直接拿整个 tuple 当标量 ⇒ '%.0f cps' % (cps, tot)
+        #   抛 TypeError('must be real number, not tuple') —— GUI「波长标定」
+        #   按钮点下去约 14 秒后崩、无任何结果（daemon 日志 18:55:34 可见）。
+        bg = b[0] if b else 0.0
         emit({'t': 'log', 'msg': '背景点 %.2f nm: %.0f cps' % (bg_wl, bg)})
 
         wls, counts = [], []
@@ -2436,9 +2440,11 @@ class Worker:
             c = self.read_once()
             if c is not None:
                 wls.append(w)
-                counts.append(c)
+                # ★ 2026-10-19：同上，read_once() 是 (cps, 总计数)，只存 cps。
+                #   存整个 tuple 会让 find_peak 的 c - bg 再抛一次 TypeError。
+                counts.append(c[0])
             emit({'t': 'progress', 'what': 'wlcal', 'done': len(wls), 'total': n_point,
-                  'text': '%.2f nm  %.0f cps' % (w, c if c else 0)})
+                  'text': '%.2f nm  %.0f cps' % (w, c[0] if c else 0)})
             x += step
 
         if len(wls) < 5:
