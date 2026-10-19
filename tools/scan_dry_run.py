@@ -381,6 +381,17 @@ def main():
         _f.write(u'{"exit_slit_manual": "25", "trig_mode": "B", '
                  u'"hv_mode": "remote", "updated": "2026-10-09 00:00", "note": ""}')
     _opt_real_before = _fp_one(_real_opt_file)
+    # ★★ 2026-10-20：把 wl_cal 的「波长标定.json」**也**沙箱到 tmp。
+    #   发现经过：跑完自测后 git 显示根目录 波长标定.json 的 updated 被改成当天 ——
+    #   只有 do_wlcal 会写它（标定完自动回写），而 19h / 19k 都会跑 do_wlcal，
+    #   这两处**都没有**像 19j 那样临时改 WLCAL_FILE ⇒ 直接写到了真机配置上。
+    #   这次 Δ 值侥幸没变（假峰落在边界没写成），但这是同一类沙箱泄漏：
+    #   下一次假峰落在中间，真机的五点修正表就会被合成数据覆盖。
+    #   ⚠ 内置默认表 DEFAULT 与真机配置数值一致 ⇒ 沙箱后 19j 的插值断言照样成立。
+    import wl_cal as _wlc_sbx
+    _real_wlcal_file = _wlc_sbx.WLCAL_FILE
+    _wlcal_real_before = _fp_one(_real_wlcal_file)
+    _wlc_sbx.WLCAL_FILE = os.path.join(tmp, u'波长标定.json')
     # ★★ 2026-10-10（血的教训）：「撤销沙箱」以前**只写在 finally 里**，
     #   而用例 36/37/38 是**在 finally 之后**追加的 —— 那几条用例跑的时候沙箱
     #   已经撤掉、tmp 也删了，于是它们直接读写**真实文件**：
@@ -391,15 +402,18 @@ def main():
     #     后调用者拿到真正的 after 值；用例 36/37/38 从此也在沙箱内。
     _bg_in_real_after = None
     _opt_real_after = None
+    _wlcal_real_after = None
 
     def _undo_sandbox():
-        nonlocal _bg_in_real_after, _opt_real_after
+        nonlocal _bg_in_real_after, _opt_real_after, _wlcal_real_after
         sp_worker.BASE = _real_base            # ★ 先摘掉 BASE 沙箱，再删 tmp
         _bg_in_real_after = _fp_bg(_real_base)
         # ★ 先摘掉 sp_optics 沙箱，再删 tmp（否则 FILE 指向一个即将消失的目录）
         sp_optics.BASE = _real_opt_base
         sp_optics.FILE = _real_opt_file
         _opt_real_after = _fp_one(_real_opt_file)
+        _wlc_sbx.WLCAL_FILE = _real_wlcal_file
+        _wlcal_real_after = _fp_one(_real_wlcal_file)
 
     try:
         print('=' * 64)
@@ -1915,6 +1929,12 @@ def main():
         import wl_cal as _wlc19j
         _wl_file_real = _wlc19j.WLCAL_FILE
         _wlc19j.WLCAL_FILE = os.path.join(tmp, u'波长标定.json')
+        # ★ 2026-10-20：wl_cal 也进了全局沙箱后，前面的用例（19h）跑 do_wlcal 会
+        #   **自动回写**一份合成配置到这个 tmp 文件；而 19j 要断言的是真机五点表的
+        #   插值结果 ⇒ 先清掉，让 load() 回落到内置默认表 DEFAULT
+        #   （DEFAULT 与真机 波长标定.json 数值一致，见 wl_cal.py 头注释）。
+        if os.path.exists(_wlc19j.WLCAL_FILE):
+            os.remove(_wlc19j.WLCAL_FILE)
         try:
             # ① 数值：插值 / 钳位 / 分界 / 开关
             check('19j G1 段中点插值（309.3 nm ≈ 253.65 与 365.02 两线均值 +0.0065）',
@@ -1994,6 +2014,232 @@ def main():
                   'wl_cal' in _w19j._cond_now(), str(_w19j._cond_now()))
         finally:
             _wlc19j.WLCAL_FILE = _wl_file_real
+            sp_worker.emit = lambda obj: None
+        # ---- 19k 统一模式控制（2026-10-20，fun 要求：核对 + 优化 + 四类场景跑通）----
+        # 改造前的四个隐患，逐条钉死：
+        #   ① trig_mode 只是登记标签，**不进采集路径**（选 A 也走 B 的自触发时序）；
+        #   ② hv 判据 do_scan / do_tscan 各抄一份，do_darkbase / do_darkscan 一份都没有；
+        #   ③ 每个任务各自现读 json ⇒ 任务中途改配置 = 同一份数据两套口径；
+        #   ④ 模式值非法被 acq_mode() 静默回退默认 ⇒ 判据全程用错且不报错。
+        print('\n[19k] 模式控制矩阵：增压方式×任务 / 触发切换 / 异常模式 / 连续多任务')
+        _opt19k = open(sp_optics.FILE, encoding='utf-8').read()
+        _DONE19K = ('scan_done', 'tscan_done', 'baseline', 'baseline_scan', 'wlcal')
+
+        def _set19k(trig, hv):
+            with open(sp_optics.FILE, 'w', encoding='utf-8') as _f:
+                json.dump({'exit_slit_manual': '25', 'trig_mode': trig,
+                           'hv_mode': hv, 'updated': '', 'note': ''},
+                          _f, ensure_ascii=False)
+
+        def _run19k(fn, trig, hv, **kw):
+            """在指定模式下跑一个任务 → (全部文本, 有没有产出结果事件, worker)"""
+            _set19k(trig, hv)
+            _ev = []
+            sp_worker.emit = _ev.append
+            _w = make_worker(FakeInstrument(), tmp)
+            try:
+                getattr(_w, fn)(**kw)
+            finally:
+                sp_worker.emit = lambda obj: None
+            _msgs = u'\n'.join(e.get('msg', '') for e in _ev)
+            _done = bool([e for e in _ev if e.get('t') in _DONE19K])
+            return _msgs, _done, _w
+
+        try:
+            # ===== 场景 1：增压方式 × 测试类型 矩阵 =====
+            # 连续谱(scan) / 单点(tscan) / 暗本底(darkbase·darkscan) / 标定(wlcal)
+            _m, _d, _w = _run19k('do_scan', 'B', 'remote',
+                                 cfg={'start': 500, 'stop': 502, 'step': 1,
+                                      'nrec': 1, 'bwth': 14})
+            check('19k① remote × 连续谱扫描：跑完并回执模式组合',
+                  _d and u'本次模式：触发=B' in _m and u'增压=remote' in _m, _m[-120:])
+
+            _m, _d, _w = _run19k('do_tscan', 'B', 'remote',
+                                 cfg={'wl': 'cur', 'n': 3, 'nrec': 1, 'bwth': 14})
+            check('19k① remote × 单点时间扫描：跑完并回执模式组合',
+                  _d and u'本次模式：触发=B' in _m, _m[-120:])
+
+            _m, _d, _w = _run19k('do_darkbase', 'B', 'remote', n=4)
+            check('19k①★ remote × 暗本底：跑完且**有**模式回执（改造前这里一份判据都没有）',
+                  _d and u'本次模式：触发=B' in _m, _m[-120:])
+
+            # ⚠ 至少 3 点 —— 少于 3 点 darkscan 会判"有效点太少"不落基线（那是既有口径）
+            _m, _d, _w = _run19k('do_darkscan', 'B', 'remote',
+                                 start=500, stop=510, step=5, nrec=1, bwth=14)
+            check('19k①★ remote × 暗本底扫描：同样有模式回执',
+                  _d and u'本次模式：触发=B' in _m, _m[-120:])
+
+            # local + 已登记 → 四类任务都该跑完，且数据头/判据认登记值
+            _m, _d, _w = _run19k('do_scan', 'B', 'local',
+                                 cfg={'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                                      'bwth': 14, 'hv_manual': -1000})
+            check('19k① local（已登记）× 连续谱：跑完且认登记值',
+                  _d and u'实际高压已登记 -1000 V' in _m, _m[-120:])
+            check('19k①★ local 已登记时**不报**"无增益"（登记值才是真高压）',
+                  u'无增益' not in _m, _m[-120:])
+
+            _m, _d, _w = _run19k('do_darkbase', 'B', 'local', n=4, hv_manual=-1000)
+            check('19k① local（已登记）× 暗本底：跑完且认登记值',
+                  _d and u'实际高压已登记 -1000 V' in _m, _m[-120:])
+
+            # local + 未登记 → 提醒但继续（fun 2026-10-07 只提醒不拦）；
+            #   唯一例外是 wlcal（要拿真实信号做基准）→ 硬拒
+            _m, _d, _w = _run19k('do_scan', 'B', 'local',
+                                 cfg={'start': 500, 'stop': 502, 'step': 1,
+                                      'nrec': 1, 'bwth': 14})
+            check('19k① local 未登记 × 扫描：提醒"读不到真实高压"但继续（不拦）',
+                  _d and u'读不到真实高压' in _m and u'残留值' in _m, _m[-120:])
+
+            _m, _d, _w = _run19k('do_wlcal', 'B', 'local',
+                                 center=253.65, span=0.2, step=0.1)
+            check('19k①★ local 未登记 × 标定：**硬拒**（标定要可信高压，宁可不跑）',
+                  not _d and u'不启动' in _m, _m[-120:])
+
+            _m, _d, _w = _run19k('do_wlcal', 'B', 'local',
+                                 center=253.65, span=0.2, step=0.1, hv_manual=-1000)
+            check('19k① local 已登记 × 标定：放行并跑完',
+                  _d and u'实际高压已登记 -1000 V' in _m, _m[-120:])
+
+            # remote + 误带 hv_manual → 必须明说"已忽略"（改造前完全静默）
+            _m, _d, _w = _run19k('do_scan', 'B', 'remote',
+                                 cfg={'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                                      'bwth': 14, 'hv_manual': -1000})
+            check('19k①★ remote 下误带 hv_manual：明说"已被忽略"（原来静默丢弃）',
+                  u'已被忽略' in _m, _m[-120:])
+
+            # ===== 场景 2：自触发 / 外部触发切换 =====
+            _m, _d, _w = _run19k('do_scan', 'A', 'remote',
+                                 cfg={'start': 500, 'stop': 502, 'step': 1,
+                                      'nrec': 1, 'bwth': 14})
+            check('19k②★ 模式 A：开跑前明说"不再发 AUX1 门控脉冲"',
+                  u'不再发 AUX1 门控脉冲' in _m, _m[-140:])
+            check('19k② 模式 A：**不**报模式 B 的"时间轴无物理零点"（不背别人的帽子）',
+                  u'时间轴无物理零点' not in _m, _m[-140:])
+
+            # 模式 A 的采集时序必须真的换了：不再下发 AUX1 ±5 脉冲
+            _set19k('A', 'remote')
+            _fk_a = FakeInstrument()
+            _w_a = make_worker(_fk_a, tmp)
+            _w_a._task_mode_begin(u'测试')
+            _w_a.read_records(1)
+            _a1_a = [c for c in _fk_a.wr_log if c.startswith('AUX1')]
+            check('19k②★ 模式 A 采集**不下发** AUX1 门控脉冲（避免与外部 TTL 抢线）',
+                  'AUX1 5' not in _a1_a and 'AUX1 -5' not in _a1_a, str(_a1_a))
+            _set19k('B', 'remote')
+            _fk_b = FakeInstrument()
+            _w_b = make_worker(_fk_b, tmp)
+            _w_b._task_mode_begin(u'测试')
+            _w_b.read_records(1)
+            _a1_b = [c for c in _fk_b.wr_log if c.startswith('AUX1')]
+            check('19k②★ 模式 B 采集时序不变（AUX1 ±5 门控照旧，不许改坏老路径）',
+                  'AUX1 5' in _a1_b and 'AUX1 -5' in _a1_b, str(_a1_b))
+
+            # ===== 场景 3：异常 / 无效模式 → 提示并中断 =====
+            _m, _d, _w = _run19k('do_scan', 'X', 'remote',
+                                 cfg={'start': 500, 'stop': 502, 'step': 1,
+                                      'nrec': 1, 'bwth': 14})
+            check('19k③★ 触发方式写错（X）：报出来且**不启动**（不许静默当 B 跑）',
+                  not _d and u'不是合法值' in _m and u'不启动' in _m, _m[-140:])
+
+            _m, _d, _w = _run19k('do_scan', 'B', 'LOCAL',
+                                 cfg={'start': 500, 'stop': 502, 'step': 1,
+                                      'nrec': 1, 'bwth': 14})
+            check('19k③ 增压方式大小写/拼错（LOCAL）：归一化能认（不误报非法）',
+                  _d and u'不是合法值' not in _m, _m[-140:])
+
+            _m, _d, _w = _run19k('do_scan', 'B', 'auto',
+                                 cfg={'start': 500, 'stop': 502, 'step': 1,
+                                      'nrec': 1, 'bwth': 14})
+            check('19k③★ 增压方式野值（auto）：报出来且不启动',
+                  not _d and u'不是合法值' in _m, _m[-140:])
+
+            # mode 命令：脚本直连也能确认并写入（严格校验 + 回读核对）
+            _set19k('B', 'remote')
+            _ev19k = []
+            sp_worker.emit = _ev19k.append
+            try:
+                sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'mode:trig=A,hv=local')
+                _mcmd = u'\n'.join(e.get('msg', '') for e in _ev19k)
+            finally:
+                sp_worker.emit = lambda obj: None
+            check('19k③★ mode 命令能显式确认并写入（回读核对一致）',
+                  u'已确认并写入' in _mcmd and u'触发=A' in _mcmd and u'增压=local' in _mcmd,
+                  _mcmd[-140:])
+            _ev19k = []
+            sp_worker.emit = _ev19k.append
+            try:
+                sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'mode:trig=Z')
+                _mbad = u'\n'.join(e.get('msg', '') for e in _ev19k)
+            finally:
+                sp_worker.emit = lambda obj: None
+            check('19k③★ mode 命令写非法值：拒绝且不落盘',
+                  u'不是合法值' in _mbad and u'未写入' in _mbad, _mbad[-140:])
+
+            # Local 下走 hv: 设高压必须被拒（AUX2 不控压，写了只是假数）
+            _set19k('B', 'local')
+            _ev19k = []
+            sp_worker.emit = _ev19k.append
+            try:
+                sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'hv:-1000')
+                _mhv = u'\n'.join(e.get('msg', '') for e in _ev19k)
+            finally:
+                sp_worker.emit = lambda obj: None
+            check('19k③★ Local 下 hv:-1000 被拒（AUX2 不控压，写了只留假数）',
+                  u'AUX2 不控制高压' in _mhv, _mhv[-140:])
+            _ev19k = []
+            sp_worker.emit = _ev19k.append
+            try:
+                sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'hv:0')
+                _mhv0 = u'\n'.join(e.get('msg', '') for e in _ev19k)
+            finally:
+                sp_worker.emit = lambda obj: None
+            check('19k③★ Local 下 hv:0 **放行**（归零是安全动作，看门狗靠它断电）',
+                  u'AUX2 不控制高压' not in _mhv0, _mhv0[-140:])
+            _ev19k = []
+            sp_worker.emit = _ev19k.append
+            try:
+                sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'hv:abc')
+                _mhv2 = u'\n'.join(e.get('msg', '') for e in _ev19k)
+            finally:
+                sp_worker.emit = lambda obj: None
+            check('19k③★ hv:abc 给出可读报错（原来裸 float 抛异常，报成"命令异常"）',
+                  u'不是合法数值' in _mhv2, _mhv2[-120:])
+
+            # ===== 场景 4：连续多次测试的模式状态一致性 =====
+            _set19k('B', 'remote')
+            _w4 = make_worker(FakeInstrument(), tmp)
+            _snap = []
+            for _cfg in ({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1, 'bwth': 14},
+                         {'start': 500, 'stop': 501, 'step': 1, 'nrec': 1, 'bwth': 14,
+                          'hv_manual': -1000}):
+                _w4.do_scan(_cfg)
+                _snap.append((_w4.trig_mode, _w4.hv_mode, _w4.hv_manual,
+                              _w4.mode_locked))
+            check('19k④★ 连续两次扫描后模式状态完全复位（不带入上一次的登记高压）',
+                  _snap[0] == _snap[1] == ('B', 'remote', 0.0, False), str(_snap))
+
+            # 任务中途改配置：判据必须仍按**开跑时的快照**（不许前半段一套后半段一套）
+            _set19k('B', 'remote')
+            _w4b = make_worker(FakeInstrument(), tmp)
+            _seq = []
+
+            _orig_begin = _w4b._task_mode_begin
+
+            def _spy_begin(what, **kw):
+                _r = _orig_begin(what, **kw)
+                _seq.append((_w4b.trig_mode, _w4b.hv_mode))
+                _set19k('A', 'local')     # 闸门拍完立刻改盘，模拟"中途被改"
+                _seq.append((_w4b.trig_mode, _w4b.hv_mode))
+                return _r
+
+            _w4b._task_mode_begin = _spy_begin
+            _w4b.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1, 'bwth': 14})
+            check('19k④★ 任务中途改 光学条件.json：判据仍按开跑时的快照（不被改串）',
+                  _seq and _seq[0] == ('B', 'remote') and _seq[1] == ('B', 'remote'),
+                  str(_seq))
+        finally:
+            with open(sp_optics.FILE, 'w', encoding='utf-8') as _f:
+                _f.write(_opt19k)
             sp_worker.emit = lambda obj: None
         # ---------- 用例 20：2026-10-07 P0 三项修复的回归（别再退化）----------
         # 这三项都是"看起来没事、实际功能已废/有安全隐患"的类型：
@@ -2386,8 +2632,10 @@ def main():
         print('[26] dispatch 命令注册表（可枚举 + 路由与老 if/elif 等价）')
 
         _cmds26 = sp_worker.describe_commands()
-        check('26a 命令可枚举（%d 条，含新增 help）' % len(_cmds26),
-              len(_cmds26) == 24 and any(n == 'help' for n, _f in _cmds26),
+        # ★ 2026-10-20：+1 = 新增 `mode`（采集模式确认/写入，脚本直连不用手改 json）
+        check('26a 命令可枚举（%d 条，含新增 help / mode）' % len(_cmds26),
+              len(_cmds26) == 25 and any(n == 'help' for n, _f in _cmds26)
+              and any(n == 'mode' for n, _f in _cmds26),
               str(len(_cmds26)))
         check('26b 名字不重复（匹配取首个命中，重名会让后面的永远不生效）',
               len(set(n for n, _f in _cmds26)) == len(_cmds26),
@@ -3861,6 +4109,11 @@ def main():
     check('★ 自测全程没动过真实的 光学条件.json（读取已沙箱化）',
           _opt_real_after == _opt_real_before,
           '前 %s → 后 %s' % (_opt_real_before, _opt_real_after))
+    # ★ 2026-10-20：do_wlcal 标定完会**自动回写**配置；19h/19k 都跑 do_wlcal，
+    #   不做沙箱就会把真机五点修正表改成合成值（这次只改了 updated，下次可能改 Δ）。
+    check('★ 自测全程没动过真实的 波长标定.json（wl_cal 已沙箱化）',
+          _wlcal_real_after == _wlcal_real_before,
+          '前 %s → 后 %s' % (_wlcal_real_before, _wlcal_real_after))
 
     print()
     print('=' * 64)

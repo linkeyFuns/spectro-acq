@@ -870,10 +870,16 @@ class App:
           · 取消 / 填的不是数字 / 超出 PMT 上限 → (False, 0.0)，调用方**不启动** ——
             宁可不跑，也不往数据头里写一个假数。
         """
+        # ★ 2026-10-20：用**严格**口径读 —— 模式值看不懂（拼错 / 大小写 / json 被手改）
+        #   时不能当成 remote 悄悄放行（那会让 Local 下拿 AUX2 当高压的判据全程生效）。
         try:
-            _hvmode = sp_optics.acq_mode()[1]
+            _tm, _hvmode, _bad = sp_optics.acq_mode_strict()
         except Exception:                       # noqa: BLE001
-            _hvmode = 'remote'
+            _tm, _hvmode, _bad = 'B', 'remote', []
+        if _bad:
+            self._log(u'★ 采集模式异常：%s → 请到「采集模式」页重新确认，'
+                      u'或用命令 mode:trig=B,hv=local 显式设置' % u'；'.join(_bad), 'err')
+            return False, 0.0
         if _hvmode != 'local':
             return True, 0.0
         last = getattr(self, '_hv_manual_last', '') or '-1000'
@@ -2445,14 +2451,28 @@ class App:
         ★ 联动的意义：Local 下点「升到 −1000 V」是**静默无效**的
           （AUX2 在 Local 模式中不起作用）—— 给人一个按不动的按钮就是假承诺。
         """
-        t = self.var_trig.get() if getattr(self, 'var_trig', None) else 'B'
-        h = self.var_hvmode.get() if getattr(self, 'var_hvmode', None) else 'remote'
+        # ★ 2026-10-20：控件还没建出来时（页构建顺序变化 / 测试注入），回退到
+        #   **盘上登记值**，而不是硬编码 'B'/'remote' —— 老写法会让"盘上是 Local"
+        #   与"按 Remote 逻辑处理"同时成立：Local 该置灰的高压按钮却亮着。
+        try:
+            _disk_t, _disk_h = (sp_optics.acq_mode() if sp_optics else ('B', 'remote'))
+        except Exception:                        # noqa: BLE001
+            _disk_t, _disk_h = 'B', 'remote'
+        t = self.var_trig.get() if getattr(self, 'var_trig', None) else _disk_t
+        h = self.var_hvmode.get() if getattr(self, 'var_hvmode', None) else _disk_h
         if save and sp_optics is not None:
+            # ★ 2026-10-20：写入走**严格校验 + 回读核对**（原来是裸 save，
+            #   写错值 / 被别的进程覆盖都无从发现）。
             try:
-                sp_optics.save(trig_mode=t, hv_mode=h)
-                self._log('已登记：触发=%s，增压=%s' % (t, h), 'ok')
-            except Exception as e:                   # noqa: BLE001
-                self._log('登记写入失败：%s' % e, 'err')
+                _ok, t, h, _msgs = sp_optics.set_mode(t, h)
+            except Exception as e:               # noqa: BLE001
+                _ok, _msgs = False, [u'模式写入失败：%r' % (e,)]
+            for _m in _msgs:
+                self._log(u'★ %s' % _m, 'err')
+            if _ok:
+                self._log(u'已登记并回读核对：触发=%s，增压=%s' % (t, h), 'ok')
+            else:
+                self._log(u'模式未生效 → 采集会被模式闸门拦下，请重新选择', 'err')
 
         local = (h == 'local')
         for b in getattr(self, '_hv_btns', ()) or ():

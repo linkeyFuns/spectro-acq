@@ -286,16 +286,101 @@ def _mode_label(table, key, default, unknown):
     return unknown
 
 
-def acq_mode():
-    """返回 (trig_mode, hv_mode)；读到非法值回退默认（旧文件没有这两个字段时也一样）。"""
-    d = load()
-    t = d.get('trig_mode') or TRIG_DEFAULT
-    h = d.get('hv_mode') or HV_DEFAULT
-    if t not in [k for k, _ in TRIG_MODES]:
-        t = TRIG_DEFAULT
-    if h not in [k for k, _ in HV_MODES]:
-        h = HV_DEFAULT
+# ============================================================
+#  模式校验（★ 2026-10-20 统一模式控制）
+#
+#  为什么原来不够用：旧 `acq_mode()` 遇到**看不懂的值就静默回退默认**。
+#  这在"显示"路径上无所谓，但在**判据**路径上是事故源：
+#    · json 里写成 "LOCAL" / "Remote " / "auto" → 一律静默当 remote；
+#    · 若实际是面板控压，AUX2 那条判据立刻变成"拿假数下结论"
+#      （面板已到 −1000 V 也可能被误拒，AUX2 残留 7.24 V 而面板在 −500 V 会被误过），
+#      全程**没有任何提示**。
+#  ⇒ 分两档：
+#      acq_mode()        宽容：归一化后仍非法才回退默认 —— 给显示/兼容路径用；
+#      acq_mode_strict() 严格：回退的同时把"哪一项非法、写的是什么"报出来 —— 给判据用。
+# ============================================================
+_TRIG_KEYS = tuple(k for k, _ in TRIG_MODES)
+_HV_KEYS = tuple(k for k, _ in HV_MODES)
+
+
+def mode_normalize(trig, hv):
+    """归一化：触发方式去空白并转大写，增压方式去空白并转小写。
+
+    只做"看起来就是这个意思"的归一（` local ` → `local`、`b` → `B`），
+    **不猜**未知值 —— 猜错了比报错更危险（见上面注释）。
+    """
+    t = (trig or '').strip().upper()
+    h = (hv or '').strip().lower()
     return t, h
+
+
+def mode_validate(trig, hv):
+    """校验一对模式 → (ok, trig, hv, 说明列表)。
+
+    空值（旧文件没有该字段）**不算错**，取默认值；
+    只有"写了但看不懂"才算错 —— 那说明人以为自己设了某个模式，
+    而程序理解成了另一个，必须说出来。
+    """
+    t, h = mode_normalize(trig, hv)
+    msgs = []
+    if not t:
+        t = TRIG_DEFAULT
+    elif t not in _TRIG_KEYS:
+        msgs.append('触发方式 %r 不是合法值（只能是 %s），本次按 %s 处理'
+                    % (trig, ' / '.join(_TRIG_KEYS), TRIG_DEFAULT))
+        t = TRIG_DEFAULT
+    if not h:
+        h = HV_DEFAULT
+    elif h not in _HV_KEYS:
+        msgs.append('增压方式 %r 不是合法值（只能是 %s），本次按 %s 处理'
+                    % (hv, ' / '.join(_HV_KEYS), HV_DEFAULT))
+        h = HV_DEFAULT
+    return (not msgs), t, h, msgs
+
+
+def acq_mode():
+    """返回 (trig_mode, hv_mode)；读到非法值回退默认（旧文件没有这两个字段时也一样）。
+
+    ⚠ 这是**宽容**口径，只适合显示与兼容。做判据请用 `acq_mode_strict()`。
+    """
+    d = load()
+    _ok, t, h, _msgs = mode_validate(d.get('trig_mode'), d.get('hv_mode'))
+    return t, h
+
+
+def acq_mode_strict():
+    """严格读取 → (trig, hv, 问题列表)。
+
+    返回值永远是合法模式（不会让下游拿到野值），但**问题列表非空时 caller
+    必须把话说出来** —— 静默吞掉就等于让用户在错的模式下采完一整轮。
+    """
+    d = load()
+    _ok, t, h, msgs = mode_validate(d.get('trig_mode'), d.get('hv_mode'))
+    return t, h, msgs
+
+
+def set_mode(trig=None, hv=None):
+    """写入模式（先校验、再写盘、再回读核对）→ (ok, trig, hv, 说明列表)。
+
+    ★ "写入后回读"是刻意的：json 可能被另一个进程（GUI 与 daemon 各自一份
+      内存）覆盖，写完不回读就无从发现。回读不一致 → ok=False。
+    """
+    cur_t, cur_h, _bad = acq_mode_strict()
+    t, h = (trig if trig is not None else cur_t), (hv if hv is not None else cur_h)
+    ok, t, h, msgs = mode_validate(t, h)
+    if not ok:
+        return False, t, h, msgs
+    try:
+        save(trig_mode=t, hv_mode=h)
+    except (OSError, ValueError) as e:                  # noqa: BLE001
+        return False, t, h, ['模式写入失败：%r' % e]
+    rb_t, rb_h, _b2 = acq_mode_strict()
+    if (rb_t, rb_h) != (t, h):
+        msgs.append('写入后回读不一致（写了 %s/%s，读回 %s/%s）—— '
+                    '配置可能被其它进程改动，请复查 光学条件.json'
+                    % (t, h, rb_t, rb_h))
+        return False, t, h, msgs
+    return True, t, h, msgs
 
 
 def trig_mode_text():

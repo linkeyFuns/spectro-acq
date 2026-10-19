@@ -208,6 +208,11 @@ GRATING_CROSS_NM = (300.0 + 850.0) / 2.0
 AUX1_REST = 0.0        # 静止值：不采集时必须停在这里
 AUX1_GATE_ON = 5.0     # 采集开门（脉冲前沿）
 AUX1_GATE_OFF = -5.0   # 采集关门（脉冲后沿）
+# ★ 2026-10-20：模式 A（外部 TTL 触发）每点额外的等待余量（秒）。
+#   自触发时边沿由程序自己制造，等 1 个窗口 + 0.3 s 足够；外部触发的时刻
+#   不受程序控制，至少要留够一个外部周期（HiPIMS 放电通常几十 Hz~kHz）。
+#   给少了 ⇒ 每点都判超时失败；给多了只是慢。想改就改这一个数。
+EXT_TRIG_WAIT_S = 3.0
 
 # --- SR430 参数表：统一取自共享模块 sp_optics ---
 # 界面（64 位）与后端（32 位）共用同一份定义，避免两侧白名单/值域不一致。
@@ -308,11 +313,23 @@ def long_task(fn):
         #   残留进下一个任务的数据头（那比不登记更危险：写的是别的工况的值）。
         prev_hv = getattr(self, 'hv_manual', 0.0)
         self.hv_manual = 0.0
+        # ★ 2026-10-20：模式快照同样跟着长任务走（连续多任务一致性）。
+        #   进任务解除锁定（此时 _mode_now() 仍读盘，供任务内 _task_mode_begin 拍快照用），
+        #   出任务恢复外层进入前的值 —— 嵌套调用不会提前解锁。
+        prev_mode = (getattr(self, 'trig_mode', sp_optics.TRIG_DEFAULT),
+                     getattr(self, 'hv_mode', sp_optics.HV_DEFAULT),
+                     getattr(self, 'mode_locked', False),
+                     getattr(self, 'mode_bad', None))
+        self.mode_locked = False
+        self.mode_bad = []
         try:
             return fn(self, *a, **kw)
         finally:
             self.task_running = prev
             self.hv_manual = prev_hv
+            (self.trig_mode, self.hv_mode,
+             self.mode_locked, self.mode_bad) = prev_mode
+            self.last_wl_delta = 0.0
     wrapper._is_long_task = True      # 供用例 21 用 AST/属性枚举
     return wrapper
 
@@ -336,6 +353,17 @@ class Worker:
         #   生命周期：每个长任务由 @long_task 复位为 0，只有函数体显式设置才生效，
         #   跑完自动恢复 —— 避免上一个任务的值残留到下一个任务的文件头。
         self.hv_manual = 0.0
+        # ★★ 2026-10-20 统一模式控制：本次任务**生效**的采集模式快照。
+        #   为什么必须快照而不是每次现读 json：任务中途有人改了配置（GUI 与 daemon
+        #   各持一份内存、还有人手改文件的情形），会出现"前半段按 Local 判、后半段按
+        #   Remote 判" —— 同一份数据两套口径，而且**不报错**。
+        #   快照由 @long_task 进出任务复位（连续多任务互不串味），由
+        #   _task_mode_begin() 在任务第一行拍下并校验。
+        #   非任务路径（单次读数 / 光路监测 / 进光预检）保持默认 B + remote，行为不变。
+        self.trig_mode = sp_optics.TRIG_DEFAULT
+        self.hv_mode = sp_optics.HV_DEFAULT
+        self.mode_locked = False      # True = 任务内，判据一律用快照
+        self.mode_bad = []            # 拍快照时发现的模式问题（空 = 模式正常）
         # 最后一次设波长时的标定修正量 Δ（nm；0=未修正/无修正）。数据头取用。
         self.last_wl_delta = 0.0
         # ★ 必须是可重入锁（RLock），不是 Lock（2026-09-23 现场踩到死锁）：
@@ -1051,6 +1079,9 @@ class Worker:
         `extra_wait`：在判据上**多给**多少秒（默认 0，即老行为不变）。
         只有诊断路径会传它 —— 链路自检要排除"等待判据太紧导致的假阴性"。
         """
+        # ★ 2026-10-20：采集时序按**触发方式**分支（原来只有模式 B 一条路，
+        #   登记成 A 也照走自触发 —— 数据头写"触发=A"而数据是 B 时序采的）。
+        _tg = getattr(self, 'trig_mode', sp_optics.TRIG_DEFAULT) or sp_optics.TRIG_DEFAULT
         with self.io_lock:
             if not self.gpib_ok:
                 return None
@@ -1061,13 +1092,19 @@ class Worker:
             self.wr('SSCN')
             time.sleep(0.20)
             try:
-                self.wr('AUX1 %g' % AUX1_GATE_ON)
-                time.sleep(0.15)
-                self.wr('AUX1 %g' % AUX1_GATE_OFF)
-                # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
-                #   改为轮询 SCAN? —— 采满即走，少等约 0.5 s 且能发现"没采上"。
-                #   返回值记下来：诊断路径要用它区分"没上膛"与"等得不够"。
-                self.last_wait = self._wait_records(1, extra=0.30 + extra_wait)
+                if _tg == 'A':
+                    # 模式 A：只上膛（SSCN），**不发** AUX1 门控脉冲 ——
+                    # 自触发那组 ±5 V 方波会与外部 TTL 抢同一根 TRIGGER 线。
+                    self.last_wait = self._wait_records(
+                        1, extra=EXT_TRIG_WAIT_S + extra_wait)
+                else:
+                    self.wr('AUX1 %g' % AUX1_GATE_ON)
+                    time.sleep(0.15)
+                    self.wr('AUX1 %g' % AUX1_GATE_OFF)
+                    # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
+                    #   改为轮询 SCAN? —— 采满即走，少等约 0.5 s 且能发现"没采上"。
+                    #   返回值记下来：诊断路径要用它区分"没上膛"与"等得不够"。
+                    self.last_wait = self._wait_records(1, extra=0.30 + extra_wait)
             finally:
                 # ★ AUX1 静止值 = 0 V（用户 2026-09-23 确认）
                 #   采集波形：+5 V（开门）→ −5 V（关门）→ 回到 0 V（静止）
@@ -1079,6 +1116,16 @@ class Worker:
                 time.sleep(0.10)
             vals = self._read_bins()
         if not vals or len(vals) != NBINS:
+            return None
+        # ★ 模式 A：等待超时 = 外部触发根本没来 ⇒ **必须判失败**。
+        #   否则 _read_bins 会返回 1024 个 0，cps=0 —— 看起来像"测到了 0"，
+        #   实际是"一次都没采"。这是最难发现的假数据：它长得完全正常。
+        if _tg == 'A' and not self.last_wait:
+            emit({'t': 'issue',
+                  'msg': u'模式 A（外部 TTL）：%.1f s 内没等到触发边沿 → 本点判失败。'
+                         u'请检查外部触发线是否接好、TRSL/TRLV 设置是否正确；'
+                         u'若实际没接外部触发源，请把触发方式改回模式 B。'
+                         % (EXT_TRIG_WAIT_S + self.rec_window)})
             return None
         tot = sum(vals)
         # 单 bin 峰值计数：就是 SR430 面板上你看到的那根最高柱（面板 y = cnts/Div 的那个数）。
@@ -1475,6 +1522,27 @@ class Worker:
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
             return
+        # ★ 2026-10-20：增压方式 = Local 时 AUX2 **不控制** PMT 高压，
+        #   写它只是留下一个与真实高压无关的残留值 —— 那正是"数据头 HV 不可信"的来源
+        #   （拿它做基线核对就是两个假数相比）。GUI 已把按钮置灰挡住界面路径；
+        #   脚本直连这条同样要挡，否则日志还会回一句"高压约 −1000 V"，
+        #   是彻头彻尾的假承诺。
+        # ⚠ **只拦升压，归零永远放行**：归零是安全动作（daemon 看门狗"无客户端
+        #   自动归零"走的就是 hv:0），任何模式下都不该被拦下来。
+        try:
+            _local_hv = (self._mode_now()[1] == 'local')
+        except Exception:                            # noqa: BLE001
+            _local_hv = False
+        if _local_hv and abs(float(volts or 0)) > 1e-9:
+            emit({'t': 'issue',
+                  'msg': u'增压方式 = Local（面板电位器手动）：AUX2 不控制高压，'
+                         u'写它只会留下一个与真实高压无关的残留值。\n'
+                         u'   请直接调电源面板电位器，并在采集时登记 hv_manual=<面板读数>；\n'
+                         u'   要改回程序控压：mode:hv=remote。'})
+            return
+        if _local_hv:
+            emit({'t': 'log', 'msg': u'增压方式 = Local：AUX2 归零已执行（该通道不控制'
+                                     u'真实高压，真实高压请以面板为准）'})
         # ★ 2026-10-07 加：和 do_aux2 一样做上限校验。
         #   原来这里直接把 |volts|/HV_SCALE 写进 AUX2，没有任何检查 ⇒
         #   hv:-9999 会算出 AUX2=72 V、PMT 约 −13800 V（R928 上限 1250 V 的 11 倍），
@@ -1839,6 +1907,17 @@ class Worker:
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
             return
+        # ★ 2026-10-20：统一模式闸门（此前本函数**完全没有**模式判据 ——
+        #   Remote 下 HV=0 也能静默存出一条基线，而暗计数本身随高压变，
+        #   拿 HV=0 的基线去扣工作点数据，cond_diff 只提醒不拦，极易被无视）。
+        if not self._task_mode_begin(u'暗本底基线'):
+            return
+        # ⚠ _hv_preflight 收的是**高压伏特**，不是 AUX2 伏特（HV = −AUX2 × HV_SCALE）
+        _hv_ok, _hv_eff = self._hv_preflight(self._aux2_hv(), u'暗本底采集')
+        if not _hv_ok:
+            emit({'t': 'issue', 'msg': u'★ 暗本底必须在「与实际测量相同的高压」下测：'
+                                       u'PMT 暗计数随增益变（本机 −1000 V 实测约 1850 cps）。'
+                                       u'高压不同，这条基线就不能拿来扣。'})
         emit({'t': 'log', 'msg': '测暗本底基线（%d 点，约 %.0f 秒）—— 请遮光、灯关闭' %
                                  (n, n * (self.rec_window + 1.0))})
         vals, t0 = [], time.time()
@@ -1959,6 +2038,15 @@ class Worker:
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线'})
             return
+        # ★ 2026-10-20：统一模式闸门（同 do_darkbase —— 此前完全没有模式判据，
+        #   且这条会**覆盖**正式基线文件，存错一次就污染后续所有扣减）。
+        if not self._task_mode_begin(u'暗本底扫描基线'):
+            return
+        _hv_ok, _hv_eff = self._hv_preflight(self._aux2_hv(), u'暗本底扫描')
+        if not _hv_ok:
+            emit({'t': 'issue', 'msg': u'★ 暗本底必须在「与实际测量相同的高压」下测：'
+                                       u'PMT 暗计数随增益变（本机 −1000 V 实测约 1850 cps）。'
+                                       u'高压不同，这条基线就不能拿来扣。'})
         step = abs(float(step)) or 5.0
         n = int(round((stop - start) / step)) + 1
         if n < 2:
@@ -2178,6 +2266,145 @@ class Worker:
                     % (len(rows), rows[0][0], rows[-1][0], mean,
                        ('（tag=%s）' % tag) if tag else ''))
 
+    # ================================================================
+    #  统一模式控制（★ 2026-10-20）
+    #
+    #  改造前的问题（四个模式 × 五类任务的组合里踩出来的）：
+    #    ① trig_mode 只是"登记标签"，**完全不进采集路径** —— 选了模式 A，
+    #       程序照样用 AUX1 自触发采，数据头却写"触发=A"，数据头与数据互相矛盾；
+    #    ② hv 判据在 do_scan / do_tscan 各抄一份、口径近似但不同；
+    #       do_darkbase / do_darkscan **一份都没有**（暗本底可能测在 HV=0 上，
+    #       存进基线后拿去扣工作点数据，cond_diff 只提醒不拦，极易被无视）；
+    #    ③ 每个任务各自 `sp_optics.acq_mode()` 现读一次盘 ⇒ 任务中途改配置会
+    #       出现"同一份数据两套口径"；
+    #    ④ 模式值非法（大小写 / 拼错 / 多空格）被 `acq_mode()` 静默回退默认，
+    #       判据全程用错且不报错。
+    #
+    #  现在的强制顺序：**确认并写入模式 → 严格校验 → 拍快照 → 才准进采集**。
+    #  所有产数据的任务第一行都调 `_task_mode_begin()`，判据一律走快照。
+    # ================================================================
+    def _mode_now(self):
+        """当前生效模式 → (trig, hv)。任务内用快照，任务外读盘。"""
+        if getattr(self, 'mode_locked', False):
+            return self.trig_mode, self.hv_mode
+        try:
+            t, h, _bad = sp_optics.acq_mode_strict()
+        except Exception:                                # noqa: BLE001
+            t, h = sp_optics.TRIG_DEFAULT, sp_optics.HV_DEFAULT
+        return t, h
+
+    def _task_mode_begin(self, what, hard_on_unregistered=False):
+        """★ 模式闸门：确认 → 校验 → 拍快照。返回 True 才准继续。
+
+        必须排在 seq0/term0 之后、`hv_manual` 赋值之后、任何 `_meta_line()`
+        / `_cond_now()` 之前 —— 那两个要按本次生效模式决定数据头写什么。
+
+        `hard_on_unregistered=True`：Local 且未登记实际高压 → 直接中止
+        （波长标定用：标定要拿真实信号做基准，HV 不可信的结果是废的）。
+        其余任务沿用 fun 2026-10-07 定的口径：**只提醒不拦**。
+        """
+        try:
+            t, h, bad = sp_optics.acq_mode_strict()
+        except Exception as e:                           # noqa: BLE001
+            t, h = sp_optics.TRIG_DEFAULT, sp_optics.HV_DEFAULT
+            bad = [u'模式读取失败：%r' % (e,)]
+        self.trig_mode, self.hv_mode = t, h
+        self.mode_locked = True
+        self.mode_bad = list(bad)
+
+        if bad:
+            # 模式看不懂 ⇒ 不知道该按哪套判据跑 ⇒ 一律不启动。
+            # "替人选一个默认值然后照跑"是最坏的结果：错还错得悄无声息。
+            for m in bad:
+                emit({'t': 'issue',
+                      'msg': u'★ %s\n'
+                             u'   程序只能按 触发=%s / 增压=%s 处理，但那是「替你选的」，'
+                             u'不是你登记的 —— 模式错了判据就全错（Local 下拿 AUX2 当高压、'
+                             u'B 下把时间轴当真零点）。\n'
+                             u'   请到「采集模式」页重新确认，或用 mode:trig=B,hv=local 显式设置。'
+                             % (m, t, h)})
+            emit({'t': 'issue', 'msg': u'采集模式未确认 → %s不启动' % what})
+            return False
+
+        _trig_note = ('内部自触发，时间轴无物理零点' if t == 'B'
+                      else '外部 TTL 边沿触发')
+        if h == 'local':
+            hvm = self._hv_manual_eff()
+            if hvm:
+                emit({'t': 'log', 'msg': u'本次模式：触发=%s（%s）｜增压=local，'
+                                         u'实际高压已登记 %.0f V' % (t, _trig_note, hvm)})
+            elif hard_on_unregistered:
+                emit({'t': 'issue',
+                      'msg': u'增压方式 = Local（面板电位器手动）：程序读不到面板上的真实高压，'
+                             u'而%s必须有可信的高压值。\n'
+                             u'   请带上本次面板实际读数重跑，例如：\n'
+                             u'     wlcal:253.65,2.0,0.1,hv_manual=-1000\n'
+                             u'   （GUI 会弹框登记；不登记不启动 —— 宁可不跑，也不拿 AUX2 '
+                             u'残留假数放行、写进数据头）' % what})
+                return False
+            else:
+                # ★ 措辞被用例 19f 钉住，别改：「程序读不到真实高压」「残留值」「不可信」
+                #   是三句必须到位的话；同时**绝不能**出现"无增益"（那会让人以为
+                #   真没加高压）或"条件正常"（那是假的安心）。
+                emit({'t': 'issue',
+                      'msg': u'★ 增压方式登记为「Local（面板电位器手动）」：程序读不到真实高压，'
+                             u'这里显示的 %.0f V 只是 AUX2 的残留值、不可信。\n'
+                             u'   而本次「没有登记」实际高压 → 数据头里的 HV 同样不可信，'
+                             u'事后无法判断两份数据能不能互比。\n'
+                             u'   （界面在 Local 模式下会强制登记；脚本直连请带 hv_manual=<V>）'
+                             % self._aux2_hv()})
+        else:
+            if self.hv_manual:
+                # ★ 原来这里完全静默：用户以为登记了，数据头里根本没有。
+                emit({'t': 'issue',
+                      'msg': u'★ 增压方式 = remote：本次带的 hv_manual=%.0f 已被忽略 —— '
+                             u'Remote 下高压由程序经 AUX2 设定并读回，以实测值为准。'
+                             % self.hv_manual})
+            emit({'t': 'log', 'msg': u'本次模式：触发=%s（%s）｜增压=remote（高压经 AUX2 设定并读回）'
+                                     % (t, _trig_note)})
+        if t == 'A':
+            emit({'t': 'issue',
+                  'msg': u'★ 触发 = 模式 A（外部 TTL）：本次采集「不再发 AUX1 门控脉冲」，'
+                         u'改等外部触发边沿（自触发的 ±5 V 方波会与外部 TTL 抢同一根线）。\n'
+                         u'   若外部 TTL 没接好，每点都会等到超时判失败 —— 那是「正确的失败」，'
+                         u'比用自触发造一条看起来正常、其实没有物理零点的时间轴好。\n'
+                         u'   ⚠ 该路径尚未上机验证。'})
+        return True
+
+    def _aux2_hv(self):
+        """读 AUX2 并换算成高压（V，负值）；读不到 / 读失败一律返回 0.0。
+
+        ★ 2026-10-20：GPIB 读本身可能失败（掉线、被别的进程占用、仪器无响应），
+          而它只用在**判据**上 —— 判据不该把整个采集任务带崩。
+          读不到就当"高压不可信"，由 _hv_preflight 把话说出来。
+        """
+        try:
+            a = self.fv('AUX2?')
+        except Exception:                            # noqa: BLE001
+            return 0.0
+        return (-abs(a) * HV_SCALE) if a is not None else 0.0
+
+    def _hv_preflight(self, hv_aux2, what):
+        """统一高压前置判据 → (高压可信?, 生效高压 or None)。
+
+        · Local  → 只认登记值；没登记就是不可信（提示已由 _task_mode_begin
+                   统一给过，这里不重复刷屏）。
+        · Remote → AUX2 实读；<800 V 报"未达工作点"（提醒不拦，fun 2026-10-07）。
+        """
+        if self.hv_mode == 'local':
+            hvm = self._hv_manual_eff()
+            return (bool(hvm), (hvm or None))
+        hv = -abs(hv_aux2) if hv_aux2 is not None else 0.0
+        if abs(hv) < 800:
+            emit({'t': 'issue', 'msg': u'★ 高压=%.0f V（未达工作点 −1000 V）—— %s继续，'
+                                       u'但 PMT 无增益，测到的基本是暗噪声/杂散光；'
+                                       u'「这批数据不能与有高压的测量互相比较」。'
+                                       u'若本意是测等离子体，请先加高压。' % (hv, what)})
+            emit({'t': 'log', 'msg': u'（要测暗本底或杂散光时，无高压扫描正是对的；'
+                                     u'只是别拿它和带高压的数据放一起比）'})
+            return (False, hv)
+        return (True, hv)
+
     def _hv_manual_eff(self):
         """本次**生效**的人工登记高压（V，负值）；0.0 = 没有可用登记值。
 
@@ -2185,11 +2412,10 @@ class Worker:
           那种情况下程序既设不动也读不到高压，数据头里的 HV 只是 AUX2 残留值。
           Remote 模式下高压由程序经 AUX2 设定并读回，实测值才是真的，
           登记值没有意义（也不该覆盖实测值）。
+        ★ 2026-10-20：增压方式改从**模式快照**取（任务内），不再每次现读 json ——
+          否则同一任务里前半段认登记值、后半段不认，数据头与判据会打架。
         """
-        try:
-            if sp_optics.acq_mode()[1] != 'local':
-                return 0.0
-        except Exception:
+        if self._mode_now()[1] != 'local':
             return 0.0
         try:
             v = float(self.hv_manual or 0.0)
@@ -2242,7 +2468,7 @@ class Worker:
         #   · Local（手动增压）程序读不到高压 ⇒ 上面那行高压只是残留值。
         # 不写进数据头，三个月后拿到 CSV 就无从判断。登记来源 sp_optics（人工）。
         try:
-            _tm, _hm = sp_optics.acq_mode()
+            _tm, _hm = self._mode_now()
             parts.append('触发=%s 增压=%s' % (_tm, _hm))
             if _tm == 'B':
                 parts.append('时间轴=模式B无物理零点(不可作寿命结论)')
@@ -2325,7 +2551,7 @@ class Worker:
         # 接线方式也进条件比对：换个接法测出来的东西不是同一个物理量，
         # 拿旧基线去扣同样没有意义（与高压/狭缝那几条同口径）。
         try:
-            _tm, _hm = sp_optics.acq_mode()
+            _tm, _hm = self._mode_now()
             d['trig_mode'] = _tm
             d['hv_mode'] = _hm
         except Exception:
@@ -2435,36 +2661,20 @@ class Worker:
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能标定'})
             return
+        # ★ 2026-10-20：模式闸门走统一实现（原来这里是一份独立的分流代码）。
+        #   波长标定是**唯一硬拒**的任务：hard_on_unregistered=True ——
+        #   标定要拿真实信号做基准，高压不可信的结果就是废的，宁可不跑。
+        if not self._task_mode_begin(u'波长标定', hard_on_unregistered=True):
+            return
         # 前置检查
         gr = ctypes.c_int(0); self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
         fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
         sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
-        # 高压判据按增压方式分流（2026-10-19，fun：手动调高压模式下标定程序
-        # 不能读自动控制的值）：
-        #   Remote（程序控压）→ AUX2 实读，读数即真值，维持原硬检查；
-        #   Local（面板电位器）→ 程序读不到面板高压，只认 hv_manual 登记值；
-        #     未登记直接拒绝 —— 不拿 AUX2 假数放行，也不产出 HV 不可信的标定。
-        try:
-            _hvmode = sp_optics.acq_mode()[1]
-        except Exception:
-            _hvmode = 'remote'
-        hv_registered = False
-        if _hvmode == 'local':
-            _hvm = self._hv_manual_eff()
-            if not _hvm:
-                emit({'t': 'issue',
-                      'msg': '增压方式 = Local（面板电位器手动）：程序读不到面板上的真实高压，'
-                             '而波长标定的前置检查必须有一个可信的高压值。\n'
-                             '   请带上本次面板实际读数重跑：'
-                             'wlcal:253.65,2.0,0.1,hv_manual=-1000\n'
-                             '   （GUI「波长标定」会弹框登记；不登记不启动 —— '
-                             '宁可不跑，也不拿 AUX2 残留假数放行、写进数据头）'})
-                return
-            hv = _hvm
-            hv_registered = True
-        else:
-            a = self.fv('AUX2?')
-            hv = -abs(a) * HV_SCALE if a is not None else 0.0
+        # 高压：Remote 走 AUX2 实读、Local 走登记值 —— 分流在 _hv_preflight 里统一做，
+        #   这里只取"生效高压"（Local 未登记的情况上面已硬拒，到不了这里）。
+        _hv_ok, _hv_eff = self._hv_preflight(self._aux2_hv(), u'波长标定')
+        hv = _hv_eff if _hv_eff is not None else 0.0
+        hv_registered = (self.hv_mode == 'local')
         bad = []
         # ★ 2026-10-19（fun）：光栅期望值按标定波长所在波段定，不再硬查"必须=1"——
         #   原口径只覆盖 UV，可见段谱线（Hg 546.07）永远标不了。
@@ -2711,6 +2921,10 @@ class Worker:
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能扫描（先「连接 / 重连」）'})
             return
+        # ★ 2026-10-20：统一模式闸门 —— 确认并校验模式、拍下本次快照后，才准往下走。
+        #   放在设备检查之后、任何光学/高压判据之前：判据要按快照口径说话。
+        if not self._task_mode_begin(u'波长扫描'):
+            return
 
         # ---- 波长序列（★ 2026-10-10 上移：光栅分段必须先知道波长序列）----
         if step <= 0:
@@ -2783,8 +2997,7 @@ class Worker:
         #   （唯一保留硬检查的是 do_wlcal 波长标定：标定需要真实信号做基准。）
         fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
         sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
-        a = self.fv('AUX2?')
-        hv = -abs(a) * HV_SCALE if a is not None else 0.0
+        hv = self._aux2_hv()
 
         if fp.value != 1:
             emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（常规是 1 侧出）—— 扫描继续。'
@@ -2794,35 +3007,16 @@ class Worker:
             emit({'t': 'issue', 'msg': '★ 入缝 %.1f µm（常规 10 µm）—— 扫描继续。'
                                        '缝宽影响信号强度与分辨率，「与10 µm 的数据不可直接比较」。'
                                        % sw.value})
-        # ★ 增压方式（2026-10-08 fun）：Local 时 AUX2 不代表高压 —— 这里的
-        #   读数只是残留值。此时**不能再报"未达工作点"**，那是拿一个不可信的数
-        #   去下结论（实际可能已经手动加到 −1000 V 了）。改为明确说"读不到"。
-        _trig, _hvmode = sp_optics.acq_mode()
-        no_hv = abs(hv) < 800
-        if _hvmode == 'local':
-            _hvm = self._hv_manual_eff()
-            if _hvm:
-                emit({'t': 'log', 'msg': '增压方式=Local（面板手动）：本次实际高压已登记 '
-                                         '%.0f V → 写进数据头，并参与基线条件核对' % _hvm})
-            else:
-                emit({'t': 'issue', 'msg': '★ 增压方式登记为 「Local（面板电位器手动）」：'
-                                           '程序读不到真实高压，这里显示的 %.0f V 只是 AUX2 的'
-                                           '残留值、「不可信」。\n'
-                                           '   而本次「没有登记」实际高压 → 数据头里的 HV 同样'
-                                           '不可信，事后无法判断两份数据能不能互比。\n'
-                                           '   （界面在 Local 模式下会强制登记；脚本直连请带 '
-                                           'hv_manual=<V>）' % hv})
-        elif no_hv:
-            emit({'t': 'issue', 'msg': '★ 高压=%.0f V（未达工作点 −1000 V）—— 扫描继续，'
-                                       '但 PMT 无增益，测到的基本是暗噪声/杂散光；'
-                                       '「这批数据不能与有高压的测量互相比较」。'
-                                       '若本意是测等离子体，请先加高压。' % hv})
-            emit({'t': 'log', 'msg': '（要测暗本底或杂散光时，无高压扫描正是对的；'
-                                      '只是别拿它和带高压的数据放一起比）'})
-        elif fp.value == 1 and abs(sw.value - STD_SLIT) <= 0.5:
+        # ★ 2026-10-20：高压判据统一走 _hv_preflight（原 do_scan / do_tscan 各抄一份、
+        #   措辞与分支近似但不同 ⇒ 改一处漏一处）。模式本身由 _task_mode_begin 已报过。
+        _hv_ok, _hv_eff = self._hv_preflight(hv, u'扫描')
+        # ★ 只在高压口径可信时才报"正常" —— 高压不可信时报"条件正常"是假的安心
+        #   （用例 19f 钉死：local 未登记时这条不能出现）。
+        if _hv_ok and _hv_eff is not None and fp.value == 1 \
+                and abs(sw.value - STD_SLIT) <= 0.5:
             emit({'t': 'log', 'msg': '光学与高压条件正常：摆镜 1（侧出）、入缝 10 µm、'
-                                      '高压 %.0f V' % hv})
-        if _trig == 'B':
+                                     '高压 %.0f V' % _hv_eff})
+        if self.trig_mode == 'B':
             emit({'t': 'log', 'msg': '触发方式=模式 B（内部自触发）：时间轴无物理零点，'
                                       '「不能据此下寿命结论」'})
 
@@ -3483,6 +3677,11 @@ class Worker:
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能扫描（先「连接 / 重连」）'})
             return
+        # ★ 2026-10-20：统一模式闸门（与 do_scan 同一道）。
+        #   时间扫描是**最依赖触发方式**的任务 —— 模式 B 下它只能看相对漂移，
+        #   模式 A 才有物理 t=0；闸门会把这条口径在开跑前说清楚。
+        if not self._task_mode_begin(u'时间扫描'):
+            return
 
         # ---- 光栅切换（可选；返回码不可信，必须回读校验）----
         if c['grating'] in (1, 2):
@@ -3517,29 +3716,15 @@ class Worker:
 
         # ---- 前置条件：与 do_scan 同口径，全部提醒不拦（fun 2026-10-07）----
         fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
-        a = self.fv('AUX2?')
-        hv = -abs(a) * HV_SCALE if a is not None else 0.0
+        hv = self._aux2_hv()
         if fp.value != 1:
             emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（常规是 1 侧出）—— 时间扫描继续。'
                                        '摆镜不在出射位置则 PMT 收不到光，读到的只是杂散光。'
                                        % fp.value})
-        # ★ 与 do_scan 同口径：Local 手动增压时读不到真实高压，不能拿残留值下结论。
-        _trig2, _hvmode2 = sp_optics.acq_mode()
-        if _hvmode2 == 'local':
-            _hvm2 = self._hv_manual_eff()
-            if _hvm2:
-                emit({'t': 'log', 'msg': '增压方式=Local（面板手动）：本次实际高压已登记 '
-                                         '%.0f V → 写进数据头，并参与基线条件核对' % _hvm2})
-            else:
-                emit({'t': 'issue', 'msg': '★ 增压方式登记为 「Local（面板电位器手动）」：'
-                                           '程序读不到真实高压（显示的 %.0f V 只是 AUX2 残留值）'
-                                           '—— 本次「没有登记」实际高压，数据头里的 HV 同样'
-                                           '不可信；脚本直连请带 hv_manual=<V>。' % hv})
-        elif abs(hv) < 800:
-            emit({'t': 'issue', 'msg': '★ 高压=%.0f V（未达工作点 −1000 V）—— '
-                                       '时间扫描继续，但 PMT 无增益，测到的基本是暗噪声；'
-                                       '「不能与有高压的测量互相比较」。' % hv})
-        if _trig2 == 'B':
+        # ★ 2026-10-20：与 do_scan 共用 _hv_preflight（原来这里是一份独立抄写，
+        #   措辞略有不同 ⇒ 同一件事两处维护，改一处必然漏另一处）。
+        _hv_ok, _hv_eff = self._hv_preflight(hv, u'时间扫描')
+        if self.trig_mode == 'B':
             emit({'t': 'log', 'msg': '触发方式=模式 B（内部自触发）：时间轴无物理零点，'
                                       '「只能看相对漂移，不能据此下寿命结论」'})
 
@@ -3816,12 +4001,13 @@ class Worker:
                     % (wl_act, nn, mean, cv, drift_pct, el / 60.0))
 
     def read_records(self, nrec):
-        """采 nrec 条记录并累加（模式 B：内部 AUX1 触发）。
+        """采 nrec 条记录并累加。返回 (累加后的 1024 bin 列表, 实际成功条数)；全失败返回 None。
 
-        返回 (累加后的 1024 bin 列表, 实际成功条数)；全失败返回 None。
-        每条记录的动作与 read_once 一致，已实测有效：
-            CLRS → SSCN → AUX1 +5 → 等 → AUX1 −5（下降沿）→ 等 REC_WINDOW → PAUS
+        ★ 2026-10-20：与 read_once 同 —— 采集时序按**触发方式**分支。
+          模式 B（内部自触发）：CLRS → SSCN → AUX1 +5 → 等 → AUX1 −5（下降沿）→ 等窗口 → PAUS
+          模式 A（外部 TTL）：CLRS → SSCN → 等外部边沿 → 等窗口 → PAUS（不碰 AUX1）
         """
+        _tg = getattr(self, 'trig_mode', sp_optics.TRIG_DEFAULT) or sp_optics.TRIG_DEFAULT
         acc = None
         got = 0
         with self.io_lock:
@@ -3845,18 +4031,25 @@ class Worker:
             _t.append(time.time())          # _t[1] = 准备（CLRS+SSCN）完结
             try:
                 for k in range(nrec):
-                    self.wr('AUX1 %g' % AUX1_GATE_ON)
-                    time.sleep(0.15)
-                    self.wr('AUX1 %g' % AUX1_GATE_OFF)
-                    # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
-                    #   改为轮询 SCAN?（采满即走）。这条判据本身就是
-                    #   "触发被接受了没有" 的硬证据，一举两得。
-                    sc = self._wait_records(k + 1)
+                    if _tg == 'A':
+                        # 外部触发：只等边沿，不碰 AUX1（免得抢线）
+                        sc = self._wait_records(k + 1, extra=EXT_TRIG_WAIT_S)
+                    else:
+                        self.wr('AUX1 %g' % AUX1_GATE_ON)
+                        time.sleep(0.15)
+                        self.wr('AUX1 %g' % AUX1_GATE_OFF)
+                        # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
+                        #   改为轮询 SCAN?（采满即走）。这条判据本身就是
+                        #   "触发被接受了没有" 的硬证据，一举两得。
+                        sc = self._wait_records(k + 1)
                     if sc is None:
                         if k == 0:
                             emit({'t': 'issue',
-                                  'msg': 'SCAN? 未增长 → 本次触发未被接受，'
-                                         '检查 AUX1→TRIGGER 接线是否在位'})
+                                  'msg': (u'模式 A（外部 TTL）：%.1f s 内没等到触发边沿 → '
+                                          u'检查外部触发线是否接好、TRSL/TRLV 是否正确'
+                                          % (EXT_TRIG_WAIT_S + self.rec_window)) if _tg == 'A'
+                                         else u'SCAN? 未增长 → 本次触发未被接受，'
+                                              u'检查 AUX1→TRIGGER 接线是否在位'})
                         break
                     got = sc
             finally:
@@ -4274,17 +4467,72 @@ def _c_scan(w, arg):
     w.do_scan(parse_kv(arg))
 
 
+# ----------------------------- 采集模式 -------------------------------
+@command('mode', 'prefix')
+def _c_mode(w, arg):
+    """采集模式（接线方式）的**确认与写入** —— 脚本直连时用它代替手改 json。
+
+        mode                    → 查询当前登记并当场校验
+        mode:?                  → 同上
+        mode:trig=B,hv=local    → 设置（严格校验 → 写盘 → 回读核对）
+
+    ★ 为什么必须先做这一步：模式决定"这份数据能怎么用"。
+        · 触发 B = AUX1 内部自触发，t=0 由程序制造 ⇒ 不能据此下寿命结论；
+          触发 A = 外部 TTL 边沿，才有物理零点（采集路径尚未上机验证）。
+        · 增压 remote = 程序经 AUX2 控压并可读回；增压 local = 面板电位器手动，
+          程序读不到也设不动 ⇒ 必须每次登记实际高压（hv_manual=）。
+      模式没确认就开跑，判据会在错误的口径上静默工作 —— 这是最难查的一类错。
+    """
+    _a = (arg or '').strip()
+    if not _a or _a in ('?', 'query'):
+        t, h, bad = sp_optics.acq_mode_strict()
+        emit({'t': 'log', 'msg': u'当前采集模式：触发=%s｜增压=%s' % (t, h)})
+        for m in bad:
+            emit({'t': 'issue', 'msg': u'★ %s\n'
+                                       u'   请重设，例如 mode:trig=%s,hv=%s'
+                                       % (m, sp_optics.TRIG_DEFAULT, sp_optics.HV_DEFAULT)})
+        emit({'t': 'log', 'msg': u'合法取值：trig ∈ {%s}；hv ∈ {%s}'
+                                 % (' / '.join(k for k, _l in sp_optics.TRIG_MODES),
+                                    ' / '.join(k for k, _l in sp_optics.HV_MODES))})
+        return
+    p = parse_kv(_a)
+    _known = ('trig', 'hv')
+    _bad_key = [k for k in p if k not in _known]
+    if _bad_key or not p:
+        emit({'t': 'issue', 'msg': u'mode 参数写法不对：%r\n'
+                                   u'   正确写法 mode:trig=B,hv=local（只认 trig / hv 两项）'
+                                   % (_a,)})
+        return
+    ok, t, h, msgs = sp_optics.set_mode(p.get('trig'), p.get('hv'))
+    for m in msgs:
+        emit({'t': 'issue', 'msg': u'★ %s' % m})
+    if ok:
+        emit({'t': 'log', 'msg': u'采集模式已确认并写入：触发=%s｜增压=%s'
+                                 u'（已回读核对一致）' % (t, h)})
+        log_to_file(u'采集模式 → 触发=%s 增压=%s' % (t, h))
+    else:
+        emit({'t': 'issue', 'msg': u'采集模式未写入 → 采集任务会被模式闸门拦下'})
+
+
 # ----------------------------- 高压与光路 -------------------------------
 @command('hv', 'prefix')
 def _c_hv(w, arg):
     """设 PMT 高压：`hv:-1000`。
 
     ⚠️ 必须带参数 —— 老实现只认 `hv:` 这个前缀，裸 `hv` 会被当未知命令。
+    ⚠️ 增压方式 = Local 时会被拒绝（AUX2 不控压，写了只是假数）。
     """
     if not arg:
         emit({'t': 'log', 'msg': '未知命令 hv（少了参数，应写成 hv:-1000）'})
         return
-    w.do_hv(float(arg))
+    try:
+        _v = float(arg)
+    except (TypeError, ValueError):
+        # ★ 2026-10-20：原来这里裸 float(arg) —— `hv:abc` 会一路抛到 dispatch，
+        #   报的是"命令异常"，看不出是自己打错了参数。
+        emit({'t': 'issue', 'msg': u'高压设定 %r 不是合法数值（应写成 hv:-1000）' % (arg,)})
+        return
+    w.do_hv(_v)
 
 
 @command('optics', 'prefix')
