@@ -39,6 +39,7 @@ import io
 import os
 import re
 import sys
+import time
 
 import numpy as np
 import matplotlib
@@ -168,6 +169,184 @@ def cond_summary(meta):
     return '  '.join(out)
 
 
+# ============================================================================
+#  --cal：Hg 波长标定汇总图（2026-10-19，fun 要 PPT 汇报用）
+#
+#  数据形态与 spectrum 不同：wlcal CSV 只有 (wavelength_nm, cps, bg_subtracted)
+#  三列（没存 tot / bins），σ 按 meta 里的 window 现算：
+#      N = cps × window（每点一次 read_once，nrec=1）→ σ = cps/√N = √(cps/window)
+#
+#  出两张图（PNG 300 dpi + 矢量 PDF）：
+#    ① 三联峰形：每条标定线一格，两次运行叠放（复现性一眼可见），带 ±1σ 带
+#    ② Δ-λ 标定曲线：三点 + 误差棒（复现半宽）+ 线性拟合 + 机械重复精度参考带
+#
+#  ⚠ 自动过滤"不可测"组：扣背景峰高 < CAL_SNR_FLOOR 的组跳过 —— 那在本机
+#    噪声底（~90 cps）之下，是统计涨落不是谱线（2026-10-19 实测：Hg 296.73 /
+#    334.15 即如此，0.1 nm 细扫全段扣背景为负 + 宽扫整段平坦，双重确认）。
+# ============================================================================
+CAL_SNR_FLOOR = 100.0     # 扣背景峰高下限（cps）：低于此视为本链路不可测
+
+
+def _cal_groups():
+    """SNAP_DIR/wlcal_*.csv → {标称波长: [文件路径按时间序, ...]}"""
+    groups = {}
+    for p in sorted(glob.glob(os.path.join(SNAP_DIR, 'wlcal_*.csv'))):
+        with io.open(p, encoding='utf-8') as f:
+            head = []
+            for line in f:
+                if line.startswith('#'):
+                    head.append(line)
+                else:
+                    break
+        m = re.search(r'nominal=([\d.]+)', ''.join(head))
+        if m:
+            groups.setdefault(float(m.group(1)), []).append(p)
+    return groups
+
+
+def _cal_peak_info(path):
+    """从 wlcal CSV meta 抓 (峰位, delta, trusted)"""
+    with io.open(path, encoding='utf-8') as f:
+        blob = ''.join(l for l in f if l.startswith('#'))
+    # ★ 2026-10-19 修：delta_nm 由 '%.4f' 写成（'%+.4f' 带正负号），字符类
+    #   必须含 '+' —— 原写法 [\-\d.]+ 丢正号 ⇒ 正的 Δ 全解析成 None，
+    #   546.07 两次皆正被整组跳过、"均值"只剩负值幸存（图上全错）。
+    pk = re.search(r'peak_nm=([+-]?[\d.]+)', blob)
+    dl = re.search(r'delta_nm=([+-]?[\d.]+)', blob)
+    tr = re.search(r'trusted=(\d)', blob)
+    return (float(pk.group(1)) if pk else None,
+            float(dl.group(1)) if dl else None,
+            bool(int(tr.group(1))) if tr else False)
+
+
+def plot_cal(out_dir=None):
+    out_dir = out_dir or SNAP_DIR
+    groups = _cal_groups()
+    if not groups:
+        print(u'[x] 没找到 wlcal_*.csv（在 %s）' % SNAP_DIR)
+        return 1
+    usable, skipped = [], []
+    for center in sorted(groups):
+        files = groups[center][-2:]            # 每组取最新 2 次
+        wls, cps, csub, pk, tot, nrec, sig_f, meta = load(files[-1])
+        peak_h = float(np.nanmax(csub)) if len(csub) else 0.0
+        if peak_h < CAL_SNR_FLOOR:
+            skipped.append((center, peak_h))
+            continue
+        usable.append((center, files))
+    for c, h in skipped:
+        print(u'[跳过] Hg %.2f nm：扣背景峰高仅 %.0f cps（< %.0f，本机噪声底量级）'
+              u' —— 本链路不可测，不入图' % (c, h, CAL_SNR_FLOOR))
+    if not usable:
+        print(u'[x] 没有可入图的标定数据')
+        return 1
+
+    stamp = time.strftime('%Y%m%d')
+    foot_cal = (u'条件：HV -1000 V（Local 面板手动，人工登记）｜入缝 10 µm｜光栅 1'
+                u'（闪耀 300 nm）｜出口缝刻度 25｜标定步长 0.1 nm'
+                u'（峰位精度受半步长 0.05 nm 与电机重复 ~0.1 nm 限制）')
+
+    # ---------- 图 1：三联峰形 ----------
+    n = len(usable)
+    fig, axes = plt.subplots(n, 1, figsize=(7.0, 2.45 * n), sharex=False)
+    if n == 1:
+        axes = [axes]
+    for ax, (center, files) in zip(axes, usable):
+        runs = []
+        for p in files:
+            wls, cps, csub, pk, tot, nrec, sig_f, meta = load(p)
+            m_win = re.search(r'window=([\d.]+)', '\n'.join(meta))
+            win = float(m_win.group(1)) if m_win else 1.0
+            peak_nm, delta, trusted = _cal_peak_info(p)
+            runs.append(dict(wls=wls, cps=cps, csub=csub,
+                             sig=np.sqrt(np.maximum(cps, 0.0) / win),
+                             peak_nm=peak_nm, delta=delta))
+        cols = ['#1f6feb', '#d1242f']
+        for i, r in enumerate(runs):
+            ax.plot(r['wls'], r['cps'], '-', lw=0.8, color='#9aa5b1', zorder=2)
+            ax.plot(r['wls'], r['csub'], '-', lw=1.5, color=cols[i % 2], zorder=4,
+                    label=u'第 %d 次：峰位 %.3f nm，Δ=%+.3f'
+                          % (i + 1, r['peak_nm'] or float('nan'),
+                             r['delta'] if r['delta'] is not None else float('nan')))
+        r0 = runs[0]
+        if np.all(np.isfinite(r0['sig'])):
+            ax.fill_between(r0['wls'], r0['csub'] - r0['sig'], r0['csub'] + r0['sig'],
+                            color='#1f6feb', alpha=0.25, lw=0, zorder=1,
+                            label=r'$\pm 1\sigma$（计数统计）')
+        deltas = [r['delta'] for r in runs if r['delta'] is not None]
+        d_mean = float(np.mean(deltas)) if deltas else float('nan')
+        d_half = float((max(deltas) - min(deltas)) / 2.0) if len(deltas) > 1 else 0.0
+        ax.axvline(center, color='#8250df', ls=':', lw=0.9, alpha=0.8)
+        ax.set_title(u'Hg %.2f nm　Δ = %+.3f ± %.3f nm（n=%d）'
+                     % (center, d_mean, d_half, len(deltas)), fontsize=10, loc='left')
+        ax.set_ylabel(u'扣背景计数率 (cps)')
+        ax.legend(frameon=False, loc='upper right', fontsize=8)
+        ax.set_xlim(center - 2.6, center + 2.6)
+    axes[-1].set_xlabel(u'波长 $\\lambda$ (nm)')
+    fig.tight_layout(rect=(0.0, 0.035, 1.0, 1.0))
+    fig.text(0.5, 0.008, foot_cal, ha='center', va='bottom',
+             fontsize=6.5, color='#444444', linespacing=1.4)
+    p1 = os.path.join(out_dir, u'Hg标定_峰形三联图_%s.png' % stamp)
+    fig.savefig(p1, dpi=300)
+    fig.savefig(os.path.splitext(p1)[0] + '.pdf')
+    plt.close(fig)
+    print(u'[ok] 图: %s（+ .pdf）' % p1)
+
+    # ---------- 图 2：Δ-λ 标定曲线 ----------
+    xs, ys, es = [], [], []
+    for center, files in usable:
+        deltas = []
+        for p in files:
+            _pk, d, _tr = _cal_peak_info(p)
+            if d is not None:
+                deltas.append(d)
+        if not deltas:
+            continue
+        xs.append(center)
+        ys.append(float(np.mean(deltas)))
+        es.append(float((max(deltas) - min(deltas)) / 2.0) if len(deltas) > 1 else 0.05)
+    order = np.argsort(xs)
+    xs = np.asarray(xs)[order]
+    ys = np.asarray(ys)[order]
+    es = np.asarray(es)[order]
+
+    fig2, ax = plt.subplots(figsize=(7.0, 4.2))
+    ax.axhspan(-0.1, 0.1, color='#9aa5b1', alpha=0.15, lw=0,
+               label=u'波长电机重复定位精度带（±0.1 nm）')
+    ax.axhline(0, color='#57606a', lw=0.8)
+    ax.errorbar(xs, ys, yerr=es, fmt='o', color='#1f6feb', ms=7, capsize=4,
+                lw=1.5, zorder=5, label=u'实测 Δ（均值，误差棒 = 两次复现半宽）')
+    for x, y in zip(xs, ys):
+        ax.annotate('%+.3f nm' % y, (x, y), textcoords='offset points',
+                    xytext=(9, 7), fontsize=9, color='#1f6feb')
+    if len(xs) >= 2:
+        b, a = np.polyfit(xs, ys, 1)
+        xx = np.linspace(xs.min() - 15, xs.max() + 15, 50)
+        ax.plot(xx, a + b * xx, '--', color='#bf8700', lw=1.2,
+                label=u'线性拟合：Δ = %.1e·λ %+.3f' % (b, a))
+    ax.set_xlabel(u'标称谱线波长 $\\lambda$ (nm)')
+    ax.set_ylabel(u'波长偏差 Δ (nm)')
+    ax.set_title(u'Hg 灯波长标定：Δ = 实测峰位 - 标称值（光栅 1，2026-10-19）',
+                 loc='left')
+    ax.legend(frameon=False, loc='upper left', fontsize=8)
+    ax.text(0.99, 0.04,
+            u'全段 |Δ| ≤ %.2f nm < 0.1 nm 机械重复精度\n'
+            u'→ 标称波长可直接使用；或按最近谱线查表修正\n'
+            u'（要测 W 就设 W - Δ）' % float(np.max(np.abs(ys))),
+            transform=ax.transAxes, ha='right', va='bottom', fontsize=8.5,
+            color='#1a7f37',
+            bbox=dict(boxstyle='round,pad=0.35', fc='#f0f9f0', ec='#1a7f37', lw=0.6))
+    fig2.tight_layout(rect=(0.0, 0.05, 1.0, 1.0))
+    fig2.text(0.5, 0.012, foot_cal + u'　修正量约定：设 W → 设 (W - Δ)',
+              ha='center', va='bottom', fontsize=6.5, color='#444444')
+    p2 = os.path.join(out_dir, u'Hg标定_Delta-lambda曲线_%s.png' % stamp)
+    fig2.savefig(p2, dpi=300)
+    fig2.savefig(os.path.splitext(p2)[0] + '.pdf')
+    plt.close(fig2)
+    print(u'[ok] 图: %s（+ .pdf）' % p2)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('csv', nargs='?', help='扫描 CSV 路径')
@@ -177,7 +356,14 @@ def main():
     ap.add_argument('--pdf', action='store_true', help='额外出一份矢量 PDF（投稿用）')
     ap.add_argument('--dpi', type=int, default=300, help='位图分辨率（默认 300）')
     ap.add_argument('--no-err', action='store_true', help='不画 ±1 sigma 不确定度带')
+    ap.add_argument('--cal', action='store_true',
+                    help='Hg 标定汇总：分组 SNAP_DIR/wlcal_*.csv（每组最新 2 次），'
+                         '出三联峰形图 + Δ-λ 标定曲线（PPT 汇报用）')
+    ap.add_argument('--cal-out', help='--cal 输出目录（默认 SNAP_DIR）')
     args = ap.parse_args()
+
+    if args.cal:
+        return plot_cal(args.cal_out)
 
     path = args.csv
     if args.latest or not path:
