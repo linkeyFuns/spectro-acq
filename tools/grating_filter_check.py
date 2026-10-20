@@ -46,10 +46,15 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 仓库根
 from repeat_test import Client, once, stats          # noqa: E402
+import sp_optics                                    # noqa: E402  光学件取值唯一来源
 
-# 与 sp_gui.py / sp_worker.py 同源的闪耀波长（硬件实测 2026-09-17/18）
-BLAZE = {1: 300.0, 2: 850.0}
+# ★ 2026-10-20（审查第 20 条）：闪耀波长从 sp_optics 取 —— 这个脚本**要进发布包**，
+#   原来这里写死一份 {1:300, 2:850}，与 sp_gui / sp_worker 靠注释"同源"；
+#   换光栅 / 修正标定值时，这里不会跟着变，而它产出的正是"实测增益 vs 模型"对照。
+BLAZE = sp_optics.GRATING_BLAZE
+GRATING_SWITCH_S = sp_optics.GRATING_SWITCH_S
 
 # 前置检查门槛：连采若干次里最大 cps 低于这个值就判定"没有信号"，直接不干。
 # 为什么是 1.0：真实工作点下 660 nm 有 1e4 量级；而"触发没被接受"时是**精确的 0**。
@@ -248,7 +253,10 @@ def mode_filter(c, a):
         return 1
 
     rows = []
-    for f in range(1, 7):
+    # ★ 2026-10-20（审查第 20 条）：位号从 sp_optics.OPTICS_SPECS 取 ——
+    #   这里原来写死 range(1, 7)，而它**要进发布包**：装第 6 位以上滤光片时
+    #   界面/后端都放行、这个脚本却只测前 6 位，且没有任何守卫会报错。
+    for f in [int(x) for x in sp_optics.OPTICS_SPECS['filter']['choices']]:
         print('—— 滤光片第 %d 位 ——' % f)
         if not set_and_verify(c, 'optics:filter=%d' % f, 'filter', f,
                               '滤光片', tries=2, settle=0.8):

@@ -1,10 +1,34 @@
-1.18.0-rc1
+1.19.0-rc1
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.19.0-rc1（2026-10-20 · 第 20 条：光学件 OPTICS_SPECS 注册表）
+  · ★ 需求（fun）：「继续」—— 审查清单第 20 条。
+  · 新增 `sp_optics.OPTICS_SPECS` 注册表（wl / slit / grating / filter 四项，
+    各带 name/unit/kind/min/max/choices/note/validate）+ 三个生成器：
+    `describe_optics()`（一整行人读文案）、`describe_optics_lines()`（一项一行，弹窗用）、
+    `validate_optics(kind, text)`（统一校验入口，未知 kind 拒绝）。
+  · 数字仍以 FILTER_MIN/MAX、SLIT_UM_MIN/MAX、WL_MIN/MAX、GRATING_POSITIONS 为准，
+    注册表只做汇总派生 —— 用例 47b 钉住"表与常量必须相等"（不许出现第二份数字）。
+  · 改掉五处手写：① GUI 弹窗"合法范围"四行 → describe_optics_lines()；
+    ② tscan 的 '波长应在 0~2000 nm' → optics_limits_text('wl')；
+    ③ GUI 6 个 getattr(sp_optics, X, 兜底) 常量副本 → 按名导入
+      （1.17.0 起 sp_optics 已是硬导入，兜底路径永远走不到，只是会漂移的抄件）；
+    ④ 控制台合法范围行 → describe_optics()；
+    ⑤ grating_filter_check.py（**进发布包**）的 `for f in range(1, 7)` → 从 spec 取位号，
+       同文件里第三份闪耀波长副本 BLAZE = {1:300,2:850} 一并收敛。
+  · 已知遗留（记录在审查报告 §12.2）：full_check / instrument_survey / stage4_optics
+    三个一次性总检脚本仍有 range(1,7) 与手写文案，不进发布包，暂不改。
+  · 顺手：`check_eol.py --fix` —— 同一天第 5 次踩"CRLF 被写成 LF"后，
+    给守卫加自动修复（按 HEAD 风格二进制修回，幂等）。
+  · 新增用例 47（11 条）：表结构 / 数字一致 / 文案生成 / 统一入口 /
+    **边界值合法且越界一点拒绝** / 调用方不许再手写。
+  · 验证：scan_dry_run 46 组全过 / gui_smoke / check_gui_style / check_eol(--fix) /
+    build_dist --check-only 全过。
+
 1.18.0-rc1（2026-10-20 · 第 17 条：GUI/后端重复口径收敛到 sp_optics）
   · ★ 需求（fun）：「继续」—— 接着系统性审查清单往下做。
   · 【光栅常数】`GRATING_BLAZE` / `GRATING_NAMES` / `grating_cross_nm()` /

@@ -32,6 +32,7 @@
 ⚠️ 这是**开发机**上的维护工具，不进发布包、也不进 SELFTEST
 （现场没有 git 仓库，跑不了）。
 """
+import argparse
 import subprocess
 import sys
 
@@ -71,7 +72,39 @@ def head_bytes(path):
     return None if r.returncode != 0 else r.stdout
 
 
-def main():
+def _want_crlf(p):
+    """HEAD 里这个文件是 CRLF 风格吗（LF 文件返回 False）。"""
+    hb = head_bytes(p)
+    if hb is None:
+        return False
+    c, l, _cr, _cc = stats(hb)
+    return c > l
+
+
+def _fix(p, want_crlf):
+    """把文件行尾改回 HEAD 的风格（二进制 replace，不碰其余字节）。
+
+    ★ 2026-10-20 加 `--fix`：这个坑在同一天踩了 5 次 —— 用
+      `io.open(encoding=...)` + `newline=''` 写 CRLF 文件，会把它悄悄变成 LF，
+      而 check_eol 只是**报告**，每次都要我手写一段二进制 replace。
+      现在一条命令搞定；双 CR 也一并收敛（replace 顺序：先 \r\r\n → \r\n）。
+    """
+    with open(p, 'rb') as f:
+        b = f.read()
+    b = b.replace(b'\r\r\n', b'\r\n')
+    if want_crlf:
+        b = b.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+    else:
+        b = b.replace(b'\r\n', b'\n')
+    with open(p, 'wb') as f:
+        f.write(b)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='行尾风格守卫（对照 HEAD）')
+    ap.add_argument('--fix', action='store_true',
+                    help='自动把行尾改回 HEAD 的风格（二进制 replace）')
+    args = ap.parse_args(argv)
     bad = []
     print('%-30s %-20s %-20s %s'
           % ('文件', 'HEAD(crlf/lf/cr)', '工作区(crlf/lf/cr)', '判定'))
@@ -114,7 +147,15 @@ def main():
         for p in bad:
             print('    ' + p)
         print()
-        print('修复：把文件内容按 CRLF 重写一遍（二进制读写，不碰其余字节）。')
+        if args.fix:
+            for p in bad:
+                _fix(p, _want_crlf(p))
+                print('  已按 HEAD 风格修复：%s' % p)
+            print()
+            print('✅ 已自动修复；建议再跑一次确认。')
+            return 0
+        print('修复：python tools/check_eol.py --fix')
+        print('      （或手工：把文件内容按 HEAD 风格重写一遍，二进制读写，不碰其余字节）')
         print('      · 双 CR（\\r\\r\\n）：  b.replace(b"\\r\\r\\n", b"\\r\\n")')
         print('      · 落单 CR：先确认是不是错误（正常文本行尾只有 CRLF 或 LF）')
         return 1

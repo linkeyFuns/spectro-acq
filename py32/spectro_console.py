@@ -490,7 +490,8 @@ def do_optics():
     if not INS.sham_ok:
         info('   单色仪未连接')
         return
-    info('\n留空=不改。合法范围：波长 0~2000 nm｜狭缝 10~2500 µm｜光栅 1/2｜滤光片 1~6 位')
+    # ★ 2026-10-20：合法范围由 sp_optics.describe_optics() 生成（与界面同源）
+    info(u'\n留空=不改。合法范围：%s' % sp_optics.describe_optics())
     wl = input('   波长 nm (当前见自检): ').strip()
     sl = input('   狭缝 µm: ').strip()
     gr = input('   光栅 (1/2，1=1200l/mm@300nm): ').strip()

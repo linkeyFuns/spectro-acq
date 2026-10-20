@@ -4595,6 +4595,87 @@ def main():
     check('46j 全 0 时 cv=0（不除零）',
           sp_optics.darkbase_stats([0.0, 0.0])['cv'] == 0.0, '')
 
+    # ---------- 用例 47：光学件规格注册表（审查第 20 条）----------
+    print()
+    print('[47] OPTICS_SPECS：文案/校验/脚本全部从一张表生成')
+    _g47 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+    _c47 = io.open(os.path.join(BASE, 'py32', 'spectro_console.py'),
+                   encoding='utf-8').read()
+    _f47 = io.open(os.path.join(BASE, 'tools', 'grating_filter_check.py'),
+                   encoding='utf-8').read()
+
+    # ① 表本身：四项齐全、顺序与 GUI 下发顺序一致
+    check('47a 注册表四项齐全且顺序固定（wl/slit/grating/filter）',
+          tuple(sp_optics.OPTICS_ORDER) == ('wl', 'slit', 'grating', 'filter')
+          and set(sp_optics.OPTICS_SPECS) == set(sp_optics.OPTICS_ORDER)
+          and all('validate' in sp_optics.OPTICS_SPECS[k] for k in sp_optics.OPTICS_ORDER),
+          'order=%s' % (sp_optics.OPTICS_ORDER,))
+
+    # ② 表里的数字必须与那些被大量引用的常量相等（防"两处数字漂移"）
+    check('47b spec 的量程/位号与旧常量一致（没有第二份数字）',
+          sp_optics.OPTICS_SPECS['wl']['min'] == sp_optics.WL_MIN
+          and sp_optics.OPTICS_SPECS['wl']['max'] == sp_optics.WL_MAX
+          and sp_optics.OPTICS_SPECS['slit']['min'] == sp_optics.SLIT_UM_MIN
+          and sp_optics.OPTICS_SPECS['slit']['max'] == sp_optics.SLIT_UM_MAX
+          and sp_optics.OPTICS_SPECS['grating']['choices'] == sp_optics.GRATING_POSITIONS
+          and sp_optics.OPTICS_SPECS['filter']['choices'] == sp_optics.FILTER_POSITIONS
+          and sp_optics.OPTICS_SPECS['filter']['choices'][0] == str(sp_optics.FILTER_MIN)
+          and sp_optics.OPTICS_SPECS['filter']['choices'][-1] == str(sp_optics.FILTER_MAX),
+          '')
+
+    # ③ 文案生成：一整行 + 一行一项
+    _d47 = sp_optics.describe_optics()
+    check('47c describe_optics() 含四项、连续位号压成 1~6',
+          all(t in _d47 for t in (u'波长 0~2000 nm', u'入缝 10~2500 µm',
+                                  u'光栅 1 / 2 位', u'滤光片 1~6 位')),
+          _d47)
+    _L47 = sp_optics.describe_optics_lines()
+    check('47d describe_optics_lines() 一项一行且带 · 前缀',
+          len(_L47) == 4 and all(l.startswith(u'· ') for l in _L47)
+          and u'· 波长 0~2000 nm' in _L47, str(_L47))
+    check('47e optics_limits_text 单项 = describe_optics(kind)',
+          sp_optics.optics_limits_text('slit') == sp_optics.describe_optics('slit')
+          == u'入缝 10~2500 µm', sp_optics.optics_limits_text('slit'))
+
+    # ④ 统一入口：转发到对应校验器；未知 kind 不静默放行
+    check('47f validate_optics 转发正确（合法 + 越界 + 未知 kind）',
+          sp_optics.validate_optics('filter', '3')[:1] == (True,)
+          and sp_optics.validate_optics('filter', '9')[0] is False
+          and sp_optics.validate_optics('bogus', '1')[0] is False
+          and sp_optics.validate_optics('wl', '2500')[0] is False, '')
+
+    # ⑤ 注册表的实际用途：**边界值必须被校验器接受、越界一点必须拒绝**
+    #   （这条是"装第 6 位滤光片只改一张表"能否成立的关键）
+    _ok_edge = (sp_optics.validate_optics('filter', str(sp_optics.FILTER_MAX))[0] is True
+                and sp_optics.validate_optics('filter', str(sp_optics.FILTER_MAX + 1))[0] is False
+                and sp_optics.validate_optics('slit', str(sp_optics.SLIT_UM_MIN))[0] is True
+                and sp_optics.validate_optics('slit', str(sp_optics.SLIT_UM_MIN - 1))[0] is False
+                and sp_optics.validate_optics('wl', str(sp_optics.WL_MAX))[0] is True
+                and sp_optics.validate_optics('wl', str(sp_optics.WL_MAX + 1))[0] is False
+                and sp_optics.validate_optics('grating', '2')[0] is True
+                and sp_optics.validate_optics('grating', '3')[0] is False)
+    check('47g 边界值合法 / 越界一点拒绝（spec 与校验器不脱节）', _ok_edge, '')
+
+    # ⑥ 调用方不许再手写：文案、range(1,7)、getattr 兜底常量
+    check('47h sp_gui 的合法范围行由 describe_optics_lines() 生成',
+          'describe_optics_lines()' in _g47
+          and "· 滤光片 1~%d 位'" not in _g47
+          and "'· 光栅 1 / 2（转塔第 3 位空置）" not in _g47, '')
+    check('47i sp_gui 不再有 getattr(sp_optics, ..., 兜底) 常量副本',
+          "getattr(sp_optics, 'FILTER_POSITIONS'" not in _g47
+          and "getattr(sp_optics, 'SLIT_UM_MAX'" not in _g47
+          and 'from sp_optics import (' in _g47, '')
+    check('47j 控制台合法范围行来自 describe_optics()',
+          'sp_optics.describe_optics()' in _c47
+          and u'波长 0~2000 nm｜狭缝 10~2500' not in _c47, '')
+    # ⚠ 判据用 'in range(1, 7)'（带 in）而不是 'range(1, 7)'：
+    #   本文件注释里就写着"原来写死 range(1, 7)"，全文匹配会误判。
+    check('47k 发布包内的 grating_filter_check 不再写死 range(1, 7) / BLAZE',
+          'in range(1, 7)' not in _f47
+          and 'BLAZE = {1: 300.0, 2: 850.0}' not in _f47
+          and "sp_optics.OPTICS_SPECS['filter']['choices']" in _f47
+          and 'BLAZE = sp_optics.GRATING_BLAZE' in _f47, '')
+
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
     #   而 ★ 断言取的 after 值早于那次写入 ⇒ 全绿放行（这次踩到的正是这个坑）。
@@ -4622,7 +4703,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（45 组用例）')
+    print(' ✓ 全部通过（46 组用例）')
     print('=' * 64)
     return 0
 

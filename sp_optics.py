@@ -393,6 +393,101 @@ def wl_validate(text):
     return True, v, '%.4g nm' % v
 
 
+# ============================================================
+# 光学件规格注册表（★ 2026-10-20，审查第 20 条）
+#   · 装第 6 位滤光片、加第 3 片光栅、改狭缝量程 ⇒ **只改这一张表**。
+#   · 校验器、界面文案、控制台说明、发布包里的检查脚本全部从它生成 ——
+#     以前这三处各手写一遍"波长 0~2000｜入缝 10~2500｜光栅 1/2｜滤光片 1~6"
+#     （`tools/grating_filter_check.py` 甚至写死 `range(1, 7)`），
+#     改量程时漏一处的表现是"别处说的范围和我这不一样"，很难查。
+#   · 取值仍以上面的 FILTER_MIN/MAX、SLIT_UM_MIN/MAX、WL_MIN/MAX 为准
+#     （那些常量被大量引用），这里只做**汇总 + 派生文案**，不另存一份数字。
+# ============================================================
+OPTICS_SPECS = {
+    'wl': {
+        'name': u'波长', 'unit': u'nm', 'kind': 'range',
+        'min': WL_MIN, 'max': WL_MAX,
+        'note': u'侧出口软限',
+        'validate': wl_validate,
+    },
+    'slit': {
+        'name': u'入缝', 'unit': u'µm', 'kind': 'range',
+        'min': SLIT_UM_MIN, 'max': SLIT_UM_MAX,
+        'note': u'电动入口狭缝可设范围（Andor 用户指南 §4.6）',
+        'validate': slit_validate,
+    },
+    'grating': {
+        'name': u'光栅', 'unit': u'位', 'kind': 'enum',
+        'choices': GRATING_POSITIONS,
+        'note': u'转塔共 3 位，本机只装 2 片（第 3 位空置）',
+        'validate': grating_validate,
+    },
+    'filter': {
+        'name': u'滤光片', 'unit': u'位', 'kind': 'enum',
+        'choices': FILTER_POSITIONS,
+        'note': u'共 %d 位，本机现用第 1 位' % FILTER_MAX,
+        'validate': filter_validate,
+    },
+}
+# 界面 / 控制台 / 数据头里出现的顺序（也决定 describe_optics 的排列）
+OPTICS_ORDER = ('wl', 'slit', 'grating', 'filter')
+
+
+def _enum_text(choices):
+    """位号列表 → 紧凑文案：连续 ≥3 项写成 `1~6`，否则 `1 / 2`。
+
+    例：('1'..'6') → '1~6'；('1','2') → '1 / 2'。
+    """
+    try:
+        nums = [int(c) for c in choices]
+    except (TypeError, ValueError):
+        return u' / '.join(str(c) for c in choices)
+    if len(nums) >= 3 and all(b - a == 1 for a, b in zip(nums, nums[1:])):
+        return u'%d~%d' % (nums[0], nums[-1])
+    return u' / '.join(str(c) for c in nums)
+
+
+def optics_limits_text(kind):
+    """单个光学件的合法范围短语，如 '波长 0~2000 nm' / '滤光片 1~6 位'。
+
+    给输入框旁边的提示、参数校验报错用 —— 报错时必须告诉用户**当前**合法范围，
+    而这个范围会随 OPTICS_SPECS 变，所以不允许调用方自己拼字符串。
+    """
+    sp = OPTICS_SPECS[kind]
+    if sp['kind'] == 'range':
+        return u'%s %g~%g %s' % (sp['name'], sp['min'], sp['max'], sp['unit'])
+    return u'%s %s 位' % (sp['name'], _enum_text(sp['choices']))
+
+
+def describe_optics(kind=None):
+    """光学件合法范围的人读文案。
+
+    `kind=None` → 一整行（控制台 / 日志 / docstring 用）：
+        波长 0~2000 nm｜入缝 10~2500 µm｜光栅 1 / 2（第 3 位空置）｜滤光片 1~6 位
+    `kind='wl'` → 单项（= optics_limits_text）。
+    """
+    if kind:
+        return optics_limits_text(kind)
+    return u'｜'.join(optics_limits_text(k) for k in OPTICS_ORDER)
+
+
+def describe_optics_lines():
+    """同上，但一行一项（弹窗 / 说明区用，前面带 '· '）。"""
+    return [u'· %s' % optics_limits_text(k) for k in OPTICS_ORDER]
+
+
+def validate_optics(kind, text):
+    """统一校验入口：按 OPTICS_SPECS 查表调对应校验器 → (ok, 值, 说明)。
+
+    kind 不在表里 → (False, None, '未知光学件 ...')（不静默放行）。
+    """
+    sp = OPTICS_SPECS.get(kind)
+    if sp is None:
+        return False, None, u'未知光学件 %r（合法：%s）' % (
+            kind, u' / '.join(OPTICS_ORDER))
+    return sp['validate'](text)
+
+
 def _mode_label(table, key, default, unknown):
     for k, label in table:
         if k == key:

@@ -221,16 +221,19 @@ from sp_optics import (          # noqa: E402,F401  闪耀波长/名称/分界/�
 # ---- 光学件合法取值（★ 2026-10-14 fun：输入控件限值 + 滤光片轮改下拉）----
 # 单一来源 = sp_optics.py 的「Shamrock 光学件合法取值表」（界面与 32 位后端共用，
 # 两侧解释器不能互相 import ⇒ 从这里取来供界面校验/下拉用）。
-# sp_optics 导入失败时用**同一组字面量**兜底 —— 校验不能因为模块缺失而消失
-# （兜底值必须与 sp_optics 保持一致；冒烟测试会比对两边）。
-FILTER_POSITIONS = (tuple(getattr(sp_optics, 'FILTER_POSITIONS', ()))
-                    or ('1', '2', '3', '4', '5', '6'))
-GRATING_POSITIONS = (tuple(getattr(sp_optics, 'GRATING_POSITIONS', ()))
-                     or ('1', '2'))
-WL_MIN = float(getattr(sp_optics, 'WL_MIN', 0.0))
-WL_MAX = float(getattr(sp_optics, 'WL_MAX', 2000.0))
-SLIT_UM_MIN = float(getattr(sp_optics, 'SLIT_UM_MIN', 10.0))
-SLIT_UM_MAX = float(getattr(sp_optics, 'SLIT_UM_MAX', 2500.0))
+# ★★ 2026-10-20（审查第 20 条）：改成**按名导入**，删掉 6 个 getattr 兜底副本。
+#   sp_optics 与 sp_gui 同目录、纯标准库，1.17.0 起已是**硬导入**（失败即抛栈）——
+#   那么"导入失败时用同一组字面量兜底"这条路永远走不到，留下的只是一份
+#   会和真源漂移的抄件（改量程时漏改这里，表现是"校验放行了但仪器拒绝"）。
+#   想要文案 / 校验入口，用 sp_optics.OPTICS_SPECS / describe_optics()。
+from sp_optics import (          # noqa: E402,F401  光学件取值唯一来源
+    FILTER_POSITIONS,
+    GRATING_POSITIONS,
+    WL_MIN,
+    WL_MAX,
+    SLIT_UM_MIN,
+    SLIT_UM_MAX,
+)
 
 
 def suggest_grating(nm0, nm1):
@@ -1575,8 +1578,9 @@ class App:
                 wl_v = float(wl)
             except ValueError:
                 return None, '波长写 cur 或数字（nm）'
-            if not (0 < wl_v < 2000):
-                return None, '波长应在 0~2000 nm'
+            # ★ 2026-10-20：范围文案来自 sp_optics（量程改了这里自动跟着改）
+            if not (sp_optics.WL_MIN < wl_v < sp_optics.WL_MAX):
+                return None, '波长应在 %s' % sp_optics.optics_limits_text('wl')
         if n <= 0 and dur <= 0:
             return None, '必须给停止条件：点数 n>0 或 时长>0'
         if n < 0 or dur < 0 or interval < 0:
@@ -4533,8 +4537,8 @@ class App:
           为什么必须在界面拦：后端 do_optics 有同源校验（sp_optics），但
           "波长填 abc"在后端只是一条 issue 日志，在界面是一句当场看不懂的
           报错 —— 在填写的当地把合法范围说清楚，成本最低。
-          合法范围（sp_optics 单一来源，后端共用）：
-            波长 0~2000 nm｜入缝 10~2500 µm｜光栅 1/2（第 3 位空置）｜滤光片 1~6 位
+          合法范围由 `sp_optics.describe_optics()` 生成（单一来源，后端共用）：
+            波长 0~2000 nm｜入缝 10~2500 µm｜光栅 1 / 2 位｜滤光片 1~6 位
         """
         if sp_optics is None:
             messagebox.showerror('不可用', '校验模块（sp_optics.py）未载入，'
@@ -4558,14 +4562,13 @@ class App:
         if bad:
             msg = '；'.join(bad)
             self._log('光学参数被拒（未下发）：%s' % msg, 'issue')
+            # ★ 2026-10-20：合法范围行由 sp_optics.describe_optics_lines() 生成 ——
+            #   装第 6 位滤光片 / 改狭缝量程时只改 OPTICS_SPECS 一张表，
+            #   界面提示、控制台说明、发布包检查脚本全部跟着变（原来三处各写一遍）。
             messagebox.showwarning(
                 '参数不合法',
-                '以下项不合法，已阻止下发：\n\n%s\n\n合法范围：\n'
-                '· 波长 %g~%g nm\n· 入缝 %g~%g µm\n'
-                '· 光栅 1 / 2（转塔第 3 位空置）\n· 滤光片 1~%d 位'
-                % (msg, sp_optics.WL_MIN, sp_optics.WL_MAX,
-                   sp_optics.SLIT_UM_MIN, sp_optics.SLIT_UM_MAX,
-                   sp_optics.FILTER_MAX))
+                '以下项不合法，已阻止下发：\n\n%s\n\n合法范围：\n%s'
+                % (msg, '\n'.join(sp_optics.describe_optics_lines())))
             return
         parts = []
         for key in ('wl', 'slit', 'grating', 'filter'):
