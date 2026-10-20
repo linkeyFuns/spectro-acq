@@ -4386,7 +4386,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（41 组用例）')
+    print(' ✓ 全部通过（42 组用例）')
     print('=' * 64)
     return 0
 

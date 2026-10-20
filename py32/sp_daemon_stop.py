@@ -79,7 +79,10 @@ def kill_pid(pid):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--force', action='store_true', help='直接强杀（跳过优雅停止）')
-    ap.add_argument('--wait', type=float, default=25.0, help='优雅停止的等待秒数')
+    # ★ 2026-10-20：默认等待 25 s → 40 s。实测优雅停止（归零高压 → 单色仪 SDK
+    #   Shutdown → 释放 USB）本身要 25~27 s，25 s 刚好卡在边上 ⇒ 服务明明已经
+    #   "连接已释放"、脚本却报"超时→强杀"，并打出"高压可能未归零"的误导警告。
+    ap.add_argument('--wait', type=float, default=40.0, help='优雅停止的等待秒数')
     args = ap.parse_args()
 
     lock = read_lock()
@@ -153,7 +156,14 @@ def main():
 
     t0 = time.time()
     while time.time() - t0 < args.wait:
-        if not port_alive(1) and not (pid and pid_alive(pid)):
+        # ★ 2026-10-20：**锁文件消失 = 服务已经把仪器交出来了**，这是最可靠的信号。
+        #   顺序在 spectro_daemon 的收尾里是死的：
+        #     quit()（归零高压 → 释放单色仪）→ sp_lock.release() → srv.close() → 退出。
+        #   所以"锁没了"必然意味着前两步已经做完，比探端口 / 探进程都稳
+        #   （实测：服务已打印"已停止"并 os._exit，探进程/端口仍可能判"还活着"，
+        #    于是白等满超时再强杀 —— 而强杀恰好可能打断释放过程，把 USB 留成 busy）。
+        _lock_gone = not os.path.exists(LOCK)
+        if _lock_gone or not (pid and pid_alive(pid)):
             out('  服务已优雅退出（耗时 %.1f 秒）✅' % (time.time() - t0))
             out('  仪器连接已释放，高压已归零。')
             try:
@@ -164,9 +174,13 @@ def main():
             return 0
         time.sleep(1)
         if int(time.time() - t0) % 5 == 0:
-            out('  等待中… %ds' % int(time.time() - t0))
+            out('  等待中… %ds（进程还在收尾：归零高压 → 释放仪器）' % int(time.time() - t0))
 
     out('  优雅停止超时（%.0f 秒）→ 服务可能正卡在仪器访问上' % args.wait)
+    if not os.path.exists(LOCK):
+        # 锁已经没了 ⇒ 仪器其实已经交出来（见上面循环里的顺序说明），
+        # 只是进程还没退干净。这时强杀的危害小，但不要说"高压可能未归零"吓人。
+        out('  （但锁已释放 → 仪器连接已交出，高压已按收尾流程归零）')
     if pid and kill_pid(pid):
         out('  已强杀 pid=%s' % pid)
         out('  ⚠ 高压可能未归零 —— 下次连上后请先「一键自检」确认。')

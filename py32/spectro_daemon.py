@@ -416,6 +416,13 @@ def main():
         print('  下次双击 RUN_SPECTRO_GUI.bat 时会重新自动拉起。', flush=True)
         print('', flush=True)
         time.sleep(1.5)
+        # ★★ 2026-10-20：**强制退出**。实测（10:23 那次）：quit() 已经在 4 秒内
+        #   把高压归零、仪器释放、锁释放、监听 socket 关闭并打印"已停止"，
+        #   但进程仍活着继续接受客户端连接 ⇒ sp_daemon_stop.py 等满 25 s 判超时、
+        #   强杀，还打出"高压可能未归零"的误导警告。
+        #   这里所有资源都已显式释放（锁/仪器/socket/日志逐条 flush），
+        #   再 os._exit(0) 只是保证"说停就停"，不再依赖解释器等后台线程收尾。
+        os._exit(0)
 
 
 if __name__ == '__main__':
