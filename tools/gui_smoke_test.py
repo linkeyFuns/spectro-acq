@@ -522,9 +522,11 @@ def main():
     chk(e is not None and '数字' in e, '非数字被拒（%s）' % e)
     _set('600', '700', '2', '1', '14')          # 恢复基线给后面的用例用
 
-    # 5b 耗时估算：BWTH=14 / nrec=1 必须复现实测的 2.48 s/点
+    # 5b 耗时估算：BWTH=14 / nrec=1 必须复现实测的 1.66 s/点
+    #    ★ 2026-10-20：后端 settle 按位移量缩放 + 门控/收尾缩短后的实测值
+    #      （旧口径是 2.48 s/点；同一台机同一组波长实测 1.66）
     per = app._scan_estimate(1, 1, 14)
-    chk(abs(per - 2.48) < 0.05, 'nrec=1 / BWTH=14 估算 %.3f s/点（实测 2.48）' % per)
+    chk(abs(per - 1.66) < 0.05, 'nrec=1 / BWTH=14 估算 %.3f s/点（实测 1.66）' % per)
     chk(app._scan_estimate(1, 2, 14) > per, 'nrec 加倍 → 估算变慢')
     chk(app._scan_estimate(1, 1, 16) > per, 'BWTH 16（窗口更长）→ 估算变慢')
     chk(app._scan_estimate(1, 1, -1) == per, 'BWTH=-1（自动）按默认档估')

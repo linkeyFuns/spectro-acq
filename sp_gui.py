@@ -184,14 +184,21 @@ DEFAULT_BWTH = 14
 # 每点固定成本（秒）：机械定位 + 稳定 + 命令往返 + 二进制读数。
 # ★ 由实测反推：nrec=1 / BWTH=14 实测 2.48 s/点，窗口 0.3355 s，
 #   固定 = 2.48 − (0.3355 + 0.5) = 1.6445 ⇒ 取 1.64。
-SCAN_FIX_S = 1.64
+# ★★ 2026-10-20：后端 settle 改成按位移量缩放（小步进 0.25 s，原恒 0.9 s），
+#   门控 0.15→0.03、收尾 0.10→0.02 ⇒ 固定成本随之下降。
+#   真机实测（21 点 / BWTH=14 / nrec=1）：5 nm 步长 **1.66 s/点**（旧 2.43）、
+#   0.1 nm 步长 1.59 s/点。按 1.66 −（0.3355 + 0.5）= 0.82 反推。
+#   只在界面显示"约 N 分钟"用，真实进度以后端 tick 为准。
+SCAN_FIX_S = 0.82
 SCAN_POLL_OVERHEAD_S = 0.5  # 采集窗之外的轮询/收尾余量
-# 时间扫描每点固定成本（秒）：波长不动，省掉机械定位(0.35)与稳定(0.90)，
+# 时间扫描每点固定成本（秒）：波长不动，省掉机械定位与 settle，
 # 只剩 触发准备/等待 + 二进制读数。
 # ★ 同样由实测反推：BWTH=14 / nrec=1 / interval=0 实测约 1.16 s/点，
 #   固定 = 1.16 − (0.3355 + 0.5) = 0.3245 ⇒ 取 0.32。
-#   所以它比波长扫描的 1.64 s 小得多 —— 这也是"时间扫描能做得比波长扫描密"的根据。
-TSCAN_FIX_S = 0.32
+#   2026-10-20 门控/收尾各减 0.12 / 0.08 ⇒ 实测约 0.96 s/点，
+#   按 0.96 −（0.3355 + 0.5）= 0.12 反推。
+#   仍远小于波长扫描的 0.82 s —— 这也是"时间扫描能做得比波长扫描密"的根据。
+TSCAN_FIX_S = 0.12
 CSV_DIR = os.path.join(BASE, '现场验证_SR430快照')   # 扫描数据落盘目录（与后端一致）
 PRECHECK_N = 5              # 进光预检连采次数
 PRECHECK_CV_LIMIT = 5.0     # 预检 CV 上限（%）——超过就是"进光不稳"
@@ -866,13 +873,57 @@ class App:
             pass
 
     # ================= 本次实际高压（Local 手动增压登记）=================
+    def _prompt_hv_value(self, what, default=None):
+        """弹框问"面板上的实际高压" → (ok, 值 V)。
+
+        纯粹的值输入与校验（不读模式）—— 因为"切换到 Local"那一刻新模式
+        还没落盘，不能靠 acq_mode_strict() 判断该不该问。
+        """
+        last = default if default is not None else ''
+        if not last:
+            try:
+                _reg = sp_optics.get_hv_manual() if sp_optics is not None else None
+                if _reg:
+                    last = '%g' % _reg
+            except Exception:                   # noqa: BLE001
+                last = ''
+        if not last:
+            last = getattr(self, '_hv_manual_last', '') or '-1000'
+        v = simpledialog.askstring(
+            '登记实际高压',
+            '增压方式 =「Local（面板电位器手动）」：\n'
+            '程序既设不动、也读不到高压，数据头里的值只会是 AUX2 的残留值。\n\n'
+            '请填%s时电源面板上的实际高压（V）：\n'
+            '（照面板读数填，含符号，例如 -1000）\n\n'
+            '注：这里填的值会存进 光学条件.json，以后不用每次再问。' % what,
+            initialvalue=last, parent=self.root)
+        if v is None:
+            self._log('已取消（未登记实际高压）', 'warn')
+            return False, 0.0
+        try:
+            fv = float(str(v).strip())
+        except (TypeError, ValueError):
+            self._log('实际高压填的不是数字（%r）→ 已取消' % v, 'issue')
+            messagebox.showwarning('登记无效', '实际高压必须是数字（V），例如 -1000。')
+            return False, 0.0
+        _vmax = float(getattr(sp_optics, 'PMT_V_MAX', 1250.0))
+        if abs(fv) > _vmax:
+            self._log('实际高压 %.0f V 超出 PMT 上限 %.0f V → 已取消' % (fv, _vmax), 'issue')
+            messagebox.showwarning(
+                '超出 PMT 上限',
+                '登记的 %.0f V 超过 PMT 允许上限 %.0f V，请核对面板读数。' % (fv, _vmax))
+            return False, 0.0
+        return True, -abs(fv)
+
     def _ask_hv_manual(self, what='本次采集'):
         """Local 手动增压时登记「本次实际高压」→ (是否继续, 值 V)。
 
-        ★ 为什么必须每次登记（fun 2026-10-10）：「每次手动调节是不一样的」——
+        ★ 为什么要登记（fun 2026-10-10）：「每次手动调节是不一样的」——
           面板电位器每次升到的值都不同，而程序**读不到**它（AUX2 那个读数与
           实际高压无关）。不登记，数据头里的 HV 就是 AUX2 残留值，
           事后无法判断两份数据能不能互比、基线能不能拿来扣。
+        ★ 2026-10-20（fun）：登记值现在会**落盘**（切 Local 时已登记一次），
+          所以这里通常只是确认一下（预填上次的值），不用每次重打。
         口径：
           · Remote 模式 → 不弹窗，返回 (True, 0.0)：高压由程序设定并读回，以实测为准；
           · 取消 / 填的不是数字 / 超出 PMT 上限 → (False, 0.0)，调用方**不启动** ——
@@ -890,31 +941,19 @@ class App:
             return False, 0.0
         if _hvmode != 'local':
             return True, 0.0
-        last = getattr(self, '_hv_manual_last', '') or '-1000'
-        v = simpledialog.askstring(
-            '登记本次实际高压',
-            '增压方式登记为「Local（面板电位器手动）」：\n'
-            '程序既设不动、也读不到高压，数据头里的值只会是 AUX2 的残留值。\n\n'
-            '请填%s时电源面板上的实际高压（V）：\n'
-            '（照面板读数填，含符号，例如 -1000）' % what,
-            initialvalue=last, parent=self.root)
-        if v is None:
-            self._log('已取消（未登记本次实际高压）', 'warn')
-            return False, 0.0
-        try:
-            fv = float(str(v).strip())
-        except (TypeError, ValueError):
-            self._log('本次实际高压填的不是数字（%r）→ 已取消' % v, 'issue')
-            messagebox.showwarning('登记无效', '实际高压必须是数字（V），例如 -1000。')
-            return False, 0.0
-        _vmax = float(getattr(sp_optics, 'PMT_V_MAX', 1250.0))
-        if abs(fv) > _vmax:
-            self._log('本次实际高压 %.0f V 超出 PMT 上限 %.0f V → 已取消' % (fv, _vmax), 'issue')
-            messagebox.showwarning(
-                '超出 PMT 上限',
-                '登记的 %.0f V 超过 PMT 允许上限 %.0f V，请核对面板读数。' % (fv, _vmax))
+        ok, fv = self._prompt_hv_value(what)
+        if not ok:
             return False, 0.0
         self._hv_manual_last = '%g' % fv
+        # ★ 2026-10-20（fun）：填一次就落盘 —— 下次任务不再重复问，
+        #   也让"数据头里的 HV"从一开始就有据可查。
+        if sp_optics is not None:
+            try:
+                _okp, _vp, _mp = sp_optics.set_hv_manual(fv)
+                if not _okp:
+                    self._log('实际高压写盘失败：%s' % u'；'.join(_mp), 'warn')
+            except Exception as _e:              # noqa: BLE001
+                self._log('实际高压写盘失败：%r' % (_e,), 'warn')
         self._log('本次实际高压登记：%.0f V（Local 手动增压）→ 将写进数据头、并参与基线条件核对'
                   % fv, 'scan')
         return True, fv
@@ -2494,10 +2533,24 @@ class App:
         t = self.var_trig.get() if getattr(self, 'var_trig', None) else _disk_t
         h = self.var_hvmode.get() if getattr(self, 'var_hvmode', None) else _disk_h
         if save and sp_optics is not None:
+            # ★★ 2026-10-20（fun）：切到 Local 时**顺手把面板实际高压记上**
+            #   （写在同一个 set_mode 里，模式与高压一起落盘 → 不会出现
+            #   "模式对了但高压没记，数据头 HV 不可信"这种半截状态）。
+            #   取消登记也不拦着用 Local（有人就是想临时手动调），只是高压留空，
+            #   任务启动时再问一次。
+            _hv_reg = None
+            if (h or '').strip().lower() == 'local':
+                _okp, _v = self._prompt_hv_value('切换到 Local 时')
+                if _okp:
+                    _hv_reg = _v
+                    self._hv_manual_last = '%g' % _v
+                else:
+                    self._log('注意：Local 模式下「实际高压尚未登记」→ '
+                              '数据头里的 HV 不可信；任务启动时会再问你一次', 'warn')
             # ★ 2026-10-20：写入走**严格校验 + 回读核对**（原来是裸 save，
             #   写错值 / 被别的进程覆盖都无从发现）。
             try:
-                _ok, t, h, _msgs = sp_optics.set_mode(t, h)
+                _ok, t, h, _msgs = sp_optics.set_mode(t, h, hv_manual=_hv_reg)
             except Exception as e:               # noqa: BLE001
                 _ok, _msgs = False, [u'模式写入失败：%r' % (e,)]
             for _m in _msgs:
@@ -2514,12 +2567,22 @@ class App:
         self._apply_busy_ui()
         if getattr(self, 'lbl_hv_mode', None) is not None:
             try:
-                self.lbl_hv_mode.configure(
-                    text=('⚠ 增压方式 = Local（手动）：程序读不到真实高压，请用面板'
-                          '电位器，并把真实值记进实验记录（数据头里的 HV 不可信）。'
-                          if local else
-                          '增压方式 = Remote（程序控压）：高压经 AUX2 设定，可读回核对。'),
-                    fg=(C_WARN if local else sem_fg('note')))
+                if local:
+                    _hvreg = None
+                    if sp_optics is not None:
+                        try:
+                            _hvreg = sp_optics.get_hv_manual()
+                        except Exception:        # noqa: BLE001
+                            _hvreg = None
+                    _t = (u'⚠ 增压方式 = Local（手动）：程序设不动也读不到高压；'
+                          + (u'已登记实际高压 %.0f V（写进数据头、参与基线核对）。' % _hvreg
+                             if _hvreg else
+                             u'「尚未登记」实际高压 → 数据头里的 HV 不可信，'
+                             u'任务启动时会再问一次。'))
+                else:
+                    _t = u'增压方式 = Remote（程序控压）：高压经 AUX2 设定，可读回核对。'
+                self.lbl_hv_mode.configure(text=_t,
+                                           fg=(C_WARN if local else sem_fg('note')))
             except Exception:                        # noqa: BLE001
                 pass
         # 登记值 → ② reg（带登记时间）；选择后果 → ⑥ note。两类分开显示，
@@ -2553,9 +2616,19 @@ class App:
                            else '')
                 except Exception:                    # noqa: BLE001
                     _ts = ''
+                # ★ 2026-10-20（fun）：Local 时把**登记的实际高压**一并显示 ——
+                #   它是数据头 HV 的来源，藏在别处就等于没登记。
+                _hvbit = ''
+                if h == 'local' and sp_optics is not None:
+                    try:
+                        _vreg = sp_optics.get_hv_manual()
+                    except Exception:                # noqa: BLE001
+                        _vreg = None
+                    _hvbit = u'　|　实际高压 = %s' % (u'%.0f V' % _vreg if _vreg
+                                                     else u'未登记')
                 self.lbl_mode_reg.configure(
-                    text=marked('reg', '触发 = %s　|　增压 = %s　（登记于 %s）'
-                                % (_tm, _hm, _ts or '—')))
+                    text=marked('reg', '触发 = %s　|　增压 = %s%s　（登记于 %s）'
+                                % (_tm, _hm, _hvbit, _ts or '—')))
             except Exception:                        # noqa: BLE001
                 pass
         if getattr(self, 'lbl_mode_note', None) is not None:

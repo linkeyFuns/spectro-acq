@@ -139,8 +139,40 @@ SCAN_MOVE_S = 0.35
 SCAN_READ_FIX_S = 1.05      # 旧路径固定等待合计（对照用）
 SCAN_BINA_S = 2.52          # 旧 ASCII 读数实测成本（对照/回退用）
 SCAN_BINB_S = 0.10          # 新二进制读数成本（手册值 + 余量）
-SCAN_FIX_FAST_S = 0.70      # 提速后的固定等待合计（CLRS/SSCN/AUX1/PAUS）
+# ★ 2026-10-20：固定等待里的两处 sleep 重新校核（原 0.15 + 0.10 = 0.25 s/点）
+#   ① AUX1 门控高电平：手册"最小脉宽 10 ns"，原 150 ms 是 1.5e7 倍 —— 没有物理依据；
+#      改 30 ms 仍是 3e6 倍，够 DAC 建立 + GPIB 事务串行化。
+#   ② 收尾把 AUX1 拉回静止后那次 100 ms：紧随其后的是 BINB? **纯数据传输**，
+#      与 AUX1 电平无关；改 20 ms 只作 DAC 建立的余量。
+#   ⚠ 这两条改的是仪器时序，必须先跑 A/B 对照（同一组波长、比 Σ 与峰位）再放行；
+#     怀疑时把 scan 参数写成 settle=0.9 只会恢复 settle，门控不再回退 ——
+#     要回退门控就把下面两个常量改回 0.15 / 0.10。
+SCAN_GATE_S = 0.03          # AUX1 门控高电平驻留
+SCAN_TAIL_S = 0.02          # 收尾 AUX1 回静止后的稳定余量
+SCAN_FIX_FAST_S = 0.50      # 提速后的固定等待合计（CLRS 0.15 + SSCN 0.20 + 门控 0.03 +
+                            # 收尾 0.02；2026-10-20 由 0.70 下调，实测见 CHANGELOG）
 SCAN_READ_MODE = os.environ.get('SP_READ_MODE', 'binb')   # 'binb' | 'bina'
+
+# ---- settle：波长到位后的稳定时间（★ 2026-10-20 改成按位移量缩放）----
+#   为什么：原恒定 0.9 s，与移动了多少**完全无关** —— 0.1 nm 小步进和 50 nm 大跳
+#   等一样久，小步长扫描 99% 的时间是白等（0.9 / 2.4 ≈ 单点 37%）。
+#   物理上真正需要等的是：① SDK 大行程（首次/换光栅，SDK 本身已阻塞）；
+#   ② 光栅驱动到位的机械振铃（几十 ms 量级）。步进越小时振铃越弱。
+#   ⚠ 系数取保守值；`scan:...,settle=0.9` 可强制回旧行为（对照/怀疑时用）。
+SETTLE_MIN_S = 0.25         # 小步进的下限
+SETTLE_MAX_S = 0.90         # 大行程/首次定位的上限（= 原固定值）
+SETTLE_PER_NM_S = 0.002     # 每移动 1 nm 增加 2 ms
+
+
+def settle_for(move_nm):
+    """按本次位移量算 settle（秒）。move_nm=None（不知道上次在哪）→ 取上限。"""
+    if move_nm is None:
+        return SETTLE_MAX_S
+    try:
+        d = abs(float(move_nm))
+    except (TypeError, ValueError):
+        return SETTLE_MAX_S
+    return min(SETTLE_MAX_S, SETTLE_MIN_S + SETTLE_PER_NM_S * d)
 
 # ---- BWTH 档位表（bin 宽，秒）★ 手册原文，注意无 10 ns / 20 ns 档 ----
 BIN_WIDTH = {0: 5e-9, 1: 40e-9, 2: 80e-9, 3: 160e-9, 4: 320e-9, 5: 640e-9,
@@ -332,6 +364,10 @@ def long_task(fn):
             (self.trig_mode, self.hv_mode,
              self.mode_locked, self.mode_bad) = prev_mode
             self.last_wl_delta = 0.0
+            # ★ 2026-10-20：波长移动量也要复位 —— 任务第一点一律按"大行程"给足 settle
+            #   （不知道光栅停在哪，宁可多等 0.9 s，也不要第一点测在没到位的位置上）。
+            self._prev_set_wl = None
+            self._last_move_nm = None
     wrapper._is_long_task = True      # 供用例 21 用 AST/属性枚举
     return wrapper
 
@@ -368,6 +404,9 @@ class Worker:
         self.mode_bad = []            # 拍快照时发现的模式问题（空 = 模式正常）
         # 最后一次设波长时的标定修正量 Δ（nm；0=未修正/无修正）。数据头取用。
         self.last_wl_delta = 0.0
+        # 上一次**实际下发**的波长 + 本次移动量（nm）—— settle 按位移量缩放的依据
+        self._prev_set_wl = None
+        self._last_move_nm = None
         # ★ 必须是可重入锁（RLock），不是 Lock（2026-09-23 现场踩到死锁）：
         #   read_records() 会 `with io_lock:` 包住整段采集，
         #   而它内部又要调 fv('SCAN?')，fv() 自己也 `with io_lock:`。
@@ -554,13 +593,33 @@ class Worker:
         ★ do_wlcal 标定扫描**不走这里**（它量的是原始偏差，修正了就没法标）——
           wlcal 内部直接调 self.set('ShamrockSetWavelength', ...)。
         ★ 修正失败（配置损坏等）不拦路：退回原值照常设，仪器优先于便利。
+        ★ 2026-10-20：顺带记录**本次实际移动了多少 nm**（`_last_move_nm`），
+          供 settle 按位移量缩放（见 settle_for）。
         """
         try:
             w_set, dl, _g = wl_cal.apply(w)
         except Exception:                               # noqa: BLE001
             w_set, dl = float(w), 0.0
         self.last_wl_delta = dl
+        _prev = getattr(self, '_prev_set_wl', None)
+        self._last_move_nm = (None if _prev is None
+                              else abs(float(w_set) - float(_prev)))
+        self._prev_set_wl = float(w_set)
         return self.set('ShamrockSetWavelength', 0, ctypes.c_float(w_set)), dl
+
+    def _settle_wait(self, c):
+        """本次该等多久让波长到位（秒）。
+
+        c['settle'] > 0 → **强制**用这个值（A/B 对照、或怀疑机械没到位时的回退开关）；
+        否则按本次实际位移量缩放（settle_for）。
+        """
+        try:
+            v = float(c.get('settle') or 0.0)
+        except (TypeError, ValueError):
+            v = 0.0
+        if v > 0:
+            return v
+        return settle_for(getattr(self, '_last_move_nm', None))
 
     # ---------- Shamrock ----------
     def probe_shamrock(self, timeout=120):
@@ -1110,7 +1169,7 @@ class Worker:
                         1, extra=EXT_TRIG_WAIT_S + extra_wait)
                 else:
                     self.wr('AUX1 %g' % AUX1_GATE_ON)
-                    time.sleep(0.15)
+                    time.sleep(SCAN_GATE_S)   # ★ 2026-10-20：0.15 → 0.03（手册 10 ns）
                     self.wr('AUX1 %g' % AUX1_GATE_OFF)
                     # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
                     #   改为轮询 SCAN? —— 采满即走，少等约 0.5 s 且能发现"没采上"。
@@ -1122,9 +1181,9 @@ class Worker:
                 #   无论中途是否异常，结束时都必须回 0，否则会把 −5 当成静止值，
                 #   与「标准配置 / 退出」写入的 0 不一致，触发同步会错电平。
                 self.wr('PAUS')
-                time.sleep(0.10)
+                time.sleep(0.10)                 # SR430 停累加要落实
                 self.wr('AUX1 %g' % AUX1_REST)
-                time.sleep(0.10)
+                time.sleep(SCAN_TAIL_S)          # ★ 2026-10-20：0.10 → 0.02
             vals = self._read_bins()
         if not vals or len(vals) != NBINS:
             return None
@@ -2361,6 +2420,16 @@ class Worker:
         _trig_note = ('内部自触发，时间轴无物理零点' if t == 'B'
                       else '外部 TTL 边沿触发')
         if h == 'local':
+            # ★ 2026-10-20（fun）：切到 Local 时登记过的"实际高压"已落盘 ——
+            #   任务里没显式带 hv_manual 就用它（抄进任务内快照，中途改盘不影响本次，
+            #   与 mode_locked 同一原则）。显式带的值优先（现场临时改过电位器时用）。
+            if not self.hv_manual:
+                try:
+                    _reg = sp_optics.get_hv_manual()
+                except Exception:                        # noqa: BLE001
+                    _reg = None
+                if _reg:
+                    self.hv_manual = float(_reg)
             hvm = self._hv_manual_eff()
             if hvm:
                 emit({'t': 'log', 'msg': u'本次模式：触发=%s（%s）｜增压=local，'
@@ -2857,7 +2926,7 @@ class Worker:
         #   数据头里的 HV 只是 AUX2 残留值。每次手动调压都不一样 ⇒ 必须每次登记。
         #   0 = 未登记（Remote 模式正常如此；Local 未登记时数据头会明确标"不可信"）。
         'hv_manual': 0.0,
-        'settle': 0.9,        # 波长到位后稳定时间
+        'settle': 0.0,        # settle：0=按本次位移量自动缩放（2026-10-20）；>0=强制该值（A/B 对照/回退用）
         'bg_sub': 'none',     # 暗本底：'none'=不扣 / 'fixed'=扣定波长基线 / 'scan'=扣逐波长基线
                            #   ★ 2026-10-07（fun 重构）：原来是 0/1/2 三态且 1=每次现场采 5 点。
                            #   现在只做"基线选择"，扫描前不再采任何暗本底。
@@ -3086,7 +3155,7 @@ class Worker:
             _probe_w = wls[0]
             _rc, _dl = self._set_wl(_probe_w)
             if _rc == SHAMROCK_OK:
-                time.sleep(c['settle'])
+                time.sleep(self._settle_wait(c))
                 emit({'t': 'log', 'msg': '自动选档探针：单色仪先归到本次起始波长 '
                                          '%.4f nm（不继承上一次扫描的停留位置）'
                                          % _probe_w})
@@ -3302,7 +3371,10 @@ class Worker:
         is_new = not os.path.exists(csv_path)
         # 预估耗时：用现场实测的固定成本（见文件头 SCAN_*_S 注释）
         # ★ 2026-09-26：改用提速后的固定等待 + 二进制读数成本
-        per_pt = (SCAN_MOVE_S + c['settle'] + SCAN_FIX_FAST_S
+        # ★ 2026-10-20：settle 按步长估（c['settle']>0 时用它强制值）
+        _settle_est = (c['settle'] if float(c.get('settle') or 0) > 0
+                       else settle_for(abs(float(step))))
+        per_pt = (SCAN_MOVE_S + _settle_est + SCAN_FIX_FAST_S
                   + nrec * (self.rec_window + 0.05) + SCAN_BINB_S)
         # ★ 2026-10-10：点数用 tasks 长度（按波长自动换光栅时可能比 n 多 1 个分界重叠点），
         #   并把"扫描中途切光栅"的时间也估进去（每次 56~62 s，按 GRATING_SWITCH_S 计）。
@@ -3455,7 +3527,7 @@ class Worker:
                         emit({'t': 'log', 'msg': '  %.3f nm 设波长失败(rc=%s)，跳过' % (w, rc)})
                         fail_pts += 1
                         continue
-                    time.sleep(c['settle'])
+                    time.sleep(self._settle_wait(c))
                     t_b = time.time()
 
                     tot = self.read_records(nrec)
@@ -3641,7 +3713,7 @@ class Worker:
         'nrec': 1,         # 每点累加记录数（越大越稳、越慢）
         'bwth': DEFAULT_BWTH,
         'grating': 0,      # 0 = 不动；1/2 = 先切光栅（耗时 56~62 s）
-        'settle': 0.9,     # 设定波长后的稳定时间（wl=cur 时不消耗）
+        'settle': 0.0,     # settle：0=按位移量自动（2026-10-20）；>0=强制（wl=cur 时不消耗）
         'bg_sub': 'none',     # 同 do_scan：'none'/'fixed'/'scan'
                            #   时间扫描波长不动 ⇒ 用 'fixed'（定波长基线）即可，
                            #   'scan'（逐波长）在这里退化成 fixed。默认不扣。
@@ -3775,7 +3847,7 @@ class Worker:
             if rc is None or rc != SHAMROCK_OK:
                 emit({'t': 'issue', 'msg': '设定波长 %.3f nm 失败(rc=%s) → 中止' % (wl_set, rc)})
                 return
-            time.sleep(c['settle'])
+            time.sleep(self._settle_wait(c))
         wl_r = ctypes.c_float(0)
         if self.cif.ShamrockGetWavelength(0, ctypes.byref(wl_r)) == SHAMROCK_OK:
             wl_act = wl_r.value
@@ -4077,7 +4149,7 @@ class Worker:
                         sc = self._wait_records(k + 1, extra=EXT_TRIG_WAIT_S)
                     else:
                         self.wr('AUX1 %g' % AUX1_GATE_ON)
-                        time.sleep(0.15)
+                        time.sleep(SCAN_GATE_S)   # ★ 2026-10-20：0.15 → 0.03（手册 10 ns）
                         self.wr('AUX1 %g' % AUX1_GATE_OFF)
                         # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
                         #   改为轮询 SCAN?（采满即走）。这条判据本身就是
@@ -4095,9 +4167,9 @@ class Worker:
                     got = sc
             finally:
                 self.wr('PAUS')
-                time.sleep(0.10)
+                time.sleep(0.10)                 # SR430 停累加要落实
                 self.wr('AUX1 %g' % AUX1_REST)   # ★ 异常路径也回静止值 0 V
-                time.sleep(0.10)
+                time.sleep(SCAN_TAIL_S)          # ★ 2026-10-20：0.10 → 0.02
             _t.append(time.time())          # _t[2] = 触发等待 + 收尾完结
             vals = self._read_bins()
             _t.append(time.time())          # _t[3] = 读数完结
@@ -4518,18 +4590,28 @@ def _c_mode(w, arg):
         mode                    → 查询当前登记并当场校验
         mode:?                  → 同上
         mode:trig=B,hv=local    → 设置（严格校验 → 写盘 → 回读核对）
+        mode:trig=B,hv=local,hv_manual=-1000
+                                → 同时登记面板实际高压（★ 2026-10-20 fun 要求：
+                                  切到 Local 就把高压一起记上，省得每次任务再问）
 
     ★ 为什么必须先做这一步：模式决定"这份数据能怎么用"。
         · 触发 B = AUX1 内部自触发，t=0 由程序制造 ⇒ 不能据此下寿命结论；
           触发 A = 外部 TTL 边沿，才有物理零点（采集路径尚未上机验证）。
         · 增压 remote = 程序经 AUX2 控压并可读回；增压 local = 面板电位器手动，
-          程序读不到也设不动 ⇒ 必须每次登记实际高压（hv_manual=）。
+          程序读不到也设不动 ⇒ 必须登记实际高压（hv_manual=）。
       模式没确认就开跑，判据会在错误的口径上静默工作 —— 这是最难查的一类错。
     """
     _a = (arg or '').strip()
     if not _a or _a in ('?', 'query'):
         t, h, bad = sp_optics.acq_mode_strict()
         emit({'t': 'log', 'msg': u'当前采集模式：触发=%s｜增压=%s' % (t, h)})
+        if h == 'local':
+            _v = sp_optics.get_hv_manual()
+            emit({'t': 'log' if _v else 'issue',
+                  'msg': (u'Local 已登记实际高压 %.0f V（写进数据头并参与基线核对）' % _v
+                          if _v else
+                          u'★ Local 尚未登记实际高压 → 任务启动时会再问；'
+                          u'也可现在登记：mode:hv_manual=-1000')})
         for m in bad:
             emit({'t': 'issue', 'msg': u'★ %s\n'
                                        u'   请重设，例如 mode:trig=%s,hv=%s'
@@ -4539,20 +4621,32 @@ def _c_mode(w, arg):
                                     ' / '.join(k for k, _l in sp_optics.HV_MODES))})
         return
     p = parse_kv(_a)
-    _known = ('trig', 'hv')
+    _known = ('trig', 'hv', 'hv_manual')
     _bad_key = [k for k in p if k not in _known]
     if _bad_key or not p:
         emit({'t': 'issue', 'msg': u'mode 参数写法不对：%r\n'
-                                   u'   正确写法 mode:trig=B,hv=local（只认 trig / hv 两项）'
+                                   u'   正确写法 mode:trig=B,hv=local 或 '
+                                   u'mode:hv_manual=-1000（只认 trig / hv / hv_manual）'
                                    % (_a,)})
+        return
+    _okv, _v, _msgs_v = sp_optics.set_hv_manual(p['hv_manual']) \
+        if 'hv_manual' in p else (True, None, [])
+    for m in _msgs_v:
+        emit({'t': 'issue', 'msg': u'★ %s' % m})
+    if not _okv:
         return
     ok, t, h, msgs = sp_optics.set_mode(p.get('trig'), p.get('hv'))
     for m in msgs:
-        emit({'t': 'issue', 'msg': u'★ %s' % m})
+        emit({'t': 'log' if m.startswith(u'增压方式 = Local') else 'issue',
+              'msg': u'★ %s' % m})
     if ok:
-        emit({'t': 'log', 'msg': u'采集模式已确认并写入：触发=%s｜增压=%s'
-                                 u'（已回读核对一致）' % (t, h)})
-        log_to_file(u'采集模式 → 触发=%s 增压=%s' % (t, h))
+        _extra = ''
+        if h == 'local':
+            _hv = sp_optics.get_hv_manual()
+            _extra = (u'｜实际高压=%s' % (u'%.0f V' % _hv if _hv else u'未登记'))
+        emit({'t': 'log', 'msg': u'采集模式已确认并写入：触发=%s｜增压=%s%s'
+                                 u'（已回读核对一致）' % (t, h, _extra)})
+        log_to_file(u'采集模式 → 触发=%s 增压=%s%s' % (t, h, _extra))
     else:
         emit({'t': 'issue', 'msg': u'采集模式未写入 → 采集任务会被模式闸门拦下'})
 

@@ -129,6 +129,9 @@ DEFAULTS = {
     'exit_slit_manual': '',   # 出口手动狭缝：登记值（自由文本，可为 '全开' 等）
     'trig_mode': TRIG_DEFAULT,  # 触发方式（人工登记）
     'hv_mode': HV_DEFAULT,      # 增压方式（人工登记）
+    # ★ 2026-10-20（fun）：Local 下"实际高压"登记一次就落盘，任务启动直接用它。
+    #   空串 = 未登记（任务启动时会再问；Remote 下这个字段不参与任何判据）。
+    'hv_manual': '',
     'updated': '',
     'note': '',
 }
@@ -417,19 +420,72 @@ def acq_mode_strict():
     return t, h, msgs
 
 
-def set_mode(trig=None, hv=None):
+def get_hv_manual():
+    """读取**登记的实际高压**（V，负值）→ float 或 None（未登记/非法）。
+
+    ★ 2026-10-20（fun）：Local（面板手动增压）下程序既设不动也读不到高压，
+      所以"实际高压"只能人工登记。以前是每次启动任务弹一次框 —— 一忙就忘、
+      忘了数据头就不可信。现在改成**设定 Local 模式时登记一次**并落盘，
+      后续所有任务直接用它（任务里仍可显式覆盖）。
+    """
+    raw = load().get('hv_manual')
+    try:
+        v = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if not v or abs(v) > PMT_V_MAX:
+        return None
+    return -abs(v)
+
+
+def set_hv_manual(v):
+    """登记实际高压（V）→ (ok, 值 or None, 说明)。
+
+    校验：必须是数字；|v| ≤ PMT_V_MAX（1250 V，R928 供电上限）。
+    写 0 / 空 → 清除登记（返回 ok=True, 值 None）。
+    """
+    s = ('' if v is None else str(v)).strip()
+    if not s:
+        save(hv_manual='')
+        return True, None, []
+    try:
+        f = float(s)
+    except (TypeError, ValueError):
+        return False, None, [u'实际高压 %r 不是数字（应写成 -1000）' % (v,)]
+    if abs(f) > PMT_V_MAX:
+        return False, None, [u'实际高压 %.0f V 超出 PMT 上限 %.0f V'
+                             % (f, PMT_V_MAX)]
+    f = -abs(f)
+    save(hv_manual='%g' % f)
+    rb = get_hv_manual()
+    if rb is None or abs(rb - f) > 1e-6:
+        return False, rb, [u'登记后回读不一致（写了 %.0f，读回 %s）'
+                           % (f, rb)]
+    return True, f, []
+
+
+def set_mode(trig=None, hv=None, hv_manual=None):
     """写入模式（先校验、再写盘、再回读核对）→ (ok, trig, hv, 说明列表)。
 
     ★ "写入后回读"是刻意的：json 可能被另一个进程（GUI 与 daemon 各自一份
       内存）覆盖，写完不回读就无从发现。回读不一致 → ok=False。
+
+    ★ 2026-10-20：`hv_manual` 可选 —— 切到 Local 时**顺手把面板实际高压
+      一起登记**（fun 要求），避免"模式对了但高压没记"。
     """
     cur_t, cur_h, _bad = acq_mode_strict()
     t, h = (trig if trig is not None else cur_t), (hv if hv is not None else cur_h)
     ok, t, h, msgs = mode_validate(t, h)
     if not ok:
         return False, t, h, msgs
+    kw = {'trig_mode': t, 'hv_mode': h}
+    if hv_manual is not None:
+        _okv, _v, _m = set_hv_manual(hv_manual)
+        if not _okv:
+            return False, t, h, _m
+        kw['hv_manual'] = ('' if _v is None else '%g' % _v)
     try:
-        save(trig_mode=t, hv_mode=h)
+        save(**kw)
     except (OSError, ValueError) as e:                  # noqa: BLE001
         return False, t, h, ['模式写入失败：%r' % e]
     rb_t, rb_h, _b2 = acq_mode_strict()
@@ -438,6 +494,10 @@ def set_mode(trig=None, hv=None):
                     '配置可能被其它进程改动，请复查 光学条件.json'
                     % (t, h, rb_t, rb_h))
         return False, t, h, msgs
+    if h == 'local':
+        _v = get_hv_manual()
+        msgs.append(u'增压方式 = Local：实际高压登记 %s'
+                    % (u'%.0f V' % _v if _v else u'（未登记，任务启动时会再问）'))
     return True, t, h, msgs
 
 

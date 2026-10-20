@@ -637,29 +637,47 @@ def main():
 
         # ---------- 用例 9：耗时模型与现场实测一致（防止文档数字被改坏）----------
         print()
-        print('[9] 耗时预估模型（★ 2026-09-26 提速后口径）')
-        settle = float(sp_worker.Worker.SCAN_DEFAULTS['settle'])
+        print('[9] 耗时预估模型（★ 2026-10-20 提速口径：settle 按位移量缩放 + 门控/收尾缩短）')
         bwth0 = int(sp_worker.Worker.SCAN_DEFAULTS['bwth'])
+        step0 = float(sp_worker.Worker.SCAN_DEFAULTS['step'])
 
-        def per_pt(nrec, bwth=None):
+        def per_pt(nrec, bwth=None, step=None):
             b = bwth0 if bwth is None else bwth
+            s = step0 if step is None else step
             win = sp_worker.NBINS * sp_worker.BIN_WIDTH[b]
-            return (sp_worker.SCAN_MOVE_S + settle + sp_worker.SCAN_FIX_FAST_S
+            return (sp_worker.SCAN_MOVE_S + sp_worker.settle_for(s)
+                    + sp_worker.SCAN_FIX_FAST_S
                     + nrec * (win + 0.05) + sp_worker.SCAN_BINB_S)
 
         p1 = per_pt(1)
         check('默认档位就是 50000 cps 预算的 BWTH=14', bwth0 == 14, 'BWTH=%d' % bwth0)
-        check('nrec=1 每点落在提速后区间 2.0~3.0 s', 2.0 <= p1 <= 3.0,
+        check('默认 settle 改按位移量缩放（0 = 自动，不再是恒定 0.9）',
+              float(sp_worker.Worker.SCAN_DEFAULTS['settle']) == 0.0,
+              repr(sp_worker.Worker.SCAN_DEFAULTS['settle']))
+        check('nrec=1 每点落在提速后区间 1.4~2.2 s', 1.4 <= p1 <= 2.2,
               '模型 %.2f s/点' % p1)
         check('二进制读数成本已替换 ASCII 的 2.52 s',
               sp_worker.SCAN_BINB_S <= 0.15 and sp_worker.SCAN_BINA_S >= 2.3,
               'BINB=%.2f s / BINA=%.2f s（旧）' % (sp_worker.SCAN_BINB_S,
                                                    sp_worker.SCAN_BINA_S))
+        # ★ 2026-10-20 真机实测（21 点 / BWTH=14 / nrec=1）：
+        #   5 nm 步长 1.66 s/点（旧 2.43）；0.1 nm 步长 1.59 s/点。
+        check('模型与真机实测吻合（5 nm 步长实测 1.66 s/点，模型 ±0.25）',
+              abs(per_pt(1, step=5.0) - 1.66) <= 0.25,
+              '模型 %.2f s/点' % per_pt(1, step=5.0))
+        check('细步长（0.1 nm）确实更快：settle 触底约 0.25 s',
+              abs(sp_worker.settle_for(0.1) - sp_worker.SETTLE_MIN_S) < 0.01,
+              '%.3f s' % sp_worker.settle_for(0.1))
+        check('大行程 settle 封顶 0.9 s（首次定位/换光栅不会等不够）',
+              sp_worker.settle_for(500) == sp_worker.SETTLE_MAX_S == 0.9
+              and sp_worker.settle_for(None) == 0.9,
+              '%.2f s' % sp_worker.settle_for(500))
         n301 = 301 * p1 / 60.0
-        check('301 点粗扫约 12 分钟（提速前 33 分钟）', 10 <= n301 <= 15,
+        check('301 点粗扫约 8 分钟（旧 12 分钟；再早 33 分钟）', 6 <= n301 <= 10,
               '模型 %.1f 分钟' % n301)
-        n121 = 121 * per_pt(1) / 60.0
-        check('121 点（5 nm 步长）约 5 分钟', 4 <= n121 <= 6, '模型 %.1f 分钟' % n121)
+        n121 = 121 * per_pt(1, step=5.0) / 60.0
+        check('121 点（5 nm 步长）约 3.5 分钟', 2.5 <= n121 <= 4.5,
+              '模型 %.1f 分钟' % n121)
 
         # ---------- 用例 10：BINB? 二进制解析（字节序 / 16 位补码）----------
         print()
@@ -1327,7 +1345,8 @@ def main():
         # 用真实耗时模型算出提速倍数
         def _per(bwth):
             win = sp_worker.NBINS * sp_worker.BIN_WIDTH[bwth]
-            return (sp_worker.SCAN_MOVE_S + 0.9 + sp_worker.SCAN_FIX_FAST_S
+            return (sp_worker.SCAN_MOVE_S + sp_worker.settle_for(2.0)
+                    + sp_worker.SCAN_FIX_FAST_S
                     + (win + 0.05) + sp_worker.SCAN_BINB_S)
         check('16g 151 点从 ~18.8 min 降到 ~6.1 min（提速 >3 倍）',
               151 * _per(14) / 60.0 < 151 * _per(18) / 60.0 / 3.0,
@@ -4289,6 +4308,56 @@ def main():
           str(_src41['py32/sp_worker.py'].count('sp_optics.atomic_write_text')))
     check('41k 控制台的暗本底基线也走原子写',
           'sp_optics.atomic_write_text' in _src41['py32/spectro_console.py'])
+
+    # ---------- 用例 42：Local 实际高压"登记一次就够"（2026-10-20 fun 要求）----------
+    # 背景：Local（面板手动增压）下程序既设不动也读不到高压，原来每个任务都要弹框
+    #   登记一次 hv_manual —— 一忙就忘，忘了数据头里的 HV 就不可信。现在切到 Local
+    #   时登记一次并落盘，任务启动直接沿用（任务里显式带 hv_manual= 仍然优先）。
+    print()
+    print('[42] Local 实际高压：切模式时登记一次，任务直接沿用')
+
+    _ok42, _v42, _m42 = sp_optics.set_hv_manual(-1000)
+    check('42a 登记 -1000 V → 回读一致', bool(_ok42) and _v42 == -1000.0
+          and sp_optics.get_hv_manual() == -1000.0, repr((_ok42, _v42, _m42)))
+    _ok42b, _v42b, _m42b = sp_optics.set_hv_manual(2000)
+    check('42a 超出 PMT 上限 1250 V → 拒绝（不落盘）',
+          (not _ok42b) and sp_optics.get_hv_manual() == -1000.0, repr(_m42b))
+    _ok42c, _t42, _h42, _m42c = sp_optics.set_mode('B', 'local', hv_manual=-950)
+    check('42b set_mode 同时登记高压（模式与高压一起落盘，不会只写一半）',
+          bool(_ok42c) and sp_optics.get_hv_manual() == -950.0,
+          repr((_ok42c, _t42, _h42, _m42c)))
+
+    # --- 42c 任务里**不带** hv_manual：必须用盘上登记值 ---
+    #   ⚠ make_worker 把 `_meta_line` 桩成 'TEST <title>'（避免依赖仪器读值），
+    #     这里要验真实数据头，所以直接调**类方法**（实例属性遮不住类方法）。
+    _fk42 = FakeInstrument()
+    _w42 = make_worker(_fk42, tmp)
+    _g42 = _w42._task_mode_begin(u'波长扫描')
+    _eff42 = _w42._hv_manual_eff()
+    _ml42 = sp_worker.Worker._meta_line(_w42, u'波长扫描（光谱）')
+    check('42c Local + 已登记 → 任务不带 hv_manual 也自动沿用（生效 −950）',
+          bool(_g42) and _eff42 == -950.0, 'eff=%r' % (_eff42,))
+    check('42c 数据头写登记的 HV（不再是 AUX2 残留值）',
+          u'HV=-950V' in _ml42 and u'人工登记' in _ml42, _ml42[:140])
+
+    # --- 42d Remote 下登记值必须**不参与**（以 AUX2 实测为准）---
+    _fk42b = FakeInstrument()
+    _w42b = make_worker(_fk42b, tmp)
+    sp_optics.set_mode('B', 'remote')
+    _w42b.hv_manual = -950.0        # 模拟脚本误带
+    _w42b._task_mode_begin(u'波长扫描')
+    _eff42b = _w42b._hv_manual_eff()
+    _ml42b = sp_worker.Worker._meta_line(_w42b, u'波长扫描（光谱）')
+    check('42d Remote：生效高压不取登记值（eff=0，以 AUX2 实测为准）',
+          _eff42b == 0.0, 'eff=%r' % (_eff42b,))
+    check('42d Remote：数据头不写"人工登记"', u'人工登记' not in _ml42b, _ml42b[:140])
+
+    # 还原：模式回 remote、清掉登记（后续用例 / 沙箱指纹不吃残留）
+    sp_optics.set_mode('B', 'remote')
+    sp_optics.set_hv_manual('')
+    check('42e 收尾：模式回 remote 且登记值已清空',
+          sp_optics.acq_mode() == ('B', 'remote') and sp_optics.get_hv_manual() is None,
+          repr((sp_optics.acq_mode(), sp_optics.get_hv_manual())))
 
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
