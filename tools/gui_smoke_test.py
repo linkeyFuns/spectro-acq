@@ -178,11 +178,10 @@ def main():
         _f.write('{"exit_slit_manual": "25", "trig_mode": "B", "hv_mode": "remote",'
                  ' "updated": "2026-10-10 00:00", "note": ""}')
 
-    # 高压登记对话框打桩：默认回一个合法值（只在 hv_mode=local 时才会被调用）。
-    # 用可变列表当"返回值开关"，便于后面逐个用例改。
-    _hv_reply = ['-1000']
-    sp_gui.simpledialog = types.SimpleNamespace(
-        askstring=lambda *a, **k: _hv_reply[0])
+    # ★ 2026-10-20：Local 手动增压的登记已从「弹框」改成**界面控件** ——
+    #   `app.var_hv_manual`（文本框）+ 「确认默认值」按钮。弹框不再存在，
+    #   所以这里**不再给 simpledialog 打桩**；用例直接设 app.var_hv_manual 即可。
+    #   （真机上这也是更安全的行为：值一直可见，不会填完就消失。）
 
     print('1) 建无头窗口 + 实例化 App …')
     root = tk.Tk()
@@ -1302,9 +1301,9 @@ def main():
     app.pre_last_bad = False
     app.var_gr.set('2')                 # 光栅匹配，避免弹"不匹配"确认框
     try:
-        # ① Remote：不弹窗、不登记（命令里 hv_manual=0）
+        # ① Remote：不登记（命令里 hv_manual=0）
         _set_sandbox_hvmode('remote')
-        _hv_reply[0] = '-1000'
+        app.var_hv_manual.set('-1000')
         del _hv_sent[:]
         app.do_scan_start()
         _c1 = _hv_sent[-1] if _hv_sent else ''
@@ -1313,32 +1312,32 @@ def main():
         app.scan_active = False
         app._scan_busy(False)
 
-        # ② Local + 填了值 → 命令带 hv_manual=-1000
+        # ② Local + 界面登记值 → 命令带 hv_manual=-1000
         _set_sandbox_hvmode('local')
-        _hv_reply[0] = '-1000'
+        app.var_hv_manual.set('-1000')
         del _hv_sent[:]
         app.do_scan_start()
         _c2 = _hv_sent[-1] if _hv_sent else ''
         chk('hv_manual=-1000' in _c2,
-            'Local 模式：弹窗登记后命令带 hv_manual=-1000｜%s' % (_c2[:92] or '（没发出）'))
+            'Local 模式：界面登记值 → 命令带 hv_manual=-1000｜%s' % (_c2[:92] or '（没发出）'))
         app.scan_active = False
         app._scan_busy(False)
 
-        # ③ Local + 取消 → 一个命令都不发（宁可不跑，也不写假数进数据头）
-        _hv_reply[0] = None
+        # ③ Local + 文本框为空 → 一个命令都不发（宁可不跑，也不写假数进数据头）
+        app.var_hv_manual.set('')
         del _hv_sent[:]
         app.do_scan_start()
-        chk(not _hv_sent, 'Local 模式：取消登记 → 不发任何命令')
+        chk(not _hv_sent, 'Local 模式：文本框为空 → 不发任何命令')
 
         # ④ Local + 填了非数字 → 同样不发命令
-        _hv_reply[0] = 'abc'
+        app.var_hv_manual.set('abc')
         del _hv_sent[:]
         app.do_scan_start()
         chk(not _hv_sent, 'Local 模式：填的不是数字 → 不发命令')
 
-        # ⑤ 时间扫描页同样登记
+        # ⑤ 时间扫描页同样取界面登记值
         _set_sandbox_hvmode('local')
-        _hv_reply[0] = '-950'
+        app.var_hv_manual.set('-950')
         del _hv_sent[:]
         app.do_tscan_start()
         _c5 = _hv_sent[-1] if _hv_sent else ''
@@ -1348,7 +1347,7 @@ def main():
         app._tscan_busy(False)
 
         # ⑥ 暗本底两个入口也登记（基线也要同高压口径才可相减）
-        _hv_reply[0] = '-1000'
+        app.var_hv_manual.set('-1000')
         app.aux_task = ''
         del _hv_sent[:]
         app.do_darkbase()
@@ -1362,6 +1361,56 @@ def main():
         chk(_c7.startswith('darkscan:') and 'hv_manual=-1000' in _c7,
             '暗本底扫描入口登记｜%s' % (_c7[:92] or '（没发出）'))
         app.aux_task = ''
+
+        # ---- ⑧ 新控件确实建出来了（★ 2026-10-20 fun：弹框 → 界面文本框 + 按钮）----
+        chk(all(hasattr(app, _a) for _a in
+                ('var_hv_manual', 'ent_hv_manual', 'btn_hv_manual', 'lbl_hv_manual')),
+            '界面控件：面板实际高压文本框 + 确认默认值按钮 已建出')
+
+        # ---- ⑨ Remote 下置灰（填了也不生效）、Local 下启用 ----
+        app.var_hvmode.set('remote')
+        app._sync_hv_mode(save=False)
+        _st_r = str(app.ent_hv_manual.cget('state'))
+        app.var_hvmode.set('local')
+        app._sync_hv_mode(save=False)
+        _st_l = str(app.ent_hv_manual.cget('state'))
+        chk(_st_r == 'disabled' and _st_l == 'normal',
+            'Remote 下输入框置灰（%s）、Local 下启用（%s）' % (_st_r, _st_l))
+
+        # ---- ⑩ 「确认默认值」按钮：合法值落盘、超 PMT 上限被拒 ----
+        app.var_hv_manual.set('-1000')
+        chk(app._do_confirm_hv_manual() is True,
+            '确认默认值：合法值 -1000 → 落盘成功')
+        _got = _sp_optics.get_hv_manual()
+        chk(_got is not None and abs(_got - (-1000.0)) < 1e-6,
+            '确认默认值后盘上 hv_manual = %s' % (_got,))
+        app.var_hv_manual.set('-99999')
+        chk(app._do_confirm_hv_manual() is False,
+            '确认默认值：超出 PMT 上限 → 被拒')
+        _got2 = _sp_optics.get_hv_manual()
+        chk(_got2 is not None and abs(_got2 - (-1000.0)) < 1e-6,
+            '超限被拒后盘上仍是 -1000（没被写坏）｜实际 %s' % (_got2,))
+        app.var_hv_manual.set('-1000')
+
+        # ---- ⑪ ★ Local 下显示口径：AUX2 与实际高压无关 ⇒ 必须显示**登记值** ----
+        #   修前 bug：照 AUX2 换算显示 ⇒ 面板 −1000 V 会显示成"高压 0 V"，
+        #   并误报「高压未开，现在测到的全是暗噪声」。
+        app.var_hvmode.set('local')
+        app._sync_hv_mode(save=False)
+        app._fill_sr430({'vals': {'AUX2': '0.000'}, 'hv': 0})
+        _aux_txt = str(app.lbl_aux2.cget('text'))
+        chk(u'登记值' in _aux_txt and u'-1000' in _aux_txt,
+            'Local 下显示登记值而非 AUX2 换算｜%s' % (_aux_txt,))
+        _warn_txt = str(app.lbl_hv_warn.cget('text'))
+        chk(u'Local' in _warn_txt and u'登记值' in _warn_txt,
+            'Local 下告警改报登记值（不再误判"高压未开"）｜%s' % (_warn_txt[:56],))
+        # Remote 下仍按 AUX2 实测换算显示（不能把这条也改坏）
+        app.var_hvmode.set('remote')
+        app._sync_hv_mode(save=False)
+        app._fill_sr430({'vals': {'AUX2': '7.244'}, 'hv': -1000})
+        _aux_txt2 = str(app.lbl_aux2.cget('text'))
+        chk(u'高压' in _aux_txt2 and u'-1000' in _aux_txt2,
+            'Remote 下仍按 AUX2 换算显示｜%s' % (_aux_txt2,))
     except Exception as _e:                            # noqa: BLE001
         print('   ✗ 第 9 节执行异常：%s' % _e)
         scan_ok = False
