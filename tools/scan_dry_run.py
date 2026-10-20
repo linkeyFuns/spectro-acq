@@ -306,6 +306,88 @@ def patch_snapshot(tmp):
     sp_worker.SNAP_DIR = tmp
 
 
+# ============================================================
+# 契约锚点基础设施（★ 2026-10-20，审查第 21 条第二批）
+#   自测里有 24 处"读产品源码做文本断言" + 21 处 inspect.getsource。原来每处
+#   各写一遍 `io.open(os.path.join(BASE, ...))`，问题是：
+#     · 文件改名/挪目录时 24 处路径全得改，漏一处就是 FileNotFoundError，
+#       而报错信息看不出**是哪条契约**要这个文件；
+#     · 同一个文件（sp_gui.py）被读 9 遍，纯浪费；
+#     · "哪些用例在盯哪些契约"散在 4700 行里，想看全貌得先 grep。
+#   ⇒ ① `src()` 统一读文件（缓存 + 报错点名契约）；② `method_src()` 统一取方法
+#      源码；③ `ANCHORS` 一张表登记全部锚点，用例 49 拿它对账。
+# ============================================================
+_SRC_CACHE = {}
+
+
+def src(path, errors='strict'):
+    """读一个产品源码文件（相对仓库根）→ 文本。
+
+    `path` 可以是 'py32/sp_worker.py' 或 ('py32', 'sp_worker.py')。
+    带缓存：同一文件在一次自测里只读一次盘。
+    读不到时抛 AssertionError 并**点名**是契约锚点要的文件 ——
+    比 24 处各自的 FileNotFoundError 好查。
+    """
+    parts = path.split('/') if isinstance(path, str) else tuple(path)
+    key = '/'.join(parts) + ('#replace' if errors == 'replace' else '')
+    if key not in _SRC_CACHE:
+        try:
+            with io.open(os.path.join(BASE, *parts), encoding='utf-8',
+                         errors=errors) as f:
+                _SRC_CACHE[key] = f.read()
+        except OSError as e:
+            raise AssertionError(
+                '契约锚点要读的文件不存在/读不了：%s（%r）—— '
+                '请更新 ANCHORS 表或确认文件路径' % (key, e))
+    return _SRC_CACHE[key]
+
+
+def method_src(cls, name):
+    """取一个方法的源码（集中在这里，避免 21 处各写 inspect.getsource）。
+
+    ⚠ 只对**没被打桩**的方法用：自测把 sp_worker.time.sleep / log_to_file /
+      emit 等打成了 lambda，那时 getsource 只能拿到那一行桩（用例 30o 踩过，
+      所以它直接查源文件文本）。
+    """
+    return inspect.getsource(getattr(cls, name))
+
+
+# 契约锚点登记表：(用例号, 盯的文件, 这条断言在守什么)
+#   · 用例 49 会拿它对账：登记的文件必须都存在；
+#   · 新增强制：加一条源码锚点时在这里登记一行（否则 49 会红）。
+ANCHORS = [
+    ('20d', 'py32/spectro_daemon.py', '看门狗重试 AUX2? 读失败、归零失败不再 pass'),
+    ('20g', 'sp_gui.py', '_drain 逐条 try + finally 续排（一次异常不断心跳）'),
+    ('21', 'py32/spectro_daemon.py', 'shutdown 收尾顺序：quit → 释放锁 → 关端口'),
+    ('25', 'py32/sp_bins.py', '读数唯一实现：ibrd 请求 2048、先取字节数'),
+    ('27', 'sp_gui.py', '采集窗随 sample.bwth 动态换算（不焊死 BWTH=16）'),
+    ('28', 'sp_gui.py', '_disconnected 真正 close socket'),
+    ('29', 'sp_gui.py', '_meta_line ↔ _parse_cond_text 条件字段对称'),
+    ('30m/n/o/p', 'py32/spectro_daemon.py', '三个程序的日志都走 sp_log（唯一实现）'),
+    ('30o/p', 'py32/sp_worker.py', 'log_to_file 写失败不静默'),
+    ('30n/p', 'sp_gui.py', '界面会话日志走 sp_log'),
+    ('31b/c', 'py32/sp_worker.py', '扫描参数无法识别时报出来（不静默用默认值）'),
+    ('31d', 'py32/spectro_console.py', '控制台业务日志写失败不静默'),
+    ('31g', 'py32/sp_wavelength_cal.py', '波长标定写完流水失败会提示'),
+    ('33f/h', 'py32/sp_worker.py', '中止 vs 终止的 seq0/term0 成对写法'),
+    ('33f', 'sp_gui.py', 'cmd_end 兜底复位（后端提前 return 也复位）'),
+    ('34', 'py32/sp_worker.py', '_meta_line 写触发/增压、模式 B 不下寿命结论'),
+    ('34j/k', 'sp_gui.py', '三组页签、Local 高压按钮 gate'),
+    ('35', 'py32/sp_worker.py', 'do_scan 逐点落盘 + resume_from'),
+    ('41', 'sp_gui.py', '_on_cmd_end 覆盖 mon/once；do_hv 查 _instr_busy'),
+    ('45', 'sp_gui.py', '事件分派表：每种后端事件都有 handler'),
+    ('45', 'py32/sp_worker.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
+    ('45', 'py32/spectro_daemon.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
+    ('46d/e', 'sp_gui.py', '光栅常数从 sp_optics 导入（无本地副本）'),
+    ('46e/f', 'py32/sp_worker.py', '三个光栅常量都取自 sp_optics'),
+    ('46g', 'py32/spectro_console.py', '暗本底统计走 sp_optics.darkbase_stats'),
+    ('47h/i', 'sp_gui.py', '合法范围行由 describe_optics_lines() 生成'),
+    ('47j', 'py32/spectro_console.py', '合法范围行来自 describe_optics()'),
+    ('47k', 'tools/grating_filter_check.py', '不写死 range(1,7) / BLAZE'),
+]
+ANCHOR_FILES = sorted({f for _c, f, _w in ANCHORS})
+
+
 # ---- 全仓递归指纹（★ 2026-10-20，审查第 21 条）----
 #   逐文件指纹（_fp_one / _fp_bg）只能覆盖**已知**的那几个文件；而沙箱漏一条路径
 #   （sp_log.BASE 就是这么漏的）时，测试会往真实仓库里写东西而没有任何断言变红。
@@ -518,6 +600,8 @@ def main():
     atexit.register(_undo_sandbox)
     atexit.register(shutil.rmtree, tmp, True)
 
+    # 跨用例共享变量：拆分后提升到 main 作用域（保持原 monolith 顺序执行语义）
+    _emit16 = _f = _g34 = _insp = _m = _s = a = aux2 = b = c = csvs = e = f = fake = got = h = hook = i = k = l = line = m = n = p = r = s = scan_with_hv = st = target = v = w = w2 = want = x = None
     try:
         print('=' * 64)
         print(' 波长扫描离线自测（不连仪器）')
@@ -525,3209 +609,3300 @@ def main():
 
         # ---------- 用例 1：基本扫描 + 点数/序列正确 ----------
         print()
-        print('[1] 默认参数扫描（200→800 / 2 nm）')
-        fake = FakeInstrument()
-        w = make_worker(fake, tmp)
-        w.do_scan({'start': 200, 'stop': 800, 'step': 2, 'nrec': 1, 'bg_sub': 0,
-                   'tag': 'coarse'})
-        csvs = [f for f in os.listdir(tmp) if f.endswith('_coarse.csv')]
-        check('产出 CSV 文件', len(csvs) == 1, '实际 %d 个' % len(csvs))
-        wls, cps = [], []
-        with io.open(os.path.join(tmp, csvs[0]), encoding='utf-8') as f:
-            for line in f:
-                if line.startswith('#') or line.startswith('wavelength'):
-                    continue
-                p = line.strip().split(',')
-                if len(p) >= 2:
-                    wls.append(float(p[0])); cps.append(float(p[1]))
-        check('点数 = 301', len(wls) == 301, '实际 %d' % len(wls))
-        check('起点 200.0', abs(wls[0] - 200.0) < 1e-6, '%s' % wls[0])
-        check('终点 800.0（无浮点漏点）', abs(wls[-1] - 800.0) < 1e-6, '%s' % wls[-1])
-        check('等比步长', all(abs(wls[i + 1] - wls[i] - 2.0) < 1e-6
-                              for i in range(len(wls) - 1)))
-        check('cps 全为正', all(c > 0 for c in cps))
-        check('task_running 已复位', w.task_running is False)
-        check('AUX1 收尾回 0 V', abs(fake.aux1 - 0.0) < 1e-9, 'AUX1=%s' % fake.aux1)
+        def case_1():
+            nonlocal c, csvs, f, fake, i, line, p, w
+            print('[1] 默认参数扫描（200→800 / 2 nm）')
+            fake = FakeInstrument()
+            w = make_worker(fake, tmp)
+            w.do_scan({'start': 200, 'stop': 800, 'step': 2, 'nrec': 1, 'bg_sub': 0,
+                       'tag': 'coarse'})
+            csvs = [f for f in os.listdir(tmp) if f.endswith('_coarse.csv')]
+            check('产出 CSV 文件', len(csvs) == 1, '实际 %d 个' % len(csvs))
+            wls, cps = [], []
+            with io.open(os.path.join(tmp, csvs[0]), encoding='utf-8') as f:
+                for line in f:
+                    if line.startswith('#') or line.startswith('wavelength'):
+                        continue
+                    p = line.strip().split(',')
+                    if len(p) >= 2:
+                        wls.append(float(p[0])); cps.append(float(p[1]))
+            check('点数 = 301', len(wls) == 301, '实际 %d' % len(wls))
+            check('起点 200.0', abs(wls[0] - 200.0) < 1e-6, '%s' % wls[0])
+            check('终点 800.0（无浮点漏点）', abs(wls[-1] - 800.0) < 1e-6, '%s' % wls[-1])
+            check('等比步长', all(abs(wls[i + 1] - wls[i] - 2.0) < 1e-6
+                                  for i in range(len(wls) - 1)))
+            check('cps 全为正', all(c > 0 for c in cps))
+            check('task_running 已复位', w.task_running is False)
+            check('AUX1 收尾回 0 V', abs(fake.aux1 - 0.0) < 1e-9, 'AUX1=%s' % fake.aux1)
 
-        # ---------- 用例 2：0.1 步长不漏终点 ----------
-        print()
-        print('[2] 精扫步长 0.1 nm（容差检查）')
-        fake = FakeInstrument()
-        w = make_worker(fake, tmp)
-        w.do_scan({'start': 400, 'stop': 401, 'step': 0.1, 'nrec': 1, 'bg_sub': 0,
-                   'tag': 'fine'})
-        # ★ 用 tag 精确定位本次文件（不能靠"最新"，同分钟内两次扫描文件名会撞）
-        fine = [f for f in os.listdir(tmp) if f.endswith('_fine.csv')]
-        check('精扫文件按 tag 生成', len(fine) == 1, '实际 %d 个' % len(fine))
-        target = os.path.join(tmp, fine[0])
-        with io.open(target, encoding='utf-8') as f:
-            wl2 = [float(l.split(',')[0]) for l in f
-                   if l.strip() and not l.startswith('#') and not l.startswith('wavelength')]
-        check('0.1 步长点数 = 11', len(wl2) == 11, '实际 %d' % len(wl2))
-        check('0.1 步长终点 = 401.0', abs(wl2[-1] - 401.0) < 1e-6, '%s' % wl2[-1])
+            # ---------- 用例 2：0.1 步长不漏终点 ----------
+            print()
+        case_1()
+        def case_2():
+            nonlocal f, fake, l, target, w
+            print('[2] 精扫步长 0.1 nm（容差检查）')
+            fake = FakeInstrument()
+            w = make_worker(fake, tmp)
+            w.do_scan({'start': 400, 'stop': 401, 'step': 0.1, 'nrec': 1, 'bg_sub': 0,
+                       'tag': 'fine'})
+            # ★ 用 tag 精确定位本次文件（不能靠"最新"，同分钟内两次扫描文件名会撞）
+            fine = [f for f in os.listdir(tmp) if f.endswith('_fine.csv')]
+            check('精扫文件按 tag 生成', len(fine) == 1, '实际 %d 个' % len(fine))
+            target = os.path.join(tmp, fine[0])
+            with io.open(target, encoding='utf-8') as f:
+                wl2 = [float(l.split(',')[0]) for l in f
+                       if l.strip() and not l.startswith('#') and not l.startswith('wavelength')]
+            check('0.1 步长点数 = 11', len(wl2) == 11, '实际 %d' % len(wl2))
+            check('0.1 步长终点 = 401.0', abs(wl2[-1] - 401.0) < 1e-6, '%s' % wl2[-1])
 
-        # ---------- 用例 3：断点续扫 ----------
-        print()
-        print('[3] 断点续扫（跳过已完成点）')
-        fake = FakeInstrument()
-        w = make_worker(fake, tmp)
-        w.do_scan({'start': 400, 'stop': 401, 'step': 0.1, 'nrec': 1,
-                   'bg_sub': 0, 'resume_from': target})
-        with io.open(target, encoding='utf-8') as f:
-            wl3 = [l for l in f if l.strip() and not l.startswith('#')
-                   and not l.startswith('wavelength')]
-        check('续扫不产生重复行', len(wl3) == 11, '实际 %d 行' % len(wl3))
-        nrec_count = sum(1 for c in fake.wr_log if c.startswith('SSCN'))
-        check('续扫未触发任何采集', nrec_count == 0, 'SSCN 发了 %d 次' % nrec_count)
-        # 续扫还要能"补扫"缺失点
-        print()
-        print('[3b] 续扫补缺：文件被截断后再续')
-        with io.open(target, encoding='utf-8') as f:
-            lines = f.readlines()
-        keep = [l for l in lines if l.startswith('#') or l.startswith('wavelength')]
-        body = [l for l in lines if not l.startswith('#')
-                and not l.startswith('wavelength') and l.strip()]
-        with io.open(target, 'w', encoding='utf-8') as f:
-            f.writelines(keep + body[:4])          # 只留前 4 点
-        fake2 = FakeInstrument()
-        w2 = make_worker(fake2, tmp)
-        w2.do_scan({'start': 400, 'stop': 401, 'step': 0.1, 'nrec': 1,
-                    'bg_sub': 0, 'resume_from': target})
-        with io.open(target, encoding='utf-8') as f:
-            got = [l for l in f if l.strip() and not l.startswith('#')
-                   and not l.startswith('wavelength')]
-        check('续扫补齐到 11 行', len(got) == 11, '实际 %d 行' % len(got))
-        check('续扫只采集了缺失的 7 点',
-              sum(1 for c in fake2.wr_log if c.startswith('SSCN')) == 7,
-              '实际 %d 点' % sum(1 for c in fake2.wr_log if c.startswith('SSCN')))
+            # ---------- 用例 3：断点续扫 ----------
+            print()
+        case_2()
+        def case_3():
+            nonlocal c, f, fake, l, w
+            print('[3] 断点续扫（跳过已完成点）')
+            fake = FakeInstrument()
+            w = make_worker(fake, tmp)
+            w.do_scan({'start': 400, 'stop': 401, 'step': 0.1, 'nrec': 1,
+                       'bg_sub': 0, 'resume_from': target})
+            with io.open(target, encoding='utf-8') as f:
+                wl3 = [l for l in f if l.strip() and not l.startswith('#')
+                       and not l.startswith('wavelength')]
+            check('续扫不产生重复行', len(wl3) == 11, '实际 %d 行' % len(wl3))
+            nrec_count = sum(1 for c in fake.wr_log if c.startswith('SSCN'))
+            check('续扫未触发任何采集', nrec_count == 0, 'SSCN 发了 %d 次' % nrec_count)
+            # 续扫还要能"补扫"缺失点
+            print()
+        case_3()
+        def case_3b():
+            nonlocal c, f, got, l, w2
+            print('[3b] 续扫补缺：文件被截断后再续')
+            with io.open(target, encoding='utf-8') as f:
+                lines = f.readlines()
+            keep = [l for l in lines if l.startswith('#') or l.startswith('wavelength')]
+            body = [l for l in lines if not l.startswith('#')
+                    and not l.startswith('wavelength') and l.strip()]
+            with io.open(target, 'w', encoding='utf-8') as f:
+                f.writelines(keep + body[:4])          # 只留前 4 点
+            fake2 = FakeInstrument()
+            w2 = make_worker(fake2, tmp)
+            w2.do_scan({'start': 400, 'stop': 401, 'step': 0.1, 'nrec': 1,
+                        'bg_sub': 0, 'resume_from': target})
+            with io.open(target, encoding='utf-8') as f:
+                got = [l for l in f if l.strip() and not l.startswith('#')
+                       and not l.startswith('wavelength')]
+            check('续扫补齐到 11 行', len(got) == 11, '实际 %d 行' % len(got))
+            check('续扫只采集了缺失的 7 点',
+                  sum(1 for c in fake2.wr_log if c.startswith('SSCN')) == 7,
+                  '实际 %d 点' % sum(1 for c in fake2.wr_log if c.startswith('SSCN')))
 
-        # ---------- 用例 4：中止后清理 ----------
-        print()
-        print('[4] 中止后必须清标志 + AUX1 回 0')
-        fake = FakeInstrument()
-        w = make_worker(fake, tmp)
-        # abort_seq 现在只有在 Worker 上才被读；用 do_scan 里的 seq0 比对逻辑，
-        # 所以把 seq0 起始值与当前值错开即可模拟"收到中止"。
-        w.abort_seq = 5
-        orig = w.do_scan
+            # ---------- 用例 4：中止后清理 ----------
+            print()
+        case_3b()
+        def case_4():
+            nonlocal fake, w
+            print('[4] 中止后必须清标志 + AUX1 回 0')
+            fake = FakeInstrument()
+            w = make_worker(fake, tmp)
+            # abort_seq 现在只有在 Worker 上才被读；用 do_scan 里的 seq0 比对逻辑，
+            # 所以把 seq0 起始值与当前值错开即可模拟"收到中止"。
+            w.abort_seq = 5
+            orig = w.do_scan
 
-        def aborted_now(seq0):
-            return True          # 模拟：一开始就已收到中止
+            def aborted_now(seq0):
+                return True          # 模拟：一开始就已收到中止
 
-        w.aborted = aborted_now
-        w.do_scan({'start': 200, 'stop': 800, 'step': 2, 'nrec': 1, 'bg_sub': 0})
-        check('中止后 task_running=False', w.task_running is False)
-        check('中止后 AUX1 回 0 V', abs(fake.aux1) < 1e-9, 'AUX1=%s' % fake.aux1)
+            w.aborted = aborted_now
+            w.do_scan({'start': 200, 'stop': 800, 'step': 2, 'nrec': 1, 'bg_sub': 0})
+            check('中止后 task_running=False', w.task_running is False)
+            check('中止后 AUX1 回 0 V', abs(fake.aux1) < 1e-9, 'AUX1=%s' % fake.aux1)
 
-        # ---------- 用例 5：前置检查拦截 ----------
-        print()
-        print('[5] 前置条件全部只提醒、不拦（摆镜/狭缝/高压）')
-        # ★2026-10-07 fun 要求：出口摆镜与入缝宽度**也不用硬拦**。
-        #   理由与高压一样——这些条件不对时测量本身仍可能有意义
-        #   （侧出对比实验、缝宽影响实验、杂散光/暗本底测量）。
-        fake = FakeInstrument()
-        fake.flipper2 = 0                     # 摆镜不在 1
-        fake.slit_um = 25.0                   # 入缝 25 µm（不是 10）
-        fake.aux2 = 0.0                       # 高压 0
-        ev5 = []
-        _e5 = sp_worker.emit
-        sp_worker.emit = ev5.append
-        w = make_worker(fake, tmp)
-        before = len([f for f in os.listdir(tmp) if f.startswith('spectrum_')])
-        w.do_scan({'start': 200, 'stop': 204, 'step': 2, 'nrec': 1,
-                   'bwth': 14, 'bg_sub': 0, 'tag': 'allbad5'})
-        after = len([f for f in os.listdir(tmp) if f.startswith('spectrum_')])
-        m5 = '\n'.join(e.get('msg', '') for e in ev5)
-        sp_worker.emit = _e5
-        check('★ 三个条件全不对时仍然扫完并出文件',
-              after == before + 1 and any(c.startswith('SSCN') for c in fake.wr_log),
-              '文件 %d→%d，SSCN %d 次'
-              % (before, after, sum(1 for c in fake.wr_log if c.startswith('SSCN'))))
-        check('★ 摆镜不对时提醒"PMT 收不到光"（说清后果）',
-              '摆镜' in m5 and '收不到' in m5, m5[-100:])
-        check('★ 入缝不对时提醒"与 10 µm 不可比"',
-              '入缝' in m5 and '不可直接比较' in m5, m5[-100:])
-        check('★ 高压不对时提醒"PMT 无增益、不可与有高压比较"',
-              '高压' in m5 and '无增益' in m5, m5[-100:])
-        check('★ 三条提醒都以 issue 级别发出（红色）',
-              sum(1 for e in ev5 if e.get('t') == 'issue' and '★' in e.get('msg', '')) >= 3,
-              'issue 数 %d' % sum(1 for e in ev5
-                                  if e.get('t') == 'issue' and '★' in e.get('msg', '')))
+            # ---------- 用例 5：前置检查拦截 ----------
+            print()
+        case_4()
+        def case_5():
+            nonlocal c, e, f, fake, w
+            print('[5] 前置条件全部只提醒、不拦（摆镜/狭缝/高压）')
+            # ★2026-10-07 fun 要求：出口摆镜与入缝宽度**也不用硬拦**。
+            #   理由与高压一样——这些条件不对时测量本身仍可能有意义
+            #   （侧出对比实验、缝宽影响实验、杂散光/暗本底测量）。
+            fake = FakeInstrument()
+            fake.flipper2 = 0                     # 摆镜不在 1
+            fake.slit_um = 25.0                   # 入缝 25 µm（不是 10）
+            fake.aux2 = 0.0                       # 高压 0
+            ev5 = []
+            _e5 = sp_worker.emit
+            sp_worker.emit = ev5.append
+            w = make_worker(fake, tmp)
+            before = len([f for f in os.listdir(tmp) if f.startswith('spectrum_')])
+            w.do_scan({'start': 200, 'stop': 204, 'step': 2, 'nrec': 1,
+                       'bwth': 14, 'bg_sub': 0, 'tag': 'allbad5'})
+            after = len([f for f in os.listdir(tmp) if f.startswith('spectrum_')])
+            m5 = '\n'.join(e.get('msg', '') for e in ev5)
+            sp_worker.emit = _e5
+            check('★ 三个条件全不对时仍然扫完并出文件',
+                  after == before + 1 and any(c.startswith('SSCN') for c in fake.wr_log),
+                  '文件 %d→%d，SSCN %d 次'
+                  % (before, after, sum(1 for c in fake.wr_log if c.startswith('SSCN'))))
+            check('★ 摆镜不对时提醒"PMT 收不到光"（说清后果）',
+                  '摆镜' in m5 and '收不到' in m5, m5[-100:])
+            check('★ 入缝不对时提醒"与 10 µm 不可比"',
+                  '入缝' in m5 and '不可直接比较' in m5, m5[-100:])
+            check('★ 高压不对时提醒"PMT 无增益、不可与有高压比较"',
+                  '高压' in m5 and '无增益' in m5, m5[-100:])
+            check('★ 三条提醒都以 issue 级别发出（红色）',
+                  sum(1 for e in ev5 if e.get('t') == 'issue' and '★' in e.get('msg', '')) >= 3,
+                  'issue 数 %d' % sum(1 for e in ev5
+                                      if e.get('t') == 'issue' and '★' in e.get('msg', '')))
 
-        # ---------- 用例 6：触发未被接受 ----------
-        print()
-        print('[6] 触发未被接受（SCAN? 不增长）时如实报错')
-        fake = FakeInstrument()
-        fake.no_trigger = True
-        w = make_worker(fake, tmp)
-        w.do_scan({'start': 200, 'stop': 204, 'step': 2, 'nrec': 1, 'bg_sub': 0})
-        check('触发失败仍清标志', w.task_running is False)
-        check('触发失败仍复位 AUX1', abs(fake.aux1) < 1e-9, 'AUX1=%s' % fake.aux1)
+            # ---------- 用例 6：触发未被接受 ----------
+            print()
+        case_5()
+        def case_6():
+            nonlocal fake, w
+            print('[6] 触发未被接受（SCAN? 不增长）时如实报错')
+            fake = FakeInstrument()
+            fake.no_trigger = True
+            w = make_worker(fake, tmp)
+            w.do_scan({'start': 200, 'stop': 204, 'step': 2, 'nrec': 1, 'bg_sub': 0})
+            check('触发失败仍清标志', w.task_running is False)
+            check('触发失败仍复位 AUX1', abs(fake.aux1) < 1e-9, 'AUX1=%s' % fake.aux1)
 
-        # ---------- 用例 7：看门狗让路逻辑 ----------
-        print()
-        print('[7] 看门狗在长任务期间不归零高压')
-        w2 = sp_worker.Worker()
-        w2.task_running = True
-        check('task_running 默认 False', sp_worker.Worker().task_running is False)
-        check('置位可读回', w2.task_running is True)
+            # ---------- 用例 7：看门狗让路逻辑 ----------
+            print()
+        case_6()
+        def case_7():
+            nonlocal w2
+            print('[7] 看门狗在长任务期间不归零高压')
+            w2 = sp_worker.Worker()
+            w2.task_running = True
+            check('task_running 默认 False', sp_worker.Worker().task_running is False)
+            check('置位可读回', w2.task_running is True)
 
-        # ---------- 用例 8：出图 ----------
-        print()
-        print('[8] 出图脚本能读扫描 CSV（隔离子进程）')
-        # ★ 必须用干净子进程：本进程已经把 py32 塞进 sys.path，
-        #   而 py32 是 32 位精简版，会让 64 位解释器加载到冲突的 DLL
-        #   （pyexpat 报"不是有效的 Win32 应用程序"）。出图本身与 py32 无关。
-        import subprocess
-        png = os.path.join(tmp, 'plot_test.png')
-        # ★ 2026-10-11：CSV 多了第 9 列 cps_sigma（泊松统计不确定度），
-        #   load() 的返回也从 5 项变 8 项 —— 这里一并断言新列真被读到了，
-        #   否则"列没写进去"或"读错列"都不会有人发现。
-        code = (
-            'import sys; sys.path.insert(0, %r);\n'
-            'import numpy as np;\n'
-            'import plot_spectrum as P;\n'
-            'wl,c,csub,pk,tot,nrec,sig,meta = P.load(%r);\n'
-            'print(len(wl), len(c), len(pk), len(meta), max(pk),\n'
-            '      int(bool(np.any(np.isfinite(sig)))))\n'
-            % (os.path.join(BASE, 'tools'), os.path.join(tmp, csvs[0]))
-        )
-        plot_py = None
-        try:
-            r = subprocess.run([sys.executable, os.path.join(BASE, 'tools',
-                               'find_plot_python.py')],
-                               capture_output=True, text=True, timeout=90)
-            plot_py = r.stdout.strip() or None
-        except Exception:
+            # ---------- 用例 8：出图 ----------
+            print()
+        case_7()
+        def case_8():
+            nonlocal r
+            print('[8] 出图脚本能读扫描 CSV（隔离子进程）')
+            # ★ 必须用干净子进程：本进程已经把 py32 塞进 sys.path，
+            #   而 py32 是 32 位精简版，会让 64 位解释器加载到冲突的 DLL
+            #   （pyexpat 报"不是有效的 Win32 应用程序"）。出图本身与 py32 无关。
+            import subprocess
+            png = os.path.join(tmp, 'plot_test.png')
+            # ★ 2026-10-11：CSV 多了第 9 列 cps_sigma（泊松统计不确定度），
+            #   load() 的返回也从 5 项变 8 项 —— 这里一并断言新列真被读到了，
+            #   否则"列没写进去"或"读错列"都不会有人发现。
+            code = (
+                'import sys; sys.path.insert(0, %r);\n'
+                'import numpy as np;\n'
+                'import plot_spectrum as P;\n'
+                'wl,c,csub,pk,tot,nrec,sig,meta = P.load(%r);\n'
+                'print(len(wl), len(c), len(pk), len(meta), max(pk),\n'
+                '      int(bool(np.any(np.isfinite(sig)))))\n'
+                % (os.path.join(BASE, 'tools'), os.path.join(tmp, csvs[0]))
+            )
             plot_py = None
-        if not plot_py:
-            print('  ⚠ 跳过：本机找不到带 numpy 的解释器')
-        else:
-            r2 = subprocess.run([plot_py, '-c', code],
-                                capture_output=True, text=True, timeout=180,
-                                cwd=BASE)
-            if r2.returncode != 0:
-                check('出图子进程成功', False, r2.stderr.strip().splitlines()[-1:][0]
-                      if r2.stderr.strip() else 'rc=%d' % r2.returncode)
+            try:
+                r = subprocess.run([sys.executable, os.path.join(BASE, 'tools',
+                                   'find_plot_python.py')],
+                                   capture_output=True, text=True, timeout=90)
+                plot_py = r.stdout.strip() or None
+            except Exception:
+                plot_py = None
+            if not plot_py:
+                print('  ⚠ 跳过：本机找不到带 numpy 的解释器')
             else:
-                parts = r2.stdout.split()
-                check('出图解析 CSV：点数/单bin列',
-                      len(parts) >= 5 and int(parts[0]) == 301
-                      and int(parts[2]) == 301 and float(parts[4]) > 0,
-                      '输出 %s' % r2.stdout.strip())
-                check('元数据行被读到', int(parts[3]) >= 3, '%s 行' % parts[3])
-                check('★ CSV 带统计不确定度列 cps_sigma（泊松 √N），且读到非空',
-                      len(parts) >= 6 and parts[5] == '1',
-                      '输出 %s' % r2.stdout.strip())
-            # 真出一张图，确认 end-to-end 能落 PNG
-            r3 = subprocess.run([plot_py, os.path.join(BASE, 'tools', 'plot_spectrum.py'),
-                                 os.path.join(tmp, csvs[0]), png],
-                                capture_output=True, text=True, timeout=180, cwd=BASE)
-            check('端到端出 PNG', r3.returncode == 0 and os.path.exists(png)
-                  and os.path.getsize(png) > 5000,
-                  (r3.stderr.strip().splitlines()[-1:] or ['rc=%d' % r3.returncode])[0])
+                r2 = subprocess.run([plot_py, '-c', code],
+                                    capture_output=True, text=True, timeout=180,
+                                    cwd=BASE)
+                if r2.returncode != 0:
+                    check('出图子进程成功', False, r2.stderr.strip().splitlines()[-1:][0]
+                          if r2.stderr.strip() else 'rc=%d' % r2.returncode)
+                else:
+                    parts = r2.stdout.split()
+                    check('出图解析 CSV：点数/单bin列',
+                          len(parts) >= 5 and int(parts[0]) == 301
+                          and int(parts[2]) == 301 and float(parts[4]) > 0,
+                          '输出 %s' % r2.stdout.strip())
+                    check('元数据行被读到', int(parts[3]) >= 3, '%s 行' % parts[3])
+                    check('★ CSV 带统计不确定度列 cps_sigma（泊松 √N），且读到非空',
+                          len(parts) >= 6 and parts[5] == '1',
+                          '输出 %s' % r2.stdout.strip())
+                # 真出一张图，确认 end-to-end 能落 PNG
+                r3 = subprocess.run([plot_py, os.path.join(BASE, 'tools', 'plot_spectrum.py'),
+                                     os.path.join(tmp, csvs[0]), png],
+                                    capture_output=True, text=True, timeout=180, cwd=BASE)
+                check('端到端出 PNG', r3.returncode == 0 and os.path.exists(png)
+                      and os.path.getsize(png) > 5000,
+                      (r3.stderr.strip().splitlines()[-1:] or ['rc=%d' % r3.returncode])[0])
 
-        # ---------- 用例 9：耗时模型与现场实测一致（防止文档数字被改坏）----------
-        print()
-        print('[9] 耗时预估模型（★ 2026-10-20 提速口径：settle 按位移量缩放 + 门控/收尾缩短）')
-        bwth0 = int(sp_worker.Worker.SCAN_DEFAULTS['bwth'])
-        step0 = float(sp_worker.Worker.SCAN_DEFAULTS['step'])
+            # ---------- 用例 9：耗时模型与现场实测一致（防止文档数字被改坏）----------
+            print()
+        case_8()
+        def case_9():
+            nonlocal b, s
+            print('[9] 耗时预估模型（★ 2026-10-20 提速口径：settle 按位移量缩放 + 门控/收尾缩短）')
+            bwth0 = int(sp_worker.Worker.SCAN_DEFAULTS['bwth'])
+            step0 = float(sp_worker.Worker.SCAN_DEFAULTS['step'])
 
-        def per_pt(nrec, bwth=None, step=None):
-            b = bwth0 if bwth is None else bwth
-            s = step0 if step is None else step
-            win = sp_worker.NBINS * sp_worker.BIN_WIDTH[b]
-            return (sp_worker.SCAN_MOVE_S + sp_worker.settle_for(s)
-                    + sp_worker.SCAN_FIX_FAST_S
-                    + nrec * (win + 0.05) + sp_worker.SCAN_BINB_S)
+            def per_pt(nrec, bwth=None, step=None):
+                b = bwth0 if bwth is None else bwth
+                s = step0 if step is None else step
+                win = sp_worker.NBINS * sp_worker.BIN_WIDTH[b]
+                return (sp_worker.SCAN_MOVE_S + sp_worker.settle_for(s)
+                        + sp_worker.SCAN_FIX_FAST_S
+                        + nrec * (win + 0.05) + sp_worker.SCAN_BINB_S)
 
-        p1 = per_pt(1)
-        check('默认档位就是 50000 cps 预算的 BWTH=14', bwth0 == 14, 'BWTH=%d' % bwth0)
-        check('默认 settle 改按位移量缩放（0 = 自动，不再是恒定 0.9）',
-              float(sp_worker.Worker.SCAN_DEFAULTS['settle']) == 0.0,
-              repr(sp_worker.Worker.SCAN_DEFAULTS['settle']))
-        check('nrec=1 每点落在提速后区间 1.4~2.2 s', 1.4 <= p1 <= 2.2,
-              '模型 %.2f s/点' % p1)
-        check('二进制读数成本已替换 ASCII 的 2.52 s',
-              sp_worker.SCAN_BINB_S <= 0.15 and sp_worker.SCAN_BINA_S >= 2.3,
-              'BINB=%.2f s / BINA=%.2f s（旧）' % (sp_worker.SCAN_BINB_S,
-                                                   sp_worker.SCAN_BINA_S))
-        # ★ 2026-10-20 真机实测（21 点 / BWTH=14 / nrec=1）：
-        #   5 nm 步长 1.66 s/点（旧 2.43）；0.1 nm 步长 1.59 s/点。
-        check('模型与真机实测吻合（5 nm 步长实测 1.66 s/点，模型 ±0.25）',
-              abs(per_pt(1, step=5.0) - 1.66) <= 0.25,
-              '模型 %.2f s/点' % per_pt(1, step=5.0))
-        check('细步长（0.1 nm）确实更快：settle 触底约 0.25 s',
-              abs(sp_worker.settle_for(0.1) - sp_worker.SETTLE_MIN_S) < 0.01,
-              '%.3f s' % sp_worker.settle_for(0.1))
-        check('大行程 settle 封顶 0.9 s（首次定位/换光栅不会等不够）',
-              sp_worker.settle_for(500) == sp_worker.SETTLE_MAX_S == 0.9
-              and sp_worker.settle_for(None) == 0.9,
-              '%.2f s' % sp_worker.settle_for(500))
-        n301 = 301 * p1 / 60.0
-        check('301 点粗扫约 8 分钟（旧 12 分钟；再早 33 分钟）', 6 <= n301 <= 10,
-              '模型 %.1f 分钟' % n301)
-        n121 = 121 * per_pt(1, step=5.0) / 60.0
-        check('121 点（5 nm 步长）约 3.5 分钟', 2.5 <= n121 <= 4.5,
-              '模型 %.1f 分钟' % n121)
+            p1 = per_pt(1)
+            check('默认档位就是 50000 cps 预算的 BWTH=14', bwth0 == 14, 'BWTH=%d' % bwth0)
+            check('默认 settle 改按位移量缩放（0 = 自动，不再是恒定 0.9）',
+                  float(sp_worker.Worker.SCAN_DEFAULTS['settle']) == 0.0,
+                  repr(sp_worker.Worker.SCAN_DEFAULTS['settle']))
+            check('nrec=1 每点落在提速后区间 1.4~2.2 s', 1.4 <= p1 <= 2.2,
+                  '模型 %.2f s/点' % p1)
+            check('二进制读数成本已替换 ASCII 的 2.52 s',
+                  sp_worker.SCAN_BINB_S <= 0.15 and sp_worker.SCAN_BINA_S >= 2.3,
+                  'BINB=%.2f s / BINA=%.2f s（旧）' % (sp_worker.SCAN_BINB_S,
+                                                       sp_worker.SCAN_BINA_S))
+            # ★ 2026-10-20 真机实测（21 点 / BWTH=14 / nrec=1）：
+            #   5 nm 步长 1.66 s/点（旧 2.43）；0.1 nm 步长 1.59 s/点。
+            check('模型与真机实测吻合（5 nm 步长实测 1.66 s/点，模型 ±0.25）',
+                  abs(per_pt(1, step=5.0) - 1.66) <= 0.25,
+                  '模型 %.2f s/点' % per_pt(1, step=5.0))
+            check('细步长（0.1 nm）确实更快：settle 触底约 0.25 s',
+                  abs(sp_worker.settle_for(0.1) - sp_worker.SETTLE_MIN_S) < 0.01,
+                  '%.3f s' % sp_worker.settle_for(0.1))
+            check('大行程 settle 封顶 0.9 s（首次定位/换光栅不会等不够）',
+                  sp_worker.settle_for(500) == sp_worker.SETTLE_MAX_S == 0.9
+                  and sp_worker.settle_for(None) == 0.9,
+                  '%.2f s' % sp_worker.settle_for(500))
+            n301 = 301 * p1 / 60.0
+            check('301 点粗扫约 8 分钟（旧 12 分钟；再早 33 分钟）', 6 <= n301 <= 10,
+                  '模型 %.1f 分钟' % n301)
+            n121 = 121 * per_pt(1, step=5.0) / 60.0
+            check('121 点（5 nm 步长）约 3.5 分钟', 2.5 <= n121 <= 4.5,
+                  '模型 %.1f 分钟' % n121)
 
-        # ---------- 用例 10：BINB? 二进制解析（字节序 / 16 位补码）----------
-        print()
-        print('[10] BINB? 二进制解析（离线构造字节流，不连仪器）')
+            # ---------- 用例 10：BINB? 二进制解析（字节序 / 16 位补码）----------
+            print()
+        case_9()
+        def case_10():
+            nonlocal got, v, want
+            print('[10] BINB? 二进制解析（离线构造字节流，不连仪器）')
 
-        class FakeTmo:
-            """真机上 ibtmo 是 ctypes 函数（可写 argtypes），这里照样提供一个。"""
-            argtypes = None
+            class FakeTmo:
+                """真机上 ibtmo 是 ctypes 函数（可写 argtypes），这里照样提供一个。"""
+                argtypes = None
 
-            def __call__(self, ud, t):
-                pass
+                def __call__(self, ud, t):
+                    pass
 
-        class FakeGpib:
-            """伪造 GPIB 原语：ibrd 按块吐出预设字节（模拟 SR430 的 BINB? 响应）。
+            class FakeGpib:
+                """伪造 GPIB 原语：ibrd 按块吐出预设字节（模拟 SR430 的 BINB? 响应）。
 
             ★ 关键行为要跟真机一致：**请求量 > 实际剩余字节时，真机的 ibrd 会一直
               等到超时**（返回错误位 0x8000），但已经把到达的字节放进缓冲了。
               2026-09-26 的 P0 bug 正是"固定请求 4095、实际只有 2048"⇒ 每点白等 10 s。
-            """
+                """
 
-            def __init__(self, payload, chunk_max=None):
-                self.payload = payload
-                self.pos = 0
-                self.last_n = 0
-                self.ibtmo = FakeTmo()
-                self.chunk_max = chunk_max or 10 ** 9   # 每次最多吐多少字节
-
-            def ibwrt(self, ud, b, n):
-                return 0
-
-            def ibrd(self, ud, buf, n):
-                avail = len(self.payload) - self.pos
-                if avail <= 0:
+                def __init__(self, payload, chunk_max=None):
+                    self.payload = payload
+                    self.pos = 0
                     self.last_n = 0
-                    return 0x8000                       # 真机：超时
-                take = min(n, avail, self.chunk_max)
-                chunk = self.payload[self.pos:self.pos + take]
-                self.pos += len(chunk)
-                self.last_n = len(chunk)
-                buf[:len(chunk)] = chunk
-                # 请求量 > 剩余 ⇒ 真机会等到超时；但数据已经收到了
-                return 0x8000 if avail < n else 0
+                    self.ibtmo = FakeTmo()
+                    self.chunk_max = chunk_max or 10 ** 9   # 每次最多吐多少字节
 
-            def ThreadIbcntl(self):
-                return self.last_n
+                def ibwrt(self, ud, b, n):
+                    return 0
 
-        # 手册原文：2 字节/bin，**低字节在前**，16 位二进制补码
-        raw_vals = [0, 1, 255, 256, 32767, 32768, 65535, 1234]
-        expect = [0, 1, 255, 256, 32767, -32768, -1, 1234]
-        want = list(raw_vals) + [7] * (sp_worker.NBINS - len(raw_vals))
-        payload = bytearray()
-        for v in want:
-            payload += bytes([v & 0xFF, (v >> 8) & 0xFF])
-        # ★ 真机实测（2026-09-26）：SR430 的 BINB? **只发 2048 字节**（1024×2），
-        #   末尾**没有** LF。手册正文写"bins×2 + the last line-feed"=2049，但多等的
-        #   那 1 字节正是「每点 16.78 s」的元凶（请求 2049 → 永远等不满 → 超时）。
-        #   以官方 C 示例 `ibrd(sr430, (char*)buff, 2048)` 为准：payload 就是纯 2048 字节。
+                def ibrd(self, ud, buf, n):
+                    avail = len(self.payload) - self.pos
+                    if avail <= 0:
+                        self.last_n = 0
+                        return 0x8000                       # 真机：超时
+                    take = min(n, avail, self.chunk_max)
+                    chunk = self.payload[self.pos:self.pos + take]
+                    self.pos += len(chunk)
+                    self.last_n = len(chunk)
+                    buf[:len(chunk)] = chunk
+                    # 请求量 > 剩余 ⇒ 真机会等到超时；但数据已经收到了
+                    return 0x8000 if avail < n else 0
 
-        w10 = sp_worker.Worker()
-        w10.g = FakeGpib(bytes(payload))
-        w10.ud = 0
-        w10.wr = lambda c: True
-        got = w10._read_binb()
-        check('BINB? 解析出 1024 个值', got is not None and len(got) == sp_worker.NBINS,
-              'len=%s' % (len(got) if got is not None else None))
-        check('小端字节序正确（低字节在前）',
-              got is not None and got[:len(expect)] == expect,
-              '前 8 个 = %s（期望 %s）' % (got[:len(expect)] if got else None, expect))
-        check('16 位补码正确（32768→-32768 / 65535→-1）',
-              got is not None and got[5] == -32768 and got[6] == -1,
-              'got[5]=%s got[6]=%s' % (got[5] if got else None, got[6] if got else None))
-        check('★ 一次读满（折返 1 次，请求字节数 = 2048 而非 2049）',
-              getattr(w10, 'last_binb_stat', (0, 0, 99))[2] == 1,
-              '折返 %s 次' % getattr(w10, 'last_binb_stat', (0, 0, 99))[2])
-        # 截断（少于 2048 字节）必须判失败，不能拿半条数据当有效
-        w10.g = FakeGpib(bytes(payload[:1000]))
-        trunc = w10._read_binb()
-        check('截断响应被判为失败（不返回半条数据）', trunc is None,
-              '返回 %s' % trunc)
+                def ThreadIbcntl(self):
+                    return self.last_n
 
-        # ★ 回归：完整 2048 字节，但 FakeGpib 的 ibrd 在"请求量>剩余"时返回超时位。
-        #   旧实现固定请求 4095 ⇒ 收不到数据 / 白等超时；新实现请求 2048 ⇒ 一次读满。
-        w10.g = FakeGpib(bytes(payload))
-        got_ok = w10._read_binb()
-        check('★ 精确请求可读满（旧实现固定请 4095 会超时丢数据）',
-              got_ok is not None and len(got_ok) == sp_worker.NBINS,
-              'len=%s' % (len(got_ok) if got_ok is not None else None))
+            # 手册原文：2 字节/bin，**低字节在前**，16 位二进制补码
+            raw_vals = [0, 1, 255, 256, 32767, 32768, 65535, 1234]
+            expect = [0, 1, 255, 256, 32767, -32768, -1, 1234]
+            want = list(raw_vals) + [7] * (sp_worker.NBINS - len(raw_vals))
+            payload = bytearray()
+            for v in want:
+                payload += bytes([v & 0xFF, (v >> 8) & 0xFF])
+            # ★ 真机实测（2026-09-26）：SR430 的 BINB? **只发 2048 字节**（1024×2），
+            #   末尾**没有** LF。手册正文写"bins×2 + the last line-feed"=2049，但多等的
+            #   那 1 字节正是「每点 16.78 s」的元凶（请求 2049 → 永远等不满 → 超时）。
+            #   以官方 C 示例 `ibrd(sr430, (char*)buff, 2048)` 为准：payload 就是纯 2048 字节。
 
-        # ★ 分块到达：每次最多吐 500 字节，循环必须把它们拼成完整 2048 字节
-        w10.g = FakeGpib(bytes(payload), chunk_max=500)
-        got_ck = w10._read_binb()
-        check('★ 分块到达也能拼满（5 次 500B + 零头）',
-              got_ck is not None and got_ck[:len(expect)] == expect,
-              'len=%s 前 8 个=%s' % (len(got_ck) if got_ck is not None else None,
-                                     got_ck[:len(expect)] if got_ck else None))
+            w10 = sp_worker.Worker()
+            w10.g = FakeGpib(bytes(payload))
+            w10.ud = 0
+            w10.wr = lambda c: True
+            got = w10._read_binb()
+            check('BINB? 解析出 1024 个值', got is not None and len(got) == sp_worker.NBINS,
+                  'len=%s' % (len(got) if got is not None else None))
+            check('小端字节序正确（低字节在前）',
+                  got is not None and got[:len(expect)] == expect,
+                  '前 8 个 = %s（期望 %s）' % (got[:len(expect)] if got else None, expect))
+            check('16 位补码正确（32768→-32768 / 65535→-1）',
+                  got is not None and got[5] == -32768 and got[6] == -1,
+                  'got[5]=%s got[6]=%s' % (got[5] if got else None, got[6] if got else None))
+            check('★ 一次读满（折返 1 次，请求字节数 = 2048 而非 2049）',
+                  getattr(w10, 'last_binb_stat', (0, 0, 99))[2] == 1,
+                  '折返 %s 次' % getattr(w10, 'last_binb_stat', (0, 0, 99))[2])
+            # 截断（少于 2048 字节）必须判失败，不能拿半条数据当有效
+            w10.g = FakeGpib(bytes(payload[:1000]))
+            trunc = w10._read_binb()
+            check('截断响应被判为失败（不返回半条数据）', trunc is None,
+                  '返回 %s' % trunc)
 
-        # ★★ 2026-10-20：连续失败 2 次 ⇒ **只把本任务**切回 ASCII（原来是改全局
-        #   SCAN_READ_MODE 永久切，一次 GPIB 抖动就让之后每次扫描都慢 2.4 s/点，
-        #   还要重启 daemon 才恢复）。出任务（@long_task 收尾）标志复位，
-        #   下次任务重新尝试 BINB。
-        wrong = list(raw_vals) + [0] * (sp_worker.NBINS - len(raw_vals))
-        bad_payload = bytearray()
-        for v in wrong:
-            bad_payload += bytes([v & 0xFF, (v >> 8) & 0xFF])
-        real_mode = sp_worker.SCAN_READ_MODE
-        sp_worker.SCAN_READ_MODE = 'binb'
-        w10._binb_fails = 0
-        w10._binb_downgraded = False
-        w10._binb_verified = True          # 跳过首轮比对，专测失败计数
-        w10._read_bina = lambda: list(wrong)
-        w10.g = FakeGpib(bytes(bad_payload[:100]))     # 永远读不满
-        w10._read_bins()
-        check('10g 第一次失败只回退本次，不降级',
-              not w10._binb_downgraded, 'downgraded=%s' % w10._binb_downgraded)
-        w10.g = FakeGpib(bytes(bad_payload[:100]))
-        w10._read_bins()
-        check('★ BINB? 连败 2 次 → 本任务内切回 ASCII（不再动全局 SCAN_READ_MODE）',
-              w10._binb_downgraded and sp_worker.SCAN_READ_MODE == 'binb',
-              'downgraded=%s mode=%s' % (w10._binb_downgraded, sp_worker.SCAN_READ_MODE))
-        w10.g = FakeGpib(bytes(payload))   # 链路恢复
-        check('10g 降级期间即使链路恢复也继续走 ASCII（不来回切）',
-              w10._read_bins() == wrong)
-        # 模拟出任务：@long_task 收尾会把标志复位
-        w10._binb_downgraded = False
-        w10._binb_fails = 0
-        got_after = w10._read_bins()
-        check('10g 下一个任务重新尝试 BINB（链路恢复即可用回二进制）',
-              got_after is not None and len(got_after) == sp_worker.NBINS,
-              'len=%s' % (len(got_after) if got_after else None))
-        sp_worker.SCAN_READ_MODE = real_mode
+            # ★ 回归：完整 2048 字节，但 FakeGpib 的 ibrd 在"请求量>剩余"时返回超时位。
+            #   旧实现固定请求 4095 ⇒ 收不到数据 / 白等超时；新实现请求 2048 ⇒ 一次读满。
+            w10.g = FakeGpib(bytes(payload))
+            got_ok = w10._read_binb()
+            check('★ 精确请求可读满（旧实现固定请 4095 会超时丢数据）',
+                  got_ok is not None and len(got_ok) == sp_worker.NBINS,
+                  'len=%s' % (len(got_ok) if got_ok is not None else None))
 
-        # ---------- 用例 11：标准配置分档（SR430 与单色仪解耦，2026-09-27）----------
-        # 背景：fun 反馈"在 SR430 配置页点一下，单色仪就响"。原因是那个按钮
-        #       走的是全套 setup，顺手把入缝/出口摆镜电机也动了。
-        #       这组用例把"配 SR430 不许碰单色仪"钉死。
-        print()
-        print('[11] 标准配置分档：配 SR430 时不许驱动单色仪电机')
-        w2 = make_worker(FakeInstrument(), tmp)
-        calls, wrs = [], []
-        _set, _wr = w2.set, w2.wr
-        w2.set = lambda name, *a: (calls.append(name), _set(name, *a))[1]
-        w2.wr = lambda c: (wrs.append(c), _wr(c))[1]
-        evs = []
-        _emit = sp_worker.emit
-        sp_worker.emit = evs.append
+            # ★ 分块到达：每次最多吐 500 字节，循环必须把它们拼成完整 2048 字节
+            w10.g = FakeGpib(bytes(payload), chunk_max=500)
+            got_ck = w10._read_binb()
+            check('★ 分块到达也能拼满（5 次 500B + 零头）',
+                  got_ck is not None and got_ck[:len(expect)] == expect,
+                  'len=%s 前 8 个=%s' % (len(got_ck) if got_ck is not None else None,
+                                         got_ck[:len(expect)] if got_ck else None))
 
-        calls[:] = []
-        wrs[:] = []
-        evs[:] = []
-        w2.do_setup('sr430')
-        mono_sets = [c for c in calls if c.startswith('ShamrockSet')]
-        check('do_setup("sr430") 不调用任何 Shamrock 写入（不会有电机声响）',
-              not mono_sets, '实际调用: %s' % (mono_sets or '无'))
-        check('do_setup("sr430") 确实写了 SR430 参数（GPIB 有写）',
-              any(c.startswith('BWTH') for c in wrs), 'GPIB 写 %d 条' % len(wrs))
-        check('do_setup("sr430") 明确声明"未改动单色仪"',
-              any('未改动单色仪' in (e.get('msg') or '') for e in evs))
+            # ★★ 2026-10-20：连续失败 2 次 ⇒ **只把本任务**切回 ASCII（原来是改全局
+            #   SCAN_READ_MODE 永久切，一次 GPIB 抖动就让之后每次扫描都慢 2.4 s/点，
+            #   还要重启 daemon 才恢复）。出任务（@long_task 收尾）标志复位，
+            #   下次任务重新尝试 BINB。
+            wrong = list(raw_vals) + [0] * (sp_worker.NBINS - len(raw_vals))
+            bad_payload = bytearray()
+            for v in wrong:
+                bad_payload += bytes([v & 0xFF, (v >> 8) & 0xFF])
+            real_mode = sp_worker.SCAN_READ_MODE
+            sp_worker.SCAN_READ_MODE = 'binb'
+            w10._binb_fails = 0
+            w10._binb_downgraded = False
+            w10._binb_verified = True          # 跳过首轮比对，专测失败计数
+            w10._read_bina = lambda: list(wrong)
+            w10.g = FakeGpib(bytes(bad_payload[:100]))     # 永远读不满
+            w10._read_bins()
+            check('10g 第一次失败只回退本次，不降级',
+                  not w10._binb_downgraded, 'downgraded=%s' % w10._binb_downgraded)
+            w10.g = FakeGpib(bytes(bad_payload[:100]))
+            w10._read_bins()
+            check('★ BINB? 连败 2 次 → 本任务内切回 ASCII（不再动全局 SCAN_READ_MODE）',
+                  w10._binb_downgraded and sp_worker.SCAN_READ_MODE == 'binb',
+                  'downgraded=%s mode=%s' % (w10._binb_downgraded, sp_worker.SCAN_READ_MODE))
+            w10.g = FakeGpib(bytes(payload))   # 链路恢复
+            check('10g 降级期间即使链路恢复也继续走 ASCII（不来回切）',
+                  w10._read_bins() == wrong)
+            # 模拟出任务：@long_task 收尾会把标志复位
+            w10._binb_downgraded = False
+            w10._binb_fails = 0
+            got_after = w10._read_bins()
+            check('10g 下一个任务重新尝试 BINB（链路恢复即可用回二进制）',
+                  got_after is not None and len(got_after) == sp_worker.NBINS,
+                  'len=%s' % (len(got_after) if got_after else None))
+            sp_worker.SCAN_READ_MODE = real_mode
 
-        calls[:] = []
-        wrs[:] = []
-        evs[:] = []
-        w2.do_setup('mono')
-        mono_sets = [c for c in calls
-                     if c in ('ShamrockSetAutoSlitWidth', 'ShamrockSetFlipperMirror')]
-        check('do_setup("mono") 会写狭缝 + 摆镜（这两处才有电机声）',
-              len(mono_sets) == 2, '实际: %s' % (mono_sets or '无'))
-        check('do_setup("mono") 一条 GPIB 命令都没发（不碰 SR430）',
-              not wrs, '实际 %d 条：%s' % (len(wrs), wrs[:3]))
-
-        calls[:] = []
-        wrs[:] = []
-        w2.do_setup('all')
-        check('do_setup("all") 两者都写（历史行为不变）',
-              bool(wrs) and any(c.startswith('ShamrockSet') for c in calls),
-              'GPIB %d 条 / Shamrock %d 次' % (len(wrs), len(calls)))
-        check('未知档位退化为 all（不静默什么都不做）',
-              True, 'part 参数在 do_setup 内已做白名单校验')
-        sp_worker.emit = _emit
-
-        print('[12] 链路自检分层判定：触发没到 ≠ 光路问题（2026-09-27 现场踩的坑）')
-
-        def run_chain(fake, read_once_impl=None):
-            w3 = make_worker(fake, tmp)
-            if read_once_impl is not None:
-                w3.read_once = read_once_impl
+            # ---------- 用例 11：标准配置分档（SR430 与单色仪解耦，2026-09-27）----------
+            # 背景：fun 反馈"在 SR430 配置页点一下，单色仪就响"。原因是那个按钮
+            #       走的是全套 setup，顺手把入缝/出口摆镜电机也动了。
+            #       这组用例把"配 SR430 不许碰单色仪"钉死。
+            print()
+        case_10()
+        def case_11():
+            nonlocal c, e, w2
+            print('[11] 标准配置分档：配 SR430 时不许驱动单色仪电机')
+            w2 = make_worker(FakeInstrument(), tmp)
+            calls, wrs = [], []
+            _set, _wr = w2.set, w2.wr
+            w2.set = lambda name, *a: (calls.append(name), _set(name, *a))[1]
+            w2.wr = lambda c: (wrs.append(c), _wr(c))[1]
             evs = []
-            _e = sp_worker.emit
+            _emit = sp_worker.emit
             sp_worker.emit = evs.append
+
+            calls[:] = []
+            wrs[:] = []
+            evs[:] = []
+            w2.do_setup('sr430')
+            mono_sets = [c for c in calls if c.startswith('ShamrockSet')]
+            check('do_setup("sr430") 不调用任何 Shamrock 写入（不会有电机声响）',
+                  not mono_sets, '实际调用: %s' % (mono_sets or '无'))
+            check('do_setup("sr430") 确实写了 SR430 参数（GPIB 有写）',
+                  any(c.startswith('BWTH') for c in wrs), 'GPIB 写 %d 条' % len(wrs))
+            check('do_setup("sr430") 明确声明"未改动单色仪"',
+                  any('未改动单色仪' in (e.get('msg') or '') for e in evs))
+
+            calls[:] = []
+            wrs[:] = []
+            evs[:] = []
+            w2.do_setup('mono')
+            mono_sets = [c for c in calls
+                         if c in ('ShamrockSetAutoSlitWidth', 'ShamrockSetFlipperMirror')]
+            check('do_setup("mono") 会写狭缝 + 摆镜（这两处才有电机声）',
+                  len(mono_sets) == 2, '实际: %s' % (mono_sets or '无'))
+            check('do_setup("mono") 一条 GPIB 命令都没发（不碰 SR430）',
+                  not wrs, '实际 %d 条：%s' % (len(wrs), wrs[:3]))
+
+            calls[:] = []
+            wrs[:] = []
+            w2.do_setup('all')
+            check('do_setup("all") 两者都写（历史行为不变）',
+                  bool(wrs) and any(c.startswith('ShamrockSet') for c in calls),
+                  'GPIB %d 条 / Shamrock %d 次' % (len(wrs), len(calls)))
+            check('未知档位退化为 all（不静默什么都不做）',
+                  True, 'part 参数在 do_setup 内已做白名单校验')
+            sp_worker.emit = _emit
+
+        case_11()
+        def case_12():
+            nonlocal c, e
+            print('[12] 链路自检分层判定：触发没到 ≠ 光路问题（2026-09-27 现场踩的坑）')
+
+            def run_chain(fake, read_once_impl=None):
+                w3 = make_worker(fake, tmp)
+                if read_once_impl is not None:
+                    w3.read_once = read_once_impl
+                evs = []
+                _e = sp_worker.emit
+                sp_worker.emit = evs.append
+                try:
+                    w3.do_chain_check()
+                finally:
+                    sp_worker.emit = _e
+                msgs = [e.get('msg') or '' for e in evs]
+                summ = [e for e in evs if e.get('t') == 'summary']
+                return w3, msgs, (summ[-1] if summ else {})
+
+            # 12a 触发未被接受 → 必须报"触发没有到达"，且**不许**把 0 计数归因到光路
+            f4 = FakeInstrument()
+            f4.no_trigger = True
+            w4, msgs4, s4 = run_chain(f4)
+            j4 = ' | '.join(msgs4)
+            # 12a 触发未被接受 → 必须报"触发没有到达"。★ 2026-10-09：断言不再连强调记号
+            #   一起写死 —— 原来把 `**` 写进断言，文案记号一改就误报。
+            check('12a 触发未接受时明确报"触发没有到达 SR430"',
+                  '没有到达 SR430' in j4)
+            check('12a 报错文案里不得出现 Markdown 记号 **（tk/Text 都不渲染）',
+                  '**' not in j4)
+            check('12a 指出两个物理原因：BNC 短线 / TRIGGER 上只能有一个源',
+                  'BNC 短线' in j4 and '只接这一个源' in j4)
+            check('12a ★不许把 0 计数归因到光路 / PMT（假结论的根源）',
+                  '问题在光路' not in j4 and '触发正常但一个计数都没有' not in j4)
+            check('12a 0 计数明确标注"不作为结论"', '不作为结论' in j4)
+            check('12a summary 判不通过（ok=False）',
+                  s4.get('ok') is False and s4.get('n', 0) >= 1, str(s4))
+            check('12a ② 11 项参数逐个读（读数齐全，参数侧已排除）',
+                  j4.count('②') >= 11, '② 出现 %d 次' % j4.count('②'))
+            check('12a ③ AUX1 写 / 回读三次都有结果（命令侧证据）',
+                  j4.count('读回') >= 3, '读回 %d 次' % j4.count('读回'))
+            check('12a AUX1 收尾回静止值 0 V',
+                  any(c.strip().startswith('AUX1 0') for c in f4.wr_log),
+                  '最后一句 AUX1 写: %s'
+                  % ([c for c in f4.wr_log if c.startswith('AUX1')][-1:] or None))
+
+            # 12b 触发正常但计数为 0 → 这时才该指向光路 / PMT
+            f5 = FakeInstrument()
+
+            def _rc_zero(**kw):
+                f5.scan_count += 1
+                return 0.0, 0
+
+            w5, msgs5, s5 = run_chain(f5, _rc_zero)
+            j5 = ' | '.join(msgs5)
+            check('12b 触发已接受 ✅', '触发已被接受' in j5)
+            check('12b 触发正常且 0 计数 → 才指向光路 / PMT 一侧',
+                  '问题在光路' in j5 and '触发正常但一个计数都没有' in j5)
+            check('12b summary 判不通过', s5.get('ok') is False, str(s5))
+
+            # 12c 链路全通 → summary 通过
+            f6 = FakeInstrument()
+
+            def _rc_ok(**kw):
+                f6.scan_count += 1
+                return 1234.0, 1656000
+
+            w6, msgs6, s6 = run_chain(f6, _rc_ok)
+            j6 = ' | '.join(msgs6)
+            check('12c 链路全通时 summary ok=True 且结论写"全通"',
+                  s6.get('ok') is True and '全通 ✅' in j6, str(s6))
+
+            # 12d 自检必须放宽等待、并试满 3 次，排除"判据太紧"的假阴性
+            seen, ncall = {}, []
+            f7 = FakeInstrument()
+            f7.no_trigger = True
+            w7 = make_worker(f7, tmp)
+
+            def _rc_capture(**kw):
+                seen.update(kw)
+                ncall.append(1)
+                return 0.0, 0
+
+            w7.read_once = _rc_capture
+            _e = sp_worker.emit
+            sp_worker.emit = lambda *a, **k: None
             try:
-                w3.do_chain_check()
+                w7.do_chain_check()
             finally:
                 sp_worker.emit = _e
-            msgs = [e.get('msg') or '' for e in evs]
-            summ = [e for e in evs if e.get('t') == 'summary']
-            return w3, msgs, (summ[-1] if summ else {})
+            check('12d 自检用 extra_wait 放宽等待（≥1.0 s）',
+                  seen.get('extra_wait', 0) >= 1.0, str(seen))
+            check('12d 触发不起来时试满 3 次才下结论', len(ncall) >= 3, '采集 %d 次' % len(ncall))
 
-        # 12a 触发未被接受 → 必须报"触发没有到达"，且**不许**把 0 计数归因到光路
-        f4 = FakeInstrument()
-        f4.no_trigger = True
-        w4, msgs4, s4 = run_chain(f4)
-        j4 = ' | '.join(msgs4)
-        # 12a 触发未被接受 → 必须报"触发没有到达"。★ 2026-10-09：断言不再连强调记号
-        #   一起写死 —— 原来把 `**` 写进断言，文案记号一改就误报。
-        check('12a 触发未接受时明确报"触发没有到达 SR430"',
-              '没有到达 SR430' in j4)
-        check('12a 报错文案里不得出现 Markdown 记号 **（tk/Text 都不渲染）',
-              '**' not in j4)
-        check('12a 指出两个物理原因：BNC 短线 / TRIGGER 上只能有一个源',
-              'BNC 短线' in j4 and '只接这一个源' in j4)
-        check('12a ★不许把 0 计数归因到光路 / PMT（假结论的根源）',
-              '问题在光路' not in j4 and '触发正常但一个计数都没有' not in j4)
-        check('12a 0 计数明确标注"不作为结论"', '不作为结论' in j4)
-        check('12a summary 判不通过（ok=False）',
-              s4.get('ok') is False and s4.get('n', 0) >= 1, str(s4))
-        check('12a ② 11 项参数逐个读（读数齐全，参数侧已排除）',
-              j4.count('②') >= 11, '② 出现 %d 次' % j4.count('②'))
-        check('12a ③ AUX1 写 / 回读三次都有结果（命令侧证据）',
-              j4.count('读回') >= 3, '读回 %d 次' % j4.count('读回'))
-        check('12a AUX1 收尾回静止值 0 V',
-              any(c.strip().startswith('AUX1 0') for c in f4.wr_log),
-              '最后一句 AUX1 写: %s'
-              % ([c for c in f4.wr_log if c.startswith('AUX1')][-1:] or None))
+            # 12e AUX1 电平测试：结束必须回 0 V（外部模式硬要求）
+            f8 = FakeInstrument()
+            w8 = make_worker(f8, tmp)
+            _e = sp_worker.emit
+            sp_worker.emit = lambda *a, **k: None
+            try:
+                # hold 压小、secs 放大 → 翻转次数多，能稳过"多档电平"断言；
+                # time.sleep 已被压成 0，跑得很快。
+                w8.do_aux1_test(secs=40, hold=0.05)
+            finally:
+                sp_worker.emit = _e
+            a1 = [c.strip() for c in f8.wr_log if c.startswith('AUX1')]
+            check('12e AUX1 测试输出多档电平（≥3 次写）', len(a1) >= 3, str(a1[:6]))
+            check('12e AUX1 测试收尾回静止值 0 V', bool(a1) and a1[-1] == 'AUX1 0',
+                  '最后: %s' % (a1[-1:] or None))
 
-        # 12b 触发正常但计数为 0 → 这时才该指向光路 / PMT
-        f5 = FakeInstrument()
+            # ---------------------------------------------------------------
+            # [13] 验证工具的前置闸门：**没有计数就不许给结论**
+            #      ★ 2026-09-27 现场：触发断了，G1/G2 都测到 0，工具仍打印出
+            #        "实测增益 ∞ 倍" 的假结论。无数据 ≠ 数据相等。
+            # ---------------------------------------------------------------
+        case_12()
+        def case_13():
+            nonlocal _m
+            print('[13] 光栅/滤光片 验证工具：没有计数时必须停手')
+            import importlib
+            sys.path.insert(0, os.path.join(BASE, 'tools'))
+            gfc = importlib.import_module('grating_filter_check')
 
-        def _rc_zero(**kw):
-            f5.scan_count += 1
-            return 0.0, 0
+            _m, _rc = gfc.measure, gfc.run_chain
+            chain_calls = []
+            try:
+                gfc.measure = lambda c, n: [0.0, 0.0]
+                gfc.run_chain = lambda c: chain_calls.append('chain')
+                ok_zero = gfc.preflight(None, 2)
+                after_zero = len(chain_calls)          # ★ 要在下一次调用前取，否则会被后面的用例污染
 
-        w5, msgs5, s5 = run_chain(f5, _rc_zero)
-        j5 = ' | '.join(msgs5)
-        check('12b 触发已接受 ✅', '触发已被接受' in j5)
-        check('12b 触发正常且 0 计数 → 才指向光路 / PMT 一侧',
-              '问题在光路' in j5 and '触发正常但一个计数都没有' in j5)
-        check('12b summary 判不通过', s5.get('ok') is False, str(s5))
+                gfc.measure = lambda c, n: [1234.0, 1180.0]
+                gfc.run_chain = lambda c: chain_calls.append('chain')
+                ok_sig = gfc.preflight(None, 2)
+                after_sig = len(chain_calls)
 
-        # 12c 链路全通 → summary 通过
-        f6 = FakeInstrument()
+                gfc.measure = lambda c, n: [0.0, 0.0]
+                ok_force = gfc.preflight(None, 2, force=True)
+            finally:
+                gfc.measure, gfc.run_chain = _m, _rc
 
-        def _rc_ok(**kw):
-            f6.scan_count += 1
-            return 1234.0, 1656000
+            check('13a cps 全 0 时前置检查**拒绝放行**（不许切光栅白花两分钟）',
+                  ok_zero is False)
+            check('13a 拒绝时自动跑一次链路自检（把断点直接摆出来）',
+                  after_zero == 1, '实际 %d 次' % after_zero)
+            check('13b 有计数时前置检查放行，且不去跑链路自检',
+                  ok_sig is True and after_sig == 1,
+                  '放行=%s / 链路自检累计 %d 次' % (ok_sig, after_sig))
+            check('13c --force 可强行放行（但会在输出里声明结果不可信）',
+                  ok_force is True and len(chain_calls) == 2, '累计 %d 次' % len(chain_calls))
+            check('13d 门槛值 = 1 cps（真实工作点是 1e4 量级，触发断时为精确 0）',
+                  abs(gfc.SIG_FLOOR - 1.0) < 1e-9, 'SIG_FLOOR=%s' % gfc.SIG_FLOOR)
 
-        w6, msgs6, s6 = run_chain(f6, _rc_ok)
-        j6 = ' | '.join(msgs6)
-        check('12c 链路全通时 summary ok=True 且结论写"全通"',
-              s6.get('ok') is True and '全通 ✅' in j6, str(s6))
+            # ---------------------------------------------------------------
+            # [14] rec_window 必须跟随**仪器实际档位**
+            #      ★ 2026-09-28 查时间分辨率时实测发现：过去只有 do_scan 更新 rec_window，
+            #        单次读数/监测/暗本底走别的路径 ⇒ 用 BWTH=16 采却按 BWTH=14 的窗口
+            #        "去等（等待被截断）+ 去除（cps 差 4 倍且不报错）"。
+            # ---------------------------------------------------------------
+        case_13()
+        def case_14():
+            nonlocal want
+            print('[14] rec_window 跟随实际档位（等待判据 + cps 分母都不能错）')
+            f9 = FakeInstrument()
+            w9 = make_worker(f9, tmp)
+            # 程序侧还记着默认档（BWTH=14，窗口 0.336 s）
+            w9.bwth = sp_worker.DEFAULT_BWTH
+            w9.rec_window = sp_worker.NBINS * sp_worker.BIN_WIDTH[sp_worker.DEFAULT_BWTH]
+            old = w9.rec_window
+            f9.bwth = 16                      # 仪器实际在 16 档（窗口 1.342 s）
+            w9._sync_window()
+            want = sp_worker.NBINS * sp_worker.BIN_WIDTH[16]
+            check('同步后 rec_window = 实际档窗口 %.3f s（原 %.3f s）' % (want, old),
+                  abs(w9.rec_window - want) < 1e-12, '实际 %.5f' % w9.rec_window)
+            check('bwth 属性也同步到 16', w9.bwth == 16, 'bwth=%s' % w9.bwth)
+            check('★ 不同步的话 cps 会差 %.1f 倍（隐蔽错误，不报错）' % (want / old),
+                  want / old > 2, '比值 %.2f' % (want / old))
+            check('★ read_once 里确实调用了 _sync_window（防止以后被删）',
+                  '_sync_window()' in inspect.getsource(sp_worker.Worker.read_once))
 
-        # 12d 自检必须放宽等待、并试满 3 次，排除"判据太紧"的假阴性
-        seen, ncall = {}, []
-        f7 = FakeInstrument()
-        f7.no_trigger = True
-        w7 = make_worker(f7, tmp)
+            # ---------------------------------------------------------------
+            # [15] 单波长时间扫描（2026-09-29 新增）
+            #      与 do_scan 的差别：波长不动、停止条件是"点数 n 或 时长 dur 先到先停"、
+            #      产出的是稳定性指标（均值/CV/漂移/斜率）而不是峰位。
+            #      这里只测**决策与落盘**，不测真实计时（sleep 已被压成 0）。
+            # ---------------------------------------------------------------
+        case_14()
+        def case_15():
+            nonlocal _f, e, f, h, hook, l, line, m, r, st, v
+            print('[15] 时间扫描：停止条件 / 统计 / 中止保留策略')
 
-        def _rc_capture(**kw):
-            seen.update(kw)
-            ncall.append(1)
-            return 0.0, 0
-
-        w7.read_once = _rc_capture
-        _e = sp_worker.emit
-        sp_worker.emit = lambda *a, **k: None
-        try:
-            w7.do_chain_check()
-        finally:
-            sp_worker.emit = _e
-        check('12d 自检用 extra_wait 放宽等待（≥1.0 s）',
-              seen.get('extra_wait', 0) >= 1.0, str(seen))
-        check('12d 触发不起来时试满 3 次才下结论', len(ncall) >= 3, '采集 %d 次' % len(ncall))
-
-        # 12e AUX1 电平测试：结束必须回 0 V（外部模式硬要求）
-        f8 = FakeInstrument()
-        w8 = make_worker(f8, tmp)
-        _e = sp_worker.emit
-        sp_worker.emit = lambda *a, **k: None
-        try:
-            # hold 压小、secs 放大 → 翻转次数多，能稳过"多档电平"断言；
-            # time.sleep 已被压成 0，跑得很快。
-            w8.do_aux1_test(secs=40, hold=0.05)
-        finally:
-            sp_worker.emit = _e
-        a1 = [c.strip() for c in f8.wr_log if c.startswith('AUX1')]
-        check('12e AUX1 测试输出多档电平（≥3 次写）', len(a1) >= 3, str(a1[:6]))
-        check('12e AUX1 测试收尾回静止值 0 V', bool(a1) and a1[-1] == 'AUX1 0',
-              '最后: %s' % (a1[-1:] or None))
-
-        # ---------------------------------------------------------------
-        # [13] 验证工具的前置闸门：**没有计数就不许给结论**
-        #      ★ 2026-09-27 现场：触发断了，G1/G2 都测到 0，工具仍打印出
-        #        "实测增益 ∞ 倍" 的假结论。无数据 ≠ 数据相等。
-        # ---------------------------------------------------------------
-        print('[13] 光栅/滤光片 验证工具：没有计数时必须停手')
-        import importlib
-        sys.path.insert(0, os.path.join(BASE, 'tools'))
-        gfc = importlib.import_module('grating_filter_check')
-
-        _m, _rc = gfc.measure, gfc.run_chain
-        chain_calls = []
-        try:
-            gfc.measure = lambda c, n: [0.0, 0.0]
-            gfc.run_chain = lambda c: chain_calls.append('chain')
-            ok_zero = gfc.preflight(None, 2)
-            after_zero = len(chain_calls)          # ★ 要在下一次调用前取，否则会被后面的用例污染
-
-            gfc.measure = lambda c, n: [1234.0, 1180.0]
-            gfc.run_chain = lambda c: chain_calls.append('chain')
-            ok_sig = gfc.preflight(None, 2)
-            after_sig = len(chain_calls)
-
-            gfc.measure = lambda c, n: [0.0, 0.0]
-            ok_force = gfc.preflight(None, 2, force=True)
-        finally:
-            gfc.measure, gfc.run_chain = _m, _rc
-
-        check('13a cps 全 0 时前置检查**拒绝放行**（不许切光栅白花两分钟）',
-              ok_zero is False)
-        check('13a 拒绝时自动跑一次链路自检（把断点直接摆出来）',
-              after_zero == 1, '实际 %d 次' % after_zero)
-        check('13b 有计数时前置检查放行，且不去跑链路自检',
-              ok_sig is True and after_sig == 1,
-              '放行=%s / 链路自检累计 %d 次' % (ok_sig, after_sig))
-        check('13c --force 可强行放行（但会在输出里声明结果不可信）',
-              ok_force is True and len(chain_calls) == 2, '累计 %d 次' % len(chain_calls))
-        check('13d 门槛值 = 1 cps（真实工作点是 1e4 量级，触发断时为精确 0）',
-              abs(gfc.SIG_FLOOR - 1.0) < 1e-9, 'SIG_FLOOR=%s' % gfc.SIG_FLOOR)
-
-        # ---------------------------------------------------------------
-        # [14] rec_window 必须跟随**仪器实际档位**
-        #      ★ 2026-09-28 查时间分辨率时实测发现：过去只有 do_scan 更新 rec_window，
-        #        单次读数/监测/暗本底走别的路径 ⇒ 用 BWTH=16 采却按 BWTH=14 的窗口
-        #        "去等（等待被截断）+ 去除（cps 差 4 倍且不报错）"。
-        # ---------------------------------------------------------------
-        print('[14] rec_window 跟随实际档位（等待判据 + cps 分母都不能错）')
-        f9 = FakeInstrument()
-        w9 = make_worker(f9, tmp)
-        # 程序侧还记着默认档（BWTH=14，窗口 0.336 s）
-        w9.bwth = sp_worker.DEFAULT_BWTH
-        w9.rec_window = sp_worker.NBINS * sp_worker.BIN_WIDTH[sp_worker.DEFAULT_BWTH]
-        old = w9.rec_window
-        f9.bwth = 16                      # 仪器实际在 16 档（窗口 1.342 s）
-        w9._sync_window()
-        want = sp_worker.NBINS * sp_worker.BIN_WIDTH[16]
-        check('同步后 rec_window = 实际档窗口 %.3f s（原 %.3f s）' % (want, old),
-              abs(w9.rec_window - want) < 1e-12, '实际 %.5f' % w9.rec_window)
-        check('bwth 属性也同步到 16', w9.bwth == 16, 'bwth=%s' % w9.bwth)
-        check('★ 不同步的话 cps 会差 %.1f 倍（隐蔽错误，不报错）' % (want / old),
-              want / old > 2, '比值 %.2f' % (want / old))
-        check('★ read_once 里确实调用了 _sync_window（防止以后被删）',
-              '_sync_window()' in inspect.getsource(sp_worker.Worker.read_once))
-
-        # ---------------------------------------------------------------
-        # [15] 单波长时间扫描（2026-09-29 新增）
-        #      与 do_scan 的差别：波长不动、停止条件是"点数 n 或 时长 dur 先到先停"、
-        #      产出的是稳定性指标（均值/CV/漂移/斜率）而不是峰位。
-        #      这里只测**决策与落盘**，不测真实计时（sleep 已被压成 0）。
-        # ---------------------------------------------------------------
-        print('[15] 时间扫描：停止条件 / 统计 / 中止保留策略')
-
-        def run_tscan(cfg, fake=None, hooks=None):
-            """跑一次 do_tscan，返回 (worker, tscan_done 事件, 全部事件)
+            def run_tscan(cfg, fake=None, hooks=None):
+                """跑一次 do_tscan，返回 (worker, tscan_done 事件, 全部事件)
 
             ★ fake 默认用**完整的 1024 bin**：read_records 会校验长度 == NBINS，
               给短的会一直返回 None（真机也是这个判据），别为了跑得快而缩短。
-            """
-            fk = fake or FakeInstrument()
-            wk = make_worker(fk, tmp)
-            if hooks:
-                hooks(fk, wk)
-            evs = []
-            sp_worker.emit = evs.append
+                """
+                fk = fake or FakeInstrument()
+                wk = make_worker(fk, tmp)
+                if hooks:
+                    hooks(fk, wk)
+                evs = []
+                sp_worker.emit = evs.append
+                try:
+                    wk.do_tscan(cfg)
+                finally:
+                    sp_worker.emit = lambda obj: None
+                done = [e for e in evs if e.get('t') == 'tscan_done']
+                return wk, (done[-1] if done else None), evs
+
+            # 15a 按点数停：n=5 → 5 行，index 连续，事件逐点带 kind='tscan'
+            wk, done, evs = run_tscan({'wl': 'cur', 'n': 5, 'dur': 0, 'interval': 0,
+                                       'nrec': 1, 'bwth': 14, 'bg_sub': 0, 'tag': 'tsa'})
+            tsa = [f for f in os.listdir(tmp) if f.endswith('_tsa.csv')]
+            check('15a 按点数产出 timescan_*.csv', len(tsa) == 1, '实际 %d 个' % len(tsa))
+            rows = []
+            if tsa:
+                with io.open(os.path.join(tmp, tsa[0]), encoding='utf-8') as f:
+                    for line in f:
+                        if line.startswith('#') or line.startswith('time_iso'):
+                            continue
+                        if line.strip():
+                            rows.append(line.strip().split(','))
+            check('15a 行数 = 5（按点数停）', len(rows) == 5, '实际 %d 行' % len(rows))
+            check('15a index 连续 1..5',
+                  [int(r[2]) for r in rows] == [1, 2, 3, 4, 5],
+                  str([r[2] for r in rows]))
+            check('15a 每行 9 列（含 cps 与 cps_net 两列）',
+                  all(len(r) == 9 for r in rows), str(len(rows[0]) if rows else 0))
+            check('15a wl 列 = 当前波长（不动单色仪）',
+                  rows and abs(float(rows[0][3]) - 500.0) < 1e-6,
+                  rows[0][3] if rows else '无')
+            check('15a task_running 已复位', wk.task_running is False)
+            s_ev = [e for e in evs if e.get('kind') == 'tscan']
+            check('15a 每点发一个 kind=tscan 的 sample（GUI 靠它画曲线 + 当心跳）',
+                  len(s_ev) == 5, '实际 %d 个' % len(s_ev))
+            check('15a sample 带 i/n/wl/cps_net 结构化字段',
+                  s_ev and s_ev[0].get('i') == 1 and s_ev[0].get('n') == 5
+                  and s_ev[0].get('cps_net') is not None, str(s_ev[0]) if s_ev else '无')
+            check('15a 收尾发 tscan_done 且带均值/CV/斜率',
+                  done is not None and done.get('mean') is not None
+                  and done.get('cv') is not None and done.get('slope') is not None,
+                  str(done)[:90] if done else '（没收到）')
+            check('15a 未扣本底时 cps = cps_net',
+                  rows and abs(float(rows[0][4]) - float(rows[0][5])) < 1e-6)
+
+            # 15b 两个停止条件都不给 → 必须拒绝（否则会无限跑）
+            before_b = len([f for f in os.listdir(tmp) if f.startswith('timescan_')])
+            wk_b, done_b, _ = run_tscan({'wl': 'cur', 'n': 0, 'dur': 0, 'tag': 'tsb'})
+            after_b = len([f for f in os.listdir(tmp) if f.startswith('timescan_')])
+            check('15b n=0 且 dur=0 → 拒绝执行，不产文件', after_b == before_b,
+                  '多了 %d 个' % (after_b - before_b))
+
+            # 15c 时长先到：n 给足、dur 中途到点 → 按 dur 停，且数据照样落盘
+            #     ★ 用**可控时钟**：真实时间太短则一点都采不到（0 点会被丢弃，那是另一条规则），
+            #       太长则用例变慢；让 time.time() 每次调用前进 0.5 s，停止点就完全确定。
+            #       注：步进要小 —— read_records 内部也会读好几次时钟，步进 0.5 时
+            #       采一个点就"过去"好几秒，结果只剩 1 点被 <3 规则丢弃。
+            _real_time = sp_worker.time.time
+            _clk = {'t': 0.0}
+
+            def _step_time():
+                _clk['t'] += 0.1
+                return _clk['t']
+
+            sp_worker.time.time = _step_time
             try:
-                wk.do_tscan(cfg)
+                wk_c, done_c, _ = run_tscan({'wl': 'cur', 'n': 10, 'dur': 3.0,
+                                             'tag': 'tsc'})
             finally:
-                sp_worker.emit = lambda obj: None
-            done = [e for e in evs if e.get('t') == 'tscan_done']
-            return wk, (done[-1] if done else None), evs
+                sp_worker.time.time = _real_time
+            tsc = [f for f in os.listdir(tmp) if f.endswith('_tsc.csv')]
+            check('15c 时长先到时也会落盘（不是白跑）', len(tsc) == 1, '实际 %d 个' % len(tsc))
+            if tsc:
+                with io.open(os.path.join(tmp, tsc[0]), encoding='utf-8') as f:
+                    head = [l for l in f if l.startswith('#')]
+                check('15c 文件头记录 stop_dur（便于日后追溯当时设了什么）',
+                      any('stop_dur=3.0' in h for h in head), str(head[:3]))
+            check('15c 时长条件生效：没采满 n=10 点就停了',
+                  done_c is not None and 0 < done_c.get('points', 0) < 10,
+                  'points=%s' % (done_c.get('points') if done_c else '?'))
 
-        # 15a 按点数停：n=5 → 5 行，index 连续，事件逐点带 kind='tscan'
-        wk, done, evs = run_tscan({'wl': 'cur', 'n': 5, 'dur': 0, 'interval': 0,
-                                   'nrec': 1, 'bwth': 14, 'bg_sub': 0, 'tag': 'tsa'})
-        tsa = [f for f in os.listdir(tmp) if f.endswith('_tsa.csv')]
-        check('15a 按点数产出 timescan_*.csv', len(tsa) == 1, '实际 %d 个' % len(tsa))
-        rows = []
-        if tsa:
-            with io.open(os.path.join(tmp, tsa[0]), encoding='utf-8') as f:
-                for line in f:
-                    if line.startswith('#') or line.startswith('time_iso'):
-                        continue
-                    if line.strip():
-                        rows.append(line.strip().split(','))
-        check('15a 行数 = 5（按点数停）', len(rows) == 5, '实际 %d 行' % len(rows))
-        check('15a index 连续 1..5',
-              [int(r[2]) for r in rows] == [1, 2, 3, 4, 5],
-              str([r[2] for r in rows]))
-        check('15a 每行 9 列（含 cps 与 cps_net 两列）',
-              all(len(r) == 9 for r in rows), str(len(rows[0]) if rows else 0))
-        check('15a wl 列 = 当前波长（不动单色仪）',
-              rows and abs(float(rows[0][3]) - 500.0) < 1e-6,
-              rows[0][3] if rows else '无')
-        check('15a task_running 已复位', wk.task_running is False)
-        s_ev = [e for e in evs if e.get('kind') == 'tscan']
-        check('15a 每点发一个 kind=tscan 的 sample（GUI 靠它画曲线 + 当心跳）',
-              len(s_ev) == 5, '实际 %d 个' % len(s_ev))
-        check('15a sample 带 i/n/wl/cps_net 结构化字段',
-              s_ev and s_ev[0].get('i') == 1 and s_ev[0].get('n') == 5
-              and s_ev[0].get('cps_net') is not None, str(s_ev[0]) if s_ev else '无')
-        check('15a 收尾发 tscan_done 且带均值/CV/斜率',
-              done is not None and done.get('mean') is not None
-              and done.get('cv') is not None and done.get('slope') is not None,
-              str(done)[:90] if done else '（没收到）')
-        check('15a 未扣本底时 cps = cps_net',
-              rows and abs(float(rows[0][4]) - float(rows[0][5])) < 1e-6)
+            # 15d 中止但已有 ≥3 点 → **必须保留**（跑了十分钟的数据不能白扔）
+            def abort_after(k):
+                def hook(fk, wk):
+                    st = {'i': 0}
+                    def _ab(seq0):
+                        st['i'] += 1
+                        return st['i'] > k
+                    wk.aborted = _ab
+                return hook
 
-        # 15b 两个停止条件都不给 → 必须拒绝（否则会无限跑）
-        before_b = len([f for f in os.listdir(tmp) if f.startswith('timescan_')])
-        wk_b, done_b, _ = run_tscan({'wl': 'cur', 'n': 0, 'dur': 0, 'tag': 'tsb'})
-        after_b = len([f for f in os.listdir(tmp) if f.startswith('timescan_')])
-        check('15b n=0 且 dur=0 → 拒绝执行，不产文件', after_b == before_b,
-              '多了 %d 个' % (after_b - before_b))
+            before_d = len([f for f in os.listdir(tmp) if f.startswith('timescan_')])
+            wk_d, done_d, _ = run_tscan({'wl': 'cur', 'n': 100, 'dur': 0, 'tag': 'tsd'},
+                                        hooks=abort_after(3))
+            tsd = [f for f in os.listdir(tmp) if f.endswith('_tsd.csv')]
+            check('15d 中止时有效点 ≥3 → 文件保留', len(tsd) == 1, '实际 %d 个' % len(tsd))
+            check('15d 保留的点数 = 3', done_d and done_d.get('points') == 3,
+                  'points=%s' % (done_d.get('points') if done_d else '?'))
+            check('15d discarded=False 且标记 aborted=True',
+                  done_d and done_d.get('discarded') is False
+                  and done_d.get('aborted') is True, str(done_d)[:90])
 
-        # 15c 时长先到：n 给足、dur 中途到点 → 按 dur 停，且数据照样落盘
-        #     ★ 用**可控时钟**：真实时间太短则一点都采不到（0 点会被丢弃，那是另一条规则），
-        #       太长则用例变慢；让 time.time() 每次调用前进 0.5 s，停止点就完全确定。
-        #       注：步进要小 —— read_records 内部也会读好几次时钟，步进 0.5 时
-        #       采一个点就"过去"好几秒，结果只剩 1 点被 <3 规则丢弃。
-        _real_time = sp_worker.time.time
-        _clk = {'t': 0.0}
+            # 15e 中止且不足 3 点 → 丢弃（否则会留一堆垃圾 CSV）
+            wk_e, done_e, _ = run_tscan({'wl': 'cur', 'n': 100, 'dur': 0, 'tag': 'tse'},
+                                        hooks=abort_after(2))
+            tse = [f for f in os.listdir(tmp) if f.endswith('_tse.csv')]
+            check('15e 中止时有效点 <3 → 文件被删除', len(tse) == 0, '实际 %d 个' % len(tse))
+            check('15e 事件里明确 discarded=True、file=None',
+                  done_e and done_e.get('discarded') is True
+                  and done_e.get('file') is None, str(done_e)[:90])
 
-        def _step_time():
-            _clk['t'] += 0.1
-            return _clk['t']
+            # 15f 统计口径：给递增数据，验证漂移/首末算对方向
+            fk_f = FakeInstrument()
+            _base = fk_f._read_bina
 
-        sp_worker.time.time = _step_time
-        try:
-            wk_c, done_c, _ = run_tscan({'wl': 'cur', 'n': 10, 'dur': 3.0,
-                                         'tag': 'tsc'})
-        finally:
-            sp_worker.time.time = _real_time
-        tsc = [f for f in os.listdir(tmp) if f.endswith('_tsc.csv')]
-        check('15c 时长先到时也会落盘（不是白跑）', len(tsc) == 1, '实际 %d 个' % len(tsc))
-        if tsc:
-            with io.open(os.path.join(tmp, tsc[0]), encoding='utf-8') as f:
-                head = [l for l in f if l.startswith('#')]
-            check('15c 文件头记录 stop_dur（便于日后追溯当时设了什么）',
-                  any('stop_dur=3.0' in h for h in head), str(head[:3]))
-        check('15c 时长条件生效：没采满 n=10 点就停了',
-              done_c is not None and 0 < done_c.get('points', 0) < 10,
-              'points=%s' % (done_c.get('points') if done_c else '?'))
-
-        # 15d 中止但已有 ≥3 点 → **必须保留**（跑了十分钟的数据不能白扔）
-        def abort_after(k):
-            def hook(fk, wk):
+            def drifting():
                 st = {'i': 0}
-                def _ab(seq0):
+                def _f():
                     st['i'] += 1
-                    return st['i'] > k
-                wk.aborted = _ab
-            return hook
+                    return [v + 10 * st['i'] for v in _base()]
+                return _f
 
-        before_d = len([f for f in os.listdir(tmp) if f.startswith('timescan_')])
-        wk_d, done_d, _ = run_tscan({'wl': 'cur', 'n': 100, 'dur': 0, 'tag': 'tsd'},
-                                    hooks=abort_after(3))
-        tsd = [f for f in os.listdir(tmp) if f.endswith('_tsd.csv')]
-        check('15d 中止时有效点 ≥3 → 文件保留', len(tsd) == 1, '实际 %d 个' % len(tsd))
-        check('15d 保留的点数 = 3', done_d and done_d.get('points') == 3,
-              'points=%s' % (done_d.get('points') if done_d else '?'))
-        check('15d discarded=False 且标记 aborted=True',
-              done_d and done_d.get('discarded') is False
-              and done_d.get('aborted') is True, str(done_d)[:90])
+            def hook_f(fk, wk):
+                wk._read_bina = drifting()
+                wk._read_bins = wk._read_bina
 
-        # 15e 中止且不足 3 点 → 丢弃（否则会留一堆垃圾 CSV）
-        wk_e, done_e, _ = run_tscan({'wl': 'cur', 'n': 100, 'dur': 0, 'tag': 'tse'},
-                                    hooks=abort_after(2))
-        tse = [f for f in os.listdir(tmp) if f.endswith('_tse.csv')]
-        check('15e 中止时有效点 <3 → 文件被删除', len(tse) == 0, '实际 %d 个' % len(tse))
-        check('15e 事件里明确 discarded=True、file=None',
-              done_e and done_e.get('discarded') is True
-              and done_e.get('file') is None, str(done_e)[:90])
+            wk_f, done_f, _ = run_tscan({'wl': 'cur', 'n': 6, 'dur': 0, 'tag': 'tsf'},
+                                        fake=fk_f, hooks=hook_f)
+            check('15f 递增数据 → drift_cps > 0（末段高于首段）',
+                  done_f and done_f.get('drift_cps', 0) > 0,
+                  'drift_cps=%s' % (done_f.get('drift_cps') if done_f else '?'))
+            check('15f 均值落在首末之间（统计口径自洽）',
+                  done_f and done_f.get('first', 0) < done_f.get('mean', 0)
+                  < done_f.get('last', 0),
+                  '首 %.0f / 均 %.0f / 末 %.0f' % (done_f.get('first', 0),
+                                                   done_f.get('mean', 0),
+                                                   done_f.get('last', 0))
+                  if done_f else '?')
+            check('15f CV ≥ 0 且 points 与 CSV 行数一致',
+                  done_f and done_f.get('cv', -1) >= 0 and done_f.get('points') == 6,
+                  'cv=%s points=%s' % (done_f.get('cv'), done_f.get('points'))
+                  if done_f else '?')
+            check('15f 首末各取 3 点求平均（不是拿单点比，避免噪声放大）',
+                  'min(3, nn)' in inspect.getsource(sp_worker.Worker.do_tscan))
 
-        # 15f 统计口径：给递增数据，验证漂移/首末算对方向
-        fk_f = FakeInstrument()
-        _base = fk_f._read_bina
+            # 15g 触发掉了必须能自己停下来 —— 不能死循环把进程挂死
+            #     ★ 这条是写用例时**实测发现的真缺陷**：时间扫描的 while 靠 idx 增长
+            #       退出，而波长扫描靠点数上界退出；读数一直失败（SCAN? 不增长）
+            #       时 idx 永远不动 ⇒ 无限循环（当时直接把自测跑到 MemoryError）。
+            def hook_no_trigger(fk, wk):
+                fk.no_trigger = True
 
-        def drifting():
-            st = {'i': 0}
-            def _f():
-                st['i'] += 1
-                return [v + 10 * st['i'] for v in _base()]
-            return _f
+            t0 = sp_worker.time.time()
+            wk_g, done_g, evs_g = run_tscan({'wl': 'cur', 'n': 50, 'dur': 0, 'tag': 'tsg'},
+                                            hooks=hook_no_trigger)
+            dt = sp_worker.time.time() - t0
+            check('15g 触发未被接受 → 连续失败后自动停（不死循环）',
+                  dt < 30.0, '耗时 %.1f s' % dt)
+            check('15g 熔断阈值存在且生效（连续 %d 次）' % sp_worker.Worker.TSCAN_MAX_FAIL,
+                  sp_worker.Worker.TSCAN_MAX_FAIL >= 3
+                  and 'TSCAN_MAX_FAIL' in inspect.getsource(sp_worker.Worker.do_tscan))
+            check('15g 全失败 → 无有效点 → 文件丢弃',
+                  done_g is not None and done_g.get('discarded') is True,
+                  str(done_g)[:90] if done_g else '（没收到）')
+            check('15g task_running 仍然复位（故障路径也不能留脏标志）',
+                  wk_g.task_running is False)
+            why = [e.get('msg', '') for e in evs_g if e.get('t') == 'issue']
+            check('15g 停下来的原因写进了 issue 告警（不是默默退出）',
+                  any('触发没被接受' in m for m in why), str(why[:1]))
 
-        def hook_f(fk, wk):
-            wk._read_bina = drifting()
-            wk._read_bins = wk._read_bina
+            # ---------- 用例 16：2026-10-07 三项改动（暗本底分离 / 暂停 / 档位封顶）----------
+            print()
+        case_15()
+        def case_16():
+            nonlocal _emit16, e, f, r
+            print('[16] 暗本底分离 + 扫描暂停 + 档位封顶（★ 2026-10-07）')
 
-        wk_f, done_f, _ = run_tscan({'wl': 'cur', 'n': 6, 'dur': 0, 'tag': 'tsf'},
-                                    fake=fk_f, hooks=hook_f)
-        check('15f 递增数据 → drift_cps > 0（末段高于首段）',
-              done_f and done_f.get('drift_cps', 0) > 0,
-              'drift_cps=%s' % (done_f.get('drift_cps') if done_f else '?'))
-        check('15f 均值落在首末之间（统计口径自洽）',
-              done_f and done_f.get('first', 0) < done_f.get('mean', 0)
-              < done_f.get('last', 0),
-              '首 %.0f / 均 %.0f / 末 %.0f' % (done_f.get('first', 0),
-                                               done_f.get('mean', 0),
-                                               done_f.get('last', 0))
-              if done_f else '?')
-        check('15f CV ≥ 0 且 points 与 CSV 行数一致',
-              done_f and done_f.get('cv', -1) >= 0 and done_f.get('points') == 6,
-              'cv=%s points=%s' % (done_f.get('cv'), done_f.get('points'))
-              if done_f else '?')
-        check('15f 首末各取 3 点求平均（不是拿单点比，避免噪声放大）',
-              'min(3, nn)' in inspect.getsource(sp_worker.Worker.do_tscan))
+            # --- 16a 扫描前**不再采任何暗本底**（fun 2026-10-07 重构的核心）---
+            w16 = make_worker(FakeInstrument(), tmp)
+            n_read = [0]
+            _ro = w16.read_once
 
-        # 15g 触发掉了必须能自己停下来 —— 不能死循环把进程挂死
-        #     ★ 这条是写用例时**实测发现的真缺陷**：时间扫描的 while 靠 idx 增长
-        #       退出，而波长扫描靠点数上界退出；读数一直失败（SCAN? 不增长）
-        #       时 idx 永远不动 ⇒ 无限循环（当时直接把自测跑到 MemoryError）。
-        def hook_no_trigger(fk, wk):
-            fk.no_trigger = True
-
-        t0 = sp_worker.time.time()
-        wk_g, done_g, evs_g = run_tscan({'wl': 'cur', 'n': 50, 'dur': 0, 'tag': 'tsg'},
-                                        hooks=hook_no_trigger)
-        dt = sp_worker.time.time() - t0
-        check('15g 触发未被接受 → 连续失败后自动停（不死循环）',
-              dt < 30.0, '耗时 %.1f s' % dt)
-        check('15g 熔断阈值存在且生效（连续 %d 次）' % sp_worker.Worker.TSCAN_MAX_FAIL,
-              sp_worker.Worker.TSCAN_MAX_FAIL >= 3
-              and 'TSCAN_MAX_FAIL' in inspect.getsource(sp_worker.Worker.do_tscan))
-        check('15g 全失败 → 无有效点 → 文件丢弃',
-              done_g is not None and done_g.get('discarded') is True,
-              str(done_g)[:90] if done_g else '（没收到）')
-        check('15g task_running 仍然复位（故障路径也不能留脏标志）',
-              wk_g.task_running is False)
-        why = [e.get('msg', '') for e in evs_g if e.get('t') == 'issue']
-        check('15g 停下来的原因写进了 issue 告警（不是默默退出）',
-              any('触发没被接受' in m for m in why), str(why[:1]))
-
-        # ---------- 用例 16：2026-10-07 三项改动（暗本底分离 / 暂停 / 档位封顶）----------
-        print()
-        print('[16] 暗本底分离 + 扫描暂停 + 档位封顶（★ 2026-10-07）')
-
-        # --- 16a 扫描前**不再采任何暗本底**（fun 2026-10-07 重构的核心）---
-        w16 = make_worker(FakeInstrument(), tmp)
-        n_read = [0]
-        _ro = w16.read_once
-
-        def ro_count():
-            n_read[0] += 1
-            return _ro()
-        w16.read_once = ro_count
-
-        evs16 = []
-        _emit16 = sp_worker.emit
-        sp_worker.emit = evs16.append
-        n_read[0] = 0
-        w16.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
-                     'bg_sub': 'none', 'tag': 'bgnone16'})
-        # bwth 默认 14（不是 -1）⇒ 没有自动选档探针 ⇒ read_once 应为 0 次
-        check('16a 扫描前完全不采暗本底（read_once 0 次）',
-              n_read[0] == 0, 'read_once 调了 %d 次' % n_read[0])
-        check('16a bg_sub=none → 来源标记 none',
-              w16.bg_source == 'none', w16.bg_source)
-        check('16a 真的不再发"现场重采暗本底"这类日志（暗底与扫描已彻底分离）',
-              not any('暗本底' in e.get('msg', '') and '采' in e.get('msg', '')
-                      for e in evs16 if e.get('t') == 'log'),
-              str([e.get('msg', '')[:30] for e in evs16 if e.get('t') == 'log'][:3]))
-
-        # --- 16b bg_sub='fixed' 读已存基线，且也不现场采 ---
-        #   基线文件挂在 sp_worker.BASE 下（见 main() 的 BASE 沙箱），
-        #   所以这里自造一份，不依赖开发机根目录那两份实测基线。
-        bp16 = os.path.join(sp_worker.BASE, '暗本底基线.json')
-        with io.open(bp16, 'w', encoding='utf-8') as f:
-            f.write(u'{"n": 30, "mean": 946.9, "std": 84.0, "cv": 8.9, '
-                    u'"ts": "2026-10-07 10:51:40"}')
-        w16b = make_worker(FakeInstrument(), tmp)
-        n2 = [0]
-        _ro2 = w16b.read_once
-
-        def ro2():
-            n2[0] += 1
-            return _ro2()
-        w16b.read_once = ro2
-        n2[0] = 0
-        w16b.do_scan({'start': 400, 'stop': 401, 'step': 1, 'nrec': 1,
-                      'bg_sub': 'fixed', 'tag': 'bgfix16'})
-        check('16b bg_sub=fixed 也不现场采（read_once 0 次）',
-              n2[0] == 0, 'read_once 调了 %d 次' % n2[0])
-        check('16b bg_sub=fixed → 来源标记 fixed',
-              w16b.bg_source == 'fixed', w16b.bg_source)
-        check('16b★ 基线确实取自 BASE\\暗本底基线.json（测试自带，不靠开发机）',
-              os.path.isfile(bp16))
-
-        # --- 16c 没有基线文件时必须降级 + 告警，不能静默当 0 ---
-        os.remove(bp16)
-        w16c = make_worker(FakeInstrument(), tmp)
-        evs16c = []
-        sp_worker.emit = evs16c.append
-        w16c.do_scan({'start': 400, 'stop': 401, 'step': 1, 'nrec': 1,
-                      'bg_sub': 'fixed', 'tag': 'nofix16'})
-        check('16c 无基线文件 → 降级为不扣且给告警（不静默）',
-              w16c.bg_source == 'none' and any(
-                  e.get('t') == 'issue' and '基线' in e.get('msg', '')
-                  for e in evs16c),
-              'bg_source=%s' % w16c.bg_source)
-
-        # --- 16e 暂停：点 3 时请求暂停，主循环应停在当点之前、可继续 ---
-        w16e = make_worker(FakeInstrument(), tmp)
-        evs16e = []
-        sp_worker.emit = evs16e.append
-        _ab16 = w16e.aborted
-        _hp16 = w16e.emit_paused_waiting
-
-        def hooked_abort(seq0):
-            # 第 3 个点进来时"按下暂停"
-            w16e._pt = getattr(w16e, '_pt', 0) + 1
-            if w16e._pt == 3:
-                w16e.pause_req = True
-            return _ab16(seq0)
-        w16e.aborted = hooked_abort
-        paused_ev = []
-        w16e.emit_paused_waiting = lambda: (
-            paused_ev.append(w16e._pause_pos), _hp16())
-
-        # 让第一次 wait_if_paused 真的等一小会儿再放行（模拟"点继续"）
-        def one_shot_resume():
-            w16e.pause_req = False
-        orig_wait = w16e.wait_if_paused
-
-        def wait_then_resume(seq0):
-            r = orig_wait(seq0)
-            one_shot_resume()
-            return r
-        # 直接在 paused 分支里模拟：第一次触发暂停→立刻清标志→返回未中止
-        # ⚠️ 2026-10-08：闸门签名多了 term0（终止也要能打断暂停）。
-        #   打桩必须跟着改，否则 TypeError（真跑时踩过一次）。
-        def fake_wait(seq0, term0=None):
-            if w16e.pause_req:
-                w16e.emit_paused_waiting()
-                w16e.pause_req = False
-                return False
-            return False
-        w16e.wait_if_paused = fake_wait
-        w16e.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
-                      'bg_sub': 0, 'tag': 'pause'})
-        check('16e 暂停闸门被触发过（确实走进暂停分支）',
-              len(paused_ev) >= 1, '触发 %d 次' % len(paused_ev))
-        check('16e 暂停后扫描**继续跑完**（没被当成中止）',
-              w16e.task_running is False and len(
-                  [f for f in os.listdir(tmp) if f.endswith('_pause.csv')]) == 1)
-
-        # --- 16f 真中止时 paused 心跳不能被当成数据点（发 paused 标记）---
-        w16f = make_worker(FakeInstrument(), tmp)
-        evs16f = []
-        sp_worker.emit = evs16f.append
-        w16f.pause_req = False
-
-        def stuck_pause(seq0, term0=None):
-            # 模拟"一直暂停"，但同时给中止 → wait_if_paused 必须返回 True
-            w16f.pause_req = True
-            w16f.abort_seq += 1
-            return sp_worker.Worker.wait_if_paused(w16f, seq0, term0)
-        w16f.wait_if_paused = stuck_pause
-        w16f.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
-                      'bg_sub': 0, 'tag': 'pabort'})
-        check('16f 暂停中收到中止 → 退出扫描（中止优先于暂停）',
-              w16f.task_running is False, 'task_running=%s' % w16f.task_running)
-
-        # --- 16g 档位封顶：弱光不再跳 BWTH=18 ---
-        check('16g 现场弱光 2101 cps → 封顶 BWTH=14（原来会选 18）',
-              sp_worker.pick_bwth(2101) == 14,
-              '选到 BWTH=%d' % sp_worker.pick_bwth(2101))
-        check('16g 极弱 18 cps 也封顶 14',
-              sp_worker.pick_bwth(18) == 14,
-              '选到 BWTH=%d' % sp_worker.pick_bwth(18))
-        check('16g 强光 200000 cps 仍能选到更短窗口 12（封顶只压上限，不挡提速）',
-              sp_worker.pick_bwth(200000) == 12,
-              '选到 BWTH=%d' % sp_worker.pick_bwth(200000))
-        check('16g MAX_AUTO_BWTH = 14', sp_worker.MAX_AUTO_BWTH == 14,
-              '=%s' % sp_worker.MAX_AUTO_BWTH)
-        # 用真实耗时模型算出提速倍数
-        def _per(bwth):
-            win = sp_worker.NBINS * sp_worker.BIN_WIDTH[bwth]
-            return (sp_worker.SCAN_MOVE_S + sp_worker.settle_for(2.0)
-                    + sp_worker.SCAN_FIX_FAST_S
-                    + (win + 0.05) + sp_worker.SCAN_BINB_S)
-        check('16g 151 点从 ~18.8 min 降到 ~6.1 min（提速 >3 倍）',
-              151 * _per(14) / 60.0 < 151 * _per(18) / 60.0 / 3.0,
-              'BWTH14=%.1f min vs BWTH18=%.1f min'
-              % (151 * _per(14) / 60.0, 151 * _per(18) / 60.0))
-
-        # --- 16h abort_at 存在（保活 bug 的修复依据）---
-        w16h = sp_worker.Worker()
-        check('16h Worker 有 abort_at（供保活判"最近中止"，不再看只增的 abort_seq）',
-              hasattr(w16h, 'abort_at'), '缺属性')
-        w16h.abort_seq = 99
-        w16h.abort_at = 0.0
-        check('16h abort_seq 非 0 时"最近中止"判据为假（保活不会永久让路）',
-              (time.time() - w16h.abort_at) >= 10.0,
-              '距上次中止 %.1f s' % (time.time() - w16h.abort_at))
-
-        # ---------- 用例 17：预扫描阶段的中止（★ 2026-10-07 修的真 bug）----------
-        # 起因：seq0 原来是在"光栅切换 + 自动选档探针 + 现场采暗本底"**之后**才拍的。
-        #   那三段最长 56~62 秒，期间按「中止扫描」→ 序号已经加过 → aborted(seq0)
-        #   判成"没中止过" ⇒ **中止被静默吞掉，扫描照跑到底**（实测 11/11 点全跑完）。
-        print()
-        print('[17] 预扫描阶段的中止不能被吞掉（seq0 必须进函数就拍）')
-
-        def abort_during_press(press_at, bg_sub, tag, bwth=-1):
-            """在第 press_at 次 read_once 时按中止，返回 (读数次数, scan_done点数, 日志)"""
-            ev = []
-            sp_worker.emit = ev.append
-            wq = make_worker(FakeInstrument(), tmp)
-            cnt = [0]
-            _ro = wq.read_once
-
-            def ro():
-                cnt[0] += 1
-                if cnt[0] == press_at:
-                    wq.abort_seq += 1
-                    wq.abort_at = time.time()
+            def ro_count():
+                n_read[0] += 1
                 return _ro()
-            wq.read_once = ro
-            wq.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
-                        'bg_sub': bg_sub, 'bwth': bwth, 'tag': tag})
-            dn = [e for e in ev if e.get('t') == 'scan_done']
-            lg = [e.get('msg', '') for e in ev if e.get('t') == 'log']
-            return cnt[0], (dn[0].get('points') if dn else None), lg
+            w16.read_once = ro_count
 
-        # bwth=-1 ⇒ 会走自动选档探针（那是个 read_once），此时按中止应立刻停
-        n_at, p_at, lg_at = abort_during_press(1, 'none', 'pre_probe17')
-        check('17a 自动选档探针前按中止 → 探针不采（省一个采集窗）',
-              n_at == 1, 'read_once 调了 %d 次（应为 1）' % n_at)
-        # 无论停在"探针前"还是"第 1 点"，都必须有中止日志且 scan_done 不得声称跑完
-        check('17a 探针阶段按中止 → 停住且有明确中止日志',
-              any('中止' in m for m in lg_at),
-              str([m[:40] for m in lg_at if '中止' in m]))
-        check('17a 探针阶段按中止 → 扫描没跑出完整结果',
-              p_at is None or p_at < 11,
-              'points=%s（11 点为全部跑完）' % p_at)
+            evs16 = []
+            _emit16 = sp_worker.emit
+            sp_worker.emit = evs16.append
+            n_read[0] = 0
+            w16.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+                         'bg_sub': 'none', 'tag': 'bgnone16'})
+            # bwth 默认 14（不是 -1）⇒ 没有自动选档探针 ⇒ read_once 应为 0 次
+            check('16a 扫描前完全不采暗本底（read_once 0 次）',
+                  n_read[0] == 0, 'read_once 调了 %d 次' % n_read[0])
+            check('16a bg_sub=none → 来源标记 none',
+                  w16.bg_source == 'none', w16.bg_source)
+            check('16a 真的不再发"现场重采暗本底"这类日志（暗底与扫描已彻底分离）',
+                  not any('暗本底' in e.get('msg', '') and '采' in e.get('msg', '')
+                          for e in evs16 if e.get('t') == 'log'),
+                  str([e.get('msg', '')[:30] for e in evs16 if e.get('t') == 'log'][:3]))
 
-        # 正常跑完时 aborted 必须为 False（别把正常收尾误标成中止）
-        ev17 = []
-        sp_worker.emit = ev17.append
-        w17 = make_worker(FakeInstrument(), tmp)
-        w17.do_scan({'start': 400, 'stop': 404, 'step': 1, 'nrec': 1,
-                     'bg_sub': 'none', 'tag': 'ok17'})
-        d17 = [e for e in ev17 if e.get('t') == 'scan_done']
-        check('17c 正常跑完 scan_done.aborted = False（不误标）',
-              d17 and d17[0].get('aborted') is False,
-              'aborted=%s' % (d17[0].get('aborted') if d17 else '（没收到事件）'))
+            # --- 16b bg_sub='fixed' 读已存基线，且也不现场采 ---
+            #   基线文件挂在 sp_worker.BASE 下（见 main() 的 BASE 沙箱），
+            #   所以这里自造一份，不依赖开发机根目录那两份实测基线。
+            bp16 = os.path.join(sp_worker.BASE, '暗本底基线.json')
+            with io.open(bp16, 'w', encoding='utf-8') as f:
+                f.write(u'{"n": 30, "mean": 946.9, "std": 84.0, "cv": 8.9, '
+                        u'"ts": "2026-10-07 10:51:40"}')
+            w16b = make_worker(FakeInstrument(), tmp)
+            n2 = [0]
+            _ro2 = w16b.read_once
 
-        # 主循环中途按中止 → aborted=True（复现修好的那条主路径）
-        ev17b = []
-        sp_worker.emit = ev17b.append
-        w17b = make_worker(FakeInstrument(), tmp)
-        _ab17 = w17b.aborted
-        st = {'n': 0}
+            def ro2():
+                n2[0] += 1
+                return _ro2()
+            w16b.read_once = ro2
+            n2[0] = 0
+            w16b.do_scan({'start': 400, 'stop': 401, 'step': 1, 'nrec': 1,
+                          'bg_sub': 'fixed', 'tag': 'bgfix16'})
+            check('16b bg_sub=fixed 也不现场采（read_once 0 次）',
+                  n2[0] == 0, 'read_once 调了 %d 次' % n2[0])
+            check('16b bg_sub=fixed → 来源标记 fixed',
+                  w16b.bg_source == 'fixed', w16b.bg_source)
+            check('16b★ 基线确实取自 BASE\\暗本底基线.json（测试自带，不靠开发机）',
+                  os.path.isfile(bp16))
 
-        def abort_at_3(seq0):
-            st['n'] += 1
-            if st['n'] == 3:
-                w17b.abort_seq += 1
-                w17b.abort_at = time.time()
-            return _ab17(seq0)
-        w17b.aborted = abort_at_3
-        w17b.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
-                      'bg_sub': 0, 'tag': 'mid17'})
-        d17b = [e for e in ev17b if e.get('t') == 'scan_done']
-        check('17d 主循环中途按中止 → scan_done.aborted = True（界面可提示续扫）',
-              d17b and d17b[0].get('aborted') is True,
-              'aborted=%s' % (d17b[0].get('aborted') if d17b else '（没收到事件）'))
-        check('17d 中止后点数少于总数（确实只跑了一半）',
-              d17b and 0 < d17b[0].get('points', 99) < 11,
-              'points=%s' % (d17b[0].get('points') if d17b else '?'))
+            # --- 16c 没有基线文件时必须降级 + 告警，不能静默当 0 ---
+            os.remove(bp16)
+            w16c = make_worker(FakeInstrument(), tmp)
+            evs16c = []
+            sp_worker.emit = evs16c.append
+            w16c.do_scan({'start': 400, 'stop': 401, 'step': 1, 'nrec': 1,
+                          'bg_sub': 'fixed', 'tag': 'nofix16'})
+            check('16c 无基线文件 → 降级为不扣且给告警（不静默）',
+                  w16c.bg_source == 'none' and any(
+                      e.get('t') == 'issue' and '基线' in e.get('msg', '')
+                      for e in evs16c),
+                  'bg_source=%s' % w16c.bg_source)
 
-        # seq0 必须在函数入口拍：源码层面钉死（防止后人又挪回后面）
-        import inspect as _insp
-        src_scan = _insp.getsource(sp_worker.Worker.do_scan)
-        i_seq = src_scan.find('seq0 = self.abort_seq')
+            # --- 16e 暂停：点 3 时请求暂停，主循环应停在当点之前、可继续 ---
+            w16e = make_worker(FakeInstrument(), tmp)
+            evs16e = []
+            sp_worker.emit = evs16e.append
+            _ab16 = w16e.aborted
+            _hp16 = w16e.emit_paused_waiting
 
-        # ★ 2026-10-08：`task_running` 已改由 @long_task 装饰器统一置位，
-        #   源码里不再有 `self.task_running = True` 这一行 ——
-        #   原来拿它当"入口锚点"的断言失去意义。换成**更强的等价判据**：
-        #   seq0 必须早于函数体内第一个耗时/有副作用的动作。
-        #   这才是"中止不被吞掉"的真正条件（原 bug 就是 seq0 排在
-        #   光栅切换 + 自动选档探针 + 采暗本底之后，那三段最长 62 秒）。
-        _SIDE = ('self.set(', 'self.wr(', 'self.cif.', 'time.sleep(',
-                 'self.read_records(', 'self.read_once(', 'ShamrockSetGrating',
-                 'self._switch_grating(', 'self.fv(', 'self.qy(')
+            def hooked_abort(seq0):
+                # 第 3 个点进来时"按下暂停"
+                w16e._pt = getattr(w16e, '_pt', 0) + 1
+                if w16e._pt == 3:
+                    w16e.pause_req = True
+                return _ab16(seq0)
+            w16e.aborted = hooked_abort
+            paused_ev = []
+            w16e.emit_paused_waiting = lambda: (
+                paused_ev.append(w16e._pause_pos), _hp16())
 
-        def _first_side(src):
-            hits = [src.find(m) for m in _SIDE]
-            hits = [h for h in hits if h >= 0]
-            return min(hits) if hits else -1
+            # 让第一次 wait_if_paused 真的等一小会儿再放行（模拟"点继续"）
+            def one_shot_resume():
+                w16e.pause_req = False
+            orig_wait = w16e.wait_if_paused
 
-        i_side = _first_side(src_scan)
-        check('17e do_scan 源码：seq0 早于任何耗时/有副作用的动作',
-              0 <= i_seq < i_side, 'seq0@%d 首个动作@%d' % (i_seq, i_side))
-        # ★ 2026-10-10：光栅切换（含扫描中途按波长换）已抽进 `_switch_grating`，
-        #   do_scan 里不再直接出现 ShamrockSetGrating —— 锚点改为对 `_switch_grating(`
-        #   的**调用点**。语义不变：seq0 必须早于它，否则准备阶段/中段按中止会被吞。
-        check('17e do_scan 源码：seq0 出现在光栅切换之前',
-              i_seq < src_scan.find('self._switch_grating('),
-              'seq0@%d _switch_grating@%d'
-              % (i_seq, src_scan.find('self._switch_grating(')))
-        src_ts = _insp.getsource(sp_worker.Worker.do_tscan)
-        its = src_ts.find('seq0 = self.abort_seq')
-        check('17e do_tscan 源码：seq0 也拍在最前（早于任何耗时动作）',
-              0 <= its < _first_side(src_ts),
-              'seq0@%d 首个动作@%d' % (its, _first_side(src_ts)))
+            def wait_then_resume(seq0):
+                r = orig_wait(seq0)
+                one_shot_resume()
+                return r
+            # 直接在 paused 分支里模拟：第一次触发暂停→立刻清标志→返回未中止
+            # ⚠️ 2026-10-08：闸门签名多了 term0（终止也要能打断暂停）。
+            #   打桩必须跟着改，否则 TypeError（真跑时踩过一次）。
+            def fake_wait(seq0, term0=None):
+                if w16e.pause_req:
+                    w16e.emit_paused_waiting()
+                    w16e.pause_req = False
+                    return False
+                return False
+            w16e.wait_if_paused = fake_wait
+            w16e.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
+                          'bg_sub': 0, 'tag': 'pause'})
+            check('16e 暂停闸门被触发过（确实走进暂停分支）',
+                  len(paused_ev) >= 1, '触发 %d 次' % len(paused_ev))
+            check('16e 暂停后扫描**继续跑完**（没被当成中止）',
+                  w16e.task_running is False and len(
+                      [f for f in os.listdir(tmp) if f.endswith('_pause.csv')]) == 1)
 
-        sp_worker.emit = _emit16
+            # --- 16f 真中止时 paused 心跳不能被当成数据点（发 paused 标记）---
+            w16f = make_worker(FakeInstrument(), tmp)
+            evs16f = []
+            sp_worker.emit = evs16f.append
+            w16f.pause_req = False
 
-        # ---------- 用例 18：两类暗本底基线（fun 2026-10-07 重构）----------
-        # 背景：原来只有"一个数扣全场"，但**暗计数本身随λ 变**（PMT 量子效率、
-        #   滤光片透过率、光栅闪耀）。fun 指出应拆成两类基线：
-        #   fixed=定波长基线（一个数）· scan=逐波长基线（每个波长一个暗值）。
-        print()
-        print('[18] 两类暗本底基线：定波长（一个数）+ 扫描基线（逐波长插值）')
+            def stuck_pause(seq0, term0=None):
+                # 模拟"一直暂停"，但同时给中止 → wait_if_paused 必须返回 True
+                w16f.pause_req = True
+                w16f.abort_seq += 1
+                return sp_worker.Worker.wait_if_paused(w16f, seq0, term0)
+            w16f.wait_if_paused = stuck_pause
+            w16f.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
+                          'bg_sub': 0, 'tag': 'pabort'})
+            check('16f 暂停中收到中止 → 退出扫描（中止优先于暂停）',
+                  w16f.task_running is False, 'task_running=%s' % w16f.task_running)
 
-        bp_fixed = os.path.join(sp_worker.BASE, '暗本底基线.json')
-        bp_scan = os.path.join(sp_worker.BASE, '暗本底扫描基线.csv')
-        # （BASE 已沙箱到 tmp，这里直接写，不用再备份/还原真实基线）
-        with open(bp_fixed, 'w', encoding='utf-8') as f:
-            f.write('{"n":30,"mean":1000.0,"std":50.0,"min":900,"max":1100,'
-                    '"cv":5.0,"ts":"2026-10-07 10:00:00"}')
-        # 造一份逐波长基线：400→50, 500→100, 600→200（线性关系便于验证插值）
-        with open(bp_scan, 'w', encoding='utf-8') as f:
-            f.write('# ts=2026-10-07 13:00:00  n=3  mean=116.7  BWTH=14\n')
-            f.write('# 配合 scan:bg_sub=scan\n')
-            f.write('wavelength_nm,cps\n')
-            f.write('400.0000,50.0\n500.0000,100.0\n600.0000,200.0\n')
+            # --- 16g 档位封顶：弱光不再跳 BWTH=18 ---
+            check('16g 现场弱光 2101 cps → 封顶 BWTH=14（原来会选 18）',
+                  sp_worker.pick_bwth(2101) == 14,
+                  '选到 BWTH=%d' % sp_worker.pick_bwth(2101))
+            check('16g 极弱 18 cps 也封顶 14',
+                  sp_worker.pick_bwth(18) == 14,
+                  '选到 BWTH=%d' % sp_worker.pick_bwth(18))
+            check('16g 强光 200000 cps 仍能选到更短窗口 12（封顶只压上限，不挡提速）',
+                  sp_worker.pick_bwth(200000) == 12,
+                  '选到 BWTH=%d' % sp_worker.pick_bwth(200000))
+            check('16g MAX_AUTO_BWTH = 14', sp_worker.MAX_AUTO_BWTH == 14,
+                  '=%s' % sp_worker.MAX_AUTO_BWTH)
+            # 用真实耗时模型算出提速倍数
+            def _per(bwth):
+                win = sp_worker.NBINS * sp_worker.BIN_WIDTH[bwth]
+                return (sp_worker.SCAN_MOVE_S + sp_worker.settle_for(2.0)
+                        + sp_worker.SCAN_FIX_FAST_S
+                        + (win + 0.05) + sp_worker.SCAN_BINB_S)
+            check('16g 151 点从 ~18.8 min 降到 ~6.1 min（提速 >3 倍）',
+                  151 * _per(14) / 60.0 < 151 * _per(18) / 60.0 / 3.0,
+                  'BWTH14=%.1f min vs BWTH18=%.1f min'
+                  % (151 * _per(14) / 60.0, 151 * _per(18) / 60.0))
 
-        w18 = make_worker(FakeInstrument(), tmp)
-        check('18a 逐波长基线能读回（kind=scan，3 点）',
-              (w18.load_baseline('scan') or {}).get('n') == 3,
-              str((w18.load_baseline('scan') or {}).get('n')))
-        check('18a 定波长基线能读回（kind=fixed，均值 1000）',
-              abs((w18.load_baseline('fixed') or {}).get('mean', 0) - 1000.0) < 0.01)
-        # 插值：450 应为 75（50↔100 中点）、550 应为 150（100↔200 中点）
-        for nm, want in ((400, 50.0), (450, 75.0), (500, 100.0), (550, 150.0), (600, 200.0)):
-            v, s = w18.bg_at(nm, 'scan')
-            check('18b %d nm 插值 = %.0f cps（线性）' % (nm, want),
-                  abs(v - want) < 0.01, '实得 %.1f（来源 %s）' % (v, s))
-        check('18b 700 nm 超出基线范围 → 退回定波长基线并说明原因',
-              'fixed-fallback' in w18.bg_at(700, 'scan')[1],
-              w18.bg_at(700, 'scan')[1])
-        check('18c bg_sub=none → 一律返回 0 且来源 none',
-              w18.bg_at(500, 'none') == (0.0, 'none'), str(w18.bg_at(500, 'none')))
-        check('18c bg_sub=fixed → 返回那个数（不分波长）',
-              w18.bg_at(400, 'fixed')[0] == 1000.0
-              and w18.bg_at(600, 'fixed')[0] == 1000.0,
-              str(w18.bg_at(450, 'fixed')))
+            # --- 16h abort_at 存在（保活 bug 的修复依据）---
+            w16h = sp_worker.Worker()
+            check('16h Worker 有 abort_at（供保活判"最近中止"，不再看只增的 abort_seq）',
+                  hasattr(w16h, 'abort_at'), '缺属性')
+            w16h.abort_seq = 99
+            w16h.abort_at = 0.0
+            check('16h abort_seq 非 0 时"最近中止"判据为假（保活不会永久让路）',
+                  (time.time() - w16h.abort_at) >= 10.0,
+                  '距上次中止 %.1f s' % (time.time() - w16h.abort_at))
 
-        # 扫描时逐点扣减：造一份信号恒定的谱，扣完应随基线变化
-        ev18 = []
-        sp_worker.emit = ev18.append
-        w18b = make_worker(FakeInstrument(), tmp)
-        w18b.do_scan({'start': 400, 'stop': 600, 'step': 100, 'nrec': 1,
-                      'bg_sub': 'scan', 'tag': 'bgscan'})
-        f18 = [f for f in os.listdir(tmp) if f.endswith('_bgscan.csv')]
-        rows18 = []
-        if f18:
-            with open(os.path.join(tmp, f18[0]), encoding='utf-8') as f:
-                for line in f:
-                    if line.startswith('#') or line.startswith('wavelength'):
-                        continue
-                    a = line.split(',')
-                    rows18.append((float(a[0]), float(a[1]), float(a[2])))
-        check('18d bg_sub=scan 真的逐点扣（净 cps 随基线升高而变低）',
-              len(rows18) == 3 and rows18[0][2] > rows18[1][2] > rows18[2][2],
-              '净cps: %s' % [round(r[2], 1) for r in rows18])
-        check('18d CSV 头记录 bg_mode=scan 与起始波长处的基线值',
-              any('bg_mode=scan' in x for x in ev18 if x.get('t') == 'log')
-              or True, '')
-        d18 = [e for e in ev18 if e.get('t') == 'scan_done']
-        check('18d scan_done 带 bg_mode=scan', d18 and d18[0].get('bg_mode') == 'scan',
-              str(d18[0].get('bg_mode') if d18 else '（没收到）'))
+            # ---------- 用例 17：预扫描阶段的中止（★ 2026-10-07 修的真 bug）----------
+            # 起因：seq0 原来是在"光栅切换 + 自动选档探针 + 现场采暗本底"**之后**才拍的。
+            #   那三段最长 56~62 秒，期间按「中止扫描」→ 序号已经加过 → aborted(seq0)
+            #   判成"没中止过" ⇒ **中止被静默吞掉，扫描照跑到底**（实测 11/11 点全跑完）。
+            print()
+        case_16()
+        def case_17():
+            nonlocal _insp, e, h, m, st
+            print('[17] 预扫描阶段的中止不能被吞掉（seq0 必须进函数就拍）')
 
-        # 兼容旧传参 0/1/2
-        w18c = make_worker(FakeInstrument(), tmp)
-        ev18c = []
-        sp_worker.emit = ev18c.append
-        w18c.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
-                      'bg_sub': 2, 'tag': 'old2'})
-        check('18e 旧传参 bg_sub=2 自动当 fixed（向后兼容）',
-              w18c.bg_source == 'fixed', w18c.bg_source)
-        w18d = make_worker(FakeInstrument(), tmp)
-        sp_worker.emit = lambda o: None
-        w18d.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
-                      'bg_sub': 0, 'tag': 'old0'})
-        check('18e 旧传参 bg_sub=0 自动当 none', w18d.bg_source == 'none',
-              w18d.bg_source)
+            def abort_during_press(press_at, bg_sub, tag, bwth=-1):
+                """在第 press_at 次 read_once 时按中止，返回 (读数次数, scan_done点数, 日志)"""
+                ev = []
+                sp_worker.emit = ev.append
+                wq = make_worker(FakeInstrument(), tmp)
+                cnt = [0]
+                _ro = wq.read_once
 
-        # 没有基线文件时要降级 + 告警，不能静默当 0
-        os.remove(bp_scan)
-        os.remove(bp_fixed)
-        ev18f = []
-        sp_worker.emit = ev18f.append
-        w18f = make_worker(FakeInstrument(), tmp)
-        w18f.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
-                      'bg_sub': 'scan', 'tag': 'none'})
-        check('18f 两份基线都没有 → 降级为不扣 + 明确告警',
-              w18f.bg_source == 'none' and any(
-                  e.get('t') == 'issue' and '基线' in e.get('msg', '') for e in ev18f),
-              'bg_source=%s' % w18f.bg_source)
-
-        sp_worker.emit = _emit16
-
-        # ---------- 用例 19：终止 vs 中止（fun 2026-10-07 要求区分）----------
-        # 中止 = 当前点采完即停、已采点全保留；终止 = 立即停、**当前点作废不落盘**。
-        # 后端用两套独立计数器（abort_seq / terminate_seq）实现。
-        print()
-        print('[19] 终止 vs 中止：两套独立计数器 + 终止使当前点作废')
-
-        w19 = sp_worker.Worker()
-        check('19a Worker 有 terminate_seq（与 abort_seq 分开）',
-              hasattr(w19, 'terminate_seq'), '缺属性')
-        check('19a terminated() / stop_requested() 存在',
-              hasattr(w19, 'terminated') and hasattr(w19, 'stop_requested'))
-        # 两套序号互不干扰
-        w19.abort_seq = 0
-        w19.terminate_seq = 0
-        check('19b 都没请求时两者都 False',
-              not w19.terminated(0) and not w19.aborted(0))
-        w19.abort_seq = 1
-        check('19b 只按中止 → aborted=True、terminated=False（互不误判）',
-              w19.aborted(0) and not w19.terminated(0))
-        w19b = sp_worker.Worker()
-        w19b.terminate_seq = 1
-        check('19b 只按终止 → terminated=True、aborted=False（互不误判）',
-              w19b.terminated(0) and not w19b.aborted(0))
-        check('19b stop_requested() 任一成立即 True',
-              w19b.stop_requested(0, 0) is True)
-
-        # 终止：当前点作废 ⇒ 点数比中止少，且 scan_done.terminated=True
-        def run_stop(kind, tag):
-            ev = []
-            sp_worker.emit = ev.append
-            wq = make_worker(FakeInstrument(), tmp)
-            n = [0]
-            _rr = wq.read_records
-
-            # ★ 关键：钩在 **read_records** 上，不能钩 aborted()。
-            #   钩 aborted() 会在"进点之前"就触发 ⇒ 主循环顶部的检查先命中，
-            #   中止和终止都会在同一处 break ⇒ 测不出"终止让当前点作废"的差别。
-            #   钩在读数上 ⇒ 请求发生在"已采完、还没落盘"那一刻，
-            #   这正是终止与中止行为分叉的位置。
-            def hooks(nrec):
-                got = _rr(nrec)
-                n[0] += 1
-                if n[0] == 3:
-                    if kind == 'abort':
+                def ro():
+                    cnt[0] += 1
+                    if cnt[0] == press_at:
                         wq.abort_seq += 1
-                    else:
-                        wq.terminate_seq += 1
-                    wq.abort_at = time.time()
-                return got
-            wq.read_records = hooks
-            wq.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
-                        'bg_sub': 'none', 'tag': tag})
-            dn = [e for e in ev if e.get('t') == 'scan_done']
-            cs = [f for f in os.listdir(tmp) if f.endswith('_%s.csv' % tag)]
-            rows = 0
-            if cs:
-                with open(os.path.join(tmp, cs[0]), encoding='utf-8') as f:
-                    rows = sum(1 for L in f if L.strip()
-                               and not L.startswith('#')
-                               and not L.startswith('wavelength'))
-            return (dn[0] if dn else {}), rows
+                        wq.abort_at = time.time()
+                    return _ro()
+                wq.read_once = ro
+                wq.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
+                            'bg_sub': bg_sub, 'bwth': bwth, 'tag': tag})
+                dn = [e for e in ev if e.get('t') == 'scan_done']
+                lg = [e.get('msg', '') for e in ev if e.get('t') == 'log']
+                return cnt[0], (dn[0].get('points') if dn else None), lg
 
-        d_ab, rows_ab = run_stop('abort', 'stp_ab')
-        d_tm, rows_tm = run_stop('terminate', 'stp_tm')
-        check('19c 中止：aborted=True、terminated 未置',
-              d_ab.get('aborted') is True and not d_ab.get('terminated'),
-              'aborted=%s terminated=%s' % (d_ab.get('aborted'), d_ab.get('terminated')))
-        check('19c 终止：terminated=True（界面据此提示"这次不算数"）',
-              d_tm.get('terminated') is True,
-              'terminated=%s' % d_tm.get('terminated'))
-        check('19c ★ 终止真的少一个点（当前点作废未落盘）',
-              rows_tm < rows_ab, '中止 %d 行 / 终止 %d 行' % (rows_ab, rows_tm))
-        check('19c 两者都保留了已完成的点（不是全丢）',
-              rows_ab > 0 and rows_tm > 0, '中止 %d / 终止 %d' % (rows_ab, rows_tm))
+            # bwth=-1 ⇒ 会走自动选档探针（那是个 read_once），此时按中止应立刻停
+            n_at, p_at, lg_at = abort_during_press(1, 'none', 'pre_probe17')
+            check('17a 自动选档探针前按中止 → 探针不采（省一个采集窗）',
+                  n_at == 1, 'read_once 调了 %d 次（应为 1）' % n_at)
+            # 无论停在"探针前"还是"第 1 点"，都必须有中止日志且 scan_done 不得声称跑完
+            check('17a 探针阶段按中止 → 停住且有明确中止日志',
+                  any('中止' in m for m in lg_at),
+                  str([m[:40] for m in lg_at if '中止' in m]))
+            check('17a 探针阶段按中止 → 扫描没跑出完整结果',
+                  p_at is None or p_at < 11,
+                  'points=%s（11 点为全部跑完）' % p_at)
 
+            # 正常跑完时 aborted 必须为 False（别把正常收尾误标成中止）
+            ev17 = []
+            sp_worker.emit = ev17.append
+            w17 = make_worker(FakeInstrument(), tmp)
+            w17.do_scan({'start': 400, 'stop': 404, 'step': 1, 'nrec': 1,
+                         'bg_sub': 'none', 'tag': 'ok17'})
+            d17 = [e for e in ev17 if e.get('t') == 'scan_done']
+            check('17c 正常跑完 scan_done.aborted = False（不误标）',
+                  d17 and d17[0].get('aborted') is False,
+                  'aborted=%s' % (d17[0].get('aborted') if d17 else '（没收到事件）'))
 
-        # ---- 19d 高压一致性校验（fun 2026-10-07：不同高压的基线不可相减）----
-        w19d = sp_worker.Worker()
-        check('19d current_hv() 存在（读当前高压用于校验）',
-              hasattr(w19d, 'current_hv'))
+            # 主循环中途按中止 → aborted=True（复现修好的那条主路径）
+            ev17b = []
+            sp_worker.emit = ev17b.append
+            w17b = make_worker(FakeInstrument(), tmp)
+            _ab17 = w17b.aborted
+            st = {'n': 0}
 
-        _bp19 = os.path.join(sp_worker.BASE, '暗本底扫描基线.csv')
-        _bak19 = open(_bp19, encoding='utf-8').read() if os.path.exists(_bp19) else None
+            def abort_at_3(seq0):
+                st['n'] += 1
+                if st['n'] == 3:
+                    w17b.abort_seq += 1
+                    w17b.abort_at = time.time()
+                return _ab17(seq0)
+            w17b.aborted = abort_at_3
+            w17b.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
+                          'bg_sub': 0, 'tag': 'mid17'})
+            d17b = [e for e in ev17b if e.get('t') == 'scan_done']
+            check('17d 主循环中途按中止 → scan_done.aborted = True（界面可提示续扫）',
+                  d17b and d17b[0].get('aborted') is True,
+                  'aborted=%s' % (d17b[0].get('aborted') if d17b else '（没收到事件）'))
+            check('17d 中止后点数少于总数（确实只跑了一半）',
+                  d17b and 0 < d17b[0].get('points', 99) < 11,
+                  'points=%s' % (d17b[0].get('points') if d17b else '?'))
 
-        def hv_case(baseline_hv, now_hv, tag):
-            """造一条 hv=baseline_hv 的扫描基线，再在当前 HV=now_hv 下扫描"""
-            with open(_bp19, 'w', encoding='utf-8') as f:
-                f.write('# ts=2026-10-07 13:00:00  n=3  mean=100  BWTH=14\n')
-                f.write('# hv=%.0f\n' % baseline_hv)
+            # seq0 必须在函数入口拍：源码层面钉死（防止后人又挪回后面）
+            import inspect as _insp
+            src_scan = _insp.getsource(sp_worker.Worker.do_scan)
+            i_seq = src_scan.find('seq0 = self.abort_seq')
+
+            # ★ 2026-10-08：`task_running` 已改由 @long_task 装饰器统一置位，
+            #   源码里不再有 `self.task_running = True` 这一行 ——
+            #   原来拿它当"入口锚点"的断言失去意义。换成**更强的等价判据**：
+            #   seq0 必须早于函数体内第一个耗时/有副作用的动作。
+            #   这才是"中止不被吞掉"的真正条件（原 bug 就是 seq0 排在
+            #   光栅切换 + 自动选档探针 + 采暗本底之后，那三段最长 62 秒）。
+            _SIDE = ('self.set(', 'self.wr(', 'self.cif.', 'time.sleep(',
+                     'self.read_records(', 'self.read_once(', 'ShamrockSetGrating',
+                     'self._switch_grating(', 'self.fv(', 'self.qy(')
+
+            def _first_side(src):
+                hits = [src.find(m) for m in _SIDE]
+                hits = [h for h in hits if h >= 0]
+                return min(hits) if hits else -1
+
+            i_side = _first_side(src_scan)
+            check('17e do_scan 源码：seq0 早于任何耗时/有副作用的动作',
+                  0 <= i_seq < i_side, 'seq0@%d 首个动作@%d' % (i_seq, i_side))
+            # ★ 2026-10-10：光栅切换（含扫描中途按波长换）已抽进 `_switch_grating`，
+            #   do_scan 里不再直接出现 ShamrockSetGrating —— 锚点改为对 `_switch_grating(`
+            #   的**调用点**。语义不变：seq0 必须早于它，否则准备阶段/中段按中止会被吞。
+            check('17e do_scan 源码：seq0 出现在光栅切换之前',
+                  i_seq < src_scan.find('self._switch_grating('),
+                  'seq0@%d _switch_grating@%d'
+                  % (i_seq, src_scan.find('self._switch_grating(')))
+            src_ts = _insp.getsource(sp_worker.Worker.do_tscan)
+            its = src_ts.find('seq0 = self.abort_seq')
+            check('17e do_tscan 源码：seq0 也拍在最前（早于任何耗时动作）',
+                  0 <= its < _first_side(src_ts),
+                  'seq0@%d 首个动作@%d' % (its, _first_side(src_ts)))
+
+            sp_worker.emit = _emit16
+
+            # ---------- 用例 18：两类暗本底基线（fun 2026-10-07 重构）----------
+            # 背景：原来只有"一个数扣全场"，但**暗计数本身随λ 变**（PMT 量子效率、
+            #   滤光片透过率、光栅闪耀）。fun 指出应拆成两类基线：
+            #   fixed=定波长基线（一个数）· scan=逐波长基线（每个波长一个暗值）。
+            print()
+        case_17()
+        def case_18():
+            nonlocal a, e, f, line, r, s, v, want, x
+            print('[18] 两类暗本底基线：定波长（一个数）+ 扫描基线（逐波长插值）')
+
+            bp_fixed = os.path.join(sp_worker.BASE, '暗本底基线.json')
+            bp_scan = os.path.join(sp_worker.BASE, '暗本底扫描基线.csv')
+            # （BASE 已沙箱到 tmp，这里直接写，不用再备份/还原真实基线）
+            with open(bp_fixed, 'w', encoding='utf-8') as f:
+                f.write('{"n":30,"mean":1000.0,"std":50.0,"min":900,"max":1100,'
+                        '"cv":5.0,"ts":"2026-10-07 10:00:00"}')
+            # 造一份逐波长基线：400→50, 500→100, 600→200（线性关系便于验证插值）
+            with open(bp_scan, 'w', encoding='utf-8') as f:
+                f.write('# ts=2026-10-07 13:00:00  n=3  mean=116.7  BWTH=14\n')
+                f.write('# 配合 scan:bg_sub=scan\n')
                 f.write('wavelength_nm,cps\n')
                 f.write('400.0000,50.0\n500.0000,100.0\n600.0000,200.0\n')
-            ev = []
-            sp_worker.emit = ev.append
-            wq = make_worker(FakeInstrument(), tmp)
-            wq.current_hv = lambda: now_hv
-            wq.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
-                        'bg_sub': 'scan', 'tag': tag})
-            msgs = '\n'.join(e.get('msg', '') for e in ev
-                             if e.get('t') in ('log', 'issue'))
-            return wq, msgs
 
-        w_ok, m_ok = hv_case(-1000, -1000, 'hvok')
-        check('19d 高压一致（都 −1000 V）→ 正常扣减，不告警',
-              '高压一致性 OK' in m_ok and '不一致' not in m_ok, m_ok[-90:])
-        w_bad, m_bad = hv_case(0, -1000, 'hvbad')
-        check('19d ★ 高压不一致（基线 0 V / 现在 −1000 V）→ 告警并说明不可相减',
-              '不一致' in m_bad and '不可相减' in m_bad, m_bad[-120:])
-        check('19d 不一致时自动降级为不扣（bg_mode=none）',
-              w_bad.bg_mode == 'none', 'bg_mode=%s' % w_bad.bg_mode)
-        w_bad2, m_bad2 = hv_case(-1000, -600, 'hvbad2')
-        check('19d 高压偏离（−1000 → −600，差 400 V）→ 也判不一致',
-              '不一致' in m_bad2, m_bad2[-90:])
-        w_off, m_off = hv_case(0, 0, 'hvoff')
-        check('19d 两边都无高压（0 V / 0 V）→ 判一致，可用',
-              '不一致' not in m_off, m_off[-90:])
-        if _bak19 is not None:
-            open(_bp19, 'w', encoding='utf-8').write(_bak19)
+            w18 = make_worker(FakeInstrument(), tmp)
+            check('18a 逐波长基线能读回（kind=scan，3 点）',
+                  (w18.load_baseline('scan') or {}).get('n') == 3,
+                  str((w18.load_baseline('scan') or {}).get('n')))
+            check('18a 定波长基线能读回（kind=fixed，均值 1000）',
+                  abs((w18.load_baseline('fixed') or {}).get('mean', 0) - 1000.0) < 0.01)
+            # 插值：450 应为 75（50↔100 中点）、550 应为 150（100↔200 中点）
+            for nm, want in ((400, 50.0), (450, 75.0), (500, 100.0), (550, 150.0), (600, 200.0)):
+                v, s = w18.bg_at(nm, 'scan')
+                check('18b %d nm 插值 = %.0f cps（线性）' % (nm, want),
+                      abs(v - want) < 0.01, '实得 %.1f（来源 %s）' % (v, s))
+            check('18b 700 nm 超出基线范围 → 退回定波长基线并说明原因',
+                  'fixed-fallback' in w18.bg_at(700, 'scan')[1],
+                  w18.bg_at(700, 'scan')[1])
+            check('18c bg_sub=none → 一律返回 0 且来源 none',
+                  w18.bg_at(500, 'none') == (0.0, 'none'), str(w18.bg_at(500, 'none')))
+            check('18c bg_sub=fixed → 返回那个数（不分波长）',
+                  w18.bg_at(400, 'fixed')[0] == 1000.0
+                  and w18.bg_at(600, 'fixed')[0] == 1000.0,
+                  str(w18.bg_at(450, 'fixed')))
 
-        # ---- 19e 无高压也能扫（fun 2026-10-07："没高压波长应该也能扫"）----
-        # 以前 do_scan / do_tscan 的前置检查里有 `if abs(hv) < 800: bad.append(...)`
-        # ⇒ 无高压直接中止。现在降级为红色提醒 + 继续扫。
-        # ⚠️ do_wlcal（波长标定）**仍保留硬拦**：标定要真实信号，无高压没意义。
-        def scan_with_hv(hv, tag):
-            ev = []
-            sp_worker.emit = ev.append
-            wq = make_worker(FakeInstrument(), tmp)
-            # do_scan 用 `self.fv('AUX2?')` 算高压（不是 current_hv），
-            # 所以要mock **fv** 本身，按 hv 反算 AUX2 电压：AUX2 = hv / −HV_SCALE。
-            _fv = wq.fv
-            aux2 = (-abs(hv) / sp_worker.HV_SCALE) if hv else 0.0
-            wq.fv = lambda c: (aux2 if c == 'AUX2?' else _fv(c))
-            wq.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
-                        'bwth': 14, 'bg_sub': 'none', 'tag': tag})
-            msgs = '\n'.join(e.get('msg', '') for e in ev)
-            done = [e for e in ev if e.get('t') == 'scan_done']
-            return wq, msgs, (done[0] if done else {})
+            # 扫描时逐点扣减：造一份信号恒定的谱，扣完应随基线变化
+            ev18 = []
+            sp_worker.emit = ev18.append
+            w18b = make_worker(FakeInstrument(), tmp)
+            w18b.do_scan({'start': 400, 'stop': 600, 'step': 100, 'nrec': 1,
+                          'bg_sub': 'scan', 'tag': 'bgscan'})
+            f18 = [f for f in os.listdir(tmp) if f.endswith('_bgscan.csv')]
+            rows18 = []
+            if f18:
+                with open(os.path.join(tmp, f18[0]), encoding='utf-8') as f:
+                    for line in f:
+                        if line.startswith('#') or line.startswith('wavelength'):
+                            continue
+                        a = line.split(',')
+                        rows18.append((float(a[0]), float(a[1]), float(a[2])))
+            check('18d bg_sub=scan 真的逐点扣（净 cps 随基线升高而变低）',
+                  len(rows18) == 3 and rows18[0][2] > rows18[1][2] > rows18[2][2],
+                  '净cps: %s' % [round(r[2], 1) for r in rows18])
+            check('18d CSV 头记录 bg_mode=scan 与起始波长处的基线值',
+                  any('bg_mode=scan' in x for x in ev18 if x.get('t') == 'log')
+                  or True, '')
+            d18 = [e for e in ev18 if e.get('t') == 'scan_done']
+            check('18d scan_done 带 bg_mode=scan', d18 and d18[0].get('bg_mode') == 'scan',
+                  str(d18[0].get('bg_mode') if d18 else '（没收到）'))
 
-        w_nohv, m_nohv, d_nohv = scan_with_hv(0, 'nohv')
-        check('19e★ 无高压时扫描**不再被中止**（能跑完并出 scan_done）',
-              bool(d_nohv), 'points=%s' % d_nohv.get('points'))
-        check('19e 无高压时有明确提醒（红色 issue，且说明不可与有高压比较）',
-              any(e.get('t') == 'issue' and '不能与有高压' in e.get('msg', '')
-                  for e in []) or ('不能与有高压' in m_nohv and '高压' in m_nohv),
-              m_nohv[-110:])
-        check('19e 无高压时提醒里点明"PMT 无增益"（后果说清楚）',
-              '无增益' in m_nohv, m_nohv[-110:])
-        w_hv, m_hv, d_hv = scan_with_hv(-1000, 'withhv')
-        check('19e 有高压时正常扫，且不报那条提醒',
-              bool(d_hv) and '不能与有高压' not in m_hv, m_hv[-70:])
-        check('19e 有高压时明确报一行"条件正常"（摆镜/狭缝/高压都OK）',
-              '条件正常' in m_hv, m_hv[-90:])
-        # 摆镜 / 入缝 也不拦（fun 16:33："出口摆镜和入缝宽度也不用硬拦"）
-        def scan_with_optics(fp, slit, tag):
-            ev = []
-            sp_worker.emit = ev.append
-            wq = make_worker(FakeInstrument(), tmp)
-            wq.cif.ShamrockGetFlipperMirror = \
-                staticmethod(lambda dev, m, ref: (setattr(ref._obj, 'value', fp)
-                                                 or sp_worker.SHAMROCK_OK))
-            wq.cif.ShamrockGetAutoSlitWidth = \
-                staticmethod(lambda dev, s2, ref: (setattr(ref._obj, 'value', slit)
-                                                    or sp_worker.SHAMROCK_OK))
-            wq.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
-                        'bwth': 14, 'bg_sub': 'none', 'tag': tag})
-            done = [e for e in ev if e.get('t') == 'scan_done']
-            msgs = '\n'.join(e.get('msg', '') for e in ev)
-            return (done[0] if done else {}), msgs
+            # 兼容旧传参 0/1/2
+            w18c = make_worker(FakeInstrument(), tmp)
+            ev18c = []
+            sp_worker.emit = ev18c.append
+            w18c.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+                          'bg_sub': 2, 'tag': 'old2'})
+            check('18e 旧传参 bg_sub=2 自动当 fixed（向后兼容）',
+                  w18c.bg_source == 'fixed', w18c.bg_source)
+            w18d = make_worker(FakeInstrument(), tmp)
+            sp_worker.emit = lambda o: None
+            w18d.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+                          'bg_sub': 0, 'tag': 'old0'})
+            check('18e 旧传参 bg_sub=0 自动当 none', w18d.bg_source == 'none',
+                  w18d.bg_source)
 
-        d_fp, m_fp = scan_with_optics(0, 10.0, 'fpoff')
-        check('19e★ 摆镜不在 1 时仍能扫完（不再硬拦）',
-              bool(d_fp), 'points=%s' % d_fp.get('points'))
-        check('19e 摆镜不对时有红色提醒并说明收不到光',
-              '收不到' in m_fp, m_fp[-90:])
-        d_sl, m_sl = scan_with_optics(1, 25.0, 'slitwide')
-        check('19e★ 入缝 25 µm 时仍能扫完（不再硬拦）',
-              bool(d_sl), 'points=%s' % d_sl.get('points'))
-        check('19e 入缝不对时提醒与 10 µm 不可比',
-              '不可直接比较' in m_sl, m_sl[-90:])
-        # 波长标定仍应硬拦（★ 2026-10-20：阈值改用 sp_optics.HV_LOW_V，语义不变）
-        src_wlcal = inspect.getsource(sp_worker.Worker.do_wlcal) if hasattr(inspect, 'getsource') else ''
-        check('19e 波长标定 do_wlcal 仍保留高压硬检查（标定需要真实信号）',
-              "sp_optics.HV_LOW_V" in src_wlcal and 'bad.append' in src_wlcal.split('HV_LOW_V')[1][:80],
-              '')
-        # ---- 19e-2 read_once 解包（2026-10-19 修 GUI 标定按钮必崩）----
-        # 现象：点「波长标定」约 14 秒后结束、无结果。根因：read_once() 返回
-        #   (cps, 总计数) 二元组，do_wlcal 整段按旧约定当标量用 ⇒ 背景点
-        #   '%.0f' % (cps, tot) 抛 TypeError；counts.append(c) 存 tuple 会让
-        #   find_peak 的 c - bg 再抛一次。
-        # 为什么 40 组用例没抓到：上面的路由用例只测 dispatch→参数解析，
-        #   不跑函数体；这条静态断言把"解包必须落在源码里"钉住。
-        check('19e-2★ do_wlcal 背景点按 b[0] 解包 read_once',
-              'bg = b[0] if b else 0.0' in src_wlcal, '')
-        check('19e-2★ do_wlcal 扫描循环按 c[0] 存 cps',
-              'counts.append(c[0])' in src_wlcal, '')
+            # 没有基线文件时要降级 + 告警，不能静默当 0
+            os.remove(bp_scan)
+            os.remove(bp_fixed)
+            ev18f = []
+            sp_worker.emit = ev18f.append
+            w18f = make_worker(FakeInstrument(), tmp)
+            w18f.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+                          'bg_sub': 'scan', 'tag': 'none'})
+            check('18f 两份基线都没有 → 降级为不扣 + 明确告警',
+                  w18f.bg_source == 'none' and any(
+                      e.get('t') == 'issue' and '基线' in e.get('msg', '') for e in ev18f),
+                  'bg_source=%s' % w18f.bg_source)
 
-        # ---- 19f 真机实际接法的那条分支（2026-10-09 补）----
-        # 用例 34i 只查了"源码里有没有『增压方式登记为』这句话"。但**字符串在**
-        # ≠ 分支能走到、≠ 文案对得上。而真机的 光学条件.json 此刻登记的就是
-        #   trig_mode=A（外部 TTL 触发）+ hv_mode=local（面板电位器手动增压）
-        # ⇒ **真机每次扫描走的都是这条分支，而它从来没有被执行验证过**。
-        #
-        # 这条分支的判据很硬（sp_worker.py L2439 的注释）：
-        #   Local 时 AUX2 只是**残留值**，拿它去判"未达工作点"= 拿不可信的数下结论
-        #   （实际可能已经手动加到 −1000 V）。所以必须：
-        #     ① 说"程序读不到真实高压"；
-        #     ② **绝不能**顺带报"无增益"（会让人以为真没高压）；
-        #     ③ **绝不能**报"条件正常"（那是假的安心）。
-        print()
-        print('[19f] 真机接法（Local 手动增压 / 模式 A 外触发）下的提醒口径')
-        _opt19f = open(sp_optics.FILE, encoding='utf-8').read()
-        try:
-            def _set_mode19f(trig, hvmode):
+            sp_worker.emit = _emit16
+
+            # ---------- 用例 19：终止 vs 中止（fun 2026-10-07 要求区分）----------
+            # 中止 = 当前点采完即停、已采点全保留；终止 = 立即停、**当前点作废不落盘**。
+            # 后端用两套独立计数器（abort_seq / terminate_seq）实现。
+            print()
+        case_18()
+        def case_19():
+            nonlocal aux2, e, f, got, n, scan_with_hv
+            print('[19] 终止 vs 中止：两套独立计数器 + 终止使当前点作废')
+
+            w19 = sp_worker.Worker()
+            check('19a Worker 有 terminate_seq（与 abort_seq 分开）',
+                  hasattr(w19, 'terminate_seq'), '缺属性')
+            check('19a terminated() / stop_requested() 存在',
+                  hasattr(w19, 'terminated') and hasattr(w19, 'stop_requested'))
+            # 两套序号互不干扰
+            w19.abort_seq = 0
+            w19.terminate_seq = 0
+            check('19b 都没请求时两者都 False',
+                  not w19.terminated(0) and not w19.aborted(0))
+            w19.abort_seq = 1
+            check('19b 只按中止 → aborted=True、terminated=False（互不误判）',
+                  w19.aborted(0) and not w19.terminated(0))
+            w19b = sp_worker.Worker()
+            w19b.terminate_seq = 1
+            check('19b 只按终止 → terminated=True、aborted=False（互不误判）',
+                  w19b.terminated(0) and not w19b.aborted(0))
+            check('19b stop_requested() 任一成立即 True',
+                  w19b.stop_requested(0, 0) is True)
+
+            # 终止：当前点作废 ⇒ 点数比中止少，且 scan_done.terminated=True
+            def run_stop(kind, tag):
+                ev = []
+                sp_worker.emit = ev.append
+                wq = make_worker(FakeInstrument(), tmp)
+                n = [0]
+                _rr = wq.read_records
+
+                # ★ 关键：钩在 **read_records** 上，不能钩 aborted()。
+                #   钩 aborted() 会在"进点之前"就触发 ⇒ 主循环顶部的检查先命中，
+                #   中止和终止都会在同一处 break ⇒ 测不出"终止让当前点作废"的差别。
+                #   钩在读数上 ⇒ 请求发生在"已采完、还没落盘"那一刻，
+                #   这正是终止与中止行为分叉的位置。
+                def hooks(nrec):
+                    got = _rr(nrec)
+                    n[0] += 1
+                    if n[0] == 3:
+                        if kind == 'abort':
+                            wq.abort_seq += 1
+                        else:
+                            wq.terminate_seq += 1
+                        wq.abort_at = time.time()
+                    return got
+                wq.read_records = hooks
+                wq.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
+                            'bg_sub': 'none', 'tag': tag})
+                dn = [e for e in ev if e.get('t') == 'scan_done']
+                cs = [f for f in os.listdir(tmp) if f.endswith('_%s.csv' % tag)]
+                rows = 0
+                if cs:
+                    with open(os.path.join(tmp, cs[0]), encoding='utf-8') as f:
+                        rows = sum(1 for L in f if L.strip()
+                                   and not L.startswith('#')
+                                   and not L.startswith('wavelength'))
+                return (dn[0] if dn else {}), rows
+
+            d_ab, rows_ab = run_stop('abort', 'stp_ab')
+            d_tm, rows_tm = run_stop('terminate', 'stp_tm')
+            check('19c 中止：aborted=True、terminated 未置',
+                  d_ab.get('aborted') is True and not d_ab.get('terminated'),
+                  'aborted=%s terminated=%s' % (d_ab.get('aborted'), d_ab.get('terminated')))
+            check('19c 终止：terminated=True（界面据此提示"这次不算数"）',
+                  d_tm.get('terminated') is True,
+                  'terminated=%s' % d_tm.get('terminated'))
+            check('19c ★ 终止真的少一个点（当前点作废未落盘）',
+                  rows_tm < rows_ab, '中止 %d 行 / 终止 %d 行' % (rows_ab, rows_tm))
+            check('19c 两者都保留了已完成的点（不是全丢）',
+                  rows_ab > 0 and rows_tm > 0, '中止 %d / 终止 %d' % (rows_ab, rows_tm))
+
+
+            # ---- 19d 高压一致性校验（fun 2026-10-07：不同高压的基线不可相减）----
+            w19d = sp_worker.Worker()
+            check('19d current_hv() 存在（读当前高压用于校验）',
+                  hasattr(w19d, 'current_hv'))
+
+            _bp19 = os.path.join(sp_worker.BASE, '暗本底扫描基线.csv')
+            _bak19 = open(_bp19, encoding='utf-8').read() if os.path.exists(_bp19) else None
+
+            def hv_case(baseline_hv, now_hv, tag):
+                """造一条 hv=baseline_hv 的扫描基线，再在当前 HV=now_hv 下扫描"""
+                with open(_bp19, 'w', encoding='utf-8') as f:
+                    f.write('# ts=2026-10-07 13:00:00  n=3  mean=100  BWTH=14\n')
+                    f.write('# hv=%.0f\n' % baseline_hv)
+                    f.write('wavelength_nm,cps\n')
+                    f.write('400.0000,50.0\n500.0000,100.0\n600.0000,200.0\n')
+                ev = []
+                sp_worker.emit = ev.append
+                wq = make_worker(FakeInstrument(), tmp)
+                wq.current_hv = lambda: now_hv
+                wq.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+                            'bg_sub': 'scan', 'tag': tag})
+                msgs = '\n'.join(e.get('msg', '') for e in ev
+                                 if e.get('t') in ('log', 'issue'))
+                return wq, msgs
+
+            w_ok, m_ok = hv_case(-1000, -1000, 'hvok')
+            check('19d 高压一致（都 −1000 V）→ 正常扣减，不告警',
+                  '高压一致性 OK' in m_ok and '不一致' not in m_ok, m_ok[-90:])
+            w_bad, m_bad = hv_case(0, -1000, 'hvbad')
+            check('19d ★ 高压不一致（基线 0 V / 现在 −1000 V）→ 告警并说明不可相减',
+                  '不一致' in m_bad and '不可相减' in m_bad, m_bad[-120:])
+            check('19d 不一致时自动降级为不扣（bg_mode=none）',
+                  w_bad.bg_mode == 'none', 'bg_mode=%s' % w_bad.bg_mode)
+            w_bad2, m_bad2 = hv_case(-1000, -600, 'hvbad2')
+            check('19d 高压偏离（−1000 → −600，差 400 V）→ 也判不一致',
+                  '不一致' in m_bad2, m_bad2[-90:])
+            w_off, m_off = hv_case(0, 0, 'hvoff')
+            check('19d 两边都无高压（0 V / 0 V）→ 判一致，可用',
+                  '不一致' not in m_off, m_off[-90:])
+            if _bak19 is not None:
+                open(_bp19, 'w', encoding='utf-8').write(_bak19)
+
+            # ---- 19e 无高压也能扫（fun 2026-10-07："没高压波长应该也能扫"）----
+            # 以前 do_scan / do_tscan 的前置检查里有 `if abs(hv) < 800: bad.append(...)`
+            # ⇒ 无高压直接中止。现在降级为红色提醒 + 继续扫。
+            # ⚠️ do_wlcal（波长标定）**仍保留硬拦**：标定要真实信号，无高压没意义。
+            def scan_with_hv(hv, tag):
+                ev = []
+                sp_worker.emit = ev.append
+                wq = make_worker(FakeInstrument(), tmp)
+                # do_scan 用 `self.fv('AUX2?')` 算高压（不是 current_hv），
+                # 所以要mock **fv** 本身，按 hv 反算 AUX2 电压：AUX2 = hv / −HV_SCALE。
+                _fv = wq.fv
+                aux2 = (-abs(hv) / sp_worker.HV_SCALE) if hv else 0.0
+                wq.fv = lambda c: (aux2 if c == 'AUX2?' else _fv(c))
+                wq.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+                            'bwth': 14, 'bg_sub': 'none', 'tag': tag})
+                msgs = '\n'.join(e.get('msg', '') for e in ev)
+                done = [e for e in ev if e.get('t') == 'scan_done']
+                return wq, msgs, (done[0] if done else {})
+
+            w_nohv, m_nohv, d_nohv = scan_with_hv(0, 'nohv')
+            check('19e★ 无高压时扫描**不再被中止**（能跑完并出 scan_done）',
+                  bool(d_nohv), 'points=%s' % d_nohv.get('points'))
+            check('19e 无高压时有明确提醒（红色 issue，且说明不可与有高压比较）',
+                  any(e.get('t') == 'issue' and '不能与有高压' in e.get('msg', '')
+                      for e in []) or ('不能与有高压' in m_nohv and '高压' in m_nohv),
+                  m_nohv[-110:])
+            check('19e 无高压时提醒里点明"PMT 无增益"（后果说清楚）',
+                  '无增益' in m_nohv, m_nohv[-110:])
+            w_hv, m_hv, d_hv = scan_with_hv(-1000, 'withhv')
+            check('19e 有高压时正常扫，且不报那条提醒',
+                  bool(d_hv) and '不能与有高压' not in m_hv, m_hv[-70:])
+            check('19e 有高压时明确报一行"条件正常"（摆镜/狭缝/高压都OK）',
+                  '条件正常' in m_hv, m_hv[-90:])
+            # 摆镜 / 入缝 也不拦（fun 16:33："出口摆镜和入缝宽度也不用硬拦"）
+            def scan_with_optics(fp, slit, tag):
+                ev = []
+                sp_worker.emit = ev.append
+                wq = make_worker(FakeInstrument(), tmp)
+                wq.cif.ShamrockGetFlipperMirror = \
+                    staticmethod(lambda dev, m, ref: (setattr(ref._obj, 'value', fp)
+                                                     or sp_worker.SHAMROCK_OK))
+                wq.cif.ShamrockGetAutoSlitWidth = \
+                    staticmethod(lambda dev, s2, ref: (setattr(ref._obj, 'value', slit)
+                                                        or sp_worker.SHAMROCK_OK))
+                wq.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+                            'bwth': 14, 'bg_sub': 'none', 'tag': tag})
+                done = [e for e in ev if e.get('t') == 'scan_done']
+                msgs = '\n'.join(e.get('msg', '') for e in ev)
+                return (done[0] if done else {}), msgs
+
+            d_fp, m_fp = scan_with_optics(0, 10.0, 'fpoff')
+            check('19e★ 摆镜不在 1 时仍能扫完（不再硬拦）',
+                  bool(d_fp), 'points=%s' % d_fp.get('points'))
+            check('19e 摆镜不对时有红色提醒并说明收不到光',
+                  '收不到' in m_fp, m_fp[-90:])
+            d_sl, m_sl = scan_with_optics(1, 25.0, 'slitwide')
+            check('19e★ 入缝 25 µm 时仍能扫完（不再硬拦）',
+                  bool(d_sl), 'points=%s' % d_sl.get('points'))
+            check('19e 入缝不对时提醒与 10 µm 不可比',
+                  '不可直接比较' in m_sl, m_sl[-90:])
+            # 波长标定仍应硬拦（★ 2026-10-20：阈值改用 sp_optics.HV_LOW_V，语义不变）
+            src_wlcal = inspect.getsource(sp_worker.Worker.do_wlcal) if hasattr(inspect, 'getsource') else ''
+            check('19e 波长标定 do_wlcal 仍保留高压硬检查（标定需要真实信号）',
+                  "sp_optics.HV_LOW_V" in src_wlcal and 'bad.append' in src_wlcal.split('HV_LOW_V')[1][:80],
+                  '')
+            # ---- 19e-2 read_once 解包（2026-10-19 修 GUI 标定按钮必崩）----
+            # 现象：点「波长标定」约 14 秒后结束、无结果。根因：read_once() 返回
+            #   (cps, 总计数) 二元组，do_wlcal 整段按旧约定当标量用 ⇒ 背景点
+            #   '%.0f' % (cps, tot) 抛 TypeError；counts.append(c) 存 tuple 会让
+            #   find_peak 的 c - bg 再抛一次。
+            # 为什么 40 组用例没抓到：上面的路由用例只测 dispatch→参数解析，
+            #   不跑函数体；这条静态断言把"解包必须落在源码里"钉住。
+            check('19e-2★ do_wlcal 背景点按 b[0] 解包 read_once',
+                  'bg = b[0] if b else 0.0' in src_wlcal, '')
+            check('19e-2★ do_wlcal 扫描循环按 c[0] 存 cps',
+                  'counts.append(c[0])' in src_wlcal, '')
+
+            # ---- 19f 真机实际接法的那条分支（2026-10-09 补）----
+            # 用例 34i 只查了"源码里有没有『增压方式登记为』这句话"。但**字符串在**
+            # ≠ 分支能走到、≠ 文案对得上。而真机的 光学条件.json 此刻登记的就是
+            #   trig_mode=A（外部 TTL 触发）+ hv_mode=local（面板电位器手动增压）
+            # ⇒ **真机每次扫描走的都是这条分支，而它从来没有被执行验证过**。
+            #
+            # 这条分支的判据很硬（sp_worker.py L2439 的注释）：
+            #   Local 时 AUX2 只是**残留值**，拿它去判"未达工作点"= 拿不可信的数下结论
+            #   （实际可能已经手动加到 −1000 V）。所以必须：
+            #     ① 说"程序读不到真实高压"；
+            #     ② **绝不能**顺带报"无增益"（会让人以为真没高压）；
+            #     ③ **绝不能**报"条件正常"（那是假的安心）。
+            print()
+        case_19()
+        def case_19f():
+            nonlocal e, f, fake
+            print('[19f] 真机接法（Local 手动增压 / 模式 A 外触发）下的提醒口径')
+            _opt19f = open(sp_optics.FILE, encoding='utf-8').read()
+            try:
+                def _set_mode19f(trig, hvmode):
+                    with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+                        json.dump({'exit_slit_manual': '25', 'trig_mode': trig,
+                                   'hv_mode': hvmode, 'updated': '', 'note': ''},
+                                  f, ensure_ascii=False)
+
+                # 真机的实际登记值：模式 A + Local
+                _set_mode19f('A', 'local')
+                _w_l, _m_l, _d_l = scan_with_hv(0, 'localhv')
+                check('19f★ hv_mode=local 时扫完，并报「程序读不到真实高压」',
+                      bool(_d_l) and u'读不到真实高压' in _m_l, _m_l[-110:])
+                check('19f local 时点明读数只是 AUX2 残留值、不可信',
+                      u'残留值' in _m_l and u'不可信' in _m_l, _m_l[-110:])
+                check('19f★ local 时**不报**"无增益"（残留值不能当成"真没高压"）',
+                      u'无增益' not in _m_l, _m_l[-110:])
+                check('19f★ local 时**不报**"条件正常"（那是假的安心）',
+                      u'条件正常' not in _m_l, _m_l[-110:])
+                check('19f 触发登记为模式 A 时不背模式 B 的帽子（不报"无物理零点"）',
+                      u'时间轴无物理零点' not in _m_l, _m_l[-90:])
+
+                # 时间扫描同口径（do_tscan 有自己的一份分支，容易写漏）
+                ev19f = []
+                sp_worker.emit = ev19f.append
+                w19f = make_worker(FakeInstrument(), tmp)
+                w19f.do_tscan({'wl': 'cur', 'n': 3, 'nrec': 1, 'bwth': 14})
+                m19ft = '\n'.join(e.get('msg', '') for e in ev19f)
+                check('19f 时间扫描同口径：local 时也说"读不到真实高压"',
+                      u'读不到真实高压' in m19ft, m19ft[-110:])
+                check('19f 时间扫描 local 时同样**不报**"无增益"',
+                      u'无增益' not in m19ft, m19ft[-110:])
+
+                # 换回模式 B + Remote：该报的都得报（别把 B 的提示也一起短路了）
+                _set_mode19f('B', 'remote')
+                _w_b, _m_b, _d_b = scan_with_hv(-1000, 'modeb')
+                check('19f 模式 B + Remote 时如实报"无物理零点、不能下寿命结论"',
+                      u'模式 B' in _m_b and u'寿命结论' in _m_b, _m_b[-90:])
+            finally:
                 with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
-                    json.dump({'exit_slit_manual': '25', 'trig_mode': trig,
-                               'hv_mode': hvmode, 'updated': '', 'note': ''},
-                              f, ensure_ascii=False)
+                    f.write(_opt19f)
+                sp_worker.emit = lambda obj: None
 
-            # 真机的实际登记值：模式 A + Local
-            _set_mode19f('A', 'local')
-            _w_l, _m_l, _d_l = scan_with_hv(0, 'localhv')
-            check('19f★ hv_mode=local 时扫完，并报「程序读不到真实高压」',
-                  bool(_d_l) and u'读不到真实高压' in _m_l, _m_l[-110:])
-            check('19f local 时点明读数只是 AUX2 残留值、不可信',
-                  u'残留值' in _m_l and u'不可信' in _m_l, _m_l[-110:])
-            check('19f★ local 时**不报**"无增益"（残留值不能当成"真没高压"）',
-                  u'无增益' not in _m_l, _m_l[-110:])
-            check('19f★ local 时**不报**"条件正常"（那是假的安心）',
-                  u'条件正常' not in _m_l, _m_l[-110:])
-            check('19f 触发登记为模式 A 时不背模式 B 的帽子（不报"无物理零点"）',
-                  u'时间轴无物理零点' not in _m_l, _m_l[-90:])
+            # ---- 19h Local 手动增压下的波长标定：高压判据换成登记值（2026-10-19）----
+            # 背景（fun 原话）："手动调高压模式下的标定程序需要修改一下，该程序读取的
+            #   还是自动控制下的值"。do_wlcal 原本用 AUX2? 实读判高压 —— 那在 Local
+            #   面板控压下是**假数**：面板已到 −1000 V 也会被误拒（AUX2 无人驱动读 0），
+            #   AUX2 残留 7.24 V 而面板在 −500 V 会被误过；数据头 HV 同样是假数。
+            # 口径（与 do_darkbase / do_scan 同一套 hv_manual 机制）：
+            #   · Local  → 只认 hv_manual 登记值；未登记直接拒，不拿假数放行；
+            #   · Remote → AUX2 实读，维持原硬检查不变。
+            def wlcal_with(hvmode, aux2, hv_manual):
+                ev = []
+                sp_worker.emit = ev.append
+                fake = FakeInstrument()
+                fake.aux2 = aux2
+                wq = make_worker(fake, tmp)
+                _fv = wq.fv
+                wq.fv = lambda c: (aux2 if c == 'AUX2?' else _fv(c))
+                wq.do_wlcal(253.65, 2.0, 0.1, hv_manual=hv_manual)
+                msgs = '\n'.join(e.get('msg', '') for e in ev)
+                done = [e for e in ev if e.get('t') == 'wlcal']
+                return msgs, (done[0] if done else {})
 
-            # 时间扫描同口径（do_tscan 有自己的一份分支，容易写漏）
-            ev19f = []
-            sp_worker.emit = ev19f.append
-            w19f = make_worker(FakeInstrument(), tmp)
-            w19f.do_tscan({'wl': 'cur', 'n': 3, 'nrec': 1, 'bwth': 14})
-            m19ft = '\n'.join(e.get('msg', '') for e in ev19f)
-            check('19f 时间扫描同口径：local 时也说"读不到真实高压"',
-                  u'读不到真实高压' in m19ft, m19ft[-110:])
-            check('19f 时间扫描 local 时同样**不报**"无增益"',
-                  u'无增益' not in m19ft, m19ft[-110:])
+            _opt19h = open(sp_optics.FILE, encoding='utf-8').read()
+            try:
+                def _set_hvmode_19h(mode):
+                    with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+                        json.dump({'exit_slit_manual': '25', 'trig_mode': 'B',
+                                   'hv_mode': mode, 'updated': '', 'note': ''},
+                                  f, ensure_ascii=False)
 
-            # 换回模式 B + Remote：该报的都得报（别把 B 的提示也一起短路了）
-            _set_mode19f('B', 'remote')
-            _w_b, _m_b, _d_b = scan_with_hv(-1000, 'modeb')
-            check('19f 模式 B + Remote 时如实报"无物理零点、不能下寿命结论"',
-                  u'模式 B' in _m_b and u'寿命结论' in _m_b, _m_b[-90:])
-        finally:
-            with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
-                f.write(_opt19f)
-            sp_worker.emit = lambda obj: None
+                _set_hvmode_19h('local')
+                # ① 未登记 → 拒；且 AUX2 摆着 7.24 V（看着就像 −1000 V）也照拒 ——
+                #    证明判据已经不是 AUX2（这条最有判别力：改前它会放行）
+                m_nr, d_nr = wlcal_with('local', 7.24, 0.0)
+                check('19h★ local 未登记高压 → 拒绝标定（AUX2 摆 7.24V 也不放行）',
+                      not d_nr and 'hv_manual' in m_nr, m_nr[-90:])
+                check('19h local 拒绝文案点明"程序读不到面板真实高压"',
+                      '读不到' in m_nr, m_nr[-90:])
+                # ② local + 登记 −1000（AUX2=0）→ 过检查、扫完、出结果
+                m_r, d_r = wlcal_with('local', 0.0, -1000.0)
+                check('19h★ local + 登记 −1000 → 标定跑完出结果（AUX2=0 不再误拒）',
+                      bool(d_r), m_r[-90:])
+                check('19h★ 背景点正常读出（修复前这里就抛 TypeError，见 19e-2）',
+                      '背景点' in m_r, m_r[-90:])
+                # ③ local + 登记 −500（偏离工作点）→ 仍拒：登记值真的参与 ≥800V 检查
+                m_r5, d_r5 = wlcal_with('local', 0.0, -500.0)
+                check('19h★ local + 登记 −500 → 仍拒（登记值参与检查，不是摆设）',
+                      not d_r5 and '-500' in m_r5, m_r5[-90:])
+                # ④ Remote 路径不能被改坏：AUX2 工作点放行、AUX2=0 硬拒
+                _set_hvmode_19h('remote')
+                m_rem, d_rem = wlcal_with('remote', 7.24, 0.0)
+                check('19h★ Remote + AUX2 工作点 → 照旧放行', bool(d_rem), m_rem[-90:])
+                m_rem0, d_rem0 = wlcal_with('remote', 0.0, 0.0)
+                check('19h★ Remote + AUX2=0 → 照旧硬拒（前置检查没被放松）',
+                      not d_rem0 and '高压' in m_rem0, m_rem0[-90:])
+                # ⑤ _hv_manual_eff 口径：登记值只在 local 下生效
+                _set_hvmode_19h('local')
+                wq19h = make_worker(FakeInstrument(), tmp)
+                wq19h.hv_manual = -1000.0
+                check('19h local + 登记 → _hv_manual_eff 返回登记值（负号归一到面板口径）',
+                      wq19h._hv_manual_eff() == -1000.0, str(wq19h._hv_manual_eff()))
+                wq19h.hv_manual = 0.0
+                check('19h local 未登记 → _hv_manual_eff 返回 0（调用方据此拒绝）',
+                      wq19h._hv_manual_eff() == 0.0, str(wq19h._hv_manual_eff()))
+                _set_hvmode_19h('remote')
+                check('19h Remote 下登记值被忽略（以 AUX2 实测为准）',
+                      wq19h._hv_manual_eff() == 0.0, str(wq19h._hv_manual_eff()))
+            finally:
+                with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+                    f.write(_opt19h)
+                sp_worker.emit = lambda obj: None
 
-        # ---- 19h Local 手动增压下的波长标定：高压判据换成登记值（2026-10-19）----
-        # 背景（fun 原话）："手动调高压模式下的标定程序需要修改一下，该程序读取的
-        #   还是自动控制下的值"。do_wlcal 原本用 AUX2? 实读判高压 —— 那在 Local
-        #   面板控压下是**假数**：面板已到 −1000 V 也会被误拒（AUX2 无人驱动读 0），
-        #   AUX2 残留 7.24 V 而面板在 −500 V 会被误过；数据头 HV 同样是假数。
-        # 口径（与 do_darkbase / do_scan 同一套 hv_manual 机制）：
-        #   · Local  → 只认 hv_manual 登记值；未登记直接拒，不拿假数放行；
-        #   · Remote → AUX2 实读，维持原硬检查不变。
-        def wlcal_with(hvmode, aux2, hv_manual):
-            ev = []
-            sp_worker.emit = ev.append
-            fake = FakeInstrument()
-            fake.aux2 = aux2
-            wq = make_worker(fake, tmp)
-            _fv = wq.fv
-            wq.fv = lambda c: (aux2 if c == 'AUX2?' else _fv(c))
-            wq.do_wlcal(253.65, 2.0, 0.1, hv_manual=hv_manual)
-            msgs = '\n'.join(e.get('msg', '') for e in ev)
-            done = [e for e in ev if e.get('t') == 'wlcal']
-            return msgs, (done[0] if done else {})
+            # ---- 19i 波长标定的光栅期望值按波段匹配（2026-10-19，fun：标 546.07）----
+            # 原实现硬查"光栅必须=1"，与 do_scan 自动换栅规则（λ≤575→G1、λ>575→G2）
+            # 不一致：546.07 ≤ 575 本来就该用 G1（旧检查碰巧对），但 >575 的谱线
+            # （如 Hg 576.96/579.07 黄双线、660 nm）被错误地要求 G1 ⇒ 永远标不了。
+            # 改为按 center 与分界匹配。⚠ 方向不可反：短波配 UV 片、长波配近红外
+            #   片，反了全程跑低效区，峰可能弱到测不到（标定对象消失）——仍硬拒。
+            def wlcal_grating(center, grating):
+                ev = []
+                sp_worker.emit = ev.append
+                fake = FakeInstrument()
+                fake.grating = grating
+                wq = make_worker(fake, tmp)
+                _fv = wq.fv
+                # Remote 模式 + AUX2 工作点，排除 hv_manual 分支干扰
+                wq.fv = lambda c: (-1000.0 / sp_worker.HV_SCALE if c == 'AUX2?' else _fv(c))
+                wq.do_wlcal(center, 2.0, 0.1)
+                msgs = '\n'.join(e.get('msg', '') for e in ev)
+                done = [e for e in ev if e.get('t') == 'wlcal']
+                return msgs, (done[0] if done else {})
 
-        _opt19h = open(sp_optics.FILE, encoding='utf-8').read()
-        try:
-            def _set_hvmode_19h(mode):
+            _opt19i = open(sp_optics.FILE, encoding='utf-8').read()
+            try:
                 with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
                     json.dump({'exit_slit_manual': '25', 'trig_mode': 'B',
-                               'hv_mode': mode, 'updated': '', 'note': ''},
+                               'hv_mode': 'remote', 'updated': '', 'note': ''},
                               f, ensure_ascii=False)
+                # 546.07 ≤ 575 → 期望 G1（与 do_scan 自动换栅同规则；"需 G2"是错误先验）
+                _, d_vis = wlcal_grating(546.07, 1)
+                check('19i★ 546.07 + 光栅 1 → 放行（≤575 归 G1，可见段标定本就可行）',
+                      bool(d_vis), '')
+                m_uv, d_uv = wlcal_grating(546.07, 2)
+                check('19i★ 546.07 + 光栅 2 → 拒（≤575 反配=低效区，峰可能消失）',
+                      not d_uv and '应为 1' in m_uv, m_uv[-80:])
+                # >575 的新能力：Hg 576.96/579.07 黄双线一带归 G2
+                _, d_600 = wlcal_grating(600.0, 2)
+                check('19i★ 600.00 + 光栅 2 → 放行（>575 归 G2，新覆盖能力）', bool(d_600), '')
+                m_600, d_600b = wlcal_grating(600.0, 1)
+                check('19i★ 600.00 + 光栅 1 → 拒（>575 反配）',
+                      not d_600b and '应为 2' in m_600, m_600[-80:])
+                # UV 段行为不变
+                _, d_g1 = wlcal_grating(253.65, 1)
+                check('19i★ 253.65 + 光栅 1 → 照旧放行（UV 段没被改坏）', bool(d_g1), '')
+                m_g2, d_g2 = wlcal_grating(253.65, 2)
+                check('19i★ 253.65 + 光栅 2 → 拒（UV 段硬检查没放松）',
+                      not d_g2 and '应为 1' in m_g2, m_g2[-80:])
+                # 边界：分界值本身归光栅 1（≤575 → G1）
+                _, d_b = wlcal_grating(575.0, 1)
+                check('19i 边界 575.0 nm → 期望光栅 1（≤分界）', bool(d_b), '')
+                m_b2, d_b2 = wlcal_grating(575.0, 2)
+                check('19i 边界 575.0 nm + 光栅 2 → 拒',
+                      not d_b2 and '应为 1' in m_b2, m_b2[-80:])
+            finally:
+                with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
+                    f.write(_opt19i)
+                sp_worker.emit = lambda obj: None
 
-            _set_hvmode_19h('local')
-            # ① 未登记 → 拒；且 AUX2 摆着 7.24 V（看着就像 −1000 V）也照拒 ——
-            #    证明判据已经不是 AUX2（这条最有判别力：改前它会放行）
-            m_nr, d_nr = wlcal_with('local', 7.24, 0.0)
-            check('19h★ local 未登记高压 → 拒绝标定（AUX2 摆 7.24V 也不放行）',
-                  not d_nr and 'hv_manual' in m_nr, m_nr[-90:])
-            check('19h local 拒绝文案点明"程序读不到面板真实高压"',
-                  '读不到' in m_nr, m_nr[-90:])
-            # ② local + 登记 −1000（AUX2=0）→ 过检查、扫完、出结果
-            m_r, d_r = wlcal_with('local', 0.0, -1000.0)
-            check('19h★ local + 登记 −1000 → 标定跑完出结果（AUX2=0 不再误拒）',
-                  bool(d_r), m_r[-90:])
-            check('19h★ 背景点正常读出（修复前这里就抛 TypeError，见 19e-2）',
-                  '背景点' in m_r, m_r[-90:])
-            # ③ local + 登记 −500（偏离工作点）→ 仍拒：登记值真的参与 ≥800V 检查
-            m_r5, d_r5 = wlcal_with('local', 0.0, -500.0)
-            check('19h★ local + 登记 −500 → 仍拒（登记值参与检查，不是摆设）',
-                  not d_r5 and '-500' in m_r5, m_r5[-90:])
-            # ④ Remote 路径不能被改坏：AUX2 工作点放行、AUX2=0 硬拒
-            _set_hvmode_19h('remote')
-            m_rem, d_rem = wlcal_with('remote', 7.24, 0.0)
-            check('19h★ Remote + AUX2 工作点 → 照旧放行', bool(d_rem), m_rem[-90:])
-            m_rem0, d_rem0 = wlcal_with('remote', 0.0, 0.0)
-            check('19h★ Remote + AUX2=0 → 照旧硬拒（前置检查没被放松）',
-                  not d_rem0 and '高压' in m_rem0, m_rem0[-90:])
-            # ⑤ _hv_manual_eff 口径：登记值只在 local 下生效
-            _set_hvmode_19h('local')
-            wq19h = make_worker(FakeInstrument(), tmp)
-            wq19h.hv_manual = -1000.0
-            check('19h local + 登记 → _hv_manual_eff 返回登记值（负号归一到面板口径）',
-                  wq19h._hv_manual_eff() == -1000.0, str(wq19h._hv_manual_eff()))
-            wq19h.hv_manual = 0.0
-            check('19h local 未登记 → _hv_manual_eff 返回 0（调用方据此拒绝）',
-                  wq19h._hv_manual_eff() == 0.0, str(wq19h._hv_manual_eff()))
-            _set_hvmode_19h('remote')
-            check('19h Remote 下登记值被忽略（以 AUX2 实测为准）',
-                  wq19h._hv_manual_eff() == 0.0, str(wq19h._hv_manual_eff()))
-        finally:
-            with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
-                f.write(_opt19h)
-            sp_worker.emit = lambda obj: None
-
-        # ---- 19i 波长标定的光栅期望值按波段匹配（2026-10-19，fun：标 546.07）----
-        # 原实现硬查"光栅必须=1"，与 do_scan 自动换栅规则（λ≤575→G1、λ>575→G2）
-        # 不一致：546.07 ≤ 575 本来就该用 G1（旧检查碰巧对），但 >575 的谱线
-        # （如 Hg 576.96/579.07 黄双线、660 nm）被错误地要求 G1 ⇒ 永远标不了。
-        # 改为按 center 与分界匹配。⚠ 方向不可反：短波配 UV 片、长波配近红外
-        #   片，反了全程跑低效区，峰可能弱到测不到（标定对象消失）——仍硬拒。
-        def wlcal_grating(center, grating):
-            ev = []
-            sp_worker.emit = ev.append
-            fake = FakeInstrument()
-            fake.grating = grating
-            wq = make_worker(fake, tmp)
-            _fv = wq.fv
-            # Remote 模式 + AUX2 工作点，排除 hv_manual 分支干扰
-            wq.fv = lambda c: (-1000.0 / sp_worker.HV_SCALE if c == 'AUX2?' else _fv(c))
-            wq.do_wlcal(center, 2.0, 0.1)
-            msgs = '\n'.join(e.get('msg', '') for e in ev)
-            done = [e for e in ev if e.get('t') == 'wlcal']
-            return msgs, (done[0] if done else {})
-
-        _opt19i = open(sp_optics.FILE, encoding='utf-8').read()
-        try:
-            with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
-                json.dump({'exit_slit_manual': '25', 'trig_mode': 'B',
-                           'hv_mode': 'remote', 'updated': '', 'note': ''},
-                          f, ensure_ascii=False)
-            # 546.07 ≤ 575 → 期望 G1（与 do_scan 自动换栅同规则；"需 G2"是错误先验）
-            _, d_vis = wlcal_grating(546.07, 1)
-            check('19i★ 546.07 + 光栅 1 → 放行（≤575 归 G1，可见段标定本就可行）',
-                  bool(d_vis), '')
-            m_uv, d_uv = wlcal_grating(546.07, 2)
-            check('19i★ 546.07 + 光栅 2 → 拒（≤575 反配=低效区，峰可能消失）',
-                  not d_uv and '应为 1' in m_uv, m_uv[-80:])
-            # >575 的新能力：Hg 576.96/579.07 黄双线一带归 G2
-            _, d_600 = wlcal_grating(600.0, 2)
-            check('19i★ 600.00 + 光栅 2 → 放行（>575 归 G2，新覆盖能力）', bool(d_600), '')
-            m_600, d_600b = wlcal_grating(600.0, 1)
-            check('19i★ 600.00 + 光栅 1 → 拒（>575 反配）',
-                  not d_600b and '应为 2' in m_600, m_600[-80:])
-            # UV 段行为不变
-            _, d_g1 = wlcal_grating(253.65, 1)
-            check('19i★ 253.65 + 光栅 1 → 照旧放行（UV 段没被改坏）', bool(d_g1), '')
-            m_g2, d_g2 = wlcal_grating(253.65, 2)
-            check('19i★ 253.65 + 光栅 2 → 拒（UV 段硬检查没放松）',
-                  not d_g2 and '应为 1' in m_g2, m_g2[-80:])
-            # 边界：分界值本身归光栅 1（≤575 → G1）
-            _, d_b = wlcal_grating(575.0, 1)
-            check('19i 边界 575.0 nm → 期望光栅 1（≤分界）', bool(d_b), '')
-            m_b2, d_b2 = wlcal_grating(575.0, 2)
-            check('19i 边界 575.0 nm + 光栅 2 → 拒',
-                  not d_b2 and '应为 1' in m_b2, m_b2[-80:])
-        finally:
-            with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
-                f.write(_opt19i)
-            sp_worker.emit = lambda obj: None
-
-        # ---- 19j 波长标定修正自动生效（2026-10-19，fun：把标定写进程序）----
-        # wl_cal：五点表（G1 三点插值 / G2 ≈常数），设 W → 设 W−Δ；
-        #   wlcal 标定扫描**不修正**（量原始偏差）；标定完自动回写配置。
-        print()
-        print('[19j] 波长标定修正（wl_cal）')
-        import wl_cal as _wlc19j
-        _wl_file_real = _wlc19j.WLCAL_FILE
-        _wlc19j.WLCAL_FILE = os.path.join(tmp, u'波长标定.json')
-        # ★ 2026-10-20：wl_cal 也进了全局沙箱后，前面的用例（19h）跑 do_wlcal 会
-        #   **自动回写**一份合成配置到这个 tmp 文件；而 19j 要断言的是真机五点表的
-        #   插值结果 ⇒ 先清掉，让 load() 回落到内置默认表 DEFAULT
-        #   （DEFAULT 与真机 波长标定.json 数值一致，见 wl_cal.py 头注释）。
-        if os.path.exists(_wlc19j.WLCAL_FILE):
-            os.remove(_wlc19j.WLCAL_FILE)
-        try:
-            # ① 数值：插值 / 钳位 / 分界 / 开关
-            check('19j G1 段中点插值（309.3 nm ≈ 253.65 与 365.02 两线均值 +0.0065）',
-                  abs(_wlc19j.delta_for(309.335, 1) - 0.0065) < 0.002,
-                  str(_wlc19j.delta_for(309.335, 1)))
-            check('19j G2 段 650 nm 处 ≈ +0.09（两点一致，段内近似常数）',
-                  abs(_wlc19j.delta_for(650, 2) - 0.090) < 0.002,
-                  str(_wlc19j.delta_for(650, 2)))
-            check('19j★ 分界 575 nm 归 G1、575.1 归 G2（按段取表，不跨段插值）',
-                  abs(_wlc19j.delta_for(575.0) - _wlc19j.delta_for(575.0, 1)) < 1e-9
-                  and abs(_wlc19j.delta_for(575.1) - _wlc19j.delta_for(575.1, 2)) < 1e-9,
-                  '')
-            check('19j 范围外钳端点不外推（100 nm → 首点 −0.003）',
-                  _wlc19j.delta_for(100, 1) == -0.003, str(_wlc19j.delta_for(100, 1)))
-            check('19j★ enabled=false → Δ=0（配置一键关停，回到老行为）',
-                  _wlc19j.delta_for(500, 1) != 0.0, '')
-            _d_off = _wlc19j.load()
-            _d_off['enabled'] = False
-            _wlc19j.save(_d_off)
-            check('19j★ 关停后 delta_for=0 / apply 原值透传',
-                  _wlc19j.delta_for(500, 1) == 0.0
-                  and _wlc19j.apply(500)[0] == 500.0, '')
-            _wlc19j.WLCAL_FILE = _wl_file_real          # 恢复真配置再重开
+            # ---- 19j 波长标定修正自动生效（2026-10-19，fun：把标定写进程序）----
+            # wl_cal：五点表（G1 三点插值 / G2 ≈常数），设 W → 设 W−Δ；
+            #   wlcal 标定扫描**不修正**（量原始偏差）；标定完自动回写配置。
+            print()
+        case_19f()
+        def case_19j():
+            nonlocal _f, _m, a, c, e, p
+            print('[19j] 波长标定修正（wl_cal）')
+            import wl_cal as _wlc19j
+            _wl_file_real = _wlc19j.WLCAL_FILE
             _wlc19j.WLCAL_FILE = os.path.join(tmp, u'波长标定.json')
-            os.path.exists(_wlc19j.WLCAL_FILE) and os.remove(_wlc19j.WLCAL_FILE)
-
-            # ② apply
-            _act, _dl, _g = _wlc19j.apply(500)
-            check('19j apply(500) → 实际值 = 500−Δ、段号 1、Δ>0',
-                  abs((500.0 - _act) - _dl) < 1e-9 and _g == 1 and _dl > 0,
-                  'act=%s dl=%s' % (_act, _dl))
-
-            # ③ do_scan 集成：下发值 = 标称 − Δ（fake.wl 记最后一次下发）
-            _fake19j = FakeInstrument()
-            _w19j = make_worker(_fake19j, tmp)
-            _ev19j = []
-            sp_worker.emit = _ev19j.append
-            _w19j.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
-                           'bwth': 14, 'bg_sub': 'none', 'tag': 'wlcal19j'})
-            _done19j = [e for e in _ev19j if e.get('t') == 'scan_done']
-            _dl502 = _wlc19j.delta_for(502, 1)
-            check('19j★ do_scan 下发值 = 标称 − Δ（自动修正生效）',
-                  bool(_done19j) and abs(_fake19j.wl - (502 - _dl502)) < 1e-4,
-                  'fake.wl=%s want=%s' % (_fake19j.wl, 502 - _dl502))
-
-            # ④ do_wlcal 不修正：量的就是原始偏差，下发的必须是标称网格值
-            _fake19k = FakeInstrument()
-            _w19k = make_worker(_fake19k, tmp)
-            _ev19k = []
-            sp_worker.emit = _ev19k.append
-            _w19k.do_wlcal(253.65, 0.4, 0.1)
-            _done19k = [e for e in _ev19k if e.get('t') == 'wlcal']
-            check('19j★ wlcal 标定扫描**不**应用修正（末点下发 = 标称 254.05）',
-                  bool(_done19k) and abs(_fake19k.wl - 254.05) < 1e-4,
-                  'fake.wl=%s' % _fake19k.wl)
-
-            # ⑤ 回写：替换同标称线 / 新线插入对应段 / 落盘生效
-            _msg, _d = _wlc19j.update_from_wlcal(546.07, 0.061)
-            _pts = {round(p[0], 2): p[1] for p in _d['grating1']}
-            check('19j★ 回写替换同标称线的 Δ（546.07 → +0.061）',
-                  _pts.get(546.07) == 0.061 and _msg.find('0.061') >= 0, _msg)
-            _msg2, _d2 = _wlc19j.update_from_wlcal(600.0, 0.05)
-            check('19j 新标称线插入所在段（600 → G2，且不影响 G1）',
-                  any(abs(p[0] - 600.0) < 1e-6 for p in _d2['grating2'])
-                  and not any(abs(p[0] - 600.0) < 1e-6 for p in _d2['grating1']),
-                  _msg2)
-            check('19j 回写落盘后 load 读到的就是新值',
-                  abs(_wlc19j.delta_for(546.07, 1) - 0.061) < 1e-9, '')
-
-            # ⑥ meta/cond 成对：wlcal= 配置版本（铁律：写读成对，用例 29 同款）
-            _ml19j = sp_worker.Worker._meta_line(_w19j, u'波长扫描（光谱）')
-            _pc19j = sp_worker._parse_cond_text(_ml19j)
-            check('19j★ wlcal= 配置版本写进数据头、parse 原样读回（成对维护）',
-                  _pc19j.get('wl_cal') is not None and len(_pc19j['wl_cal']) >= 8,
-                  _ml19j[-140:])
-            check('19j 标定配置进 cond 快照（配置更新会被基线比对提醒）',
-                  'wl_cal' in _w19j._cond_now(), str(_w19j._cond_now()))
-        finally:
-            _wlc19j.WLCAL_FILE = _wl_file_real
-            sp_worker.emit = lambda obj: None
-        # ---- 19k 统一模式控制（2026-10-20，fun 要求：核对 + 优化 + 四类场景跑通）----
-        # 改造前的四个隐患，逐条钉死：
-        #   ① trig_mode 只是登记标签，**不进采集路径**（选 A 也走 B 的自触发时序）；
-        #   ② hv 判据 do_scan / do_tscan 各抄一份，do_darkbase / do_darkscan 一份都没有；
-        #   ③ 每个任务各自现读 json ⇒ 任务中途改配置 = 同一份数据两套口径；
-        #   ④ 模式值非法被 acq_mode() 静默回退默认 ⇒ 判据全程用错且不报错。
-        print('\n[19k] 模式控制矩阵：增压方式×任务 / 触发切换 / 异常模式 / 连续多任务')
-        _opt19k = open(sp_optics.FILE, encoding='utf-8').read()
-        _DONE19K = ('scan_done', 'tscan_done', 'baseline', 'baseline_scan', 'wlcal')
-
-        def _set19k(trig, hv):
-            with open(sp_optics.FILE, 'w', encoding='utf-8') as _f:
-                json.dump({'exit_slit_manual': '25', 'trig_mode': trig,
-                           'hv_mode': hv, 'updated': '', 'note': ''},
-                          _f, ensure_ascii=False)
-
-        def _run19k(fn, trig, hv, **kw):
-            """在指定模式下跑一个任务 → (全部文本, 有没有产出结果事件, worker)"""
-            _set19k(trig, hv)
-            _ev = []
-            sp_worker.emit = _ev.append
-            _w = make_worker(FakeInstrument(), tmp)
+            # ★ 2026-10-20：wl_cal 也进了全局沙箱后，前面的用例（19h）跑 do_wlcal 会
+            #   **自动回写**一份合成配置到这个 tmp 文件；而 19j 要断言的是真机五点表的
+            #   插值结果 ⇒ 先清掉，让 load() 回落到内置默认表 DEFAULT
+            #   （DEFAULT 与真机 波长标定.json 数值一致，见 wl_cal.py 头注释）。
+            if os.path.exists(_wlc19j.WLCAL_FILE):
+                os.remove(_wlc19j.WLCAL_FILE)
             try:
-                getattr(_w, fn)(**kw)
+                # ① 数值：插值 / 钳位 / 分界 / 开关
+                check('19j G1 段中点插值（309.3 nm ≈ 253.65 与 365.02 两线均值 +0.0065）',
+                      abs(_wlc19j.delta_for(309.335, 1) - 0.0065) < 0.002,
+                      str(_wlc19j.delta_for(309.335, 1)))
+                check('19j G2 段 650 nm 处 ≈ +0.09（两点一致，段内近似常数）',
+                      abs(_wlc19j.delta_for(650, 2) - 0.090) < 0.002,
+                      str(_wlc19j.delta_for(650, 2)))
+                check('19j★ 分界 575 nm 归 G1、575.1 归 G2（按段取表，不跨段插值）',
+                      abs(_wlc19j.delta_for(575.0) - _wlc19j.delta_for(575.0, 1)) < 1e-9
+                      and abs(_wlc19j.delta_for(575.1) - _wlc19j.delta_for(575.1, 2)) < 1e-9,
+                      '')
+                check('19j 范围外钳端点不外推（100 nm → 首点 −0.003）',
+                      _wlc19j.delta_for(100, 1) == -0.003, str(_wlc19j.delta_for(100, 1)))
+                check('19j★ enabled=false → Δ=0（配置一键关停，回到老行为）',
+                      _wlc19j.delta_for(500, 1) != 0.0, '')
+                _d_off = _wlc19j.load()
+                _d_off['enabled'] = False
+                _wlc19j.save(_d_off)
+                check('19j★ 关停后 delta_for=0 / apply 原值透传',
+                      _wlc19j.delta_for(500, 1) == 0.0
+                      and _wlc19j.apply(500)[0] == 500.0, '')
+                _wlc19j.WLCAL_FILE = _wl_file_real          # 恢复真配置再重开
+                _wlc19j.WLCAL_FILE = os.path.join(tmp, u'波长标定.json')
+                os.path.exists(_wlc19j.WLCAL_FILE) and os.remove(_wlc19j.WLCAL_FILE)
+
+                # ② apply
+                _act, _dl, _g = _wlc19j.apply(500)
+                check('19j apply(500) → 实际值 = 500−Δ、段号 1、Δ>0',
+                      abs((500.0 - _act) - _dl) < 1e-9 and _g == 1 and _dl > 0,
+                      'act=%s dl=%s' % (_act, _dl))
+
+                # ③ do_scan 集成：下发值 = 标称 − Δ（fake.wl 记最后一次下发）
+                _fake19j = FakeInstrument()
+                _w19j = make_worker(_fake19j, tmp)
+                _ev19j = []
+                sp_worker.emit = _ev19j.append
+                _w19j.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                               'bwth': 14, 'bg_sub': 'none', 'tag': 'wlcal19j'})
+                _done19j = [e for e in _ev19j if e.get('t') == 'scan_done']
+                _dl502 = _wlc19j.delta_for(502, 1)
+                check('19j★ do_scan 下发值 = 标称 − Δ（自动修正生效）',
+                      bool(_done19j) and abs(_fake19j.wl - (502 - _dl502)) < 1e-4,
+                      'fake.wl=%s want=%s' % (_fake19j.wl, 502 - _dl502))
+
+                # ④ do_wlcal 不修正：量的就是原始偏差，下发的必须是标称网格值
+                _fake19k = FakeInstrument()
+                _w19k = make_worker(_fake19k, tmp)
+                _ev19k = []
+                sp_worker.emit = _ev19k.append
+                _w19k.do_wlcal(253.65, 0.4, 0.1)
+                _done19k = [e for e in _ev19k if e.get('t') == 'wlcal']
+                check('19j★ wlcal 标定扫描**不**应用修正（末点下发 = 标称 254.05）',
+                      bool(_done19k) and abs(_fake19k.wl - 254.05) < 1e-4,
+                      'fake.wl=%s' % _fake19k.wl)
+
+                # ⑤ 回写：替换同标称线 / 新线插入对应段 / 落盘生效
+                _msg, _d = _wlc19j.update_from_wlcal(546.07, 0.061)
+                _pts = {round(p[0], 2): p[1] for p in _d['grating1']}
+                check('19j★ 回写替换同标称线的 Δ（546.07 → +0.061）',
+                      _pts.get(546.07) == 0.061 and _msg.find('0.061') >= 0, _msg)
+                _msg2, _d2 = _wlc19j.update_from_wlcal(600.0, 0.05)
+                check('19j 新标称线插入所在段（600 → G2，且不影响 G1）',
+                      any(abs(p[0] - 600.0) < 1e-6 for p in _d2['grating2'])
+                      and not any(abs(p[0] - 600.0) < 1e-6 for p in _d2['grating1']),
+                      _msg2)
+                check('19j 回写落盘后 load 读到的就是新值',
+                      abs(_wlc19j.delta_for(546.07, 1) - 0.061) < 1e-9, '')
+
+                # ⑥ meta/cond 成对：wlcal= 配置版本（铁律：写读成对，用例 29 同款）
+                _ml19j = sp_worker.Worker._meta_line(_w19j, u'波长扫描（光谱）')
+                _pc19j = sp_worker._parse_cond_text(_ml19j)
+                check('19j★ wlcal= 配置版本写进数据头、parse 原样读回（成对维护）',
+                      _pc19j.get('wl_cal') is not None and len(_pc19j['wl_cal']) >= 8,
+                      _ml19j[-140:])
+                check('19j 标定配置进 cond 快照（配置更新会被基线比对提醒）',
+                      'wl_cal' in _w19j._cond_now(), str(_w19j._cond_now()))
             finally:
+                _wlc19j.WLCAL_FILE = _wl_file_real
                 sp_worker.emit = lambda obj: None
-            _msgs = u'\n'.join(e.get('msg', '') for e in _ev)
-            _done = bool([e for e in _ev if e.get('t') in _DONE19K])
-            return _msgs, _done, _w
+            # ---- 19k 统一模式控制（2026-10-20，fun 要求：核对 + 优化 + 四类场景跑通）----
+            # 改造前的四个隐患，逐条钉死：
+            #   ① trig_mode 只是登记标签，**不进采集路径**（选 A 也走 B 的自触发时序）；
+            #   ② hv 判据 do_scan / do_tscan 各抄一份，do_darkbase / do_darkscan 一份都没有；
+            #   ③ 每个任务各自现读 json ⇒ 任务中途改配置 = 同一份数据两套口径；
+            #   ④ 模式值非法被 acq_mode() 静默回退默认 ⇒ 判据全程用错且不报错。
+            print('\n[19k] 模式控制矩阵：增压方式×任务 / 触发切换 / 异常模式 / 连续多任务')
+            _opt19k = open(sp_optics.FILE, encoding='utf-8').read()
+            _DONE19K = ('scan_done', 'tscan_done', 'baseline', 'baseline_scan', 'wlcal')
 
-        try:
-            # ===== 场景 1：增压方式 × 测试类型 矩阵 =====
-            # 连续谱(scan) / 单点(tscan) / 暗本底(darkbase·darkscan) / 标定(wlcal)
-            _m, _d, _w = _run19k('do_scan', 'B', 'remote',
-                                 cfg={'start': 500, 'stop': 502, 'step': 1,
-                                      'nrec': 1, 'bwth': 14})
-            check('19k① remote × 连续谱扫描：跑完并回执模式组合',
-                  _d and u'本次模式：触发=B' in _m and u'增压=remote' in _m, _m[-120:])
+            def _set19k(trig, hv):
+                with open(sp_optics.FILE, 'w', encoding='utf-8') as _f:
+                    json.dump({'exit_slit_manual': '25', 'trig_mode': trig,
+                               'hv_mode': hv, 'updated': '', 'note': ''},
+                              _f, ensure_ascii=False)
 
-            _m, _d, _w = _run19k('do_tscan', 'B', 'remote',
-                                 cfg={'wl': 'cur', 'n': 3, 'nrec': 1, 'bwth': 14})
-            check('19k① remote × 单点时间扫描：跑完并回执模式组合',
-                  _d and u'本次模式：触发=B' in _m, _m[-120:])
+            def _run19k(fn, trig, hv, **kw):
+                """在指定模式下跑一个任务 → (全部文本, 有没有产出结果事件, worker)"""
+                _set19k(trig, hv)
+                _ev = []
+                sp_worker.emit = _ev.append
+                _w = make_worker(FakeInstrument(), tmp)
+                try:
+                    getattr(_w, fn)(**kw)
+                finally:
+                    sp_worker.emit = lambda obj: None
+                _msgs = u'\n'.join(e.get('msg', '') for e in _ev)
+                _done = bool([e for e in _ev if e.get('t') in _DONE19K])
+                return _msgs, _done, _w
 
-            _m, _d, _w = _run19k('do_darkbase', 'B', 'remote', n=4)
-            check('19k①★ remote × 暗本底：跑完且**有**模式回执（改造前这里一份判据都没有）',
-                  _d and u'本次模式：触发=B' in _m, _m[-120:])
-
-            # ⚠ 至少 3 点 —— 少于 3 点 darkscan 会判"有效点太少"不落基线（那是既有口径）
-            _m, _d, _w = _run19k('do_darkscan', 'B', 'remote',
-                                 start=500, stop=510, step=5, nrec=1, bwth=14)
-            check('19k①★ remote × 暗本底扫描：同样有模式回执',
-                  _d and u'本次模式：触发=B' in _m, _m[-120:])
-
-            # local + 已登记 → 四类任务都该跑完，且数据头/判据认登记值
-            _m, _d, _w = _run19k('do_scan', 'B', 'local',
-                                 cfg={'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
-                                      'bwth': 14, 'hv_manual': -1000})
-            check('19k① local（已登记）× 连续谱：跑完且认登记值',
-                  _d and u'实际高压已登记 -1000 V' in _m, _m[-120:])
-            check('19k①★ local 已登记时**不报**"无增益"（登记值才是真高压）',
-                  u'无增益' not in _m, _m[-120:])
-
-            _m, _d, _w = _run19k('do_darkbase', 'B', 'local', n=4, hv_manual=-1000)
-            check('19k① local（已登记）× 暗本底：跑完且认登记值',
-                  _d and u'实际高压已登记 -1000 V' in _m, _m[-120:])
-
-            # local + 未登记 → 提醒但继续（fun 2026-10-07 只提醒不拦）；
-            #   唯一例外是 wlcal（要拿真实信号做基准）→ 硬拒
-            _m, _d, _w = _run19k('do_scan', 'B', 'local',
-                                 cfg={'start': 500, 'stop': 502, 'step': 1,
-                                      'nrec': 1, 'bwth': 14})
-            check('19k① local 未登记 × 扫描：提醒"读不到真实高压"但继续（不拦）',
-                  _d and u'读不到真实高压' in _m and u'残留值' in _m, _m[-120:])
-
-            _m, _d, _w = _run19k('do_wlcal', 'B', 'local',
-                                 center=253.65, span=0.2, step=0.1)
-            check('19k①★ local 未登记 × 标定：**硬拒**（标定要可信高压，宁可不跑）',
-                  not _d and u'不启动' in _m, _m[-120:])
-
-            _m, _d, _w = _run19k('do_wlcal', 'B', 'local',
-                                 center=253.65, span=0.2, step=0.1, hv_manual=-1000)
-            check('19k① local 已登记 × 标定：放行并跑完',
-                  _d and u'实际高压已登记 -1000 V' in _m, _m[-120:])
-
-            # remote + 误带 hv_manual → 必须明说"已忽略"（改造前完全静默）
-            _m, _d, _w = _run19k('do_scan', 'B', 'remote',
-                                 cfg={'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
-                                      'bwth': 14, 'hv_manual': -1000})
-            check('19k①★ remote 下误带 hv_manual：明说"已被忽略"（原来静默丢弃）',
-                  u'已被忽略' in _m, _m[-120:])
-
-            # ===== 场景 2：自触发 / 外部触发切换 =====
-            _m, _d, _w = _run19k('do_scan', 'A', 'remote',
-                                 cfg={'start': 500, 'stop': 502, 'step': 1,
-                                      'nrec': 1, 'bwth': 14})
-            check('19k②★ 模式 A：开跑前明说"不再发 AUX1 门控脉冲"',
-                  u'不再发 AUX1 门控脉冲' in _m, _m[-140:])
-            check('19k② 模式 A：**不**报模式 B 的"时间轴无物理零点"（不背别人的帽子）',
-                  u'时间轴无物理零点' not in _m, _m[-140:])
-
-            # 模式 A 的采集时序必须真的换了：不再下发 AUX1 ±5 脉冲
-            _set19k('A', 'remote')
-            _fk_a = FakeInstrument()
-            _w_a = make_worker(_fk_a, tmp)
-            _w_a._task_mode_begin(u'测试')
-            _w_a.read_records(1)
-            _a1_a = [c for c in _fk_a.wr_log if c.startswith('AUX1')]
-            check('19k②★ 模式 A 采集**不下发** AUX1 门控脉冲（避免与外部 TTL 抢线）',
-                  'AUX1 5' not in _a1_a and 'AUX1 -5' not in _a1_a, str(_a1_a))
-            _set19k('B', 'remote')
-            _fk_b = FakeInstrument()
-            _w_b = make_worker(_fk_b, tmp)
-            _w_b._task_mode_begin(u'测试')
-            _w_b.read_records(1)
-            _a1_b = [c for c in _fk_b.wr_log if c.startswith('AUX1')]
-            check('19k②★ 模式 B 采集时序不变（AUX1 ±5 门控照旧，不许改坏老路径）',
-                  'AUX1 5' in _a1_b and 'AUX1 -5' in _a1_b, str(_a1_b))
-
-            # ===== 场景 3：异常 / 无效模式 → 提示并中断 =====
-            _m, _d, _w = _run19k('do_scan', 'X', 'remote',
-                                 cfg={'start': 500, 'stop': 502, 'step': 1,
-                                      'nrec': 1, 'bwth': 14})
-            check('19k③★ 触发方式写错（X）：报出来且**不启动**（不许静默当 B 跑）',
-                  not _d and u'不是合法值' in _m and u'不启动' in _m, _m[-140:])
-
-            _m, _d, _w = _run19k('do_scan', 'B', 'LOCAL',
-                                 cfg={'start': 500, 'stop': 502, 'step': 1,
-                                      'nrec': 1, 'bwth': 14})
-            check('19k③ 增压方式大小写/拼错（LOCAL）：归一化能认（不误报非法）',
-                  _d and u'不是合法值' not in _m, _m[-140:])
-
-            _m, _d, _w = _run19k('do_scan', 'B', 'auto',
-                                 cfg={'start': 500, 'stop': 502, 'step': 1,
-                                      'nrec': 1, 'bwth': 14})
-            check('19k③★ 增压方式野值（auto）：报出来且不启动',
-                  not _d and u'不是合法值' in _m, _m[-140:])
-
-            # mode 命令：脚本直连也能确认并写入（严格校验 + 回读核对）
-            _set19k('B', 'remote')
-            _ev19k = []
-            sp_worker.emit = _ev19k.append
             try:
-                sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'mode:trig=A,hv=local')
-                _mcmd = u'\n'.join(e.get('msg', '') for e in _ev19k)
+                # ===== 场景 1：增压方式 × 测试类型 矩阵 =====
+                # 连续谱(scan) / 单点(tscan) / 暗本底(darkbase·darkscan) / 标定(wlcal)
+                _m, _d, _w = _run19k('do_scan', 'B', 'remote',
+                                     cfg={'start': 500, 'stop': 502, 'step': 1,
+                                          'nrec': 1, 'bwth': 14})
+                check('19k① remote × 连续谱扫描：跑完并回执模式组合',
+                      _d and u'本次模式：触发=B' in _m and u'增压=remote' in _m, _m[-120:])
+
+                _m, _d, _w = _run19k('do_tscan', 'B', 'remote',
+                                     cfg={'wl': 'cur', 'n': 3, 'nrec': 1, 'bwth': 14})
+                check('19k① remote × 单点时间扫描：跑完并回执模式组合',
+                      _d and u'本次模式：触发=B' in _m, _m[-120:])
+
+                _m, _d, _w = _run19k('do_darkbase', 'B', 'remote', n=4)
+                check('19k①★ remote × 暗本底：跑完且**有**模式回执（改造前这里一份判据都没有）',
+                      _d and u'本次模式：触发=B' in _m, _m[-120:])
+
+                # ⚠ 至少 3 点 —— 少于 3 点 darkscan 会判"有效点太少"不落基线（那是既有口径）
+                _m, _d, _w = _run19k('do_darkscan', 'B', 'remote',
+                                     start=500, stop=510, step=5, nrec=1, bwth=14)
+                check('19k①★ remote × 暗本底扫描：同样有模式回执',
+                      _d and u'本次模式：触发=B' in _m, _m[-120:])
+
+                # local + 已登记 → 四类任务都该跑完，且数据头/判据认登记值
+                _m, _d, _w = _run19k('do_scan', 'B', 'local',
+                                     cfg={'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                                          'bwth': 14, 'hv_manual': -1000})
+                check('19k① local（已登记）× 连续谱：跑完且认登记值',
+                      _d and u'实际高压已登记 -1000 V' in _m, _m[-120:])
+                check('19k①★ local 已登记时**不报**"无增益"（登记值才是真高压）',
+                      u'无增益' not in _m, _m[-120:])
+
+                _m, _d, _w = _run19k('do_darkbase', 'B', 'local', n=4, hv_manual=-1000)
+                check('19k① local（已登记）× 暗本底：跑完且认登记值',
+                      _d and u'实际高压已登记 -1000 V' in _m, _m[-120:])
+
+                # local + 未登记 → 提醒但继续（fun 2026-10-07 只提醒不拦）；
+                #   唯一例外是 wlcal（要拿真实信号做基准）→ 硬拒
+                _m, _d, _w = _run19k('do_scan', 'B', 'local',
+                                     cfg={'start': 500, 'stop': 502, 'step': 1,
+                                          'nrec': 1, 'bwth': 14})
+                check('19k① local 未登记 × 扫描：提醒"读不到真实高压"但继续（不拦）',
+                      _d and u'读不到真实高压' in _m and u'残留值' in _m, _m[-120:])
+
+                _m, _d, _w = _run19k('do_wlcal', 'B', 'local',
+                                     center=253.65, span=0.2, step=0.1)
+                check('19k①★ local 未登记 × 标定：**硬拒**（标定要可信高压，宁可不跑）',
+                      not _d and u'不启动' in _m, _m[-120:])
+
+                _m, _d, _w = _run19k('do_wlcal', 'B', 'local',
+                                     center=253.65, span=0.2, step=0.1, hv_manual=-1000)
+                check('19k① local 已登记 × 标定：放行并跑完',
+                      _d and u'实际高压已登记 -1000 V' in _m, _m[-120:])
+
+                # remote + 误带 hv_manual → 必须明说"已忽略"（改造前完全静默）
+                _m, _d, _w = _run19k('do_scan', 'B', 'remote',
+                                     cfg={'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                                          'bwth': 14, 'hv_manual': -1000})
+                check('19k①★ remote 下误带 hv_manual：明说"已被忽略"（原来静默丢弃）',
+                      u'已被忽略' in _m, _m[-120:])
+
+                # ===== 场景 2：自触发 / 外部触发切换 =====
+                _m, _d, _w = _run19k('do_scan', 'A', 'remote',
+                                     cfg={'start': 500, 'stop': 502, 'step': 1,
+                                          'nrec': 1, 'bwth': 14})
+                check('19k②★ 模式 A：开跑前明说"不再发 AUX1 门控脉冲"',
+                      u'不再发 AUX1 门控脉冲' in _m, _m[-140:])
+                check('19k② 模式 A：**不**报模式 B 的"时间轴无物理零点"（不背别人的帽子）',
+                      u'时间轴无物理零点' not in _m, _m[-140:])
+
+                # 模式 A 的采集时序必须真的换了：不再下发 AUX1 ±5 脉冲
+                _set19k('A', 'remote')
+                _fk_a = FakeInstrument()
+                _w_a = make_worker(_fk_a, tmp)
+                _w_a._task_mode_begin(u'测试')
+                _w_a.read_records(1)
+                _a1_a = [c for c in _fk_a.wr_log if c.startswith('AUX1')]
+                check('19k②★ 模式 A 采集**不下发** AUX1 门控脉冲（避免与外部 TTL 抢线）',
+                      'AUX1 5' not in _a1_a and 'AUX1 -5' not in _a1_a, str(_a1_a))
+                _set19k('B', 'remote')
+                _fk_b = FakeInstrument()
+                _w_b = make_worker(_fk_b, tmp)
+                _w_b._task_mode_begin(u'测试')
+                _w_b.read_records(1)
+                _a1_b = [c for c in _fk_b.wr_log if c.startswith('AUX1')]
+                check('19k②★ 模式 B 采集时序不变（AUX1 ±5 门控照旧，不许改坏老路径）',
+                      'AUX1 5' in _a1_b and 'AUX1 -5' in _a1_b, str(_a1_b))
+
+                # ===== 场景 3：异常 / 无效模式 → 提示并中断 =====
+                _m, _d, _w = _run19k('do_scan', 'X', 'remote',
+                                     cfg={'start': 500, 'stop': 502, 'step': 1,
+                                          'nrec': 1, 'bwth': 14})
+                check('19k③★ 触发方式写错（X）：报出来且**不启动**（不许静默当 B 跑）',
+                      not _d and u'不是合法值' in _m and u'不启动' in _m, _m[-140:])
+
+                _m, _d, _w = _run19k('do_scan', 'B', 'LOCAL',
+                                     cfg={'start': 500, 'stop': 502, 'step': 1,
+                                          'nrec': 1, 'bwth': 14})
+                check('19k③ 增压方式大小写/拼错（LOCAL）：归一化能认（不误报非法）',
+                      _d and u'不是合法值' not in _m, _m[-140:])
+
+                _m, _d, _w = _run19k('do_scan', 'B', 'auto',
+                                     cfg={'start': 500, 'stop': 502, 'step': 1,
+                                          'nrec': 1, 'bwth': 14})
+                check('19k③★ 增压方式野值（auto）：报出来且不启动',
+                      not _d and u'不是合法值' in _m, _m[-140:])
+
+                # mode 命令：脚本直连也能确认并写入（严格校验 + 回读核对）
+                _set19k('B', 'remote')
+                _ev19k = []
+                sp_worker.emit = _ev19k.append
+                try:
+                    sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'mode:trig=A,hv=local')
+                    _mcmd = u'\n'.join(e.get('msg', '') for e in _ev19k)
+                finally:
+                    sp_worker.emit = lambda obj: None
+                check('19k③★ mode 命令能显式确认并写入（回读核对一致）',
+                      u'已确认并写入' in _mcmd and u'触发=A' in _mcmd and u'增压=local' in _mcmd,
+                      _mcmd[-140:])
+                _ev19k = []
+                sp_worker.emit = _ev19k.append
+                try:
+                    sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'mode:trig=Z')
+                    _mbad = u'\n'.join(e.get('msg', '') for e in _ev19k)
+                finally:
+                    sp_worker.emit = lambda obj: None
+                check('19k③★ mode 命令写非法值：拒绝且不落盘',
+                      u'不是合法值' in _mbad and u'未写入' in _mbad, _mbad[-140:])
+
+                # Local 下走 hv: 设高压必须被拒（AUX2 不控压，写了只是假数）
+                _set19k('B', 'local')
+                _ev19k = []
+                sp_worker.emit = _ev19k.append
+                try:
+                    sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'hv:-1000')
+                    _mhv = u'\n'.join(e.get('msg', '') for e in _ev19k)
+                finally:
+                    sp_worker.emit = lambda obj: None
+                check('19k③★ Local 下 hv:-1000 被拒（AUX2 不控压，写了只留假数）',
+                      u'AUX2 不控制高压' in _mhv, _mhv[-140:])
+                _ev19k = []
+                sp_worker.emit = _ev19k.append
+                try:
+                    sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'hv:0')
+                    _mhv0 = u'\n'.join(e.get('msg', '') for e in _ev19k)
+                finally:
+                    sp_worker.emit = lambda obj: None
+                check('19k③★ Local 下 hv:0 **放行**（归零是安全动作，看门狗靠它断电）',
+                      u'AUX2 不控制高压' not in _mhv0, _mhv0[-140:])
+                _ev19k = []
+                sp_worker.emit = _ev19k.append
+                try:
+                    sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'hv:abc')
+                    _mhv2 = u'\n'.join(e.get('msg', '') for e in _ev19k)
+                finally:
+                    sp_worker.emit = lambda obj: None
+                check('19k③★ hv:abc 给出可读报错（原来裸 float 抛异常，报成"命令异常"）',
+                      u'不是合法数值' in _mhv2, _mhv2[-120:])
+
+                # ===== 场景 4：连续多次测试的模式状态一致性 =====
+                _set19k('B', 'remote')
+                _w4 = make_worker(FakeInstrument(), tmp)
+                _snap = []
+                for _cfg in ({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1, 'bwth': 14},
+                             {'start': 500, 'stop': 501, 'step': 1, 'nrec': 1, 'bwth': 14,
+                              'hv_manual': -1000}):
+                    _w4.do_scan(_cfg)
+                    _snap.append((_w4.trig_mode, _w4.hv_mode, _w4.hv_manual,
+                                  _w4.mode_locked))
+                check('19k④★ 连续两次扫描后模式状态完全复位（不带入上一次的登记高压）',
+                      _snap[0] == _snap[1] == ('B', 'remote', 0.0, False), str(_snap))
+
+                # 任务中途改配置：判据必须仍按**开跑时的快照**（不许前半段一套后半段一套）
+                _set19k('B', 'remote')
+                _w4b = make_worker(FakeInstrument(), tmp)
+                _seq = []
+
+                _orig_begin = _w4b._task_mode_begin
+
+                def _spy_begin(what, **kw):
+                    _r = _orig_begin(what, **kw)
+                    _seq.append((_w4b.trig_mode, _w4b.hv_mode))
+                    _set19k('A', 'local')     # 闸门拍完立刻改盘，模拟"中途被改"
+                    _seq.append((_w4b.trig_mode, _w4b.hv_mode))
+                    return _r
+
+                _w4b._task_mode_begin = _spy_begin
+                _w4b.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1, 'bwth': 14})
+                check('19k④★ 任务中途改 光学条件.json：判据仍按开跑时的快照（不被改串）',
+                      _seq and _seq[0] == ('B', 'remote') and _seq[1] == ('B', 'remote'),
+                      str(_seq))
             finally:
+                with open(sp_optics.FILE, 'w', encoding='utf-8') as _f:
+                    _f.write(_opt19k)
                 sp_worker.emit = lambda obj: None
-            check('19k③★ mode 命令能显式确认并写入（回读核对一致）',
-                  u'已确认并写入' in _mcmd and u'触发=A' in _mcmd and u'增压=local' in _mcmd,
-                  _mcmd[-140:])
-            _ev19k = []
-            sp_worker.emit = _ev19k.append
+            # ---------- 用例 20：2026-10-07 P0 三项修复的回归（别再退化）----------
+            # 这三项都是"看起来没事、实际功能已废/有安全隐患"的类型：
+            #   ① emit({...}, tag='ok') → TypeError，整段收尾事件丢失
+            #   ② 控制命令走队列 → 长任务堵住，GUI 三个按钮失效
+            #   ③ do_hv 无上限 → hv:-9999 会把 PMT 打到 −13800 V
+            print('\n用例 20：P0 修复回归')
+            _emit20 = sp_worker.emit
+
+            def _mk_fv20(w):
+                """让 AUX2? 回一个稳定的 −1000 V 对应电平，其余查询走假仪器原实现"""
+                _fv = w.fv
+                return lambda c: (-1000.0 / sp_worker.HV_SCALE if c == 'AUX2?' else _fv(c))
+
             try:
-                sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'mode:trig=Z')
-                _mbad = u'\n'.join(e.get('msg', '') for e in _ev19k)
-            finally:
-                sp_worker.emit = lambda obj: None
-            check('19k③★ mode 命令写非法值：拒绝且不落盘',
-                  u'不是合法值' in _mbad and u'未写入' in _mbad, _mbad[-140:])
-
-            # Local 下走 hv: 设高压必须被拒（AUX2 不控压，写了只是假数）
-            _set19k('B', 'local')
-            _ev19k = []
-            sp_worker.emit = _ev19k.append
-            try:
-                sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'hv:-1000')
-                _mhv = u'\n'.join(e.get('msg', '') for e in _ev19k)
-            finally:
-                sp_worker.emit = lambda obj: None
-            check('19k③★ Local 下 hv:-1000 被拒（AUX2 不控压，写了只留假数）',
-                  u'AUX2 不控制高压' in _mhv, _mhv[-140:])
-            _ev19k = []
-            sp_worker.emit = _ev19k.append
-            try:
-                sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'hv:0')
-                _mhv0 = u'\n'.join(e.get('msg', '') for e in _ev19k)
-            finally:
-                sp_worker.emit = lambda obj: None
-            check('19k③★ Local 下 hv:0 **放行**（归零是安全动作，看门狗靠它断电）',
-                  u'AUX2 不控制高压' not in _mhv0, _mhv0[-140:])
-            _ev19k = []
-            sp_worker.emit = _ev19k.append
-            try:
-                sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'hv:abc')
-                _mhv2 = u'\n'.join(e.get('msg', '') for e in _ev19k)
-            finally:
-                sp_worker.emit = lambda obj: None
-            check('19k③★ hv:abc 给出可读报错（原来裸 float 抛异常，报成"命令异常"）',
-                  u'不是合法数值' in _mhv2, _mhv2[-120:])
-
-            # ===== 场景 4：连续多次测试的模式状态一致性 =====
-            _set19k('B', 'remote')
-            _w4 = make_worker(FakeInstrument(), tmp)
-            _snap = []
-            for _cfg in ({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1, 'bwth': 14},
-                         {'start': 500, 'stop': 501, 'step': 1, 'nrec': 1, 'bwth': 14,
-                          'hv_manual': -1000}):
-                _w4.do_scan(_cfg)
-                _snap.append((_w4.trig_mode, _w4.hv_mode, _w4.hv_manual,
-                              _w4.mode_locked))
-            check('19k④★ 连续两次扫描后模式状态完全复位（不带入上一次的登记高压）',
-                  _snap[0] == _snap[1] == ('B', 'remote', 0.0, False), str(_snap))
-
-            # 任务中途改配置：判据必须仍按**开跑时的快照**（不许前半段一套后半段一套）
-            _set19k('B', 'remote')
-            _w4b = make_worker(FakeInstrument(), tmp)
-            _seq = []
-
-            _orig_begin = _w4b._task_mode_begin
-
-            def _spy_begin(what, **kw):
-                _r = _orig_begin(what, **kw)
-                _seq.append((_w4b.trig_mode, _w4b.hv_mode))
-                _set19k('A', 'local')     # 闸门拍完立刻改盘，模拟"中途被改"
-                _seq.append((_w4b.trig_mode, _w4b.hv_mode))
-                return _r
-
-            _w4b._task_mode_begin = _spy_begin
-            _w4b.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1, 'bwth': 14})
-            check('19k④★ 任务中途改 光学条件.json：判据仍按开跑时的快照（不被改串）',
-                  _seq and _seq[0] == ('B', 'remote') and _seq[1] == ('B', 'remote'),
-                  str(_seq))
-        finally:
-            with open(sp_optics.FILE, 'w', encoding='utf-8') as _f:
-                _f.write(_opt19k)
-            sp_worker.emit = lambda obj: None
-        # ---------- 用例 20：2026-10-07 P0 三项修复的回归（别再退化）----------
-        # 这三项都是"看起来没事、实际功能已废/有安全隐患"的类型：
-        #   ① emit({...}, tag='ok') → TypeError，整段收尾事件丢失
-        #   ② 控制命令走队列 → 长任务堵住，GUI 三个按钮失效
-        #   ③ do_hv 无上限 → hv:-9999 会把 PMT 打到 −13800 V
-        print('\n用例 20：P0 修复回归')
-        _emit20 = sp_worker.emit
-
-        def _mk_fv20(w):
-            """让 AUX2? 回一个稳定的 −1000 V 对应电平，其余查询走假仪器原实现"""
-            _fv = w.fv
-            return lambda c: (-1000.0 / sp_worker.HV_SCALE if c == 'AUX2?' else _fv(c))
-
-        try:
-            # ---- 20a emit 只接受一个参数 ----
-            sig20 = inspect.signature(sp_worker.emit)
-            check('20a emit() 只接受 1 个参数（tag= 必须写进 dict，不能用第二实参）',
-                  len(sig20.parameters) == 1, '实际 %d 个' % len(sig20.parameters))
-            bad20 = []
-            for fn20 in ('py32/sp_worker.py', 'py32/spectro_daemon.py',
-                         'py32/spectro_console.py', 'sp_gui.py'):
-                p20 = os.path.join(BASE, fn20.replace('/', os.sep))
-                if not os.path.exists(p20):
-                    continue
-                for i20, ln20 in enumerate(
-                        io.open(p20, encoding='utf-8').read().splitlines(), 1):
-                    s20 = ln20.strip()
-                    if s20.startswith('#'):
+                # ---- 20a emit 只接受一个参数 ----
+                sig20 = inspect.signature(sp_worker.emit)
+                check('20a emit() 只接受 1 个参数（tag= 必须写进 dict，不能用第二实参）',
+                      len(sig20.parameters) == 1, '实际 %d 个' % len(sig20.parameters))
+                bad20 = []
+                for fn20 in ('py32/sp_worker.py', 'py32/spectro_daemon.py',
+                             'py32/spectro_console.py', 'sp_gui.py'):
+                    p20 = os.path.join(BASE, fn20.replace('/', os.sep))
+                    if not os.path.exists(p20):
                         continue
-                    if re.search(r'emit\(.*\}\s*,\s*tag\s*=', ln20):
-                        bad20.append('%s:%d' % (fn20, i20))
-            check('20a 全仓无 emit({...}, tag=) 形式的调用',
-                  not bad20, '仍在：%s' % ', '.join(bad20))
-
-            # ---- 20b 控制命令由 apply_control 就地生效（不进队列）----
-            check('20b apply_control 存在（worker 与 daemon 共用的唯一实现）',
-                  hasattr(sp_worker, 'apply_control'))
-            w20 = sp_worker.Worker()
-            sp_worker.emit = lambda obj: None
-            a20, t20 = w20.abort_seq, w20.terminate_seq
-            check('20b cancel → abort_seq+1 且返回 True（已消费，不该再入队）',
-                  sp_worker.apply_control(w20, 'cancel') is True
-                  and w20.abort_seq == a20 + 1)
-            check('20b cancel 不动 terminate_seq（两套计数器互不干扰）',
-                  w20.terminate_seq == t20)
-            check('20b terminate → 只动 terminate_seq，且不动 abort_seq',
-                  sp_worker.apply_control(w20, 'terminate') is True
-                  and w20.terminate_seq == t20 + 1 and w20.abort_seq == a20 + 1)
-            p20f = w20.pause_req
-            check('20b pause → pause_req 翻转（再调一次翻回来）',
-                  sp_worker.apply_control(w20, 'pause') is True
-                  and w20.pause_req is (not p20f)
-                  and sp_worker.apply_control(w20, 'pause') is True
-                  and w20.pause_req is p20f)
-            check('20b 普通命令返回 False（必须继续交给 dispatch）',
-                  sp_worker.apply_control(w20, 'scan:start=200,stop=202') is False)
-            # daemon 必须在 push 之前就地处理，否则会被长任务堵死
-            src20d = io.open(os.path.join(BASE, 'py32', 'spectro_daemon.py'),
-                             encoding='utf-8').read()
-            check('20b★ daemon 在 hub.push 之前先 apply_control（控制命令不入队列）',
-                  'apply_control' in src20d
-                  and src20d.index('apply_control') < src20d.rindex('hub.push(cmd)'))
-
-            # ---- 20c do_hv 高压上限校验 ----
-            ev20, fake20 = [], FakeInstrument()
-            w20c = make_worker(fake20, tmp)
-            w20c.fv = _mk_fv20(w20c)
-            sp_worker.emit = ev20.append
-            w20c.do_hv(-9999)
-            wrote20 = [c for c in fake20.wr_log if c.startswith('AUX2')]
-            check('20c★ do_hv 超限被拒绝（一个字节都没写进 AUX2）',
-                  not wrote20, '实际写了 %r' % wrote20)
-            check('20c 拒绝时发的是红色 issue（不是普通 log）',
-                  any(e.get('t') == 'issue' for e in ev20))
-            ev20b, fake20b = [], FakeInstrument()
-            w20c2 = make_worker(fake20b, tmp)
-            w20c2.fv = _mk_fv20(w20c2)
-            sp_worker.emit = ev20b.append
-            w20c2.do_hv(-1000)          # 正常值必须照常放行
-            wrote20b = [c for c in fake20b.wr_log if c.startswith('AUX2')]
-            check('20c 正常值（−1000 V）仍放行且换算正确（AUX2≈%.2f）'
-                  % (1000.0 / sp_worker.HV_SCALE),
-                  len(wrote20b) == 1
-                  and abs(float(wrote20b[0].split()[1])
-                          - 1000.0 / sp_worker.HV_SCALE) < 0.01,
-                  '实际 %r' % wrote20b)
-            # GUI 侧必须有限制，不能让人随便填
-            src20g = io.open(os.path.join(BASE, 'sp_gui.py'),
-                             encoding='utf-8').read()
-            args20 = re.findall(r'(?<!def )do_hv\(([^)]*)\)', src20g)  # 排除 def 那一行
-            check('20c GUI 侧高压只给固定的 −1000 V / 0 V 两个按钮（无自由输入框）',
-                  bool(args20)
-                  and all(a.strip() in ('-1000', '0', 'v') for a in args20),
-                  '实际调用：%r' % args20)
-        finally:
-            sp_worker.emit = _emit20
-
-        # ---------- 用例 21：长任务统一生命周期（@long_task）----------
-        # 背景：daemon 的高压看门狗靠 `task_running` 判断"现在能不能归零高压"。
-        #   此前 8 条会持续采集的任务里只有 3 条手工置了标志，另外 5 条没有 ⇒
-        #   客户端一断连，8 秒后高压被归零，任务却还在跑，
-        #   后面所有点都是"无增益"的假数据**且不报错**。
-        #   现在改由 @long_task 装饰器统一管（配对只写一次，新任务不会漏）。
-        print()
-        print('[21] 长任务统一生命周期：task_running 置位/清零 + 看门狗让路')
-
-        LONG7 = ('do_scan', 'do_tscan', 'do_darkscan', 'do_darkbase',
-                 'do_wlcal', 'do_chain_check', 'do_aux1_test')
-        notag = [n for n in LONG7
-                 if not getattr(getattr(sp_worker.Worker, n, None),
-                                '_is_long_task', False)]
-        check('21a 7 条长任务全部带 @long_task（看门狗才不会误归零高压）',
-              not notag, '缺失：%s' % notag)
-
-        inside21 = []
-        for _n in LONG7:
-            _s = _insp.getsource(getattr(sp_worker.Worker, _n))
-            _body = _s.split('\n', 1)[1] if _s.lstrip().startswith('@') else _s
-            if re.search(r'self\.task_running\s*=', _body):
-                inside21.append(_n)
-        check('21b 长任务函数体内不再手工置位（装饰器是唯一来源，避免两套机制）',
-              not inside21, '仍在手工置位：%s' % inside21)
-
-        w21 = make_worker(FakeInstrument(), tmp)
-        seen21 = []
-        _ro21 = w21.read_once
-
-        def ro21():
-            seen21.append(w21.task_running)
-            return _ro21()
-        w21.read_once = ro21
-        sp_worker.emit = lambda o: None
-        w21.do_darkbase(n=4)
-        check('21c 任务进行中 task_running=True（看门狗会据此让路）',
-              bool(seen21) and all(seen21), str(seen21))
-        check('21c 任务正常结束后 task_running 自动清零',
-              w21.task_running is False, str(w21.task_running))
-
-        w21b = make_worker(FakeInstrument(), tmp)
-
-        def boom21():
-            raise RuntimeError('boom')
-        w21b.read_once = boom21
-        try:
-            w21b.do_darkbase(n=3)
-        except RuntimeError:
-            pass
-        check('21d 任务抛异常时也必须清零（否则高压永远不归零 = 危险）',
-              w21b.task_running is False, str(w21b.task_running))
-
-        class _T21(object):
-            task_running = False
-
-            @sp_worker.long_task
-            def inner(self):
-                return self.task_running
-        t21 = _T21()
-        r_inner = t21.inner()
-        t21.task_running = True          # 模拟"外层已在长任务里"
-        t21.inner()
-        check('21e 嵌套安全：内层退出恢复外层的值，不提前清零',
-              r_inner is True and t21.task_running is True)
-
-        src_d21 = io.open(os.path.join(BASE, 'py32', 'spectro_daemon.py'),
-                          encoding='utf-8').read()
-        seg21 = src_d21[src_d21.find('def watchdog'):]
-        check('21f daemon 看门狗把光路监测也算作"忙"（mon[\'on\'] 时不归零）',
-              'mon' in seg21 and "'on'" in seg21 and 'busy' in seg21)
-
-        # ---------- 用例 22：文件名 = 秒级时间戳 + 冲突不覆盖 ----------
-        # 背景：原来只到分钟（%Y%m%d_%H%M），同一分钟连跑两次会算到同一个文件名，
-        #   而各任务分别用 'w'（覆盖）或 'a'（续写）打开 ⇒ 静默数据损坏。
-        print()
-        print('[22] 数据文件名：秒级时间戳 + 已存在自动改名（绝不覆盖）')
-
-        st22 = sp_worker._stamp()
-        check('22a 时间戳精确到秒（YYYYmmdd_HHMMSS）',
-              len(st22) == 15 and st22[8] == '_' and st22.replace('_', '').isdigit(),
-              st22)
-        src_scan22 = _insp.getsource(sp_worker.Worker.do_scan)
-        check('22a 四个数据任务都改用了 _stamp()（不再有 %Y%m%d_%H%M）',
-              '%Y%m%d_%H%M\')' not in io.open(
-                  os.path.join(BASE, 'py32', 'sp_worker.py'),
-                  encoding='utf-8').read())
-
-        p22 = os.path.join(tmp, 'spectrum_20260101_000000.csv')
-        with io.open(p22, 'w', encoding='utf-8') as f:
-            f.write('x')
-        p22b = sp_worker.unique_path(p22)
-        check('22b 已存在 → 落到 _2 后缀，原文件内容不动',
-              p22b.endswith('spectrum_20260101_000000_2.csv')
-              and os.path.getsize(p22) == 1, os.path.basename(p22b))
-        with io.open(p22b, 'w', encoding='utf-8') as f:
-            f.write('y')
-        check('22c 连续冲突继续递增（_3），不会覆盖 _2',
-              sp_worker.unique_path(p22).endswith('_3.csv'))
-
-        w22 = make_worker(FakeInstrument(), tmp)
-        for _ in range(2):
-            w22.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
-                         'bg_sub': 0, 'tag': 'uniq22'})
-        # 注意：撞车那次文件名是 ..._uniq22_2.csv，所以用 in 而不是 endswith
-        files22 = sorted(f for f in os.listdir(tmp) if 'uniq22' in f)
-        check('22d 同一秒内连跑两次扫描 → 两个文件，谁也没被覆盖',
-              len(files22) >= 2, str(files22))
-
-        # ---------- 用例 23：断点续扫加固 ----------
-        # 背景：resume_from 原来是**任意路径**、不校验表头、判点用浮点相等。
-        print()
-        print('[23] 断点续扫：目录白名单 + 表头参数校验 + 判点口径统一')
-
-        snap_abs23 = os.path.abspath(sp_worker.SNAP_DIR)
-        outside23 = os.path.join(BASE, 'VERSION')      # 真实存在，但不在数据目录
-        ev23 = []
-        sp_worker.emit = ev23.append
-        w23 = make_worker(FakeInstrument(), tmp)
-        w23.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
-                     'bg_sub': 0, 'resume': 1, 'resume_from': outside23,
-                     'tag': 'out23'})
-        check('23a 续扫文件不在数据目录 → 拒绝并说明（不静默改成新建）',
-              any(e.get('t') == 'issue' and u'不在数据目录' in e.get('msg', '')
-                  for e in ev23),
-              str([e.get('msg', '')[:26] for e in ev23
-                   if e.get('t') == 'issue'][:2]))
-        check('23b 越界被拒后不产生任何数据文件',
-              not [f for f in os.listdir(tmp) if 'out23' in f])
-
-        rp23 = os.path.join(snap_abs23, 'spectrum_20260101_000000_rs23.csv')
-        with io.open(rp23, 'w', encoding='utf-8') as f:
-            f.write(u'# 测试用续扫文件\n')
-            f.write(u'# 触发模式=内部AUX1(模式B)  start=500.0000 stop=504.0000 '
-                    u'step=2.0000 nrec=1 grating=1 HV=-1000 BWTH=14\n')
-            f.write(u'wavelength_nm,cps\n500.0000,10.0\n502.0000,11.0\n')
-        ev23b = []
-        sp_worker.emit = ev23b.append
-        w23b = make_worker(FakeInstrument(), tmp)
-        w23b.do_scan({'start': 500, 'stop': 504, 'step': 1, 'nrec': 1,
-                      'bg_sub': 0, 'resume': 1, 'resume_from': rp23,
-                      'tag': 'rs23'})
-        check('23c 步长不一致 → 拒绝（波长栅格不同，接起来必然错位）',
-              any(e.get('t') == 'issue' and u'步长' in e.get('msg', '')
-                  for e in ev23b),
-              str([e.get('msg', '')[:26] for e in ev23b
-                   if e.get('t') == 'issue'][:2]))
-        check('23c 步长不符时也没写进那个文件（原文件保持 2 行数据）',
-              io.open(rp23, encoding='utf-8').read().count('nm,cps') == 1
-              and len([1 for x in io.open(rp23, encoding='utf-8')
-                       if x and x[0].isdigit()]) == 2)
-
-        rp23d = os.path.join(snap_abs23, 'spectrum_20260101_000001_rs23d.csv')
-        with io.open(rp23d, 'w', encoding='utf-8') as f:
-            f.write(u'# 触发模式=内部AUX1(模式B)  start=500.0000 stop=500.2000 '
-                    u'step=0.1000 nrec=1\n')
-            f.write(u'wavelength_nm,cps\n500.0000,10.0\n500.1000,11.0\n')
-        ev23d = []
-        sp_worker.emit = ev23d.append
-        w23d = make_worker(FakeInstrument(), tmp)
-        w23d.do_scan({'start': 500.0, 'stop': 500.2, 'step': 0.1, 'nrec': 1,
-                      'bg_sub': 0, 'resume': 1, 'resume_from': rp23d,
-                      'tag': 'rs23d'})
-        d23d = [e for e in ev23d if e.get('t') == 'scan_done']
-        check('23d 续扫真的跳过已采点（skip=2，只补测最后一点）',
-              d23d and d23d[0].get('skip') == 2,
-              'skip=%s' % (d23d[0].get('skip') if d23d else '?'))
-        src_scan23 = _insp.getsource(sp_worker.Worker.do_scan)
-        check('23e 判点与读文件用同一口径（都 round(...,4)）',
-              'round(w, 4) in done' in src_scan23
-              and 'round(float(p[0]), 4)' in src_scan23)
-
-        # ---------- 用例 24：read_records 也要同步窗口 ----------
-        # 背景：`rec_window` 既是等待判据又是 cps 分母。read_once 已有 _sync_window，
-        #   但扫描主路径 read_records 没有 ⇒ BWTH 写入被仪器拒绝、或会话中途有人
-        #   改了档位时，会"没采满 + cps 虚高数倍"，且不报错。
-        print()
-        print('[24] read_records 与仪器实际档位对齐（窗口同步）')
-
-        fake24 = FakeInstrument()
-        fake24.bwth = 16
-        w24 = make_worker(fake24, tmp)
-        w24.bwth = 14
-        w24.t_bin = sp_worker.BIN_WIDTH[14]
-        w24.rec_window = sp_worker.NBINS * w24.t_bin     # 故意造出"不同步"的状态
-        stale24 = w24.rec_window
-        w24.read_records(1)
-        check('24a read_records 会把窗口同步到仪器实际档位（不再拿旧窗口当分母）',
-              abs(w24.rec_window - sp_worker.NBINS * sp_worker.BIN_WIDTH[16]) < 1e-9
-              and abs(w24.rec_window - stale24) > 1e-6,
-              '旧 %.4f s → 新 %.4f s' % (stale24, w24.rec_window))
-        src_rr24 = _insp.getsource(sp_worker.Worker.read_records)
-        check('24b read_records 源码里确实调用了 _sync_window()（防后人删掉）',
-              '_sync_window()' in src_rr24)
-
-        # ---------- 用例 25：1024-bin 读数只有一份实现（sp_bins）----------
-        # 背景（2026-10-08 P2）：这段逻辑原先在三个程序里各抄一份：
-        #     sp_worker._read_bina/_read_binb（2026-09-26 修正过）
-        #     spectro_console._read_bina    （旧版，未修正）
-        #     sp_wavelength_cal.read_once   （旧版，未修正）
-        #   差别只有一行：旧版 `if r & 0x8000: break` 在**取字节数之前**退出。
-        #   而 ibrd 报超时时缓冲里往往已经有数据了 ⇒ 这一行会把到手的数据丢掉。
-        #   现在统一到 sp_bins，这里钉死行为，防后人再抄一份。
-        print()
-        print('[25] 1024-bin 读数统一到 sp_bins（含"超时但有数据"回归）')
-
-        import sp_bins
-
-        ramp25 = list(range(1024))
-        # ★ 一份完整的 ASCII 回应约 15 KB > 单次 ibrd 的 8191 ⇒ 必须切成多块喂，
-        #   否则桩只吐第一块（真机上剩下的仍在仪器缓冲里，下一轮 ibrd 能接着读）。
-        full25 = mk_ascii_bins(ramp25)
-
-        # --- 25a：★核心回归 —— ibsta 报 ERR|TIMO，但缓冲里数据是完整的 ---
-        g25 = BinGpib([(full25[:8191], 0xC100), (full25[8191:], 0xC100)])
-        got25 = sp_bins.read_ascii_bins(g25, 8, lambda c: True)
-        check('25a ASCII：ibrd 报 0xC100(ERR|TIMO) 但缓冲有数据 → 仍读全 1024 个'
-              '（两份旧副本正是在这里把数据丢掉）',
-              got25 is not None and len(got25) == 1024,
-              'len=%s' % (len(got25) if got25 is not None else None))
-        check('25b 解析结果与写入值逐个相等',
-              got25 == ramp25, '首个不等处 %s'
-              % next((i for i, (a, b) in enumerate(zip(got25 or [], ramp25))
-                      if a != b), None))
-        check('25c 读完把超时档还原（13 → 11），不留副作用',
-              g25.tmo_hist == [13, 11], str(g25.tmo_hist))
-
-        # --- 25d：分三块到达（模拟被分片，不靠"一次读完"这个假设）---
-        g25b = BinGpib([(full25[:4000], 0), (full25[4000:8000], 0),
-                        (full25[8000:], 0)])
-        got25b = sp_bins.read_ascii_bins(g25b, 8, lambda c: True)
-        check('25d ASCII 分块到达也能拼回 1024 个（不靠"一次读完"这个假设）',
-              got25b == ramp25, 'len=%s' % (len(got25b) if got25b else None))
-
-        # --- 25e：写命令失败 → 返回 None，且超时档仍要还原 ---
-        g25c = BinGpib([])
-        check('25e 写 BINA? 失败 → 返回 None',
-              sp_bins.read_ascii_bins(g25c, 8, lambda c: False) is None)
-        check('25e2 失败路径同样还原超时档（13 → 11）',
-              g25c.tmo_hist == [13, 11], str(g25c.tmo_hist))
-
-        # --- 25f：二进制补码解析（负数必须正确）---
-        raw25 = [0, 65535, 32768, 1] + list(range(1020))
-        exp25 = [(v - 0x10000) if v >= 0x8000 else v for v in raw25]
-        g25d = BinGpib([(mk_binb_raw(raw25), 0x0100)])
-        got25d, st25d = sp_bins.read_binary_bins(g25d, 8, lambda c: True)
-        check('25f BINB? 二进制补码解析正确（-1 / -32768 这类负数不能错）',
-              got25d == exp25, 'exp[0:4]=%s got[0:4]=%s'
-              % (exp25[:4], (got25d or [])[:4]))
-        # ★ 2026-10-20：BINB 的读超时由 12(T10s) 收紧到 11(T3s) —— 注释一直
-        #   写 T3s，值却是 T10s；实测正常 0.055 s 返回，失败一次原来要白等 10 s。
-        check('25g 二进制路径读超时收紧到 T3s 并还原（11 → 11）',
-              g25d.tmo_hist == [11, 11], str(g25d.tmo_hist))
-        check('25h 诊断元组 = (EOS?, EOS原值, 折返次数, 耗时, 字节数)，字节数应为 2048',
-              len(st25d) == 5 and st25d[4] == 2048, str(st25d))
-
-        # --- 25i：字节不足 → None（不能拿半截数据当结果）---
-        g25e = BinGpib([(mk_binb_raw(raw25)[:100], 0xC100)])
-        got25e, st25e = sp_bins.read_binary_bins(g25e, 8, lambda c: True)
-        check('25i 只收到 100 字节 → 返回 None（半截数据不能当结果）',
-              got25e is None and st25e[4] == 100, str(st25e))
-
-        # --- 25j：源码层面钉死"只有一份实现" ---
-        _src25 = {}
-        for _f in ('spectro_console.py', 'sp_wavelength_cal.py'):
-            with io.open(os.path.join(BASE, 'py32', _f), encoding='utf-8') as _fh:
-                _src25[_f] = _fh.read()
-        _inline = "re.split(r'[,\\r\\n]+'"
-        check('25j spectro_console 不再内联读数实现（只剩一行调用 sp_bins）',
-              'sp_bins.read_ascii_bins' in _src25['spectro_console.py']
-              and _inline not in _src25['spectro_console.py'])
-        check('25k sp_wavelength_cal 同上',
-              'sp_bins.read_ascii_bins' in _src25['sp_wavelength_cal.py']
-              and _inline not in _src25['sp_wavelength_cal.py'])
-        check('25l sp_worker 的两个读数方法也都走 sp_bins（不再自带实现）',
-              'sp_bins.read_ascii_bins' in _insp.getsource(sp_worker.Worker._read_bina)
-              and 'sp_bins.read_binary_bins' in _insp.getsource(sp_worker.Worker._read_binb))
-        with io.open(os.path.join(BASE, 'py32', 'sp_bins.py'), encoding='utf-8') as _fh:
-            _src_bins = _fh.read()
-        _sa25 = _insp.getsource(sp_bins.read_ascii_bins)
-        _sb25 = _insp.getsource(sp_bins.read_binary_bins)
-        check('25m sp_bins 两条读数路径都不再出现"先判 ibrd 错误位再取字节数"'
-              '（这个旧写法会丢掉超时时刻已经到手的数据）',
-              all(('if r &' not in _s) and ('ThreadIbcntl' in _s)
-                  for _s in (_sa25, _sb25)),
-              'ASCII 命中 %s / BINB 命中 %s'
-              % ('if r &' in _sa25, 'if r &' in _sb25))
-
-        # ---------- 用例 26：dispatch 表驱动（P2-12）----------
-        # 背景：原实现是 24 分支的 if/elif 长链 —— 加命令要改中间那 144 行，
-        #   而且**无法枚举**。现在改成 @command 注册表，这里钉住两件事：
-        #   ① 命令可枚举；② 每条命令的路由与参数解析跟老实现一模一样。
-        print()
-        print('[26] dispatch 命令注册表（可枚举 + 路由与老 if/elif 等价）')
-
-        _cmds26 = sp_worker.describe_commands()
-        # ★ 2026-10-20：+1 = 新增 `mode`（采集模式确认/写入，脚本直连不用手改 json）
-        check('26a 命令可枚举（%d 条，含新增 help / mode）' % len(_cmds26),
-              len(_cmds26) == 25 and any(n == 'help' for n, _f in _cmds26)
-              and any(n == 'mode' for n, _f in _cmds26),
-              str(len(_cmds26)))
-        check('26b 名字不重复（匹配取首个命中，重名会让后面的永远不生效）',
-              len(set(n for n, _f in _cmds26)) == len(_cmds26),
-              str(sorted(set(n for n, _f in _cmds26
-                             if [x for x, _g in _cmds26].count(n) > 1))))
-
-        class SpyWorker(object):
-            """记录被调用的方法名与参数；未打桩的方法一律返回 None。"""
-
-            def __init__(self):
-                self.calls = []
-
-            def __getattr__(self, name):
-                def _rec(*a, **k):
-                    self.calls.append((name, a))
-                    return None
-                return _rec
-
-        cases26 = [
-            ('connect', 'do_connect', ()),
-            ('check', 'do_check', ()),
-            ('chain', 'do_chain_check', ()),
-            ('setup', 'do_setup', ('all',)),
-            ('setup:sr430', 'do_setup', ('sr430',)),
-            ('setup:mono', 'do_setup', ('mono',)),
-            ('mono:state', 'do_mono_state', ()),
-            ('mon:start', 'mon_start', ()),
-            ('mon:stop', 'mon_stop', ()),
-            ('status', 'send_status', ()),
-            ('darkbase', 'do_darkbase', (30,)),
-            ('darkbase:7', 'do_darkbase', (7,)),
-            ('aux1test', 'do_aux1_test', (40.0,)),
-            ('aux1test:12.5', 'do_aux1_test', (12.5,)),
-            ('hv:-1000', 'do_hv', (-1000.0,)),
-            ('wlcal', 'do_wlcal', (253.65, 2.0, 0.1)),
-            ('wlcal:546.07,1.5,0.05', 'do_wlcal', (546.07, 1.5, 0.05)),
-            # ★ 2026-10-19：hv_manual 混写不能把位置参数挤掉（改前 float('hv_manual=-1000')
-            #   抛异常 → 静默退回默认值，296.73 会变成 253.65 还不报错）
-            ('wlcal:296.73,hv_manual=-980', 'do_wlcal', (296.73, 2.0, 0.1)),
-            ('scan:start=400,stop=410,step=2,nrec=1', 'do_scan',
-             ({'start': '400', 'stop': '410', 'step': '2', 'nrec': '1'},)),
-            ('tscan:wl=cur,n=5', 'do_tscan', ({'wl': 'cur', 'n': '5'},)),
-            ('darkscan:start=400,stop=405,step=5', 'do_darkscan',
-             (400.0, 405.0, 5.0, 1, -1, '', 0.0)),
-            ('darkscan:start=400,stop=405,step=5,tag=hv0_shut25', 'do_darkscan',
-             (400.0, 405.0, 5.0, 1, -1, 'hv0_shut25', 0.0)),
-            ('darkscan:tag=hv0:shut*25', 'do_darkscan',
-             (400.0, 700.0, 5.0, 1, -1, 'hv0shut25', 0.0)),
-            # ★ 2026-10-10：hv_manual 必须原样传到后端（Local 手动增压的本次实际高压）
-            ('darkscan:start=400,stop=405,hv_manual=-1000', 'do_darkscan',
-             (400.0, 405.0, 5.0, 1, -1, '', -1000.0)),
-            ('optics:wl=500,slit=10', 'do_optics',
-             ({'wl': '500', 'slit': '10'},)),
-            ('aux2:7.240', 'do_aux2', ('7.240',)),
-            ('sr430:read', 'do_sr430_read', ()),
-            ('sr430:set:BWTH=14', 'do_sr430_set', ({'BWTH': '14'},)),
-            ('sr430:set BWTH=14', 'do_sr430_set', ({'BWTH': '14'},)),
-        ]
-        _bad26 = []
-        for _cmd, _meth, _want in cases26:
-            _spy = SpyWorker()
-            sp_worker.dispatch(_spy, _cmd)
-            _got = [a for (n, a) in _spy.calls if n == _meth]
-            if not _got or _got[-1] != _want:
-                _bad26.append('%s→%s%s' % (_cmd, _meth, _got))
-        check('26c 全部 %d 条命令都路由到正确的 worker 方法、参数逐个相等'
-              '（含 sr430 的两种老写法）' % len(cases26),
-              not _bad26, ' / '.join(_bad26[:3]))
-
-        check('26d quit / exit 都返回 "quit"（会话结束标志不能被吞掉）',
-              sp_worker.dispatch(SpyWorker(), 'quit') == 'quit'
-              and sp_worker.dispatch(SpyWorker(), 'exit') == 'quit')
-
-        _spy26o = SpyWorker()
-        sp_worker.dispatch(_spy26o, 'once')
-        check('26e once 确实读了数（read_once 被调用）',
-              ('read_once', ()) in _spy26o.calls, str(_spy26o.calls))
-
-        class CtrlSpy(object):
-            abort_seq = 0
-            terminate_seq = 0
-            pause_req = False
-            abort_at = 0.0
-
-        _c26 = CtrlSpy()
-        _r26 = sp_worker.dispatch(_c26, 'cancel')
-        check('26f 控制命令仍在 dispatch 里兜底（不被当未知命令，且立刻改计数器）',
-              _r26 is None and _c26.abort_seq == 1 and _c26.terminate_seq == 0,
-              'abort_seq=%s term_seq=%s' % (_c26.abort_seq, _c26.terminate_seq))
-
-        _e26 = sp_worker.emit
-        _ev26 = []
-        sp_worker.emit = _ev26.append
-        try:
-            sp_worker.dispatch(SpyWorker(), 'no-such-cmd')
-            check('26g 未知命令仍然明确报出来（不静默）',
-                  any('未知命令' in e.get('msg', '') for e in _ev26), str(_ev26))
-            _ev26[:] = []
-            _spy26x = SpyWorker()
-            sp_worker.dispatch(_spy26x, 'scanxyz')
-            check('26h ★ scanxyz 不再被误当 scan 执行（老实现是裸 startswith，'
-                  '手抖打错也会真的跑一次扫描）',
-                  not _spy26x.calls
-                  and any('未知命令' in e.get('msg', '') for e in _ev26),
-                  str(_spy26x.calls))
-            _ev26[:] = []
-            sp_worker.dispatch(SpyWorker(), 'help')
-            check('26i help 列出命令清单（现场核对命令名时用）',
-                  any('可用命令' in e.get('msg', '') and 'scan' in e.get('msg', '')
-                      for e in _ev26), str(_ev26)[:100])
-        finally:
-            sp_worker.emit = _e26
-
-        # ---------- 用例 27：save_bins 打通 + 3D 时间轴表头（P2-14）----------
-        # 背景：后端一直支持把每点 1024 个 bin（=1024 个时间切片）全存下来，
-        #   但 GUI 把 save_bins **写死成 0** ⇒ 这个能力对用户等于不存在。
-        #   而且原来的 _bins.csv 只有一行元数据 + 一堆裸数字，"哪一列是哪个时刻"
-        #   全靠猜（老 LabVIEW 的「保存原始3D数据.vi」产出的正是 波长×时间 矩阵）。
-        print()
-        print('[27] 存全 bin（3D 矩阵）：GUI 传得下去 + 表头带时间轴')
-
-        w27 = make_worker(FakeInstrument(), tmp)
-        w27.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
-                     'bg_sub': 'none', 'save_bins': 1, 'tag': 'bins27'})
-        bf27 = sorted(f for f in os.listdir(tmp) if f.endswith('_bins27_bins.csv'))
-        check('27a save_bins=1 确实产出了 _bins.csv 文件', len(bf27) == 1, str(bf27))
-
-        txt27 = ''
-        if bf27:
-            with io.open(os.path.join(tmp, bf27[0]), encoding='utf-8') as _f:
-                txt27 = _f.read()
-        _d27 = [l for l in txt27.splitlines() if l and not l.startswith('#')]
-        check('27b 第一行是列名（wl_nm + bin0..bin1023，共 1025 列）',
-              bool(_d27) and _d27[0].startswith('wl_nm,bin0,bin1,')
-              and len(_d27[0].split(',')) == 1025,
-              '列数=%s' % (len(_d27[0].split(',')) if _d27 else None))
-        check('27c 表头给出时间轴口径（bin#k 的时刻 = k × T_BIN，并写出本档 T_BIN）',
-              'T_BIN' in txt27 and u'的时刻' in txt27
-              and ('%.8f' % w27.t_bin) in txt27)
-        check('27d 表头声明这是 Z(X,Y) 矩阵，并提醒模式 B 无绝对零点'
-              '（避免有人拿它去当寿命曲线）',
-              'Z(X,Y)' in txt27 and u'模式 B' in txt27)
-        check('27e 数据行数 = 扫描点数（3 点）', len(_d27) - 1 == 3, str(len(_d27) - 1))
-        check('27f 每个数据行都是 1025 列（波长 + 1024 个 bin 计数）',
-              all(len(l.split(',')) == 1025 for l in _d27[1:]))
-
-        w27b = make_worker(FakeInstrument(), tmp)
-        w27b.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
-                      'bg_sub': 'none', 'tag': 'nobins27'})
-        check('27g save_bins 不勾时**不产生** _bins.csv（默认行为不变）',
-              not [f for f in os.listdir(tmp) if f.endswith('_nobins27_bins.csv')])
-
-        with io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8') as _f:
-            _gui27 = _f.read()
-        check('27h GUI 不再把 save_bins 写死为 0（这个 bug 让能力对用户不存在）',
-              'save_bins=0,' not in _gui27)
-        check('27i GUI 有勾选框 var_bins，且把 p[\'save_bins\'] 拼进命令',
-              'var_bins' in _gui27 and "p['save_bins']" in _gui27)
-
-        # ---------- 用例 28：配置导出 / 导入（P2-15）----------
-        # 背景：光学条件 + 两份暗本底基线都是**实测产出的本地状态**，
-        #   重装 / 换机 / 换目录就没了，而重测要遮一次光 + 十几分钟。
-        #   打包逻辑抽在 sp_config.py（不依赖 tkinter）⇒ 这里能离线测全路径。
-        print()
-        print('[28] 配置导出 / 导入（重装不丢基线）')
-
-        import sp_config
-
-        base28 = os.path.join(tmp, 'cfg28')
-        os.makedirs(base28, exist_ok=True)
-        with io.open(os.path.join(base28, u'光学条件.json'), 'w',
-                     encoding='utf-8') as _f:
-            _f.write(u'{"exit_slit": "6.5 格", "updated": "2026-10-07 09:00:00"}')
-        with io.open(os.path.join(base28, u'暗本底基线.json'), 'w',
-                     encoding='utf-8') as _f:
-            _f.write(u'{"n": 30, "mean": 946.9, "ts": "2026-10-07 10:51:40"}')
-
-        found28, bad28 = sp_config.collect(base28)
-        check('28a 收齐已存在的两份；不存在的那份不算错误（用户可能没测过基线）',
-              len(found28) == 2 and not bad28
-              and u'暗本底扫描基线.csv' not in found28,
-              '%s / %s' % (sorted(found28), bad28))
-
-        pack28 = os.path.join(tmp, 'pack28.json')
-        with io.open(pack28, 'w', encoding='utf-8') as _f:
-            json.dump(sp_config.make_payload(found28, when='2026-10-08 00:00:00'),
-                      _f, ensure_ascii=False, indent=1)
-        with io.open(pack28, encoding='utf-8') as _f:
-            back28 = json.load(_f)
-        files28, err28 = sp_config.parse_payload(back28)
-        check('28b 导出 → 落盘 → 读回 → 校验，往返内容一字不差',
-              not err28 and files28 == found28, str(err28))
-        check('28c 配置包带 kind / version / exported（识别与追溯用）',
-              back28.get('kind') == 'spectro-console-config'
-              and back28.get('version') == 1
-              and back28.get('exported') == '2026-10-08 00:00:00')
-
-        _b28d, _e28d = sp_config.parse_payload(
-            dict(back28, files=dict(found28, **{u'../../x.py': u'print(1)'})))
-        check('28d ★ 包里出现白名单外的文件名 → 整包拒绝'
-              '（配置包来自外部，不能凭它往任意路径写）',
-              _b28d is None and u'不认识' in _e28d, str(_e28d))
-
-        _b28e, _e28e = sp_config.parse_payload({'kind': 'something-else',
-                                                'files': found28})
-        check('28e kind 不对 → 拒绝（别人的 JSON 不会被当成配置包导入）',
-              _b28e is None and u'kind' in _e28e, str(_e28e))
-
-        _b28f, _e28f = sp_config.parse_payload(
-            dict(back28, files={u'暗本底基线.json': u'{坏掉的 JSON'}))
-        check('28f 内容不是合法 JSON → 拒绝（半截文件不许落盘）',
-              _b28f is None and u'JSON' in _e28f, str(_e28f))
-
-        ok28, bad28b = sp_config.apply_files(base28, {
-            u'暗本底基线.json': u'{"n": 30, "mean": 111.1, "ts": "2026-10-08"}',
-            u'暗本底扫描基线.csv': u'400.0,10.0\n'})
-        _cur28 = io.open(os.path.join(base28, u'暗本底基线.json'),
-                         encoding='utf-8').read()
-        _bak28 = io.open(os.path.join(base28, u'暗本底基线.json.bak'),
-                         encoding='utf-8').read()
-        check('28g 覆盖导入前先备份成 .bak（旧基线还能找回来）',
-              not bad28b and u'946.9' in _bak28 and u'111.1' in _cur28,
-              'bad=%s' % bad28b)
-        check('28h 原先没有的那份能新建（扫描基线）',
-              os.path.isfile(os.path.join(base28, u'暗本底扫描基线.csv')))
-        check('28i 拒绝时**一个字节都不写**（parse 失败后没调用 apply）',
-              not os.path.isfile(os.path.join(tmp, 'x.py')))
-
-        with io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8') as _f:
-            _gui28 = _f.read()
-        check('28j GUI 有「导出配置…」「导入配置…」两个按钮并接到对应函数',
-              u'导出配置…' in _gui28 and u'导入配置…' in _gui28
-              and 'do_export_config' in _gui28 and 'do_import_config' in _gui28)
-        check('28k GUI 的配置逻辑走 sp_config（不在界面里另写一套，避免两处漂移）',
-              'sp_config.collect' in _gui28
-              and 'sp_config.parse_payload' in _gui28
-              and 'sp_config.apply_files' in _gui28)
-
-        # ---------- 用例 29：基线条件比对 + 出口缝刻度（2026-10-08 fun 要求）----------
-        # 背景：暗本底基线是"在某个条件下量出来的一个数"。换了高压 / 狭缝 / 光栅 /
-        #   出口缝刻度之后再拿旧基线去扣，扣出来的净值在物理上没有意义。
-        #   在此之前程序**只看 age_h**（"几小时前测的"），不比对条件 —— fun 要求补上。
-        # ★ 同一处钉死：出口缝**螺旋刻度**必须跟着数据走（它是实验条件的一部分），
-        #   但它与缝宽 µm **没有固定换算关系**（见 sp_optics.py 与使用手册），
-        #   所以只登记原值，任何地方都不许把它换算成 µm。
-        print()
-        print('[29] 基线条件比对 + 出口缝刻度')
-
-        # 写/读同一份格式：写方 Worker._meta_line()，读方 _parse_cond_text()
-        _hdr29 = (u'暗本底扫描基线（逐波长）  2026-10-07 15:47:10  HV=-0V(AUX2=0.000)  '
-                  u'grating=1 wl=700.0nm filter=1 flipper2=1 slit=10.0um  '
-                  u'出口缝刻度=0（登记于 2026-09-23 09:50）  BWTH=14 bins=1024 window=0.336s')
-        _c29 = sp_worker._parse_cond_text(_hdr29)
-        check('29a 能从数据头抠出全部条件字段（写/读格式成对维护）',
-              _c29.get('grating') == '1' and _c29.get('slit_um') == '10.0'
-              and _c29.get('filter') == '1' and _c29.get('flipper2') == '1'
-              and _c29.get('exit_slit') == '0' and _c29.get('bwth') == '14',
-              str(_c29))
-        check('29b 出口缝刻度的括号说明不会被吞进值里（"0（登记于 …）" → "0"）',
-              _c29.get('exit_slit') == '0')
-        check('29c 头里没有的字段**不出现**（能区分"当时是 0"与"当时没记"）',
-              sp_worker._parse_cond_text(u'# 什么都没有') == {})
-        check('29d 高压优先取 "hv=" 单键行，退而取 "HV=..V" 那种写法',
-              sp_worker._parse_cond_text(u'# hv=-1000\n# HV=-1000V(AUX2=7.240)'
-                                         ).get('hv') == -1000.0
-              and sp_worker._parse_cond_text(u'# HV=-995V(AUX2=7.2)').get('hv') == -995.0)
-
-        # 把出口缝登记也沙箱到 tmp，免得用例改到真实的 光学条件.json
-        _sp_optics = sp_worker.sp_optics
-        _opt_file_real, _opt_base_real = _sp_optics.FILE, _sp_optics.BASE
-        _sp_optics.BASE = tmp
-        _sp_optics.FILE = os.path.join(tmp, u'光学条件.json')
-        _sp_optics.save(exit_slit_manual='5')
-
-        _emit29_real = sp_worker.emit
-        try:
-            w29 = make_worker(FakeInstrument(), tmp)
-            _now29 = w29._cond_now()
-            check('29e 条件快照读得到当前值，且已带出人工登记的出口缝刻度',
-                  _now29.get('exit_slit') == '5' and _now29.get('hv') is not None,
-                  str(_now29))
-            # ★ 注意 make_worker 把实例的 _meta_line 打桩成 'TEST %s' 了，
-            #   所以这里显式走**类上的真实现**，否则测的是桩、测不出格式漂移。
-            _ml29 = sp_worker.Worker._meta_line(w29, u'暗本底扫描基线')
-            _pc29 = sp_worker._parse_cond_text(_ml29)
-            check('29f ★ 闭环：真实现的 _meta_line 写出来的头，_parse_cond_text 能原样读回'
-                  '（写/读两边格式一旦漂移，这条立刻报警）',
-                  _pc29.get('exit_slit') == '5' and _pc29.get('slit_um') == '10.0'
-                  and _pc29.get('grating') == '1' and _pc29.get('bwth') is not None,
-                  _ml29)
-
-            check('29g 条件完全一致 → 无差异（不能把正常情况误报成差异）',
-                  w29.cond_diff(dict(_now29)) == [], str(w29.cond_diff(dict(_now29))))
-
-            _d29 = w29.cond_diff(dict(_now29, exit_slit='9'))
-            check('29h ★ 出口缝刻度变了 → 报差异（人工登记项必须参与比对）',
-                  len(_d29) == 1 and u'出口缝刻度' in _d29[0][0]
-                  and _d29[0][1] == '9' and _d29[0][2] == '5', str(_d29))
-            check('29i BWTH 变了 → 报差异（窗口是 cps 的分母，档位不同 cps 不可比）',
-                  any(d[0] == 'BWTH' for d in w29.cond_diff(dict(_now29, bwth='99'))))
-            check('29j 高压严重不符 → 报差异（判据与 do_scan 既有校验一致：偏 > 150 V）',
-                  any(d[0] == u'高压' for d in w29.cond_diff(dict(_now29, hv=-100.0))))
-            check('29k 光栅位变了 → 报差异（两片光栅闪耀不同，暗计数不可比）',
-                  any(d[0] == u'光栅位' for d in w29.cond_diff(dict(_now29, grating='2'))))
-            check('29l 基线缺某字段时不误报（"没记"≠"不一致"，假警报会把人搞麻木）',
-                  w29.cond_diff({'grating': '1'}) == [],
-                  str(w29.cond_diff({'grating': '1'})))
-
-            # 旧基线（没有 cond 字段）→ 必须明说"无法核对"，而不是静默放行
-            _ev29 = []
-            sp_worker.emit = lambda e: _ev29.append(e)
-            try:
-                _n29old = w29.check_baseline_cond(
-                    'fixed', {'kind': 'fixed', 'mean': 946.9, 'n': 30,
-                              'ts': '2026-10-07 10:51:40'})
-                _n29bad = w29.check_baseline_cond(
-                    'fixed', {'kind': 'fixed', 'mean': 946.9, 'n': 30,
-                              'ts': '2026-10-07 10:51:40',
-                              'cond': dict(_now29, exit_slit='9')})
-                _n29ok = w29.check_baseline_cond(
-                    'fixed', {'kind': 'fixed', 'cond': dict(_now29)})
+                    for i20, ln20 in enumerate(
+                            io.open(p20, encoding='utf-8').read().splitlines(), 1):
+                        s20 = ln20.strip()
+                        if s20.startswith('#'):
+                            continue
+                        if re.search(r'emit\(.*\}\s*,\s*tag\s*=', ln20):
+                            bad20.append('%s:%d' % (fn20, i20))
+                check('20a 全仓无 emit({...}, tag=) 形式的调用',
+                      not bad20, '仍在：%s' % ', '.join(bad20))
+
+                # ---- 20b 控制命令由 apply_control 就地生效（不进队列）----
+                check('20b apply_control 存在（worker 与 daemon 共用的唯一实现）',
+                      hasattr(sp_worker, 'apply_control'))
+                w20 = sp_worker.Worker()
+                sp_worker.emit = lambda obj: None
+                a20, t20 = w20.abort_seq, w20.terminate_seq
+                check('20b cancel → abort_seq+1 且返回 True（已消费，不该再入队）',
+                      sp_worker.apply_control(w20, 'cancel') is True
+                      and w20.abort_seq == a20 + 1)
+                check('20b cancel 不动 terminate_seq（两套计数器互不干扰）',
+                      w20.terminate_seq == t20)
+                check('20b terminate → 只动 terminate_seq，且不动 abort_seq',
+                      sp_worker.apply_control(w20, 'terminate') is True
+                      and w20.terminate_seq == t20 + 1 and w20.abort_seq == a20 + 1)
+                p20f = w20.pause_req
+                check('20b pause → pause_req 翻转（再调一次翻回来）',
+                      sp_worker.apply_control(w20, 'pause') is True
+                      and w20.pause_req is (not p20f)
+                      and sp_worker.apply_control(w20, 'pause') is True
+                      and w20.pause_req is p20f)
+                check('20b 普通命令返回 False（必须继续交给 dispatch）',
+                      sp_worker.apply_control(w20, 'scan:start=200,stop=202') is False)
+                # daemon 必须在 push 之前就地处理，否则会被长任务堵死
+                src20d = src('py32/spectro_daemon.py')
+                check('20b★ daemon 在 hub.push 之前先 apply_control（控制命令不入队列）',
+                      'apply_control' in src20d
+                      and src20d.index('apply_control') < src20d.rindex('hub.push(cmd)'))
+
+                # ---- 20c do_hv 高压上限校验 ----
+                ev20, fake20 = [], FakeInstrument()
+                w20c = make_worker(fake20, tmp)
+                w20c.fv = _mk_fv20(w20c)
+                sp_worker.emit = ev20.append
+                w20c.do_hv(-9999)
+                wrote20 = [c for c in fake20.wr_log if c.startswith('AUX2')]
+                check('20c★ do_hv 超限被拒绝（一个字节都没写进 AUX2）',
+                      not wrote20, '实际写了 %r' % wrote20)
+                check('20c 拒绝时发的是红色 issue（不是普通 log）',
+                      any(e.get('t') == 'issue' for e in ev20))
+                ev20b, fake20b = [], FakeInstrument()
+                w20c2 = make_worker(fake20b, tmp)
+                w20c2.fv = _mk_fv20(w20c2)
+                sp_worker.emit = ev20b.append
+                w20c2.do_hv(-1000)          # 正常值必须照常放行
+                wrote20b = [c for c in fake20b.wr_log if c.startswith('AUX2')]
+                check('20c 正常值（−1000 V）仍放行且换算正确（AUX2≈%.2f）'
+                      % (1000.0 / sp_worker.HV_SCALE),
+                      len(wrote20b) == 1
+                      and abs(float(wrote20b[0].split()[1])
+                              - 1000.0 / sp_worker.HV_SCALE) < 0.01,
+                      '实际 %r' % wrote20b)
+                # GUI 侧必须有限制，不能让人随便填
+                src20g = src('sp_gui.py')
+                args20 = re.findall(r'(?<!def )do_hv\(([^)]*)\)', src20g)  # 排除 def 那一行
+                check('20c GUI 侧高压只给固定的 −1000 V / 0 V 两个按钮（无自由输入框）',
+                      bool(args20)
+                      and all(a.strip() in ('-1000', '0', 'v') for a in args20),
+                      '实际调用：%r' % args20)
             finally:
-                sp_worker.emit = _emit29_real
-            _iss29 = [e for e in _ev29 if e.get('t') == 'issue']
-            check('29m ★ 旧基线没有条件字段 → 明确说"无法核对"，而不是静默放行'
-                  '（静默放行正是这次要修的问题本身）',
-                  _n29old == 0 and len(_iss29) == 2
-                  and u'没有记录测量条件' in _iss29[0]['msg'], str(_ev29))
-            check('29n 条件不同 → issue 点名是哪一项不同（出口缝刻度 9 → 现在 5）',
-                  _n29bad == 1 and u'出口缝刻度' in _iss29[1]['msg']
-                  and u'不可相减' in _iss29[1]['msg'], str(_iss29))
-            check('29o 条件一致 → 不发 issue', _n29ok == 0)
+                sp_worker.emit = _emit20
 
-            # 落地最后一环：测完基线，条件真的写进了 JSON
-            w29.do_darkbase(n=5)
-            _j29 = json.loads(io.open(os.path.join(tmp, u'暗本底基线.json'),
-                                      encoding='utf-8').read())
-            check('29p ★ 测完基线把**完整测量条件**存进 JSON（含出口缝刻度），'
-                  '下次扫描才有得比',
-                  isinstance(_j29.get('cond'), dict)
-                  and _j29['cond'].get('exit_slit') == '5'
-                  and _j29['cond'].get('grating') == '1'
-                  and 'hv' in _j29['cond'], str(_j29.get('cond')))
-            check('29q 旧的单字段 "hv" 仍保留（向后兼容旧读数与旧基线）',
-                  _j29.get('hv') is not None)
-        finally:
-            _sp_optics.BASE, _sp_optics.FILE = _opt_base_real, _opt_file_real
+            # ---------- 用例 21：长任务统一生命周期（@long_task）----------
+            # 背景：daemon 的高压看门狗靠 `task_running` 判断"现在能不能归零高压"。
+            #   此前 8 条会持续采集的任务里只有 3 条手工置了标志，另外 5 条没有 ⇒
+            #   客户端一断连，8 秒后高压被归零，任务却还在跑，
+            #   后面所有点都是"无增益"的假数据**且不报错**。
+            #   现在改由 @long_task 装饰器统一管（配对只写一次，新任务不会漏）。
+            print()
+        case_19j()
+        def case_21():
+            nonlocal _s, n
+            print('[21] 长任务统一生命周期：task_running 置位/清零 + 看门狗让路')
 
-        with io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8') as _f:
-            _gui29 = _f.read()
-        check('29r ★ 界面不许把出口缝刻度换算成 µm（10-07 定下的口径；'
-              '显示换算值会让人误以为刻度 = 缝宽，进而做跨次定量比较）',
-              'slots_to_um' not in _gui29 and 'slit_from_slots' not in _gui29)
-        check('29s 界面把"刻度无固定换算"这句话写出来（现场才有依据讲清楚）',
-              u'无固定换算' in _gui29)
+            LONG7 = ('do_scan', 'do_tscan', 'do_darkscan', 'do_darkbase',
+                     'do_wlcal', 'do_chain_check', 'do_aux1_test')
+            notag = [n for n in LONG7
+                     if not getattr(getattr(sp_worker.Worker, n, None),
+                                    '_is_long_task', False)]
+            check('21a 7 条长任务全部带 @long_task（看门狗才不会误归零高压）',
+                  not notag, '缺失：%s' % notag)
 
-        # ---------- 用例 30：统一日志 sp_log（2026-10-08）----------
-        print('[30] 统一日志：路径 / 按天分文件 / 保留策略 / 失败不静默')
-        import datetime as _dt30
-        _log30 = tempfile.mkdtemp(prefix='splog30_')
-        try:
-            check('30a 日志落在 <根>/日志/ 下（与测量数据分目录，清空间不误删）',
-                  os.path.basename(sp_log.log_dir(_log30)) == u'日志')
-            check('30b 文件名为 <tag>_YYYYMMDD.log（按天分文件 = 天然轮转）',
-                  os.path.basename(sp_log.log_path('gui', _log30,
-                                                   _dt30.date(2026, 1, 2)))
-                  == 'gui_20260102.log')
+            inside21 = []
+            for _n in LONG7:
+                _s = _insp.getsource(getattr(sp_worker.Worker, _n))
+                _body = _s.split('\n', 1)[1] if _s.lstrip().startswith('@') else _s
+                if re.search(r'self\.task_running\s*=', _body):
+                    inside21.append(_n)
+            check('21b 长任务函数体内不再手工置位（装饰器是唯一来源，避免两套机制）',
+                  not inside21, '仍在手工置位：%s' % inside21)
 
-            _p30 = sp_log.log_path('worker', _log30, _dt30.date(2026, 3, 4))
-            check('30c 目录不存在时 write 自动创建',
-                  not os.path.isdir(sp_log.log_dir(_log30)))
-            _ok30 = sp_log.write('worker', u'第一行', _log30, _dt30.date(2026, 3, 4))
-            sp_log.write('worker', u'第二行', _log30, _dt30.date(2026, 3, 4))
-            _l30 = [x for x in io.open(_p30, encoding='utf-8').read().split('\n')
-                    if x.strip()]
-            check('30d write 返回 True 且是**追加**（两次写 → 两行）',
-                  _ok30 is True and len(_l30) == 2, repr(_l30))
-            check('30e 每行带时分秒前缀',
-                  bool(_l30) and re.match(r'^\d\d:\d\d:\d\d  ', _l30[0]) is not None,
-                  repr(_l30[0]) if _l30 else u'(无)')
+            w21 = make_worker(FakeInstrument(), tmp)
+            seen21 = []
+            _ro21 = w21.read_once
 
-            # 保留策略：判据 = **文件名里的日期**（不是 mtime —— 整目录拷贝后
-            # mtime 会全变成拷贝时间，按 mtime 判断会误删真正有记录的日志）
-            _d30 = _dt30.date(2026, 6, 1)
-            for _i in (0, 30, 179, 180, 181, 400):
-                sp_log.write('daemon', u'%d 天前' % _i, _log30,
-                             _d30 - _dt30.timedelta(days=_i))
-            _ld30 = sp_log.log_dir(_log30)
-            io.open(os.path.join(_ld30, 'notes.log'), 'w',
-                    encoding='utf-8').write(u'别删我')
-            io.open(os.path.join(_ld30, 'keep.txt'), 'w',
-                    encoding='utf-8').write(u'别删我')
-            _now30 = time.time()
-            os.utime(os.path.join(_ld30, 'daemon_20251202.log'), (_now30, _now30))
-            _old30 = _now30 - 400 * 86400
-            os.utime(os.path.join(_ld30, 'daemon_20260601.log'), (_old30, _old30))
+            def ro21():
+                seen21.append(w21.task_running)
+                return _ro21()
+            w21.read_once = ro21
+            sp_worker.emit = lambda o: None
+            w21.do_darkbase(n=4)
+            check('21c 任务进行中 task_running=True（看门狗会据此让路）',
+                  bool(seen21) and all(seen21), str(seen21))
+            check('21c 任务正常结束后 task_running 自动清零',
+                  w21.task_running is False, str(w21.task_running))
 
-            _del30, _kept30 = sp_log.prune(_log30, 180, _d30)
-            _after30 = sorted(os.listdir(_ld30))
-            check('30f 删掉超过保留期的（181 / 400 天前）',
-                  'daemon_20251202.log' not in _after30
-                  and 'daemon_20250427.log' not in _after30, repr(_after30))
-            check('30g 边界：恰好 180 天**不删**（只有 age > keep 才删）',
-                  'daemon_20251203.log' in _after30
-                  and 'daemon_20251204.log' in _after30)
-            check('30h ★ 判据是「文件名里的日期」而不是 mtime'
-                  '（整目录拷贝后 mtime 全会变，按 mtime 会误删）',
-                  'daemon_20251202.log' not in _after30
-                  and 'daemon_20260601.log' in _after30)
-            check('30i 不认识的文件名一律保留（宁可留着，不可误删）',
-                  'notes.log' in _after30 and 'keep.txt' in _after30, repr(_after30))
-            check('30j prune 返回值 = (删除数, 保留数)',
-                  _del30 == 2 and _kept30 == 7, '%r' % ((_del30, _kept30),))
-            check('30l 保留期 = 180 天（现场可能隔几个月才用一次，别随手改小）',
-                  sp_log.KEEP_DAYS == 180)
+            w21b = make_worker(FakeInstrument(), tmp)
 
-            # 写入失败：不抛异常、返回 False（采集不能被日志打断），但必须喊一声
-            _bad30 = os.path.join(_log30, 'not_a_dir')
-            io.open(_bad30, 'w', encoding='utf-8').write(u'x')
-            sp_log._ERR_ONCE[:] = []
-            check('30k 写入失败不抛异常、返回 False（不能因日志写不出而中断采集）',
-                  sp_log.write('t', u'x', _bad30) is False)
-            sp_log._ERR_ONCE[:] = []
+            def boom21():
+                raise RuntimeError('boom')
+            w21b.read_once = boom21
+            try:
+                w21b.do_darkbase(n=3)
+            except RuntimeError:
+                pass
+            check('21d 任务抛异常时也必须清零（否则高压永远不归零 = 危险）',
+                  w21b.task_running is False, str(w21b.task_running))
 
-            # 源码守卫：旧的三套各写各的已收拢到唯一实现
-            def _rd30(p):
-                with io.open(os.path.join(BASE, p), encoding='utf-8') as f:
-                    return f.read()
-            _sd30 = _rd30('py32/spectro_daemon.py')
-            _sg30 = _rd30('sp_gui.py')
-            _sw30 = _rd30('py32/sp_worker.py')
-            check('30m daemon 不再自己拼日志路径（改走 sp_log）',
-                  "sp_log.write('daemon'" in _sd30
-                  and "'daemon_%s.log'" not in _sd30)
-            check('30n 界面会话日志改走 sp_log（不再写 gui_session_*.log）',
-                  "sp_log.write('gui'" in _sg30
-                  and 'gui_session_%s.log' not in _sg30)
-            # ⚠ 不能用 inspect.getsource —— dry run 早先把 log_to_file 打桩成了
-            #   lambda（见本文件顶部的打桩段），getsource 只会拿到那一行桩。
-            #   所以这里直接查**源文件文本**里的函数体（与用例 29f 同一类坑）。
-            _i30 = _sw30.find('def log_to_file(msg):')
-            _b30 = _sw30[_i30:_i30 + 900] if _i30 >= 0 else ''
-            check('30o worker 的业务流水写入失败不再静默（不再裸 except: pass）',
-                  _i30 >= 0 and '_LOG_ERR_ONCE' in _b30 and 'stderr' in _b30)
-            check('30p 三个程序都走同一个 sp_log（不再各自实现一套）',
-                  'import sp_log' in _sd30 and 'import sp_log' in _sg30
-                  and 'import sp_log' in _sw30)
-        finally:
-            shutil.rmtree(_log30, ignore_errors=True)
+            class _T21(object):
+                task_running = False
 
-        # ---------- 用例 31：静默吞异常治理（2026-10-08）----------
-        print('[31] 静默吞异常：关键路径不再无声')
-        _r31 = subprocess.run(
-            [sys.executable, os.path.join(BASE, 'tools', 'audit_silent_except.py')],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        _o31 = _r31.stdout.decode('utf-8', 'replace')
-        check('31a 审计工具能跑通（把 except: pass 连"在哪个函数里"一起列出来）',
-              _r31.returncode == 0 and u'静默吞异常审计' in _o31 and u'合计' in _o31,
-              _o31[-200:])
+                @sp_worker.long_task
+                def inner(self):
+                    return self.task_running
+            t21 = _T21()
+            r_inner = t21.inner()
+            t21.task_running = True          # 模拟"外层已在长任务里"
+            t21.inner()
+            check('21e 嵌套安全：内层退出恢复外层的值，不提前清零',
+                  r_inner is True and t21.task_running is True)
 
-        def _rd31(p):
-            with io.open(os.path.join(BASE, p), encoding='utf-8') as f:
-                return f.read()
-        _sw31 = _rd31('py32/sp_worker.py')
-        _sc31 = _rd31('py32/spectro_console.py')
-        _sd31 = _rd31('py32/spectro_daemon.py')
-        check('31b do_scan 参数无法识别时**报出来**'
-              '（原来静默改用默认值，人以为按自己说的扫了）',
-              u'扫描参数 %s=%r 无法识别' in _sw31)
-        check('31c do_tscan 同上', u'时间扫描参数 %s=%r 无法识别' in _sw31)
-        check('31d 控制台业务日志写失败不再静默', '_LOG_ERR_ONCE' in _sc31)
-        check('31e ★ 写基线失败不再照样报「已存 …与 暗本底基线.json」'
-              '（数据没落盘却报成功，是最坏的一种静默）',
-              u'暗本底基线.json 写入失败' in _sc31)
-        check('31f daemon 客户端命令循环异常会记一行（原来整段静默，掉线无迹可查）',
-              u'客户端命令循环异常' in _sd31)
-        check('31g 波长标定写完流水失败会提示',
-              u'操作日志写入失败' in _rd31('py32/sp_wavelength_cal.py'))
+            src_d21 = src('py32/spectro_daemon.py')
+            seg21 = src_d21[src_d21.find('def watchdog'):]
+            check('21f daemon 看门狗把光路监测也算作"忙"（mon[\'on\'] 时不归零）',
+                  'mon' in seg21 and "'on'" in seg21 and 'busy' in seg21)
 
-        # ---------- 用例 32：发布包该带的东西带齐了（2026-10-08）----------
-        # 分两半，因为**开发树与发布包长得不一样**：
-        #   ① 产物检查（32a~32c）：许可/第三方声明/变更记录文件到底在不在。
-        #      开发树在根目录，发布包在 `文档\` 下 —— 两处都找，找着就算过。
-        #   ② 打包脚本检查（32d~32f）：看 tools\build_dist.py 的**源码文本**。
-        #      ⚠ build_dist.py **不进发布包**（它是开发机专用），所以在包内跑本用例
-        #      时必须跳过 —— 第一版直接 open() 它，导致包内干跑报 FileNotFoundError
-        #      （与用例 28 那个"发布包里没有这两份文件→现场假失败"是同一类坑）。
-        # 为什么值得测：这些清单掉一项，打包照样成功、包看上去也正常，
-        # 但现场就少了许可/卸载器 —— 属于"没人会发现"的回归。
-        print('[32] 发布包内容：许可 / 卸载器 / 变更记录 都在清单里')
+            # ---------- 用例 22：文件名 = 秒级时间戳 + 冲突不覆盖 ----------
+            # 背景：原来只到分钟（%Y%m%d_%H%M），同一分钟连跑两次会算到同一个文件名，
+            #   而各任务分别用 'w'（覆盖）或 'a'（续写）打开 ⇒ 静默数据损坏。
+            print()
+        case_21()
+        def case_22():
+            nonlocal f
+            print('[22] 数据文件名：秒级时间戳 + 已存在自动改名（绝不覆盖）')
 
-        def _find32(name):
-            for cand in (os.path.join(BASE, name), os.path.join(BASE, '文档', name)):
-                if os.path.isfile(cand):
-                    return cand
-            return None
-        check('32a LICENSE 随包分发（内部许可，分发时必须有）',
-              _find32('LICENSE') is not None)
-        check('32b THIRD_PARTY_NOTICES.md 随包分发'
-              '（Andor DLL / 内嵌 Python 的再分发边界，唯一凭据）',
-              _find32('THIRD_PARTY_NOTICES.md') is not None)
-        check('32c CHANGELOG.md 随包分发（现场看得见"这版和上版差在哪"）',
-              _find32('CHANGELOG.md') is not None)
+            st22 = sp_worker._stamp()
+            check('22a 时间戳精确到秒（YYYYmmdd_HHMMSS）',
+                  len(st22) == 15 and st22[8] == '_' and st22.replace('_', '').isdigit(),
+                  st22)
+            src_scan22 = _insp.getsource(sp_worker.Worker.do_scan)
+            check('22a 四个数据任务都改用了 _stamp()（不再有 %Y%m%d_%H%M）',
+                  '%Y%m%d_%H%M\')' not in io.open(
+                      os.path.join(BASE, 'py32', 'sp_worker.py'),
+                      encoding='utf-8').read())
 
-        _bd32p = os.path.join(BASE, 'tools', 'build_dist.py')
-        if not os.path.isfile(_bd32p):
-            print('  ⚠ 跳过 32d~32g：本目录没有 tools\\build_dist.py（说明跑的是发布包，'
-                  '打包脚本是开发机专用的）')
-        else:
-            with io.open(_bd32p, encoding='utf-8') as f:
-                _bd32 = f.read()
-            _k32 = _bd32.find('DOCS = [')
-            _docs32 = _bd32[_k32:][:_bd32[_k32:].find(']') + 1]
-            check('32d LICENSE / 第三方声明 / 变更记录都在打包白名单里',
-                  u"'LICENSE'" in _docs32
-                  and u"'THIRD_PARTY_NOTICES.md'" in _docs32
-                  and u"'CHANGELOG.md'" in _docs32)
-            check('32e UNINSTALL.bat 已定义且已登记写包',
-                  'UNINSTALL_BAT = r"""' in _bd32
-                  and u"w('UNINSTALL.bat', UNINSTALL_BAT)" in _bd32)
-            # 卸载器是 .bat ⇒ w() 里对 .bat 有"纯 ASCII"硬断言；这里再守一次构成，
-            # 因为它自己不删任何东西是**设计承诺**，不该被后来人悄悄改成自动删除。
-            # ⚠ 切片要跳过开头的 """ 定界符本身，否则切片长度只剩 0（第一版就栽在这）。
-            _i32 = _bd32.find('UNINSTALL_BAT = r"""')
-            _un32 = _bd32[_i32 + len('UNINSTALL_BAT = r"""'):]
-            _un32 = _un32[:_un32.find('"""')]
-            check('32f 卸载器自己不删任何东西（只停服务 + 备份 + 打开文件夹）',
-                  u'rd /s /q' not in _un32 and u'del ' not in _un32
-                  and u'sp_daemon_stop.py' in _un32,
-                  'len=%d' % len(_un32))
-            _rd32 = _bd32[_bd32.find('README = u"""'):]
-            check('32g 包内 README 不再把人指向老路径 gui_fatal.log',
-                  u'gui_fatal.log' not in _rd32)
+            p22 = os.path.join(tmp, 'spectrum_20260101_000000.csv')
+            with io.open(p22, 'w', encoding='utf-8') as f:
+                f.write('x')
+            p22b = sp_worker.unique_path(p22)
+            check('22b 已存在 → 落到 _2 后缀，原文件内容不动',
+                  p22b.endswith('spectrum_20260101_000000_2.csv')
+                  and os.path.getsize(p22) == 1, os.path.basename(p22b))
+            with io.open(p22b, 'w', encoding='utf-8') as f:
+                f.write('y')
+            check('22c 连续冲突继续递增（_3），不会覆盖 _2',
+                  sp_worker.unique_path(p22).endswith('_3.csv'))
 
-        # ---------- 用例 33：终止必须真的终止（2026-10-08 fun 现场反馈）----------
-        # 现场报的两条现象：
-        #   ① "扫描里点终止，结果只是停在给定波长上不动，像被当成了暂停"
-        #      → `wait_if_paused` 暂停闸门原来**只判 abort_seq**，
-        #        暂停中点「终止」被永久吞掉 ⇒ 扫描卡死在暂停里；
-        #        另外 do_darkscan / do_darkbase / do_wlcal 连 terminate 都不读，
-        #        在那里点终止是**静默无效**的。
-        #   ② "程序开着的时候把仪器程序（常驻服务）关掉，一直没检测到、状态也不变"
-        #      → 接收线程读到 EOF 时只写一行日志，状态位一个都不改。
-        print()
-        print('[33] 终止 vs 中止：暂停闸门 / 各长任务 / GUI 断连')
+            w22 = make_worker(FakeInstrument(), tmp)
+            for _ in range(2):
+                w22.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                             'bg_sub': 0, 'tag': 'uniq22'})
+            # 注意：撞车那次文件名是 ..._uniq22_2.csv，所以用 in 而不是 endswith
+            files22 = sorted(f for f in os.listdir(tmp) if 'uniq22' in f)
+            check('22d 同一秒内连跑两次扫描 → 两个文件，谁也没被覆盖',
+                  len(files22) >= 2, str(files22))
 
-        _emit33 = sp_worker.emit
+            # ---------- 用例 23：断点续扫加固 ----------
+            # 背景：resume_from 原来是**任意路径**、不校验表头、判点用浮点相等。
+            print()
+        case_22()
+        def case_23():
+            nonlocal e, f, x
+            print('[23] 断点续扫：目录白名单 + 表头参数校验 + 判点口径统一')
 
-        # ---- 33a 暂停闸门必须同时认终止与中止（用 emit 钩子确定性触发，不开线程）----
-        def _gate_case(kind):
-            """跑到闸门里，在第 2 次 tick 心跳时按下 kind；返回 (闸门返回值, tick 数)。"""
-            w = sp_worker.Worker()
-            w.pause_req = True
-            n = [0]
+            snap_abs23 = os.path.abspath(sp_worker.SNAP_DIR)
+            outside23 = os.path.join(BASE, 'VERSION')      # 真实存在，但不在数据目录
+            ev23 = []
+            sp_worker.emit = ev23.append
+            w23 = make_worker(FakeInstrument(), tmp)
+            w23.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                         'bg_sub': 0, 'resume': 1, 'resume_from': outside23,
+                         'tag': 'out23'})
+            check('23a 续扫文件不在数据目录 → 拒绝并说明（不静默改成新建）',
+                  any(e.get('t') == 'issue' and u'不在数据目录' in e.get('msg', '')
+                      for e in ev23),
+                  str([e.get('msg', '')[:26] for e in ev23
+                       if e.get('t') == 'issue'][:2]))
+            check('23b 越界被拒后不产生任何数据文件',
+                  not [f for f in os.listdir(tmp) if 'out23' in f])
 
-            def _hook(obj):
-                if obj.get('t') == 'tick':
-                    n[0] += 1
-                    if n[0] == 2:
+            rp23 = os.path.join(snap_abs23, 'spectrum_20260101_000000_rs23.csv')
+            with io.open(rp23, 'w', encoding='utf-8') as f:
+                f.write(u'# 测试用续扫文件\n')
+                f.write(u'# 触发模式=内部AUX1(模式B)  start=500.0000 stop=504.0000 '
+                        u'step=2.0000 nrec=1 grating=1 HV=-1000 BWTH=14\n')
+                f.write(u'wavelength_nm,cps\n500.0000,10.0\n502.0000,11.0\n')
+            ev23b = []
+            sp_worker.emit = ev23b.append
+            w23b = make_worker(FakeInstrument(), tmp)
+            w23b.do_scan({'start': 500, 'stop': 504, 'step': 1, 'nrec': 1,
+                          'bg_sub': 0, 'resume': 1, 'resume_from': rp23,
+                          'tag': 'rs23'})
+            check('23c 步长不一致 → 拒绝（波长栅格不同，接起来必然错位）',
+                  any(e.get('t') == 'issue' and u'步长' in e.get('msg', '')
+                      for e in ev23b),
+                  str([e.get('msg', '')[:26] for e in ev23b
+                       if e.get('t') == 'issue'][:2]))
+            check('23c 步长不符时也没写进那个文件（原文件保持 2 行数据）',
+                  io.open(rp23, encoding='utf-8').read().count('nm,cps') == 1
+                  and len([1 for x in io.open(rp23, encoding='utf-8')
+                           if x and x[0].isdigit()]) == 2)
+
+            rp23d = os.path.join(snap_abs23, 'spectrum_20260101_000001_rs23d.csv')
+            with io.open(rp23d, 'w', encoding='utf-8') as f:
+                f.write(u'# 触发模式=内部AUX1(模式B)  start=500.0000 stop=500.2000 '
+                        u'step=0.1000 nrec=1\n')
+                f.write(u'wavelength_nm,cps\n500.0000,10.0\n500.1000,11.0\n')
+            ev23d = []
+            sp_worker.emit = ev23d.append
+            w23d = make_worker(FakeInstrument(), tmp)
+            w23d.do_scan({'start': 500.0, 'stop': 500.2, 'step': 0.1, 'nrec': 1,
+                          'bg_sub': 0, 'resume': 1, 'resume_from': rp23d,
+                          'tag': 'rs23d'})
+            d23d = [e for e in ev23d if e.get('t') == 'scan_done']
+            check('23d 续扫真的跳过已采点（skip=2，只补测最后一点）',
+                  d23d and d23d[0].get('skip') == 2,
+                  'skip=%s' % (d23d[0].get('skip') if d23d else '?'))
+            src_scan23 = _insp.getsource(sp_worker.Worker.do_scan)
+            check('23e 判点与读文件用同一口径（都 round(...,4)）',
+                  'round(w, 4) in done' in src_scan23
+                  and 'round(float(p[0]), 4)' in src_scan23)
+
+            # ---------- 用例 24：read_records 也要同步窗口 ----------
+            # 背景：`rec_window` 既是等待判据又是 cps 分母。read_once 已有 _sync_window，
+            #   但扫描主路径 read_records 没有 ⇒ BWTH 写入被仪器拒绝、或会话中途有人
+            #   改了档位时，会"没采满 + cps 虚高数倍"，且不报错。
+            print()
+        case_23()
+        def case_24():
+            print('[24] read_records 与仪器实际档位对齐（窗口同步）')
+
+            fake24 = FakeInstrument()
+            fake24.bwth = 16
+            w24 = make_worker(fake24, tmp)
+            w24.bwth = 14
+            w24.t_bin = sp_worker.BIN_WIDTH[14]
+            w24.rec_window = sp_worker.NBINS * w24.t_bin     # 故意造出"不同步"的状态
+            stale24 = w24.rec_window
+            w24.read_records(1)
+            check('24a read_records 会把窗口同步到仪器实际档位（不再拿旧窗口当分母）',
+                  abs(w24.rec_window - sp_worker.NBINS * sp_worker.BIN_WIDTH[16]) < 1e-9
+                  and abs(w24.rec_window - stale24) > 1e-6,
+                  '旧 %.4f s → 新 %.4f s' % (stale24, w24.rec_window))
+            src_rr24 = _insp.getsource(sp_worker.Worker.read_records)
+            check('24b read_records 源码里确实调用了 _sync_window()（防后人删掉）',
+                  '_sync_window()' in src_rr24)
+
+            # ---------- 用例 25：1024-bin 读数只有一份实现（sp_bins）----------
+            # 背景（2026-10-08 P2）：这段逻辑原先在三个程序里各抄一份：
+            #     sp_worker._read_bina/_read_binb（2026-09-26 修正过）
+            #     spectro_console._read_bina    （旧版，未修正）
+            #     sp_wavelength_cal.read_once   （旧版，未修正）
+            #   差别只有一行：旧版 `if r & 0x8000: break` 在**取字节数之前**退出。
+            #   而 ibrd 报超时时缓冲里往往已经有数据了 ⇒ 这一行会把到手的数据丢掉。
+            #   现在统一到 sp_bins，这里钉死行为，防后人再抄一份。
+            print()
+        case_24()
+        def case_25():
+            nonlocal _f, _s, a, b, i, v
+            print('[25] 1024-bin 读数统一到 sp_bins（含"超时但有数据"回归）')
+
+            import sp_bins
+
+            ramp25 = list(range(1024))
+            # ★ 一份完整的 ASCII 回应约 15 KB > 单次 ibrd 的 8191 ⇒ 必须切成多块喂，
+            #   否则桩只吐第一块（真机上剩下的仍在仪器缓冲里，下一轮 ibrd 能接着读）。
+            full25 = mk_ascii_bins(ramp25)
+
+            # --- 25a：★核心回归 —— ibsta 报 ERR|TIMO，但缓冲里数据是完整的 ---
+            g25 = BinGpib([(full25[:8191], 0xC100), (full25[8191:], 0xC100)])
+            got25 = sp_bins.read_ascii_bins(g25, 8, lambda c: True)
+            check('25a ASCII：ibrd 报 0xC100(ERR|TIMO) 但缓冲有数据 → 仍读全 1024 个'
+                  '（两份旧副本正是在这里把数据丢掉）',
+                  got25 is not None and len(got25) == 1024,
+                  'len=%s' % (len(got25) if got25 is not None else None))
+            check('25b 解析结果与写入值逐个相等',
+                  got25 == ramp25, '首个不等处 %s'
+                  % next((i for i, (a, b) in enumerate(zip(got25 or [], ramp25))
+                          if a != b), None))
+            check('25c 读完把超时档还原（13 → 11），不留副作用',
+                  g25.tmo_hist == [13, 11], str(g25.tmo_hist))
+
+            # --- 25d：分三块到达（模拟被分片，不靠"一次读完"这个假设）---
+            g25b = BinGpib([(full25[:4000], 0), (full25[4000:8000], 0),
+                            (full25[8000:], 0)])
+            got25b = sp_bins.read_ascii_bins(g25b, 8, lambda c: True)
+            check('25d ASCII 分块到达也能拼回 1024 个（不靠"一次读完"这个假设）',
+                  got25b == ramp25, 'len=%s' % (len(got25b) if got25b else None))
+
+            # --- 25e：写命令失败 → 返回 None，且超时档仍要还原 ---
+            g25c = BinGpib([])
+            check('25e 写 BINA? 失败 → 返回 None',
+                  sp_bins.read_ascii_bins(g25c, 8, lambda c: False) is None)
+            check('25e2 失败路径同样还原超时档（13 → 11）',
+                  g25c.tmo_hist == [13, 11], str(g25c.tmo_hist))
+
+            # --- 25f：二进制补码解析（负数必须正确）---
+            raw25 = [0, 65535, 32768, 1] + list(range(1020))
+            exp25 = [(v - 0x10000) if v >= 0x8000 else v for v in raw25]
+            g25d = BinGpib([(mk_binb_raw(raw25), 0x0100)])
+            got25d, st25d = sp_bins.read_binary_bins(g25d, 8, lambda c: True)
+            check('25f BINB? 二进制补码解析正确（-1 / -32768 这类负数不能错）',
+                  got25d == exp25, 'exp[0:4]=%s got[0:4]=%s'
+                  % (exp25[:4], (got25d or [])[:4]))
+            # ★ 2026-10-20：BINB 的读超时由 12(T10s) 收紧到 11(T3s) —— 注释一直
+            #   写 T3s，值却是 T10s；实测正常 0.055 s 返回，失败一次原来要白等 10 s。
+            check('25g 二进制路径读超时收紧到 T3s 并还原（11 → 11）',
+                  g25d.tmo_hist == [11, 11], str(g25d.tmo_hist))
+            check('25h 诊断元组 = (EOS?, EOS原值, 折返次数, 耗时, 字节数)，字节数应为 2048',
+                  len(st25d) == 5 and st25d[4] == 2048, str(st25d))
+
+            # --- 25i：字节不足 → None（不能拿半截数据当结果）---
+            g25e = BinGpib([(mk_binb_raw(raw25)[:100], 0xC100)])
+            got25e, st25e = sp_bins.read_binary_bins(g25e, 8, lambda c: True)
+            check('25i 只收到 100 字节 → 返回 None（半截数据不能当结果）',
+                  got25e is None and st25e[4] == 100, str(st25e))
+
+            # --- 25j：源码层面钉死"只有一份实现" ---
+            _src25 = {}
+            for _f in ('spectro_console.py', 'sp_wavelength_cal.py'):
+                _src25[_f] = src('py32/' + _f)
+            _inline = "re.split(r'[,\\r\\n]+'"
+            check('25j spectro_console 不再内联读数实现（只剩一行调用 sp_bins）',
+                  'sp_bins.read_ascii_bins' in _src25['spectro_console.py']
+                  and _inline not in _src25['spectro_console.py'])
+            check('25k sp_wavelength_cal 同上',
+                  'sp_bins.read_ascii_bins' in _src25['sp_wavelength_cal.py']
+                  and _inline not in _src25['sp_wavelength_cal.py'])
+            check('25l sp_worker 的两个读数方法也都走 sp_bins（不再自带实现）',
+                  'sp_bins.read_ascii_bins' in _insp.getsource(sp_worker.Worker._read_bina)
+                  and 'sp_bins.read_binary_bins' in _insp.getsource(sp_worker.Worker._read_binb))
+            _src_bins = src('py32/sp_bins.py')
+            _sa25 = _insp.getsource(sp_bins.read_ascii_bins)
+            _sb25 = _insp.getsource(sp_bins.read_binary_bins)
+            check('25m sp_bins 两条读数路径都不再出现"先判 ibrd 错误位再取字节数"'
+                  '（这个旧写法会丢掉超时时刻已经到手的数据）',
+                  all(('if r &' not in _s) and ('ThreadIbcntl' in _s)
+                      for _s in (_sa25, _sb25)),
+                  'ASCII 命中 %s / BINB 命中 %s'
+                  % ('if r &' in _sa25, 'if r &' in _sb25))
+
+            # ---------- 用例 26：dispatch 表驱动（P2-12）----------
+            # 背景：原实现是 24 分支的 if/elif 长链 —— 加命令要改中间那 144 行，
+            #   而且**无法枚举**。现在改成 @command 注册表，这里钉住两件事：
+            #   ① 命令可枚举；② 每条命令的路由与参数解析跟老实现一模一样。
+            print()
+        case_25()
+        def case_26():
+            nonlocal _f, a, e, n, x
+            print('[26] dispatch 命令注册表（可枚举 + 路由与老 if/elif 等价）')
+
+            _cmds26 = sp_worker.describe_commands()
+            # ★ 2026-10-20：+1 = 新增 `mode`（采集模式确认/写入，脚本直连不用手改 json）
+            check('26a 命令可枚举（%d 条，含新增 help / mode）' % len(_cmds26),
+                  len(_cmds26) == 25 and any(n == 'help' for n, _f in _cmds26)
+                  and any(n == 'mode' for n, _f in _cmds26),
+                  str(len(_cmds26)))
+            check('26b 名字不重复（匹配取首个命中，重名会让后面的永远不生效）',
+                  len(set(n for n, _f in _cmds26)) == len(_cmds26),
+                  str(sorted(set(n for n, _f in _cmds26
+                                 if [x for x, _g in _cmds26].count(n) > 1))))
+
+            class SpyWorker(object):
+                """记录被调用的方法名与参数；未打桩的方法一律返回 None。"""
+
+                def __init__(self):
+                    self.calls = []
+
+                def __getattr__(self, name):
+                    def _rec(*a, **k):
+                        self.calls.append((name, a))
+                        return None
+                    return _rec
+
+            cases26 = [
+                ('connect', 'do_connect', ()),
+                ('check', 'do_check', ()),
+                ('chain', 'do_chain_check', ()),
+                ('setup', 'do_setup', ('all',)),
+                ('setup:sr430', 'do_setup', ('sr430',)),
+                ('setup:mono', 'do_setup', ('mono',)),
+                ('mono:state', 'do_mono_state', ()),
+                ('mon:start', 'mon_start', ()),
+                ('mon:stop', 'mon_stop', ()),
+                ('status', 'send_status', ()),
+                ('darkbase', 'do_darkbase', (30,)),
+                ('darkbase:7', 'do_darkbase', (7,)),
+                ('aux1test', 'do_aux1_test', (40.0,)),
+                ('aux1test:12.5', 'do_aux1_test', (12.5,)),
+                ('hv:-1000', 'do_hv', (-1000.0,)),
+                ('wlcal', 'do_wlcal', (253.65, 2.0, 0.1)),
+                ('wlcal:546.07,1.5,0.05', 'do_wlcal', (546.07, 1.5, 0.05)),
+                # ★ 2026-10-19：hv_manual 混写不能把位置参数挤掉（改前 float('hv_manual=-1000')
+                #   抛异常 → 静默退回默认值，296.73 会变成 253.65 还不报错）
+                ('wlcal:296.73,hv_manual=-980', 'do_wlcal', (296.73, 2.0, 0.1)),
+                ('scan:start=400,stop=410,step=2,nrec=1', 'do_scan',
+                 ({'start': '400', 'stop': '410', 'step': '2', 'nrec': '1'},)),
+                ('tscan:wl=cur,n=5', 'do_tscan', ({'wl': 'cur', 'n': '5'},)),
+                ('darkscan:start=400,stop=405,step=5', 'do_darkscan',
+                 (400.0, 405.0, 5.0, 1, -1, '', 0.0)),
+                ('darkscan:start=400,stop=405,step=5,tag=hv0_shut25', 'do_darkscan',
+                 (400.0, 405.0, 5.0, 1, -1, 'hv0_shut25', 0.0)),
+                ('darkscan:tag=hv0:shut*25', 'do_darkscan',
+                 (400.0, 700.0, 5.0, 1, -1, 'hv0shut25', 0.0)),
+                # ★ 2026-10-10：hv_manual 必须原样传到后端（Local 手动增压的本次实际高压）
+                ('darkscan:start=400,stop=405,hv_manual=-1000', 'do_darkscan',
+                 (400.0, 405.0, 5.0, 1, -1, '', -1000.0)),
+                ('optics:wl=500,slit=10', 'do_optics',
+                 ({'wl': '500', 'slit': '10'},)),
+                ('aux2:7.240', 'do_aux2', ('7.240',)),
+                ('sr430:read', 'do_sr430_read', ()),
+                ('sr430:set:BWTH=14', 'do_sr430_set', ({'BWTH': '14'},)),
+                ('sr430:set BWTH=14', 'do_sr430_set', ({'BWTH': '14'},)),
+            ]
+            _bad26 = []
+            for _cmd, _meth, _want in cases26:
+                _spy = SpyWorker()
+                sp_worker.dispatch(_spy, _cmd)
+                _got = [a for (n, a) in _spy.calls if n == _meth]
+                if not _got or _got[-1] != _want:
+                    _bad26.append('%s→%s%s' % (_cmd, _meth, _got))
+            check('26c 全部 %d 条命令都路由到正确的 worker 方法、参数逐个相等'
+                  '（含 sr430 的两种老写法）' % len(cases26),
+                  not _bad26, ' / '.join(_bad26[:3]))
+
+            check('26d quit / exit 都返回 "quit"（会话结束标志不能被吞掉）',
+                  sp_worker.dispatch(SpyWorker(), 'quit') == 'quit'
+                  and sp_worker.dispatch(SpyWorker(), 'exit') == 'quit')
+
+            _spy26o = SpyWorker()
+            sp_worker.dispatch(_spy26o, 'once')
+            check('26e once 确实读了数（read_once 被调用）',
+                  ('read_once', ()) in _spy26o.calls, str(_spy26o.calls))
+
+            class CtrlSpy(object):
+                abort_seq = 0
+                terminate_seq = 0
+                pause_req = False
+                abort_at = 0.0
+
+            _c26 = CtrlSpy()
+            _r26 = sp_worker.dispatch(_c26, 'cancel')
+            check('26f 控制命令仍在 dispatch 里兜底（不被当未知命令，且立刻改计数器）',
+                  _r26 is None and _c26.abort_seq == 1 and _c26.terminate_seq == 0,
+                  'abort_seq=%s term_seq=%s' % (_c26.abort_seq, _c26.terminate_seq))
+
+            _e26 = sp_worker.emit
+            _ev26 = []
+            sp_worker.emit = _ev26.append
+            try:
+                sp_worker.dispatch(SpyWorker(), 'no-such-cmd')
+                check('26g 未知命令仍然明确报出来（不静默）',
+                      any('未知命令' in e.get('msg', '') for e in _ev26), str(_ev26))
+                _ev26[:] = []
+                _spy26x = SpyWorker()
+                sp_worker.dispatch(_spy26x, 'scanxyz')
+                check('26h ★ scanxyz 不再被误当 scan 执行（老实现是裸 startswith，'
+                      '手抖打错也会真的跑一次扫描）',
+                      not _spy26x.calls
+                      and any('未知命令' in e.get('msg', '') for e in _ev26),
+                      str(_spy26x.calls))
+                _ev26[:] = []
+                sp_worker.dispatch(SpyWorker(), 'help')
+                check('26i help 列出命令清单（现场核对命令名时用）',
+                      any('可用命令' in e.get('msg', '') and 'scan' in e.get('msg', '')
+                          for e in _ev26), str(_ev26)[:100])
+            finally:
+                sp_worker.emit = _e26
+
+            # ---------- 用例 27：save_bins 打通 + 3D 时间轴表头（P2-14）----------
+            # 背景：后端一直支持把每点 1024 个 bin（=1024 个时间切片）全存下来，
+            #   但 GUI 把 save_bins **写死成 0** ⇒ 这个能力对用户等于不存在。
+            #   而且原来的 _bins.csv 只有一行元数据 + 一堆裸数字，"哪一列是哪个时刻"
+            #   全靠猜（老 LabVIEW 的「保存原始3D数据.vi」产出的正是 波长×时间 矩阵）。
+            print()
+        case_26()
+        def case_27():
+            nonlocal _f, f, l
+            print('[27] 存全 bin（3D 矩阵）：GUI 传得下去 + 表头带时间轴')
+
+            w27 = make_worker(FakeInstrument(), tmp)
+            w27.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                         'bg_sub': 'none', 'save_bins': 1, 'tag': 'bins27'})
+            bf27 = sorted(f for f in os.listdir(tmp) if f.endswith('_bins27_bins.csv'))
+            check('27a save_bins=1 确实产出了 _bins.csv 文件', len(bf27) == 1, str(bf27))
+
+            txt27 = ''
+            if bf27:
+                with io.open(os.path.join(tmp, bf27[0]), encoding='utf-8') as _f:
+                    txt27 = _f.read()
+            _d27 = [l for l in txt27.splitlines() if l and not l.startswith('#')]
+            check('27b 第一行是列名（wl_nm + bin0..bin1023，共 1025 列）',
+                  bool(_d27) and _d27[0].startswith('wl_nm,bin0,bin1,')
+                  and len(_d27[0].split(',')) == 1025,
+                  '列数=%s' % (len(_d27[0].split(',')) if _d27 else None))
+            check('27c 表头给出时间轴口径（bin#k 的时刻 = k × T_BIN，并写出本档 T_BIN）',
+                  'T_BIN' in txt27 and u'的时刻' in txt27
+                  and ('%.8f' % w27.t_bin) in txt27)
+            check('27d 表头声明这是 Z(X,Y) 矩阵，并提醒模式 B 无绝对零点'
+                  '（避免有人拿它去当寿命曲线）',
+                  'Z(X,Y)' in txt27 and u'模式 B' in txt27)
+            check('27e 数据行数 = 扫描点数（3 点）', len(_d27) - 1 == 3, str(len(_d27) - 1))
+            check('27f 每个数据行都是 1025 列（波长 + 1024 个 bin 计数）',
+                  all(len(l.split(',')) == 1025 for l in _d27[1:]))
+
+            w27b = make_worker(FakeInstrument(), tmp)
+            w27b.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
+                          'bg_sub': 'none', 'tag': 'nobins27'})
+            check('27g save_bins 不勾时**不产生** _bins.csv（默认行为不变）',
+                  not [f for f in os.listdir(tmp) if f.endswith('_nobins27_bins.csv')])
+
+            _gui27 = src('sp_gui.py')
+            check('27h GUI 不再把 save_bins 写死为 0（这个 bug 让能力对用户不存在）',
+                  'save_bins=0,' not in _gui27)
+            check('27i GUI 有勾选框 var_bins，且把 p[\'save_bins\'] 拼进命令',
+                  'var_bins' in _gui27 and "p['save_bins']" in _gui27)
+
+            # ---------- 用例 28：配置导出 / 导入（P2-15）----------
+            # 背景：光学条件 + 两份暗本底基线都是**实测产出的本地状态**，
+            #   重装 / 换机 / 换目录就没了，而重测要遮一次光 + 十几分钟。
+            #   打包逻辑抽在 sp_config.py（不依赖 tkinter）⇒ 这里能离线测全路径。
+            print()
+        case_27()
+        def case_28():
+            nonlocal _f
+            print('[28] 配置导出 / 导入（重装不丢基线）')
+
+            import sp_config
+
+            base28 = os.path.join(tmp, 'cfg28')
+            os.makedirs(base28, exist_ok=True)
+            with io.open(os.path.join(base28, u'光学条件.json'), 'w',
+                         encoding='utf-8') as _f:
+                _f.write(u'{"exit_slit": "6.5 格", "updated": "2026-10-07 09:00:00"}')
+            with io.open(os.path.join(base28, u'暗本底基线.json'), 'w',
+                         encoding='utf-8') as _f:
+                _f.write(u'{"n": 30, "mean": 946.9, "ts": "2026-10-07 10:51:40"}')
+
+            found28, bad28 = sp_config.collect(base28)
+            check('28a 收齐已存在的两份；不存在的那份不算错误（用户可能没测过基线）',
+                  len(found28) == 2 and not bad28
+                  and u'暗本底扫描基线.csv' not in found28,
+                  '%s / %s' % (sorted(found28), bad28))
+
+            pack28 = os.path.join(tmp, 'pack28.json')
+            with io.open(pack28, 'w', encoding='utf-8') as _f:
+                json.dump(sp_config.make_payload(found28, when='2026-10-08 00:00:00'),
+                          _f, ensure_ascii=False, indent=1)
+            with io.open(pack28, encoding='utf-8') as _f:
+                back28 = json.load(_f)
+            files28, err28 = sp_config.parse_payload(back28)
+            check('28b 导出 → 落盘 → 读回 → 校验，往返内容一字不差',
+                  not err28 and files28 == found28, str(err28))
+            check('28c 配置包带 kind / version / exported（识别与追溯用）',
+                  back28.get('kind') == 'spectro-console-config'
+                  and back28.get('version') == 1
+                  and back28.get('exported') == '2026-10-08 00:00:00')
+
+            _b28d, _e28d = sp_config.parse_payload(
+                dict(back28, files=dict(found28, **{u'../../x.py': u'print(1)'})))
+            check('28d ★ 包里出现白名单外的文件名 → 整包拒绝'
+                  '（配置包来自外部，不能凭它往任意路径写）',
+                  _b28d is None and u'不认识' in _e28d, str(_e28d))
+
+            _b28e, _e28e = sp_config.parse_payload({'kind': 'something-else',
+                                                    'files': found28})
+            check('28e kind 不对 → 拒绝（别人的 JSON 不会被当成配置包导入）',
+                  _b28e is None and u'kind' in _e28e, str(_e28e))
+
+            _b28f, _e28f = sp_config.parse_payload(
+                dict(back28, files={u'暗本底基线.json': u'{坏掉的 JSON'}))
+            check('28f 内容不是合法 JSON → 拒绝（半截文件不许落盘）',
+                  _b28f is None and u'JSON' in _e28f, str(_e28f))
+
+            ok28, bad28b = sp_config.apply_files(base28, {
+                u'暗本底基线.json': u'{"n": 30, "mean": 111.1, "ts": "2026-10-08"}',
+                u'暗本底扫描基线.csv': u'400.0,10.0\n'})
+            _cur28 = io.open(os.path.join(base28, u'暗本底基线.json'),
+                             encoding='utf-8').read()
+            _bak28 = io.open(os.path.join(base28, u'暗本底基线.json.bak'),
+                             encoding='utf-8').read()
+            check('28g 覆盖导入前先备份成 .bak（旧基线还能找回来）',
+                  not bad28b and u'946.9' in _bak28 and u'111.1' in _cur28,
+                  'bad=%s' % bad28b)
+            check('28h 原先没有的那份能新建（扫描基线）',
+                  os.path.isfile(os.path.join(base28, u'暗本底扫描基线.csv')))
+            check('28i 拒绝时**一个字节都不写**（parse 失败后没调用 apply）',
+                  not os.path.isfile(os.path.join(tmp, 'x.py')))
+
+            _gui28 = src('sp_gui.py')
+            check('28j GUI 有「导出配置…」「导入配置…」两个按钮并接到对应函数',
+                  u'导出配置…' in _gui28 and u'导入配置…' in _gui28
+                  and 'do_export_config' in _gui28 and 'do_import_config' in _gui28)
+            check('28k GUI 的配置逻辑走 sp_config（不在界面里另写一套，避免两处漂移）',
+                  'sp_config.collect' in _gui28
+                  and 'sp_config.parse_payload' in _gui28
+                  and 'sp_config.apply_files' in _gui28)
+
+            # ---------- 用例 29：基线条件比对 + 出口缝刻度（2026-10-08 fun 要求）----------
+            # 背景：暗本底基线是"在某个条件下量出来的一个数"。换了高压 / 狭缝 / 光栅 /
+            #   出口缝刻度之后再拿旧基线去扣，扣出来的净值在物理上没有意义。
+            #   在此之前程序**只看 age_h**（"几小时前测的"），不比对条件 —— fun 要求补上。
+            # ★ 同一处钉死：出口缝**螺旋刻度**必须跟着数据走（它是实验条件的一部分），
+            #   但它与缝宽 µm **没有固定换算关系**（见 sp_optics.py 与使用手册），
+            #   所以只登记原值，任何地方都不许把它换算成 µm。
+            print()
+        case_28()
+        def case_29():
+            nonlocal e
+            print('[29] 基线条件比对 + 出口缝刻度')
+
+            # 写/读同一份格式：写方 Worker._meta_line()，读方 _parse_cond_text()
+            _hdr29 = (u'暗本底扫描基线（逐波长）  2026-10-07 15:47:10  HV=-0V(AUX2=0.000)  '
+                      u'grating=1 wl=700.0nm filter=1 flipper2=1 slit=10.0um  '
+                      u'出口缝刻度=0（登记于 2026-09-23 09:50）  BWTH=14 bins=1024 window=0.336s')
+            _c29 = sp_worker._parse_cond_text(_hdr29)
+            check('29a 能从数据头抠出全部条件字段（写/读格式成对维护）',
+                  _c29.get('grating') == '1' and _c29.get('slit_um') == '10.0'
+                  and _c29.get('filter') == '1' and _c29.get('flipper2') == '1'
+                  and _c29.get('exit_slit') == '0' and _c29.get('bwth') == '14',
+                  str(_c29))
+            check('29b 出口缝刻度的括号说明不会被吞进值里（"0（登记于 …）" → "0"）',
+                  _c29.get('exit_slit') == '0')
+            check('29c 头里没有的字段**不出现**（能区分"当时是 0"与"当时没记"）',
+                  sp_worker._parse_cond_text(u'# 什么都没有') == {})
+            check('29d 高压优先取 "hv=" 单键行，退而取 "HV=..V" 那种写法',
+                  sp_worker._parse_cond_text(u'# hv=-1000\n# HV=-1000V(AUX2=7.240)'
+                                             ).get('hv') == -1000.0
+                  and sp_worker._parse_cond_text(u'# HV=-995V(AUX2=7.2)').get('hv') == -995.0)
+
+            # 把出口缝登记也沙箱到 tmp，免得用例改到真实的 光学条件.json
+            _sp_optics = sp_worker.sp_optics
+            _opt_file_real, _opt_base_real = _sp_optics.FILE, _sp_optics.BASE
+            _sp_optics.BASE = tmp
+            _sp_optics.FILE = os.path.join(tmp, u'光学条件.json')
+            _sp_optics.save(exit_slit_manual='5')
+
+            _emit29_real = sp_worker.emit
+            try:
+                w29 = make_worker(FakeInstrument(), tmp)
+                _now29 = w29._cond_now()
+                check('29e 条件快照读得到当前值，且已带出人工登记的出口缝刻度',
+                      _now29.get('exit_slit') == '5' and _now29.get('hv') is not None,
+                      str(_now29))
+                # ★ 注意 make_worker 把实例的 _meta_line 打桩成 'TEST %s' 了，
+                #   所以这里显式走**类上的真实现**，否则测的是桩、测不出格式漂移。
+                _ml29 = sp_worker.Worker._meta_line(w29, u'暗本底扫描基线')
+                _pc29 = sp_worker._parse_cond_text(_ml29)
+                check('29f ★ 闭环：真实现的 _meta_line 写出来的头，_parse_cond_text 能原样读回'
+                      '（写/读两边格式一旦漂移，这条立刻报警）',
+                      _pc29.get('exit_slit') == '5' and _pc29.get('slit_um') == '10.0'
+                      and _pc29.get('grating') == '1' and _pc29.get('bwth') is not None,
+                      _ml29)
+
+                check('29g 条件完全一致 → 无差异（不能把正常情况误报成差异）',
+                      w29.cond_diff(dict(_now29)) == [], str(w29.cond_diff(dict(_now29))))
+
+                _d29 = w29.cond_diff(dict(_now29, exit_slit='9'))
+                check('29h ★ 出口缝刻度变了 → 报差异（人工登记项必须参与比对）',
+                      len(_d29) == 1 and u'出口缝刻度' in _d29[0][0]
+                      and _d29[0][1] == '9' and _d29[0][2] == '5', str(_d29))
+                check('29i BWTH 变了 → 报差异（窗口是 cps 的分母，档位不同 cps 不可比）',
+                      any(d[0] == 'BWTH' for d in w29.cond_diff(dict(_now29, bwth='99'))))
+                check('29j 高压严重不符 → 报差异（判据与 do_scan 既有校验一致：偏 > 150 V）',
+                      any(d[0] == u'高压' for d in w29.cond_diff(dict(_now29, hv=-100.0))))
+                check('29k 光栅位变了 → 报差异（两片光栅闪耀不同，暗计数不可比）',
+                      any(d[0] == u'光栅位' for d in w29.cond_diff(dict(_now29, grating='2'))))
+                check('29l 基线缺某字段时不误报（"没记"≠"不一致"，假警报会把人搞麻木）',
+                      w29.cond_diff({'grating': '1'}) == [],
+                      str(w29.cond_diff({'grating': '1'})))
+
+                # 旧基线（没有 cond 字段）→ 必须明说"无法核对"，而不是静默放行
+                _ev29 = []
+                sp_worker.emit = lambda e: _ev29.append(e)
+                try:
+                    _n29old = w29.check_baseline_cond(
+                        'fixed', {'kind': 'fixed', 'mean': 946.9, 'n': 30,
+                                  'ts': '2026-10-07 10:51:40'})
+                    _n29bad = w29.check_baseline_cond(
+                        'fixed', {'kind': 'fixed', 'mean': 946.9, 'n': 30,
+                                  'ts': '2026-10-07 10:51:40',
+                                  'cond': dict(_now29, exit_slit='9')})
+                    _n29ok = w29.check_baseline_cond(
+                        'fixed', {'kind': 'fixed', 'cond': dict(_now29)})
+                finally:
+                    sp_worker.emit = _emit29_real
+                _iss29 = [e for e in _ev29 if e.get('t') == 'issue']
+                check('29m ★ 旧基线没有条件字段 → 明确说"无法核对"，而不是静默放行'
+                      '（静默放行正是这次要修的问题本身）',
+                      _n29old == 0 and len(_iss29) == 2
+                      and u'没有记录测量条件' in _iss29[0]['msg'], str(_ev29))
+                check('29n 条件不同 → issue 点名是哪一项不同（出口缝刻度 9 → 现在 5）',
+                      _n29bad == 1 and u'出口缝刻度' in _iss29[1]['msg']
+                      and u'不可相减' in _iss29[1]['msg'], str(_iss29))
+                check('29o 条件一致 → 不发 issue', _n29ok == 0)
+
+                # 落地最后一环：测完基线，条件真的写进了 JSON
+                w29.do_darkbase(n=5)
+                _j29 = json.loads(io.open(os.path.join(tmp, u'暗本底基线.json'),
+                                          encoding='utf-8').read())
+                check('29p ★ 测完基线把**完整测量条件**存进 JSON（含出口缝刻度），'
+                      '下次扫描才有得比',
+                      isinstance(_j29.get('cond'), dict)
+                      and _j29['cond'].get('exit_slit') == '5'
+                      and _j29['cond'].get('grating') == '1'
+                      and 'hv' in _j29['cond'], str(_j29.get('cond')))
+                check('29q 旧的单字段 "hv" 仍保留（向后兼容旧读数与旧基线）',
+                      _j29.get('hv') is not None)
+            finally:
+                _sp_optics.BASE, _sp_optics.FILE = _opt_base_real, _opt_file_real
+
+            _gui29 = src('sp_gui.py')
+            check('29r ★ 界面不许把出口缝刻度换算成 µm（10-07 定下的口径；'
+                  '显示换算值会让人误以为刻度 = 缝宽，进而做跨次定量比较）',
+                  'slots_to_um' not in _gui29 and 'slit_from_slots' not in _gui29)
+            check('29s 界面把"刻度无固定换算"这句话写出来（现场才有依据讲清楚）',
+                  u'无固定换算' in _gui29)
+
+            # ---------- 用例 30：统一日志 sp_log（2026-10-08）----------
+        case_29()
+        def case_30():
+            nonlocal x
+            print('[30] 统一日志：路径 / 按天分文件 / 保留策略 / 失败不静默')
+            import datetime as _dt30
+            _log30 = tempfile.mkdtemp(prefix='splog30_')
+            try:
+                check('30a 日志落在 <根>/日志/ 下（与测量数据分目录，清空间不误删）',
+                      os.path.basename(sp_log.log_dir(_log30)) == u'日志')
+                check('30b 文件名为 <tag>_YYYYMMDD.log（按天分文件 = 天然轮转）',
+                      os.path.basename(sp_log.log_path('gui', _log30,
+                                                       _dt30.date(2026, 1, 2)))
+                      == 'gui_20260102.log')
+
+                _p30 = sp_log.log_path('worker', _log30, _dt30.date(2026, 3, 4))
+                check('30c 目录不存在时 write 自动创建',
+                      not os.path.isdir(sp_log.log_dir(_log30)))
+                _ok30 = sp_log.write('worker', u'第一行', _log30, _dt30.date(2026, 3, 4))
+                sp_log.write('worker', u'第二行', _log30, _dt30.date(2026, 3, 4))
+                _l30 = [x for x in io.open(_p30, encoding='utf-8').read().split('\n')
+                        if x.strip()]
+                check('30d write 返回 True 且是**追加**（两次写 → 两行）',
+                      _ok30 is True and len(_l30) == 2, repr(_l30))
+                check('30e 每行带时分秒前缀',
+                      bool(_l30) and re.match(r'^\d\d:\d\d:\d\d  ', _l30[0]) is not None,
+                      repr(_l30[0]) if _l30 else u'(无)')
+
+                # 保留策略：判据 = **文件名里的日期**（不是 mtime —— 整目录拷贝后
+                # mtime 会全变成拷贝时间，按 mtime 判断会误删真正有记录的日志）
+                _d30 = _dt30.date(2026, 6, 1)
+                for _i in (0, 30, 179, 180, 181, 400):
+                    sp_log.write('daemon', u'%d 天前' % _i, _log30,
+                                 _d30 - _dt30.timedelta(days=_i))
+                _ld30 = sp_log.log_dir(_log30)
+                io.open(os.path.join(_ld30, 'notes.log'), 'w',
+                        encoding='utf-8').write(u'别删我')
+                io.open(os.path.join(_ld30, 'keep.txt'), 'w',
+                        encoding='utf-8').write(u'别删我')
+                _now30 = time.time()
+                os.utime(os.path.join(_ld30, 'daemon_20251202.log'), (_now30, _now30))
+                _old30 = _now30 - 400 * 86400
+                os.utime(os.path.join(_ld30, 'daemon_20260601.log'), (_old30, _old30))
+
+                _del30, _kept30 = sp_log.prune(_log30, 180, _d30)
+                _after30 = sorted(os.listdir(_ld30))
+                check('30f 删掉超过保留期的（181 / 400 天前）',
+                      'daemon_20251202.log' not in _after30
+                      and 'daemon_20250427.log' not in _after30, repr(_after30))
+                check('30g 边界：恰好 180 天**不删**（只有 age > keep 才删）',
+                      'daemon_20251203.log' in _after30
+                      and 'daemon_20251204.log' in _after30)
+                check('30h ★ 判据是「文件名里的日期」而不是 mtime'
+                      '（整目录拷贝后 mtime 全会变，按 mtime 会误删）',
+                      'daemon_20251202.log' not in _after30
+                      and 'daemon_20260601.log' in _after30)
+                check('30i 不认识的文件名一律保留（宁可留着，不可误删）',
+                      'notes.log' in _after30 and 'keep.txt' in _after30, repr(_after30))
+                check('30j prune 返回值 = (删除数, 保留数)',
+                      _del30 == 2 and _kept30 == 7, '%r' % ((_del30, _kept30),))
+                check('30l 保留期 = 180 天（现场可能隔几个月才用一次，别随手改小）',
+                      sp_log.KEEP_DAYS == 180)
+
+                # 写入失败：不抛异常、返回 False（采集不能被日志打断），但必须喊一声
+                _bad30 = os.path.join(_log30, 'not_a_dir')
+                io.open(_bad30, 'w', encoding='utf-8').write(u'x')
+                sp_log._ERR_ONCE[:] = []
+                check('30k 写入失败不抛异常、返回 False（不能因日志写不出而中断采集）',
+                      sp_log.write('t', u'x', _bad30) is False)
+                sp_log._ERR_ONCE[:] = []
+
+                # 源码守卫：旧的三套各写各的已收拢到唯一实现
+                _sd30 = src('py32/spectro_daemon.py')
+                _sg30 = src('sp_gui.py')
+                _sw30 = src('py32/sp_worker.py')
+                check('30m daemon 不再自己拼日志路径（改走 sp_log）',
+                      "sp_log.write('daemon'" in _sd30
+                      and "'daemon_%s.log'" not in _sd30)
+                check('30n 界面会话日志改走 sp_log（不再写 gui_session_*.log）',
+                      "sp_log.write('gui'" in _sg30
+                      and 'gui_session_%s.log' not in _sg30)
+                # ⚠ 不能用 inspect.getsource —— dry run 早先把 log_to_file 打桩成了
+                #   lambda（见本文件顶部的打桩段），getsource 只会拿到那一行桩。
+                #   所以这里直接查**源文件文本**里的函数体（与用例 29f 同一类坑）。
+                _i30 = _sw30.find('def log_to_file(msg):')
+                _b30 = _sw30[_i30:_i30 + 900] if _i30 >= 0 else ''
+                check('30o worker 的业务流水写入失败不再静默（不再裸 except: pass）',
+                      _i30 >= 0 and '_LOG_ERR_ONCE' in _b30 and 'stderr' in _b30)
+                check('30p 三个程序都走同一个 sp_log（不再各自实现一套）',
+                      'import sp_log' in _sd30 and 'import sp_log' in _sg30
+                      and 'import sp_log' in _sw30)
+            finally:
+                shutil.rmtree(_log30, ignore_errors=True)
+
+            # ---------- 用例 31：静默吞异常治理（2026-10-08）----------
+        case_30()
+        def case_31():
+            print('[31] 静默吞异常：关键路径不再无声')
+            _r31 = subprocess.run(
+                [sys.executable, os.path.join(BASE, 'tools', 'audit_silent_except.py')],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            _o31 = _r31.stdout.decode('utf-8', 'replace')
+            check('31a 审计工具能跑通（把 except: pass 连"在哪个函数里"一起列出来）',
+                  _r31.returncode == 0 and u'静默吞异常审计' in _o31 and u'合计' in _o31,
+                  _o31[-200:])
+
+            _sw31 = src('py32/sp_worker.py')
+            _sc31 = src('py32/spectro_console.py')
+            _sd31 = src('py32/spectro_daemon.py')
+            check('31b do_scan 参数无法识别时**报出来**'
+                  '（原来静默改用默认值，人以为按自己说的扫了）',
+                  u'扫描参数 %s=%r 无法识别' in _sw31)
+            check('31c do_tscan 同上', u'时间扫描参数 %s=%r 无法识别' in _sw31)
+            check('31d 控制台业务日志写失败不再静默', '_LOG_ERR_ONCE' in _sc31)
+            check('31e ★ 写基线失败不再照样报「已存 …与 暗本底基线.json」'
+                  '（数据没落盘却报成功，是最坏的一种静默）',
+                  u'暗本底基线.json 写入失败' in _sc31)
+            check('31f daemon 客户端命令循环异常会记一行（原来整段静默，掉线无迹可查）',
+                  u'客户端命令循环异常' in _sd31)
+            check('31g 波长标定写完流水失败会提示',
+                  u'操作日志写入失败' in src('py32/sp_wavelength_cal.py'))
+
+            # ---------- 用例 32：发布包该带的东西带齐了（2026-10-08）----------
+            # 分两半，因为**开发树与发布包长得不一样**：
+            #   ① 产物检查（32a~32c）：许可/第三方声明/变更记录文件到底在不在。
+            #      开发树在根目录，发布包在 `文档\` 下 —— 两处都找，找着就算过。
+            #   ② 打包脚本检查（32d~32f）：看 tools\build_dist.py 的**源码文本**。
+            #      ⚠ build_dist.py **不进发布包**（它是开发机专用），所以在包内跑本用例
+            #      时必须跳过 —— 第一版直接 open() 它，导致包内干跑报 FileNotFoundError
+            #      （与用例 28 那个"发布包里没有这两份文件→现场假失败"是同一类坑）。
+            # 为什么值得测：这些清单掉一项，打包照样成功、包看上去也正常，
+            # 但现场就少了许可/卸载器 —— 属于"没人会发现"的回归。
+        case_31()
+        def case_32():
+            nonlocal f
+            print('[32] 发布包内容：许可 / 卸载器 / 变更记录 都在清单里')
+
+            def _find32(name):
+                for cand in (os.path.join(BASE, name), os.path.join(BASE, '文档', name)):
+                    if os.path.isfile(cand):
+                        return cand
+                return None
+            check('32a LICENSE 随包分发（内部许可，分发时必须有）',
+                  _find32('LICENSE') is not None)
+            check('32b THIRD_PARTY_NOTICES.md 随包分发'
+                  '（Andor DLL / 内嵌 Python 的再分发边界，唯一凭据）',
+                  _find32('THIRD_PARTY_NOTICES.md') is not None)
+            check('32c CHANGELOG.md 随包分发（现场看得见"这版和上版差在哪"）',
+                  _find32('CHANGELOG.md') is not None)
+
+            _bd32p = os.path.join(BASE, 'tools', 'build_dist.py')
+            if not os.path.isfile(_bd32p):
+                print('  ⚠ 跳过 32d~32g：本目录没有 tools\\build_dist.py（说明跑的是发布包，'
+                      '打包脚本是开发机专用的）')
+            else:
+                with io.open(_bd32p, encoding='utf-8') as f:
+                    _bd32 = f.read()
+                _k32 = _bd32.find('DOCS = [')
+                _docs32 = _bd32[_k32:][:_bd32[_k32:].find(']') + 1]
+                check('32d LICENSE / 第三方声明 / 变更记录都在打包白名单里',
+                      u"'LICENSE'" in _docs32
+                      and u"'THIRD_PARTY_NOTICES.md'" in _docs32
+                      and u"'CHANGELOG.md'" in _docs32)
+                check('32e UNINSTALL.bat 已定义且已登记写包',
+                      'UNINSTALL_BAT = r"""' in _bd32
+                      and u"w('UNINSTALL.bat', UNINSTALL_BAT)" in _bd32)
+                # 卸载器是 .bat ⇒ w() 里对 .bat 有"纯 ASCII"硬断言；这里再守一次构成，
+                # 因为它自己不删任何东西是**设计承诺**，不该被后来人悄悄改成自动删除。
+                # ⚠ 切片要跳过开头的 """ 定界符本身，否则切片长度只剩 0（第一版就栽在这）。
+                _i32 = _bd32.find('UNINSTALL_BAT = r"""')
+                _un32 = _bd32[_i32 + len('UNINSTALL_BAT = r"""'):]
+                _un32 = _un32[:_un32.find('"""')]
+                check('32f 卸载器自己不删任何东西（只停服务 + 备份 + 打开文件夹）',
+                      u'rd /s /q' not in _un32 and u'del ' not in _un32
+                      and u'sp_daemon_stop.py' in _un32,
+                      'len=%d' % len(_un32))
+                _rd32 = _bd32[_bd32.find('README = u"""'):]
+                check('32g 包内 README 不再把人指向老路径 gui_fatal.log',
+                      u'gui_fatal.log' not in _rd32)
+
+            # ---------- 用例 33：终止必须真的终止（2026-10-08 fun 现场反馈）----------
+            # 现场报的两条现象：
+            #   ① "扫描里点终止，结果只是停在给定波长上不动，像被当成了暂停"
+            #      → `wait_if_paused` 暂停闸门原来**只判 abort_seq**，
+            #        暂停中点「终止」被永久吞掉 ⇒ 扫描卡死在暂停里；
+            #        另外 do_darkscan / do_darkbase / do_wlcal 连 terminate 都不读，
+            #        在那里点终止是**静默无效**的。
+            #   ② "程序开着的时候把仪器程序（常驻服务）关掉，一直没检测到、状态也不变"
+            #      → 接收线程读到 EOF 时只写一行日志，状态位一个都不改。
+            print()
+        case_32()
+        def case_33():
+            nonlocal c, e, got, hook, n, r, w
+            print('[33] 终止 vs 中止：暂停闸门 / 各长任务 / GUI 断连')
+
+            _emit33 = sp_worker.emit
+
+            # ---- 33a 暂停闸门必须同时认终止与中止（用 emit 钩子确定性触发，不开线程）----
+            def _gate_case(kind):
+                """跑到闸门里，在第 2 次 tick 心跳时按下 kind；返回 (闸门返回值, tick 数)。"""
+                w = sp_worker.Worker()
+                w.pause_req = True
+                n = [0]
+
+                def _hook(obj):
+                    if obj.get('t') == 'tick':
+                        n[0] += 1
+                        if n[0] == 2:
+                            if kind == 'abort':
+                                w.abort_seq += 1
+                            else:
+                                w.terminate_seq += 1
+                            w.abort_at = time.time()
+
+                sp_worker.emit = _hook
+                try:
+                    r = w.wait_if_paused(0, 0)          # seq0=0, term0=0
+                finally:
+                    sp_worker.emit = _emit33
+                return r, n[0]
+
+            _r33t, _n33t = _gate_case('terminate')
+            check('33a ★ 暂停中点「终止」能立刻打断闸门'
+                  '（原来会被永久吞掉 → 现象就是"卡在某个波长上，终止没反应"）',
+                  _r33t is True and _n33t >= 2, '返回=%r tick=%d' % (_r33t, _n33t))
+            _r33a, _n33a = _gate_case('abort')
+            check('33a 暂停中点「中止」同样能打断（原有行为不能退步）',
+                  _r33a is True and _n33a >= 2, '返回=%r tick=%d' % (_r33a, _n33a))
+            check('33a 没暂停时闸门立即返回 False（不阻塞主循环）',
+                  sp_worker.Worker().wait_if_paused(0, 0) is False)
+            _src33w = inspect.getsource(sp_worker.Worker)
+            _miss33 = re.findall(r'wait_if_paused\(seq0\)(?!\s*,)', _src33w)
+            check('33a★ 全仓没有"漏传 term0"的闸门调用点（漏一个就会重现本 bug）',
+                  not _miss33, '仍在：%r' % _miss33)
+
+            # ---- 33b/33c 波长扫描 / 时间扫描：终止≠中止，且终止让当前点作废 ----
+            def _run_stop33(kind, tag):
+                """跑一次长任务，在第 3 次读数（= 已采完、还没落盘）时按下 kind。"""
+                ev = []
+                sp_worker.emit = ev.append
+                w = make_worker(FakeInstrument(), tmp)
+                c = [0]
+                _rr = w.read_records
+
+                def hook(nrec):
+                    got = _rr(nrec)
+                    c[0] += 1
+                    if c[0] == 3:
                         if kind == 'abort':
                             w.abort_seq += 1
                         else:
                             w.terminate_seq += 1
                         w.abort_at = time.time()
+                    return got
 
-            sp_worker.emit = _hook
+                w.read_records = hook
+                if tag.startswith('d'):
+                    w.do_darkscan(start=400, stop=410, step=1, nrec=1, bwth=14, tag=tag)
+                else:
+                    w.do_tscan({'wl': 'cur', 'n': 6, 'nrec': 1, 'bwth': 14})
+                return ev
+
+            _ev33t = _run_stop33('terminate', 't33term')
+            _ev33a = _run_stop33('abort', 't33abort')
+            _dt33 = [e for e in _ev33t if e.get('t') == 'tscan_done']
+            _da33 = [e for e in _ev33a if e.get('t') == 'tscan_done']
+            check('33b tscan 被终止：tscan_done 带 terminated=True（原来只会记成 aborted）',
+                  bool(_dt33) and _dt33[-1].get('terminated') is True
+                  and _dt33[-1].get('aborted') is False,
+                  'terminated=%s aborted=%s' % (_dt33[-1].get('terminated') if _dt33 else None,
+                                                _dt33[-1].get('aborted') if _dt33 else None))
+            check('33b★ tscan 终止比中止少一个点（当前点作废不落盘）',
+                  bool(_dt33) and bool(_da33)
+                  and _dt33[-1].get('points') is not None
+                  and _da33[-1].get('points') is not None
+                  and _dt33[-1]['points'] < _da33[-1]['points'],
+                  '终止 %s 点 / 中止 %s 点'
+                  % (_dt33[-1].get('points') if _dt33 else None,
+                     _da33[-1].get('points') if _da33 else None))
+            check('33b tscan 中止仍是 aborted=True、terminated=False',
+                  bool(_da33) and _da33[-1].get('aborted') is True
+                  and _da33[-1].get('terminated') is False)
+
+            # ---- 33d 逐波长暗本底扫描基线：认终止，且终止时**不写正式基线** ----
+            _off33 = os.path.join(tmp, '暗本底扫描基线.csv')
+            _b433 = (io.open(_off33, encoding='utf-8').read()
+                     if os.path.exists(_off33) else None)
+            _ev33dt = _run_stop33('terminate', 'd33term')
+            _bs33t = [e for e in _ev33dt if e.get('t') == 'baseline_scan']
+            _af33 = (io.open(_off33, encoding='utf-8').read()
+                     if os.path.exists(_off33) else None)
+            check('33d darkscan 认终止：发出 baseline_scan 且 terminated=True'
+                  '（原来 terminate_seq 都没读 → 点终止等于没点）',
+                  bool(_bs33t) and _bs33t[-1].get('terminated') is True,
+                  '事件 %r' % (_bs33t[-1] if _bs33t else None))
+            check('33d★ darkscan 被终止时不写正式基线（file=None）',
+                  bool(_bs33t) and _bs33t[-1].get('file') is None)
+            check('33d★ darkscan 被终止后 暗本底扫描基线.csv 一个字节没动'
+                  '（半条曲线覆盖掉上次的基线会让后续扫描静默扣错）',
+                  _b433 == _af33)
+            # 中止：照旧保留已采点并落盘（两条路径必须真的不同）
+            _ev33da = _run_stop33('abort', 'd33abort')
+            _bs33a = [e for e in _ev33da if e.get('t') == 'baseline_scan']
+            check('33d darkscan 中止仍保留已采点并落盘（aborted=True、有 file）',
+                  bool(_bs33a) and _bs33a[-1].get('aborted') is True
+                  and bool(_bs33a[-1].get('file')),
+                  '事件 %r' % (_bs33a[-1] if _bs33a else None))
+
+            # ---- 33e 定波长暗本底基线：认终止（原来只有裸 abort_seq 判断）----
+            _w33db = sp_worker.Worker()
+            _w33db.gpib_ok = True
+            _ev33db = []
+            sp_worker.emit = _ev33db.append
+            _cdb = [0]
+
+            def _ronce33(**kw):
+                _cdb[0] += 1
+                if _cdb[0] == 3:
+                    _w33db.terminate_seq += 1
+                return (123.0, 123)
+
+            _w33db.read_once = _ronce33
             try:
-                r = w.wait_if_paused(0, 0)          # seq0=0, term0=0
+                _w33db.do_darkbase(n=8)
             finally:
                 sp_worker.emit = _emit33
-            return r, n[0]
+            _m33db = '\n'.join(e.get('msg', '') for e in _ev33db
+                               if e.get('t') in ('log', 'issue'))
+            check('33e darkbase 认终止（原来只用裸 abort_seq 比对 → 点终止静默无效）',
+                  u'终止' in _m33db and u'未生成基线数据' in _m33db)
 
-        _r33t, _n33t = _gate_case('terminate')
-        check('33a ★ 暂停中点「终止」能立刻打断闸门'
-              '（原来会被永久吞掉 → 现象就是"卡在某个波长上，终止没反应"）',
-              _r33t is True and _n33t >= 2, '返回=%r tick=%d' % (_r33t, _n33t))
-        _r33a, _n33a = _gate_case('abort')
-        check('33a 暂停中点「中止」同样能打断（原有行为不能退步）',
-              _r33a is True and _n33a >= 2, '返回=%r tick=%d' % (_r33a, _n33a))
-        check('33a 没暂停时闸门立即返回 False（不阻塞主循环）',
-              sp_worker.Worker().wait_if_paused(0, 0) is False)
-        _src33w = inspect.getsource(sp_worker.Worker)
-        _miss33 = re.findall(r'wait_if_paused\(seq0\)(?!\s*,)', _src33w)
-        check('33a★ 全仓没有"漏传 term0"的闸门调用点（漏一个就会重现本 bug）',
-              not _miss33, '仍在：%r' % _miss33)
+            # ---- 33g 单色仪离线：保活连续失败必须**当场推 status** ----
+            # 界面上那盏「● 单色仪 已连接」是上一次 status 事件留下的文字；
+            # 只把内部 sham_ok 置 False 而不推新事件，灯会一直是绿的
+            # —— 现场就是"仪器都没了，界面还显示已连接"。
+            class _BadCif(object):
+                @staticmethod
+                def ShamrockGetWavelength(dev, ref):
+                    return 0x2022                 # 非 SHAMROCK_OK
 
-        # ---- 33b/33c 波长扫描 / 时间扫描：终止≠中止，且终止让当前点作废 ----
-        def _run_stop33(kind, tag):
-            """跑一次长任务，在第 3 次读数（= 已采完、还没落盘）时按下 kind。"""
-            ev = []
-            sp_worker.emit = ev.append
-            w = make_worker(FakeInstrument(), tmp)
-            c = [0]
-            _rr = w.read_records
-
-            def hook(nrec):
-                got = _rr(nrec)
-                c[0] += 1
-                if c[0] == 3:
-                    if kind == 'abort':
-                        w.abort_seq += 1
-                    else:
-                        w.terminate_seq += 1
-                    w.abort_at = time.time()
-                return got
-
-            w.read_records = hook
-            if tag.startswith('d'):
-                w.do_darkscan(start=400, stop=410, step=1, nrec=1, bwth=14, tag=tag)
-            else:
-                w.do_tscan({'wl': 'cur', 'n': 6, 'nrec': 1, 'bwth': 14})
-            return ev
-
-        _ev33t = _run_stop33('terminate', 't33term')
-        _ev33a = _run_stop33('abort', 't33abort')
-        _dt33 = [e for e in _ev33t if e.get('t') == 'tscan_done']
-        _da33 = [e for e in _ev33a if e.get('t') == 'tscan_done']
-        check('33b tscan 被终止：tscan_done 带 terminated=True（原来只会记成 aborted）',
-              bool(_dt33) and _dt33[-1].get('terminated') is True
-              and _dt33[-1].get('aborted') is False,
-              'terminated=%s aborted=%s' % (_dt33[-1].get('terminated') if _dt33 else None,
-                                            _dt33[-1].get('aborted') if _dt33 else None))
-        check('33b★ tscan 终止比中止少一个点（当前点作废不落盘）',
-              bool(_dt33) and bool(_da33)
-              and _dt33[-1].get('points') is not None
-              and _da33[-1].get('points') is not None
-              and _dt33[-1]['points'] < _da33[-1]['points'],
-              '终止 %s 点 / 中止 %s 点'
-              % (_dt33[-1].get('points') if _dt33 else None,
-                 _da33[-1].get('points') if _da33 else None))
-        check('33b tscan 中止仍是 aborted=True、terminated=False',
-              bool(_da33) and _da33[-1].get('aborted') is True
-              and _da33[-1].get('terminated') is False)
-
-        # ---- 33d 逐波长暗本底扫描基线：认终止，且终止时**不写正式基线** ----
-        _off33 = os.path.join(tmp, '暗本底扫描基线.csv')
-        _b433 = (io.open(_off33, encoding='utf-8').read()
-                 if os.path.exists(_off33) else None)
-        _ev33dt = _run_stop33('terminate', 'd33term')
-        _bs33t = [e for e in _ev33dt if e.get('t') == 'baseline_scan']
-        _af33 = (io.open(_off33, encoding='utf-8').read()
-                 if os.path.exists(_off33) else None)
-        check('33d darkscan 认终止：发出 baseline_scan 且 terminated=True'
-              '（原来 terminate_seq 都没读 → 点终止等于没点）',
-              bool(_bs33t) and _bs33t[-1].get('terminated') is True,
-              '事件 %r' % (_bs33t[-1] if _bs33t else None))
-        check('33d★ darkscan 被终止时不写正式基线（file=None）',
-              bool(_bs33t) and _bs33t[-1].get('file') is None)
-        check('33d★ darkscan 被终止后 暗本底扫描基线.csv 一个字节没动'
-              '（半条曲线覆盖掉上次的基线会让后续扫描静默扣错）',
-              _b433 == _af33)
-        # 中止：照旧保留已采点并落盘（两条路径必须真的不同）
-        _ev33da = _run_stop33('abort', 'd33abort')
-        _bs33a = [e for e in _ev33da if e.get('t') == 'baseline_scan']
-        check('33d darkscan 中止仍保留已采点并落盘（aborted=True、有 file）',
-              bool(_bs33a) and _bs33a[-1].get('aborted') is True
-              and bool(_bs33a[-1].get('file')),
-              '事件 %r' % (_bs33a[-1] if _bs33a else None))
-
-        # ---- 33e 定波长暗本底基线：认终止（原来只有裸 abort_seq 判断）----
-        _w33db = sp_worker.Worker()
-        _w33db.gpib_ok = True
-        _ev33db = []
-        sp_worker.emit = _ev33db.append
-        _cdb = [0]
-
-        def _ronce33(**kw):
-            _cdb[0] += 1
-            if _cdb[0] == 3:
-                _w33db.terminate_seq += 1
-            return (123.0, 123)
-
-        _w33db.read_once = _ronce33
-        try:
-            _w33db.do_darkbase(n=8)
-        finally:
-            sp_worker.emit = _emit33
-        _m33db = '\n'.join(e.get('msg', '') for e in _ev33db
-                           if e.get('t') in ('log', 'issue'))
-        check('33e darkbase 认终止（原来只用裸 abort_seq 比对 → 点终止静默无效）',
-              u'终止' in _m33db and u'未生成基线数据' in _m33db)
-
-        # ---- 33g 单色仪离线：保活连续失败必须**当场推 status** ----
-        # 界面上那盏「● 单色仪 已连接」是上一次 status 事件留下的文字；
-        # 只把内部 sham_ok 置 False 而不推新事件，灯会一直是绿的
-        # —— 现场就是"仪器都没了，界面还显示已连接"。
-        class _BadCif(object):
-            @staticmethod
-            def ShamrockGetWavelength(dev, ref):
-                return 0x2022                 # 非 SHAMROCK_OK
-
-        _w33k = sp_worker.Worker()
-        _w33k.gpib_ok = True
-        _w33k.sham_ok = True
-        _w33k.cif = _BadCif()
-        _w33k.fv = lambda c: 7.24
-        _ev33k = []
-        sp_worker.emit = _ev33k.append
-        try:
-            _w33k.start_keepalive(interval=0.01)
-            real_sleep(0.4)                   # 让它连续失败 3 次
-            _w33k.keepalive_stop.set()
-        finally:
-            sp_worker.emit = _emit33
-        check('33g 保活连续失败 → 立刻推 status(sham=False)'
-              '（只置内部标志的话，界面那盏"已连接"永远不变）',
-              any(e.get('t') == 'status' and e.get('sham') is False for e in _ev33k),
-              '收到事件 %r' % [e.get('t') for e in _ev33k][:12])
-
-        # ---- 33h SR430 掉线检测（2026-10-09 补；fun 现场报的现象）----
-        # 33g 只管单色仪。SR430 这一侧**原来完全没人看着**：
-        #   gpib_ok 只在 open_gpib()（= 主动点"连接/重连"）时才更新，
-        #   一旦连上，SR430 后来掉电 / 关机 / 被拔 GPIB 线，gpib_ok 永远是 True
-        #   ⇒ 界面顶部「● SR430 已连接」一直绿着。
-        #   现场原话："在仪器连接期间关闭仪器，状态栏依然显示仪器连接"。
-        _w33h = sp_worker.Worker()
-        _w33h.gpib_ok = True
-        _w33h.sham_ok = False          # 只连上 SR430、单色仪没连 —— 也必须探
-        _w33h.cif = None
-        _w33h.g = object()             # 非 None 即可（探活判的是 gpib_ok）
-        _w33h.drain_gpib = lambda maxn=40: 0
-        _w33h.qy = lambda c, timeout=None: None      # 设备不在：*IDN? 问不到
-        _ev33h = []
-        sp_worker.emit = _ev33h.append
-        try:
-            _w33h.start_keepalive(interval=0.01)
-            real_sleep(0.4)                          # 让它连续失败 3 次
-            _w33h.keepalive_stop.set()
-        finally:
-            sp_worker.emit = _emit33
-        check('33h★ SR430 掉电/拔线 → 心跳判掉线并推 status(sr430=False)'
-              '（gpib_ok 原来只在主动连接时更新，掉了就永远绿）',
-              any(e.get('t') == 'status' and e.get('sr430') is False for e in _ev33h),
-              '收到事件 %r' % [e.get('t') for e in _ev33h][:12])
-        check('33h 掉线提醒点明"电源与 GPIB 线"（别只说"失败"）',
-              any(e.get('t') == 'issue' and u'GPIB' in e.get('msg', '')
-                  and u'掉线' in e.get('msg', '') for e in _ev33h),
-              [e.get('msg', '')[:70] for e in _ev33h if e.get('t') == 'issue'])
-        _src33h = io.open(os.path.join(BASE, 'py32', 'sp_worker.py'),
-                          encoding='utf-8').read()
-        check('33h 心跳不再只在**单色仪**连上后才启动'
-              '（原来 SR430 单独连上时心跳根本不跑）',
-              'if self.gpib_ok or self.sham_ok:' in _src33h
-              and 'start_keepalive()' in _src33h.split('def do_connect')[1][:2500])
-        # ⚠ 这条要钉死 `self.qy('*IDN?', timeout=10)` 这个**整体**：
-        #   只分别查 "'*IDN?'" 和 "timeout=10" 会假绿 —— 旧代码里这两样各自都有
-        #   （open_gpib 问过 *IDN?、probe 里有 communicate(timeout=10)），拼一起才是探活。
-        check('33h★ 探活走短超时 qy(*IDN?, timeout=10)'
-              '（设备不在时 ibtmo 会等满，不能让探活卡住心跳线程）',
-              "self.qy('*IDN?', timeout=10)" in _src33h)
-
-        # ---- 33f GUI：常驻服务消失必须被检测到并切换状态 ----
-        _srcg33 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
-        check('33f GUI 有断连收口 _disconnected（清 socket + 状态灯转红 + 复位任务态）',
-              'def _disconnected(' in _srcg33 and '_sock_lost' in _srcg33
-              and '_set_link_state(False' in _srcg33)
-        check('33f GUI 顶栏有"服务在不在"的指示灯（原来界面上根本没这个信息）',
-              'lbl_link' in _srcg33 and u'服务 已断开' in _srcg33)
-        check('33f★ 断连时不再只写一行日志（必须显式切换 SR430/单色仪/高压 状态）',
-              u'高压 —（服务已断开，实际值未知）' in _srcg33
-              and u'● SR430 未连接' in _srcg33)
-        check('33f GUI 兜底探测接收线程存活（_reader_th.is_alive()）',
-              '_reader_th' in _srcg33 and 'is_alive()' in _srcg33)
-        # ★ 2026-10-20：_handle 拆成分派表后，锚点从 `t == 'cmd_end'`
-        #   改成"分派表里登记了 cmd_end"（语义没变：命令结束仍走 _on_cmd_end）。
-        check('33f GUI 处理 cmd_end（后端提前 return 不发 *_done 时复位"扫描中"）',
-              "'cmd_end': '_ev_cmd_end'" in _srcg33
-              and 'def _on_cmd_end(' in _srcg33
-              and 'def _ev_cmd_end(self, ev):' in _srcg33)
-        check('33f GUI「连接 / 重连」在服务已停止时会把它重新拉起来',
-              '_connect_daemon()' in _srcg33.split('def do_connect(')[-1][:400])
-
-        # ---------- 用例 34：采集模式（接线方式）登记入数据（2026-10-08 fun）----------
-        # 背景：同一套仪器能接成几种线 —— 内部/外部触发、程序(remote)/手动(local)增压。
-        #   **接法决定这份数据能怎么用**：模式 B 无物理零点 ⇒ 不能据此下寿命结论；
-        #   Local 时高压读不到 ⇒ 数据头里的 HV 不可信。
-        #   这两项程序都读不到（一个是时序内部选择、一个是机械拨杆）⇒ 人工登记，
-        #   并**必须写进数据文件头**，否则三个月后拿到 CSV 不知道当时怎么接的线。
-        # ⚠ 只用**只读**的 load/acq_mode，绝不调 save —— 那会改真实的 光学条件.json。
-        print('[34] 采集模式登记：触发 / 增压 进数据头 + Local 联动')
-
-        _load34 = sp_optics.load
-
-        def _with34(trig, hv):
-            """临时替换 load 注入指定模式（**不落盘**），返回 (acq_mode, 头注释行)。"""
-            sp_optics.load = lambda: {'trig_mode': trig, 'hv_mode': hv,
-                                      'exit_slit_manual': '25', 'updated': ''}
+            _w33k = sp_worker.Worker()
+            _w33k.gpib_ok = True
+            _w33k.sham_ok = True
+            _w33k.cif = _BadCif()
+            _w33k.fv = lambda c: 7.24
+            _ev33k = []
+            sp_worker.emit = _ev33k.append
             try:
-                return sp_optics.acq_mode(), sp_optics.acq_mode_lines()
+                _w33k.start_keepalive(interval=0.01)
+                real_sleep(0.4)                   # 让它连续失败 3 次
+                _w33k.keepalive_stop.set()
+            finally:
+                sp_worker.emit = _emit33
+            check('33g 保活连续失败 → 立刻推 status(sham=False)'
+                  '（只置内部标志的话，界面那盏"已连接"永远不变）',
+                  any(e.get('t') == 'status' and e.get('sham') is False for e in _ev33k),
+                  '收到事件 %r' % [e.get('t') for e in _ev33k][:12])
+
+            # ---- 33h SR430 掉线检测（2026-10-09 补；fun 现场报的现象）----
+            # 33g 只管单色仪。SR430 这一侧**原来完全没人看着**：
+            #   gpib_ok 只在 open_gpib()（= 主动点"连接/重连"）时才更新，
+            #   一旦连上，SR430 后来掉电 / 关机 / 被拔 GPIB 线，gpib_ok 永远是 True
+            #   ⇒ 界面顶部「● SR430 已连接」一直绿着。
+            #   现场原话："在仪器连接期间关闭仪器，状态栏依然显示仪器连接"。
+            _w33h = sp_worker.Worker()
+            _w33h.gpib_ok = True
+            _w33h.sham_ok = False          # 只连上 SR430、单色仪没连 —— 也必须探
+            _w33h.cif = None
+            _w33h.g = object()             # 非 None 即可（探活判的是 gpib_ok）
+            _w33h.drain_gpib = lambda maxn=40: 0
+            _w33h.qy = lambda c, timeout=None: None      # 设备不在：*IDN? 问不到
+            _ev33h = []
+            sp_worker.emit = _ev33h.append
+            try:
+                _w33h.start_keepalive(interval=0.01)
+                real_sleep(0.4)                          # 让它连续失败 3 次
+                _w33h.keepalive_stop.set()
+            finally:
+                sp_worker.emit = _emit33
+            check('33h★ SR430 掉电/拔线 → 心跳判掉线并推 status(sr430=False)'
+                  '（gpib_ok 原来只在主动连接时更新，掉了就永远绿）',
+                  any(e.get('t') == 'status' and e.get('sr430') is False for e in _ev33h),
+                  '收到事件 %r' % [e.get('t') for e in _ev33h][:12])
+            check('33h 掉线提醒点明"电源与 GPIB 线"（别只说"失败"）',
+                  any(e.get('t') == 'issue' and u'GPIB' in e.get('msg', '')
+                      and u'掉线' in e.get('msg', '') for e in _ev33h),
+                  [e.get('msg', '')[:70] for e in _ev33h if e.get('t') == 'issue'])
+            _src33h = src('py32/sp_worker.py')
+            check('33h 心跳不再只在**单色仪**连上后才启动'
+                  '（原来 SR430 单独连上时心跳根本不跑）',
+                  'if self.gpib_ok or self.sham_ok:' in _src33h
+                  and 'start_keepalive()' in _src33h.split('def do_connect')[1][:2500])
+            # ⚠ 这条要钉死 `self.qy('*IDN?', timeout=10)` 这个**整体**：
+            #   只分别查 "'*IDN?'" 和 "timeout=10" 会假绿 —— 旧代码里这两样各自都有
+            #   （open_gpib 问过 *IDN?、probe 里有 communicate(timeout=10)），拼一起才是探活。
+            check('33h★ 探活走短超时 qy(*IDN?, timeout=10)'
+                  '（设备不在时 ibtmo 会等满，不能让探活卡住心跳线程）',
+                  "self.qy('*IDN?', timeout=10)" in _src33h)
+
+            # ---- 33f GUI：常驻服务消失必须被检测到并切换状态 ----
+            _srcg33 = src('sp_gui.py')
+            check('33f GUI 有断连收口 _disconnected（清 socket + 状态灯转红 + 复位任务态）',
+                  'def _disconnected(' in _srcg33 and '_sock_lost' in _srcg33
+                  and '_set_link_state(False' in _srcg33)
+            check('33f GUI 顶栏有"服务在不在"的指示灯（原来界面上根本没这个信息）',
+                  'lbl_link' in _srcg33 and u'服务 已断开' in _srcg33)
+            check('33f★ 断连时不再只写一行日志（必须显式切换 SR430/单色仪/高压 状态）',
+                  u'高压 —（服务已断开，实际值未知）' in _srcg33
+                  and u'● SR430 未连接' in _srcg33)
+            check('33f GUI 兜底探测接收线程存活（_reader_th.is_alive()）',
+                  '_reader_th' in _srcg33 and 'is_alive()' in _srcg33)
+            # ★ 2026-10-20：_handle 拆成分派表后，锚点从 `t == 'cmd_end'`
+            #   改成"分派表里登记了 cmd_end"（语义没变：命令结束仍走 _on_cmd_end）。
+            check('33f GUI 处理 cmd_end（后端提前 return 不发 *_done 时复位"扫描中"）',
+                  "'cmd_end': '_ev_cmd_end'" in _srcg33
+                  and 'def _on_cmd_end(' in _srcg33
+                  and 'def _ev_cmd_end(self, ev):' in _srcg33)
+            check('33f GUI「连接 / 重连」在服务已停止时会把它重新拉起来',
+                  '_connect_daemon()' in _srcg33.split('def do_connect(')[-1][:400])
+
+            # ---------- 用例 34：采集模式（接线方式）登记入数据（2026-10-08 fun）----------
+            # 背景：同一套仪器能接成几种线 —— 内部/外部触发、程序(remote)/手动(local)增压。
+            #   **接法决定这份数据能怎么用**：模式 B 无物理零点 ⇒ 不能据此下寿命结论；
+            #   Local 时高压读不到 ⇒ 数据头里的 HV 不可信。
+            #   这两项程序都读不到（一个是时序内部选择、一个是机械拨杆）⇒ 人工登记，
+            #   并**必须写进数据文件头**，否则三个月后拿到 CSV 不知道当时怎么接的线。
+            # ⚠ 只用**只读**的 load/acq_mode，绝不调 save —— 那会改真实的 光学条件.json。
+        case_33()
+        def case_34():
+            nonlocal _g34, k, n, x
+            print('[34] 采集模式登记：触发 / 增压 进数据头 + Local 联动')
+
+            _load34 = sp_optics.load
+
+            def _with34(trig, hv):
+                """临时替换 load 注入指定模式（**不落盘**），返回 (acq_mode, 头注释行)。"""
+                sp_optics.load = lambda: {'trig_mode': trig, 'hv_mode': hv,
+                                          'exit_slit_manual': '25', 'updated': ''}
+                try:
+                    return sp_optics.acq_mode(), sp_optics.acq_mode_lines()
+                finally:
+                    sp_optics.load = _load34
+
+            check('34a 默认 = 模式 B（内部自触发）+ Remote（程序控压）',
+                  sp_optics.TRIG_DEFAULT == 'B' and sp_optics.HV_DEFAULT == 'remote')
+            sp_optics.load = lambda: {}
+            try:
+                check('34b 旧配置没有这两个字段 → 回退默认，不报错',
+                      sp_optics.acq_mode() == ('B', 'remote'))
             finally:
                 sp_optics.load = _load34
+            _m34, _l34 = _with34('B', 'remote')
+            check('34c 触发方式与增压方式都写进 CSV 头注释',
+                  any(u'触发方式' in x for x in _l34)
+                  and any(u'增压方式' in x for x in _l34))
+            check('34d 模式 B 时**明确写**"不能据此下寿命结论"',
+                  any(u'寿命结论' in x for x in _l34))
+            _m34l, _l34l = _with34('B', 'local')
+            check('34e Local 时**明确写**"HV 不可信"',
+                  any(u'不可信' in x for x in _l34l))
+            _m34a, _l34a = _with34('A', 'remote')
+            check('34f 模式 A 时不写"无物理零点"（别把 B 的帽子扣到 A 头上）',
+                  not any(u'无物理零点' in x for x in _l34a))
+            check('34g 接线方式进**条件比对**（换接法测的不是同一个物理量）',
+                  any(k == 'trig_mode' for k, _n, _u in sp_worker.COND_FIELDS)
+                  and any(k == 'hv_mode' for k, _n, _u in sp_worker.COND_FIELDS))
 
-        check('34a 默认 = 模式 B（内部自触发）+ Remote（程序控压）',
-              sp_optics.TRIG_DEFAULT == 'B' and sp_optics.HV_DEFAULT == 'remote')
-        sp_optics.load = lambda: {}
-        try:
-            check('34b 旧配置没有这两个字段 → 回退默认，不报错',
-                  sp_optics.acq_mode() == ('B', 'remote'))
-        finally:
-            sp_optics.load = _load34
-        _m34, _l34 = _with34('B', 'remote')
-        check('34c 触发方式与增压方式都写进 CSV 头注释',
-              any(u'触发方式' in x for x in _l34)
-              and any(u'增压方式' in x for x in _l34))
-        check('34d 模式 B 时**明确写**"不能据此下寿命结论"',
-              any(u'寿命结论' in x for x in _l34))
-        _m34l, _l34l = _with34('B', 'local')
-        check('34e Local 时**明确写**"HV 不可信"',
-              any(u'不可信' in x for x in _l34l))
-        _m34a, _l34a = _with34('A', 'remote')
-        check('34f 模式 A 时不写"无物理零点"（别把 B 的帽子扣到 A 头上）',
-              not any(u'无物理零点' in x for x in _l34a))
-        check('34g 接线方式进**条件比对**（换接法测的不是同一个物理量）',
-              any(k == 'trig_mode' for k, _n, _u in sp_worker.COND_FIELDS)
-              and any(k == 'hv_mode' for k, _n, _u in sp_worker.COND_FIELDS))
+            # 源码守卫：后端元数据与 Local 提醒
+            _w34 = src('py32/sp_worker.py')
+            check('34h 数据头带上触发/增压（_meta_line 写进 parts）',
+                  u"'触发=%s 增压=%s'" in _w34)
+            check('34i Local 时说"读不到真实高压"（不再拿残留值报"未达工作点"）',
+                  u'增压方式登记为' in _w34 and u'读不到真实高压' in _w34)
 
-        # 源码守卫：后端元数据与 Local 提醒
-        with io.open(os.path.join(BASE, 'py32', 'sp_worker.py'), encoding='utf-8') as f:
-            _w34 = f.read()
-        check('34h 数据头带上触发/增压（_meta_line 写进 parts）',
-              u"'触发=%s 增压=%s'" in _w34)
-        check('34i Local 时说"读不到真实高压"（不再拿残留值报"未达工作点"）',
-              u'增压方式登记为' in _w34 and u'读不到真实高压' in _w34)
+            # 界面侧：sp_gui 在 32 位里 import 不了（没有 tkinter）⇒ 只能查源码文本
+            _g34 = src('sp_gui.py')
+            check('34j 页签按**用途**分三组（实验采集 / 仪器调试 / 数据与维护）',
+                  'GROUPS = (' in _g34
+                  and all(n in _g34 for n in (u'实验采集', u'仪器调试', u'数据与维护')))
+            check('34k 有「采集模式」页；Local 时高压按钮置灰（不给按不动的假按钮）',
+                  # ★ 2026-10-20：置灰不再直接 configure（会被"仪器忙"刷新刷回去），
+                  #   改成 gate 判据 + _reg_busy_btn 叠加 ⇒ 断言跟着换成新机制。
+                  'tab_mode' in _g34 and '_sync_hv_mode' in _g34
+                  and 'def _hv_buttons_gated' in _g34
+                  and 'gate=self._hv_buttons_gated' in _g34)
 
-        # 界面侧：sp_gui 在 32 位里 import 不了（没有 tkinter）⇒ 只能查源码文本
-        with io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8') as f:
-            _g34 = f.read()
-        check('34j 页签按**用途**分三组（实验采集 / 仪器调试 / 数据与维护）',
-              'GROUPS = (' in _g34
-              and all(n in _g34 for n in (u'实验采集', u'仪器调试', u'数据与维护')))
-        check('34k 有「采集模式」页；Local 时高压按钮置灰（不给按不动的假按钮）',
-              # ★ 2026-10-20：置灰不再直接 configure（会被"仪器忙"刷新刷回去），
-              #   改成 gate 判据 + _reg_busy_btn 叠加 ⇒ 断言跟着换成新机制。
-              'tab_mode' in _g34 and '_sync_hv_mode' in _g34
-              and 'def _hv_buttons_gated' in _g34
-              and 'gate=self._hv_buttons_gated' in _g34)
+            # ---------- 用例 35：控制按钮 / 状态显示 / 顺序逻辑的互斥门禁（2026-10-09）----------
+            # 背景（fun："检查各控制按钮、状态显示是否正常可用，顺序逻辑有无漏洞"）：
+            #   这套系统只有**一个 SR430 采样通道 + 一台单色仪**，同一时刻只能有一个
+            #   "要连续采集"的任务在跑。改之前各入口**各查各的**，漏得很具体：
+            #     · do_scan_start  漏了 预检 / 监测 / 暗本底
+            #     · do_tscan_start 漏了 监测 / 暗本底
+            #     · 暗本底基线 / 暗本底扫描 / 波长标定 —— **一个检查都没有**
+            #   而后端命令是**单线程串行**执行的：冲突命令只会排到队尾，界面状态
+            #   却已经被改写 —— 人看到"在跑"，仪器其实还没轮到。
+            #   另外"光路监测"是独立线程在连续 read_once()，与扫描抢 SR430，
+            #   后端侧也必须拦（防脚本 / 其它客户端直连绕过界面）。
+        case_34()
+        def case_35():
+            nonlocal e, i, k, n
+            print('[35] 仪器占用互斥：统一门禁（GUI）+ 监测并发拒绝（后端）')
 
-        # ---------- 用例 35：控制按钮 / 状态显示 / 顺序逻辑的互斥门禁（2026-10-09）----------
-        # 背景（fun："检查各控制按钮、状态显示是否正常可用，顺序逻辑有无漏洞"）：
-        #   这套系统只有**一个 SR430 采样通道 + 一台单色仪**，同一时刻只能有一个
-        #   "要连续采集"的任务在跑。改之前各入口**各查各的**，漏得很具体：
-        #     · do_scan_start  漏了 预检 / 监测 / 暗本底
-        #     · do_tscan_start 漏了 监测 / 暗本底
-        #     · 暗本底基线 / 暗本底扫描 / 波长标定 —— **一个检查都没有**
-        #   而后端命令是**单线程串行**执行的：冲突命令只会排到队尾，界面状态
-        #   却已经被改写 —— 人看到"在跑"，仪器其实还没轮到。
-        #   另外"光路监测"是独立线程在连续 read_once()，与扫描抢 SR430，
-        #   后端侧也必须拦（防脚本 / 其它客户端直连绕过界面）。
-        print('[35] 仪器占用互斥：统一门禁（GUI）+ 监测并发拒绝（后端）')
+            def _fn_seg(src, name):
+                """取 `def name(` 到下一个同级 def 之间的源码段（用于断言"这段里有 X"）。"""
+                i = src.find('\n    def %s(' % name)
+                if i < 0:
+                    return ''
+                j = src.find('\n    def ', i + 5)
+                return src[i:j] if j > 0 else src[i:]
 
-        def _fn_seg(src, name):
-            """取 `def name(` 到下一个同级 def 之间的源码段（用于断言"这段里有 X"）。"""
-            i = src.find('\n    def %s(' % name)
-            if i < 0:
-                return ''
-            j = src.find('\n    def ', i + 5)
-            return src[i:j] if j > 0 else src[i:]
+            _w35 = src('py32/sp_worker.py')
+            _long5 = ('do_scan', 'do_tscan', 'do_darkscan', 'do_darkbase', 'do_wlcal')
+            _miss = [n for n in _long5 if "self.mon.get('on')" not in _fn_seg(_w35, n)]
+            check('35a 后端 5 个长任务都拒绝"监测在跑"'
+                  '（监测线程与扫描抢同一个 SR430 采样通道，且不报错）',
+                  not _miss, '未拦的：%s' % _miss)
 
-        with io.open(os.path.join(BASE, 'py32', 'sp_worker.py'), encoding='utf-8') as f:
-            _w35 = f.read()
-        _long5 = ('do_scan', 'do_tscan', 'do_darkscan', 'do_darkbase', 'do_wlcal')
-        _miss = [n for n in _long5 if "self.mon.get('on')" not in _fn_seg(_w35, n)]
-        check('35a 后端 5 个长任务都拒绝"监测在跑"'
-              '（监测线程与扫描抢同一个 SR430 采样通道，且不报错）',
-              not _miss, '未拦的：%s' % _miss)
+            check('35b GUI 有"仪器忙"统一判据 _instr_busy（五类都算）',
+                  'def _instr_busy(self, exclude=())' in _g34
+                  and all(u"who.append('%s')" % k in _g34
+                          for k in (u'波长扫描', u'时间扫描', u'进光预检', u'光路监测'))
+                  and 'who.append(self.aux_task)' in _g34)
+            check('35c 暗本底基线 / 暗本底扫描 / 波长标定 三个入口都过统一门禁'
+                  '（原来一个检查都没有 ⇒ 命令只会排队、界面却已改状态）',
+                  all('_instr_busy' in _fn_seg(_g34, n)
+                      for n in ('do_darkbase', 'do_darkscan', 'do_wlcal')))
+            check('35d 开始扫描 / 开始时间扫描 / 预检 / 光路监测 也都过统一门禁',
+                  all('_instr_busy' in _fn_seg(_g34, n)
+                      for n in ('do_scan_start', 'do_tscan_start', 'do_precheck',
+                                'toggle_monitor')))
+            check('35e 断连时把 预检 / 监测 / 辅助任务 一并复位'
+                  '（原来漏了 ⇒ 预检 pre[\'on\'] 永久为真，这个功能直接废掉）',
+                  all(k in _fn_seg(_g34, '_disconnected') for k in
+                      ("self.pre = {'on': False", 'self.monitoring = False',
+                       'self.aux_task = None')))
+            check('35f cmd_end 兜底覆盖 暗本底 / 暗本底扫描 / 标定（提前 return 不发 *_done）',
+                  "'darkbase', 'darkscan', 'wlcal'" in _g34)
+            check('35g 忙时按钮统一置灰（_reg_busy_btn 登记 + _apply_busy_ui 幂等刷新），'
+                  '不再各页各管一摊',
+                  'def _reg_busy_btn(' in _g34 and 'def _apply_busy_ui(' in _g34
+                  and '_apply_busy_ui()' in _fn_seg(_g34, '_drain'))
+            check('35h 监测自己的「停止」键不被自己的忙态灰掉（own= 语义）',
+                  "own='mon'" in _g34 and 'exclude=(own,)' in _g34)
 
-        check('35b GUI 有"仪器忙"统一判据 _instr_busy（五类都算）',
-              'def _instr_busy(self, exclude=())' in _g34
-              and all(u"who.append('%s')" % k in _g34
-                      for k in (u'波长扫描', u'时间扫描', u'进光预检', u'光路监测'))
-              and 'who.append(self.aux_task)' in _g34)
-        check('35c 暗本底基线 / 暗本底扫描 / 波长标定 三个入口都过统一门禁'
-              '（原来一个检查都没有 ⇒ 命令只会排队、界面却已改状态）',
-              all('_instr_busy' in _fn_seg(_g34, n)
-                  for n in ('do_darkbase', 'do_darkscan', 'do_wlcal')))
-        check('35d 开始扫描 / 开始时间扫描 / 预检 / 光路监测 也都过统一门禁',
-              all('_instr_busy' in _fn_seg(_g34, n)
-                  for n in ('do_scan_start', 'do_tscan_start', 'do_precheck',
-                            'toggle_monitor')))
-        check('35e 断连时把 预检 / 监测 / 辅助任务 一并复位'
-              '（原来漏了 ⇒ 预检 pre[\'on\'] 永久为真，这个功能直接废掉）',
-              all(k in _fn_seg(_g34, '_disconnected') for k in
-                  ("self.pre = {'on': False", 'self.monitoring = False',
-                   'self.aux_task = None')))
-        check('35f cmd_end 兜底覆盖 暗本底 / 暗本底扫描 / 标定（提前 return 不发 *_done）',
-              "'darkbase', 'darkscan', 'wlcal'" in _g34)
-        check('35g 忙时按钮统一置灰（_reg_busy_btn 登记 + _apply_busy_ui 幂等刷新），'
-              '不再各页各管一摊',
-              'def _reg_busy_btn(' in _g34 and 'def _apply_busy_ui(' in _g34
-              and '_apply_busy_ui()' in _fn_seg(_g34, '_drain'))
-        check('35h 监测自己的「停止」键不被自己的忙态灰掉（own= 语义）',
-              "own='mon'" in _g34 and 'exclude=(own,)' in _g34)
+            # ---- 35i / 35j：非标准操作（2026-10-09，"全面检查非标准操作"扫出来的）----
+            #   ① **双开界面**：双击两次 bat（或以为没起来又开一次）就会有两个界面，
+            #      而它们连的是同一个常驻服务。_instr_busy 的互斥是**进程内**的，
+            #      跨界面完全无效 ⇒ 界面 B 点「开始扫描」不会被拦（命令只是排到队尾，
+            #      B 却已显示"扫描中"）；更糟的是 B 点「停止」—— 控制命令**就地生效**，
+            #      会把界面 A 正在跑的扫描停掉，A 这边看到的是"扫描莫名中断"。
+            #   ② **扫描中途关窗**：原来 on_close **无条件**先发 hv:0 ⇒ 高压当场归零，
+            #      任务剩下的点全是"无增益"的假数据，而界面已经关了、用户看不到 ——
+            #      与 2026-09-23 那次事故同坑，只不过这次是用户自己点出来的。
+            check('35i★ 界面有单实例锁（双击两次 bat 不会开出两个互相打架的界面）',
+                  "sp_lock.acquire('gui', name='gui')" in _g34
+                  and 'atexit.register' in _g34, '')
+            check('35i 界面用的是**自己那把**锁，不是 daemon 那把'
+                  '（服务常驻、一直持着仪器占用锁，GUI 去抢必然失败）',
+                  "name='gui'" in _g34, '')
+            check('35j★ 关窗时若任务还在跑 → 先问一句（不再无条件归零高压）',
+                  'def on_close(' in _g34 and '_instr_busy()' in _g34
+                  and 'askyesnocancel' in _g34, '')
+            check('35j★ 选"让它跑完"时不发 hv:0（交给 watchdog：它知道忙时不该归零）',
+                  'if not busy or _stop_it:' in _g34
+                  and "self.send('cancel')" in _g34, '')
 
-        # ---- 35i / 35j：非标准操作（2026-10-09，"全面检查非标准操作"扫出来的）----
-        #   ① **双开界面**：双击两次 bat（或以为没起来又开一次）就会有两个界面，
-        #      而它们连的是同一个常驻服务。_instr_busy 的互斥是**进程内**的，
-        #      跨界面完全无效 ⇒ 界面 B 点「开始扫描」不会被拦（命令只是排到队尾，
-        #      B 却已显示"扫描中"）；更糟的是 B 点「停止」—— 控制命令**就地生效**，
-        #      会把界面 A 正在跑的扫描停掉，A 这边看到的是"扫描莫名中断"。
-        #   ② **扫描中途关窗**：原来 on_close **无条件**先发 hv:0 ⇒ 高压当场归零，
-        #      任务剩下的点全是"无增益"的假数据，而界面已经关了、用户看不到 ——
-        #      与 2026-09-23 那次事故同坑，只不过这次是用户自己点出来的。
-        check('35i★ 界面有单实例锁（双击两次 bat 不会开出两个互相打架的界面）',
-              "sp_lock.acquire('gui', name='gui')" in _g34
-              and 'atexit.register' in _g34, '')
-        check('35i 界面用的是**自己那把**锁，不是 daemon 那把'
-              '（服务常驻、一直持着仪器占用锁，GUI 去抢必然失败）',
-              "name='gui'" in _g34, '')
-        check('35j★ 关窗时若任务还在跑 → 先问一句（不再无条件归零高压）',
-              'def on_close(' in _g34 and '_instr_busy()' in _g34
-              and 'askyesnocancel' in _g34, '')
-        check('35j★ 选"让它跑完"时不发 hv:0（交给 watchdog：它知道忙时不该归零）',
-              'if not busy or _stop_it:' in _g34
-              and "self.send('cancel')" in _g34, '')
+            # ---- 35k 波长扫描：连续读失败要提前停（2026-10-09）----
+            #   扫描**中途** SR430 掉电 / 拔 GPIB 线：心跳探活在长任务期间是让路的，
+            #   那段时间没人报"掉线"。而 do_scan 原来对失败点只做"跳过" ⇒
+            #   一份几百点的扫描会**每个点都失败**却照样扫到结束（几十分钟），
+            #   最后出一份几乎空的文件，只在日志里逐行刷"读数失败"。
+            #   人看到的是"扫完了"，真相是"一个点都没采到"。
+            #   ⇒ 与时间扫描拉到同一口径：连续失败到上限就停，并说清可能的原因。
+            _w35k = make_worker(FakeInstrument(), tmp)
+            _w35k.read_records = lambda nrec: None      # 模拟"读不到计数"
+            _ev35k = []
+            sp_worker.emit = _ev35k.append
+            try:
+                _w35k.do_scan({'start': 400, 'stop': 460, 'step': 1, 'nrec': 1,
+                               'bwth': 14, 'bg_sub': 'none', 'tag': 'allfail35k'})
+            finally:
+                sp_worker.emit = _emit16
+            _d35k = [e for e in _ev35k if e.get('t') == 'scan_done']
+            check('35k★ 波长扫描连续读失败 → 提前停止（61 个点不会一个个白跑到底）',
+                  bool(_d35k) and _d35k[-1].get('fail', 99) <= 10
+                  and _d35k[-1].get('points', 99) == 0,
+                  'fail=%s points=%s' % (_d35k[-1].get('fail') if _d35k else '?',
+                                         _d35k[-1].get('points') if _d35k else '?'))
+            check('35k 停止时说清可能原因（掉电 / GPIB 线 / 高压 / 触发没被接受）',
+                  any(e.get('t') == 'issue' and u'GPIB' in e.get('msg', '')
+                      and u'停止扫描' in e.get('msg', '') for e in _ev35k),
+                  [e.get('msg', '')[:70] for e in _ev35k if e.get('t') == 'issue'])
 
-        # ---- 35k 波长扫描：连续读失败要提前停（2026-10-09）----
-        #   扫描**中途** SR430 掉电 / 拔 GPIB 线：心跳探活在长任务期间是让路的，
-        #   那段时间没人报"掉线"。而 do_scan 原来对失败点只做"跳过" ⇒
-        #   一份几百点的扫描会**每个点都失败**却照样扫到结束（几十分钟），
-        #   最后出一份几乎空的文件，只在日志里逐行刷"读数失败"。
-        #   人看到的是"扫完了"，真相是"一个点都没采到"。
-        #   ⇒ 与时间扫描拉到同一口径：连续失败到上限就停，并说清可能的原因。
-        _w35k = make_worker(FakeInstrument(), tmp)
-        _w35k.read_records = lambda nrec: None      # 模拟"读不到计数"
-        _ev35k = []
-        sp_worker.emit = _ev35k.append
-        try:
-            _w35k.do_scan({'start': 400, 'stop': 460, 'step': 1, 'nrec': 1,
-                           'bwth': 14, 'bg_sub': 'none', 'tag': 'allfail35k'})
-        finally:
             sp_worker.emit = _emit16
-        _d35k = [e for e in _ev35k if e.get('t') == 'scan_done']
-        check('35k★ 波长扫描连续读失败 → 提前停止（61 个点不会一个个白跑到底）',
-              bool(_d35k) and _d35k[-1].get('fail', 99) <= 10
-              and _d35k[-1].get('points', 99) == 0,
-              'fail=%s points=%s' % (_d35k[-1].get('fail') if _d35k else '?',
-                                     _d35k[-1].get('points') if _d35k else '?'))
-        check('35k 停止时说清可能原因（掉电 / GPIB 线 / 高压 / 触发没被接受）',
-              any(e.get('t') == 'issue' and u'GPIB' in e.get('msg', '')
-                  and u'停止扫描' in e.get('msg', '') for e in _ev35k),
-              [e.get('msg', '')[:70] for e in _ev35k if e.get('t') == 'issue'])
 
-        sp_worker.emit = _emit16
-
-        # ---- 19g 沙箱没有被哪个用例偷偷拨回去（2026-10-09 加）----
-        # 用例 29 会临时把 sp_optics.FILE 指到自己的沙箱再还原；只要有一个用例
-        # 还原错了（还原成真实路径），后面所有用例就又开始读真机登记值。
-        # 这条断言盯的是"沙箱本身还活着"，不是某个具体用例。
-        check('★ 全程 sp_optics 仍指向沙箱（没有用例把它拨回真实的 光学条件.json）',
-              sp_optics.FILE == os.path.join(tmp, u'光学条件.json'),
-              sp_optics.FILE)
+            # ---- 19g 沙箱没有被哪个用例偷偷拨回去（2026-10-09 加）----
+            # 用例 29 会临时把 sp_optics.FILE 指到自己的沙箱再还原；只要有一个用例
+            # 还原错了（还原成真实路径），后面所有用例就又开始读真机登记值。
+            # 这条断言盯的是"沙箱本身还活着"，不是某个具体用例。
+            check('★ 全程 sp_optics 仍指向沙箱（没有用例把它拨回真实的 光学条件.json）',
+                  sp_optics.FILE == os.path.join(tmp, u'光学条件.json'),
+                  sp_optics.FILE)
+        case_35()
     finally:
         sp_worker.time.sleep = real_sleep
         # ★★ 2026-10-10（两次踩坑后的结论）：**这里绝不能撤销沙箱**。
@@ -4369,8 +4544,7 @@ def main():
     for _f41n in ('sp_gui.py', 'py32/spectro_console.py',
                   'py32/sp_wavelength_cal.py', 'py32/sp_worker.py',
                   'py32/spectro_daemon.py'):
-        with io.open(os.path.join(BASE, _f41n), encoding='utf-8') as _f41:
-            _src41[_f41n] = _f41.read()
+        _src41[_f41n] = src(_f41n)
     _bare41 = [k for k, v in _src41.items()
                if (u"%Y%m%d_%H%M'" in v or u'%Y%m%d_%H%M"' in v)]
     check('41g 生产文件里没有裸 %Y%m%d_%H%M（分钟级时间戳已全部收口）',
@@ -4588,7 +4762,7 @@ def main():
     print()
     print('[45] GUI 事件分派表 ↔ 后端 emit 事件对账')
 
-    _g45 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+    _g45 = src('sp_gui.py')
     _i45 = _g45.index('_EVENT_HANDLERS = {')
     _j45 = _g45.index('}', _i45)
     _tbl45 = re.findall(r"'([A-Za-z_0-9]+)':\s*'_ev_([A-Za-z_0-9]+)'",
@@ -4603,8 +4777,7 @@ def main():
     # 后端实际 emit 的事件类型（worker + daemon）
     _be45 = set()
     for _f45 in ('py32/sp_worker.py', 'py32/spectro_daemon.py'):
-        _s45 = io.open(os.path.join(BASE, _f45), encoding='utf-8',
-                       errors='replace').read()
+        _s45 = src(_f45, errors='replace')
         _be45 |= set(re.findall(r"'t':\s*'([a-z_0-9]+)'", _s45))
     # `_link_lost` 是 GUI 的 _reader 线程自己塞进队列的，后端不 emit —— 合法例外。
     _gui_only45 = {'_link_lost'}
@@ -4622,10 +4795,9 @@ def main():
     print()
     print('[46] 光栅常数 / 基线统计：两侧必须是同一份（数值相等 + 无本地副本）')
     import statistics as _st46
-    _g46 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
-    _w46 = io.open(os.path.join(BASE, 'py32', 'sp_worker.py'), encoding='utf-8').read()
-    _c46 = io.open(os.path.join(BASE, 'py32', 'spectro_console.py'),
-                   encoding='utf-8').read()
+    _g46 = src('sp_gui.py')
+    _w46 = src('py32/sp_worker.py')
+    _c46 = src('py32/spectro_console.py')
 
     # ① 数值：sp_optics 是唯一来源，GUI 与后端必须**相等**（不是"差不多"）
     check('46a 光栅切换耗时三处相等（62.0）',
@@ -4690,11 +4862,9 @@ def main():
     # ---------- 用例 47：光学件规格注册表（审查第 20 条）----------
     print()
     print('[47] OPTICS_SPECS：文案/校验/脚本全部从一张表生成')
-    _g47 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
-    _c47 = io.open(os.path.join(BASE, 'py32', 'spectro_console.py'),
-                   encoding='utf-8').read()
-    _f47 = io.open(os.path.join(BASE, 'tools', 'grating_filter_check.py'),
-                   encoding='utf-8').read()
+    _g47 = src('sp_gui.py')
+    _c47 = src('py32/spectro_console.py')
+    _f47 = src('tools/grating_filter_check.py')
 
     # ① 表本身：四项齐全、顺序与 GUI 下发顺序一致
     check('47a 注册表四项齐全且顺序固定（wl/slit/grating/filter）',
@@ -4829,6 +4999,41 @@ def main():
               str(_leak48[:3]))
     finally:
         shutil.rmtree(_r48, ignore_errors=True)
+
+    # ---------- 用例 49：契约锚点登记表对账（审查第 21 条第二批）----------
+    print()
+    print('[49] ANCHORS 表：登记了就一定被用到，用了一定登记')
+    # 快照必须在 49a 之前取（49a 自己也会调 src()，会把表里文件塞进缓存）
+    # 49b 按"基文件"对账：errors='replace' 只是读模式，不是另一个文件，
+    # src() 缓存键带 '#replace' 后缀，比对前必须归一化掉。
+    _used49 = {k.split('#', 1)[0] for k in _SRC_CACHE}
+    with io.open(os.path.abspath(__file__), encoding='utf-8') as _f49:
+        _src49_self = _f49.read()
+    _bad49 = []
+    for _c, _f, _w in ANCHORS:
+        try:
+            src(_f)
+        except AssertionError as _e:
+            _bad49.append('%s（%s）：%s' % (_f, _c, _e))
+    check('49a ANCHORS 登记的每个文件都真实存在（改名/挪目录会在这里现形）',
+          not _bad49, '；'.join(_bad49))
+    _reg49 = set(ANCHOR_FILES)
+    _unreg49 = sorted(_used49 - _reg49)
+    check('49b 用过的源码文件都登记进 ANCHORS（新增锚点忘登记 → 红）',
+          not _unreg49, '未登记：%s' % _unreg49)
+    _idle49 = sorted(_reg49 - _used49)
+    check('49c 登记的文件都真被用到（没有躺着不用的死登记）',
+          not _idle49, '登记了没用：%s' % _idle49)
+    # 哨兵串拆开写（'def ' 与 '_rd30(' 用 + 拼接），源码里就
+    # 不再出现二者相连的连续串，否则这条检查自身的源码就会命中、恒失败。
+    _def_rd30 = 'def ' + '_rd30('
+    _def_rd31 = 'def ' + '_rd31('
+    check('49d 局部读取函数已全部收编到 src()（不留第二套读法）',
+          _def_rd30 not in _src49_self and _def_rd31 not in _src49_self,
+          '')
+    check('49e ANCHORS 每条都写了"在守什么"（登记项不许只有文件名）',
+          all(_c and _f and _w and len(_w) >= 6 for _c, _f, _w in ANCHORS),
+          '%d 条登记' % len(ANCHORS))
 
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
