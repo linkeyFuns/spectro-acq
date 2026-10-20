@@ -23,6 +23,8 @@ import json
 import os
 import time
 
+import sp_optics  # noqa: E402  原子写唯一实现（同目录、纯标准库，见 atomic_write_text）
+
 BASE = os.path.dirname(os.path.abspath(__file__))
 WLCAL_FILE = os.path.join(BASE, '波长标定.json')
 
@@ -38,36 +40,80 @@ DEFAULT = {
 # 光栅分界（与 sp_worker.GRATING_CROSS_NM 同值；本模块不 import 后端，避免环依赖）
 GRATING_CROSS_NM = 575.0
 
+# 上一次 load() 发现的问题（坏点 / 文件读坏）。空列表 = 一切正常。
+# ★ 调用方（尤其 do_wlcal 回写前）应当看一眼它，把话说出来 —— 静默回退默认表
+#   是最难发现的一类错：扫描照跑、数据头照写 wlcal=，只是修正量不是你的标定值。
+LAST_LOAD_BAD = []
+
 
 def load():
-    """读配置；缺失/损坏 → 内置默认表（不因配置丢失而让修正 silently 失效）。"""
+    """读配置 → dict。**逐点**降级：坏点跳过并记进 LAST_LOAD_BAD。
+
+    与 2026-10-20 之前的区别：以前一个坏点（三元组 / 字符串 / null）会让
+    `except (IOError, ValueError, TypeError)` 把**整份表**扔回 DEFAULT，
+    而 `delta_for()` 照样返回数字 ⇒ 修正量悄悄变成内置表，没人知道。
+    现在只丢坏点，好点全部保留。
+    """
+    global LAST_LOAD_BAD
+    bad = []
+    d = {}
     try:
         with io.open(WLCAL_FILE, encoding='utf-8') as f:
             d = json.load(f)
-        for k in ('grating1', 'grating2'):
-            pts = d.get(k)
-            if not pts or not isinstance(pts, list):
-                d[k] = [list(p) for p in DEFAULT[k]]
-            else:
-                d[k] = sorted([float(a), float(b)] for a, b in pts)
-        d.setdefault('enabled', True)
-        d.setdefault('auto_update', True)
-        d.setdefault('updated', '2026-10-19')
-        return d
-    except (IOError, ValueError, TypeError):
-        d = dict((k, (list(v) if isinstance(v, list) else v))
-                 for k, v in DEFAULT.items())
-        return d
+        if not isinstance(d, dict):
+            raise ValueError('顶层不是 JSON 对象')
+    except (IOError, ValueError, TypeError) as e:
+        # 文件不存在 → 开箱即用默认表（正常路径，不算问题）；
+        # 文件在但读坏 → 记下来，让调用方报出来
+        try:
+            io.open(WLCAL_FILE, encoding='utf-8').close()
+            bad.append('波长标定.json 读不了（%r）→ 已回退内置默认表' % (e,))
+        except (IOError, OSError):
+            pass
+        d = {}
+    for k in ('grating1', 'grating2'):
+        pts = d.get(k)
+        if pts is None:
+            d[k] = [list(p) for p in DEFAULT[k]]
+            continue
+        if not isinstance(pts, list):
+            bad.append('%s 不是列表 → 整段用内置默认表' % k)
+            d[k] = [list(p) for p in DEFAULT[k]]
+            continue
+        good, dropped = [], 0
+        for p in pts:
+            try:
+                if not isinstance(p, (list, tuple)) or len(p) < 2:
+                    raise TypeError('点不是 [波长, Δ] 二元组')
+                good.append([float(p[0]), float(p[1])])
+            except (TypeError, ValueError):
+                dropped += 1
+        if not good:
+            bad.append('%s %d 个点全部读不了 → 整段用内置默认表' % (k, len(pts)))
+            good = [list(p) for p in DEFAULT[k]]
+        elif dropped:
+            bad.append('%s 跳过 %d 个坏点（保留 %d 个）' % (k, dropped, len(good)))
+        d[k] = sorted(good, key=lambda p: p[0])
+    d.setdefault('enabled', True)
+    d.setdefault('auto_update', True)
+    d.setdefault('updated', DEFAULT['updated'])
+    LAST_LOAD_BAD = bad
+    return d
 
 
 def save(d):
-    """写配置（人可读的 JSON；enabled/auto_update/updated 一并保留）。"""
+    """写配置（人可读的 JSON；enabled/auto_update/updated 一并保留）。
+
+    ★ 2026-10-20：改成原子写（先写临时文件再 os.replace）。以前直接
+      `open(WLCAL_FILE,'w')`，写到一半崩溃 ⇒ 半截 JSON ⇒ 下次 load() 静默
+      回退默认表 —— 五点真机标定就这么悄悄丢了。
+    """
     d = dict(d)
     d['updated'] = time.strftime('%Y-%m-%d %H:%M')
     for k in ('grating1', 'grating2'):
-        d[k] = sorted([float(a), float(b)] for a, b in d.get(k, DEFAULT[k]))
-    with io.open(WLCAL_FILE, 'w', encoding='utf-8') as f:
-        json.dump(d, f, ensure_ascii=False, indent=1)
+        d[k] = sorted([[float(a), float(b)] for a, b in d.get(k, DEFAULT[k])],
+                      key=lambda p: p[0])
+    sp_optics.atomic_write_text(WLCAL_FILE, json.dumps(d, ensure_ascii=False, indent=1))
     return d
 
 

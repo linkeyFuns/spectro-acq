@@ -220,13 +220,26 @@ class Hub:
                 self.last_client_gone = None
                 try:
                     if self.w.gpib_ok:
+                        # ★★ 2026-10-20：`fv()` 超时**不抛异常、返回 None**。
+                        #   改之前：`hv = -abs(None→0.0)` ⇒ hv=0.0 ⇒ `abs(0)>20` 为假
+                        #   ⇒ **直接跳过归零**。读不到 ≠ 没高压 —— 这条"防 PMT 空烧"
+                        #   的安全默认在链路抖动时是静默失效的。
                         a = self.w.fv('AUX2?')
-                        hv = -abs(a) * sw.HV_SCALE if a is not None else 0.0
+                        if a is None:
+                            a = self.w.fv('AUX2?')          # 读不到，重试一次
+                        if a is None:
+                            self.emit({'t': 'issue',
+                                       'msg': '读不到 AUX2 → 无法判断当前高压，'
+                                              '未执行自动归零（请人工确认高压是否已关）'})
+                            continue
+                        hv = -abs(a) * sw.HV_SCALE
                         if abs(hv) > 20:
                             self.emit({'t': 'log', 'msg': '无客户端连接 → 自动归零高压'})
                             self.push('hv:0')
-                except Exception:
-                    pass
+                except Exception as e:                    # noqa: BLE001
+                    # 不再 pass：归零是安全动作，失败必须留痕
+                    self.emit({'t': 'issue',
+                               'msg': '自动归零高压时出错：%r（请人工确认高压是否已关）' % (e,)})
 
 
 def client_thread(hub, conn):
@@ -287,9 +300,13 @@ def main():
     ok, holder = sp_lock.acquire('daemon')
     if not ok:
         print('=' * 58, flush=True)
-        print('已有常驻服务在运行：pid=%s（owner=%s）' % (holder.get('pid'), holder.get('owner')),
-              flush=True)
-        print('不用再启动一个 —— 直接双击 RUN_SPECTRO_GUI.bat 打开界面即可。', flush=True)
+        if holder.get('error'):
+            print('⚠ %s' % holder['error'], flush=True)
+            print('  仪器占用状态无法确认 —— 为避免两个程序同时抢仪器，本次不启动。', flush=True)
+        else:
+            print('已有常驻服务在运行：pid=%s（owner=%s）' % (holder.get('pid'), holder.get('owner')),
+                  flush=True)
+            print('不用再启动一个 —— 直接双击 RUN_SPECTRO_GUI.bat 打开界面即可。', flush=True)
         print('=' * 58, flush=True)
         time.sleep(3)
         sys.exit(3)

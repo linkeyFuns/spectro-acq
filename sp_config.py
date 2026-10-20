@@ -23,6 +23,8 @@
 import json
 import os
 
+import sp_optics  # 原子写唯一实现（同目录、纯标准库，见 sp_optics.atomic_write_text）
+
 CONFIG_FILES = ('光学条件.json', '暗本底基线.json', '暗本底扫描基线.csv')
 KIND = 'spectro-console-config'
 VERSION = 1
@@ -88,7 +90,12 @@ def parse_payload(obj):
 
 
 def apply_files(base, files):
-    """把 `files` 写进 `base`（覆盖前逐份备份成同名 `.bak`）→ `(ok, bad)`。"""
+    """把 `files` 写进 `base`（覆盖前逐份备份成同名 `.bak`）→ `(ok, bad)`。
+
+    ★ 2026-10-20：落盘改原子写（先备份 → 写临时文件 → os.replace）。
+      以前直接 `open(p,'w')`：写一半崩溃就留下半截 JSON，而读侧全是
+      `except (OSError, ValueError): return None` ⇒ "配置回默认了"但没人报错。
+    """
     ok, bad = [], []
     for n, txt in sorted(files.items()):
         if n not in CONFIG_FILES:        # 双保险：白名单在 parse 里查过一次
@@ -99,8 +106,7 @@ def apply_files(base, files):
             if os.path.isfile(p):
                 with open(p, 'rb') as src, open(p + '.bak', 'wb') as dst:
                     dst.write(src.read())
-            with open(p, 'w', encoding='utf-8', newline='') as f:
-                f.write(txt)
+            sp_optics.atomic_write_text(p, txt)
             ok.append(n)
         except OSError as e:
             bad.append('%s(%r)' % (n, e))

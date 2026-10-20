@@ -365,8 +365,10 @@ def main():
 
     # ---- 读数行与面板对表行 ----
     print('\n3) 灌一个假 sample 事件，检查读数行与面板对表行 …')
+    # ★ 2026-10-20：sample 现在必须带 `bwth`（真实档位）—— 界面按它算采集窗。
+    #   以前界面把窗口焊死在 BWTH=16 档，默认档 14 时会**错 4 倍**。
     ev = {'t': 'sample', 'elapsed': 1.0, 'cps': 21000, 'total': 28200,
-          'peak_bin': 31, 'peak_bin_idx': 47}
+          'peak_bin': 31, 'peak_bin_idx': 47, 'bwth': 16}
     app._handle(ev)
     line = app.var_read.get()
     print('   大数字：%s' % app.lbl_cps.cget('text'))
@@ -383,6 +385,17 @@ def main():
     for good, what in checks:
         print('   %s %s' % ('✅' if good else '✗', what))
         ok &= good
+    # ★ 2026-10-20：再灌一个默认档（14）的 sample，证明窗口跟着**事件里的档位**变
+    #   （以前是常量，永远显示 1.342 s —— 与默认档差 4 倍，还会被抄进实验记录）。
+    app._handle({'t': 'sample', 'elapsed': 1.0, 'cps': 21000, 'total': 28200,
+                 'peak_bin': 31, 'peak_bin_idx': 47, 'bwth': 14})
+    line14 = app.var_read.get()
+    for good, what in [('0.336' in line14, 'BWTH=14 时窗口按真实档位算（0.336 s）'),
+                       ('BWTH=14' in line14, '读数行标出当前档位'),
+                       ('0.32768' in line14, 'BWTH=14 时每 bin 宽度正确')]:
+        print('   %s %s' % ('✅' if good else '✗', what))
+        ok &= good
+
     # 仪器状态行：灌一个假 sr430cfg，检查 SCAN/LOCL/ERRS/光标 都对上了
     app._handle({'t': 'sr430cfg',
                  'vals': {'BWTH': '16', 'AUX1': '0.0', 'AUX2': '0.0',
@@ -412,7 +425,7 @@ def main():
     seq = [(3.4, 1000, 1370), (6.7, 1100, 1507), (10.1, 1200, 1645)]
     for el, cps, tot in seq:
         app._handle({'t': 'sample', 'elapsed': el, 'cps': cps, 'total': tot,
-                     'peak_bin': 3, 'peak_bin_idx': 5})
+                     'peak_bin': 3, 'peak_bin_idx': 5, 'bwth': 16})
     sub, rd = app.lbl_sub.cget('text'), app.var_read.get()
     print('   副行　：%s' % sub)
     print('   读数行：%s' % rd)
@@ -937,7 +950,14 @@ def main():
     chk('工作点' in t1, '★ 高压 −1000 V → 报工作点（实际「%s」）' % t1)
     app._refresh_hv_warn(-600)
     t2 = app.lbl_hv_warn.cget('text')
-    chk('偏离' in t2, '★ 高压偏离工作点 → 警告不可比（实际「%s」）' % t2)
+    # ★ 2026-10-20：判据收敛成四档（sp_optics.hv_workpoint_state）——
+    #   −600 V 属「<800 V 未达工作点」，不再是笼统的「偏离」；
+    #   −880 V（偏离 120 V、但已过 800 V 线）才是「偏离」。
+    chk('未达工作点' in t2 and '不可比' in t2,
+        '★ 高压 −600 V（<800 V）→ 报未达工作点且不可比（实际「%s」）' % t2)
+    app._refresh_hv_warn(-880)
+    t2b = app.lbl_hv_warn.cget('text')
+    chk('偏离' in t2b, '★ 高压 −880 V（超过 ±120 容差）→ 报偏离（实际「%s」）' % t2b)
 
     # 5j 配置解耦（GUI 侧）：三个按钮必须发三条**不同**的命令，别都走全套 setup
     cap = []

@@ -10,6 +10,7 @@ stdin  收一行命令；stdout 输出一行一个 JSON（纯 ASCII，ensure_asc
 import ctypes
 import datetime
 import functools
+import io
 import json
 import os
 import re
@@ -265,8 +266,13 @@ def _stamp():
     （改个参数重扫、中止后立刻重来、或"测一次暗本底"点两下）会算出
     **同一个文件名**；而各任务打开文件分别用 `'w'`（新建，直接覆盖）
     或 `'a'`（续写，把两次数据接在一起）—— 两种都是**静默的数据损坏**。
+
+    ★ 2026-10-20：实现收敛到 `sp_paths.stamp()`（唯一来源）。
+      spectro_console / sp_wavelength_cal 以前各自还有一份分钟级时间戳，
+      就是这个 bug 的漏网副本；现在全仓库只有一个实现。
+      这里保留 `_stamp` 名字是为了不动既有调用点与测试。
     """
-    return datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+    return sp_paths.stamp()
 
 
 def unique_path(path):
@@ -275,14 +281,10 @@ def unique_path(path):
     与 `_stamp()` 是两道**独立**防线：秒级时间戳把碰撞概率降到接近 0，
     这个函数保证"万一还是撞了"也不会毁掉先到的那份。
     返回真正可用的路径（调用方必须用返回值，不要再用原 path）。
+
+    ★ 2026-10-20：实现同样收敛到 `sp_paths.unique_path()`。
     """
-    if not os.path.exists(path):
-        return path
-    root, ext = os.path.splitext(path)
-    n = 2
-    while os.path.exists('%s_%d%s' % (root, n, ext)):
-        n += 1
-    return '%s_%d%s' % (root, n, ext)
+    return sp_paths.unique_path(path)
 
 
 def long_task(fn):
@@ -442,20 +444,29 @@ class Worker:
         g, ud = self.g, self.ud
         if g is None:
             return 0
+        b = ctypes.create_string_buffer(4096)      # ★ 提出循环：一次就够（2026-10-20）
         try:
             g.ibtmo.argtypes = [ctypes.c_int, ctypes.c_int]
             g.ibtmo(ud, 8)                 # 100 ms
             n = 0
             while n < maxn:
-                b = ctypes.create_string_buffer(4096)
                 g.ibrd(ud, b, 4095)
                 if not b.value:
                     break
                 n += 1
-            g.ibtmo(ud, 11)
             return n
         except Exception:
             return 0
+        finally:
+            # ★★ 2026-10-20：恢复超时档**必须无条件执行**。
+            #   以前这行在 try 内：`ibtmo(ud,8)` 之后、`ibtmo(ud,11)` 之前只要
+            #   抛一次异常，NI-488.2 的超时档就永久停在 100 ms，而后续所有
+            #   `qy()`（timeout=None，不重设）都按 100 ms 超时 ⇒
+            #   "连上了但 *IDN?/AUX2?/SCAN? 大面积失败"，且重启才好。
+            try:
+                g.ibtmo(ud, 11)
+            except Exception:
+                pass
 
     def open_gpib(self):
         try:
@@ -1179,7 +1190,11 @@ class Worker:
                 issues.append('AUX2 读失败')
             else:
                 hv = -abs(a) * HV_SCALE
-                tag = '已归零' if abs(hv) < 20 else ('工作点 ✅' if abs(abs(hv) - 1000) < 120 else '偏离工作点')
+                # ★ 2026-10-20：判据与文案统一走 sp_optics.hv_workpoint_state
+                #   （界面同名函数同源，避免"界面绿灯、后端红字"）
+                _st, _txt = sp_optics.hv_workpoint_state(hv)
+                tag = {'off': '已归零', 'ok': '工作点 ✅',
+                       'low': '未达工作点', 'off_point': '偏离工作点'}[_st]
                 emit({'t': 'field', 'name': '高压', 'value': '%.0f V [%s]' % (hv, tag),
                       'ok': '工作点' in tag or '归零' in tag})
             # ★ 期望值 = **手册标准档**。第 4 个字段是"非标准但可用"的说明文案（可为空）：
@@ -1371,9 +1386,14 @@ class Worker:
         # ---------- ① PMT 高压 ----------
         a = self.fv('AUX2?')
         hv = -abs(a) * HV_SCALE if a is not None else 0.0
-        hv_ok = abs(abs(hv) - 1000) < 120
-        emit({'t': 'log', 'msg': '① PMT 高压 = %.0f V %s'
-              % (hv, '✅ 工作点' if hv_ok else '⚠ 不在工作点（−1000 V ±120）→ 先「升到 −1000 V」')})
+        # ★ 2026-10-20：唯一判据 sp_optics.hv_workpoint_state（与界面同源）
+        _st_hv = sp_optics.hv_workpoint_state(hv)[0]
+        hv_ok = (_st_hv == 'ok')
+        _sfx_hv = {'off': '⚠ 未加高压 → 先「升到 −1000 V」',
+                   'low': '⚠ 未达工作点（<800 V）→ 先「升到 −1000 V」',
+                   'ok': '✅ 工作点',
+                   'off_point': '⚠ 偏离工作点（−1000 V ±120）→ 计数率与其他次不可比'}[_st_hv]
+        emit({'t': 'log', 'msg': '① PMT 高压 = %.0f V %s' % (hv, _sfx_hv)})
         if not hv_ok:
             bad += 1
 
@@ -1965,13 +1985,14 @@ class Worker:
         os.makedirs(SNAP_DIR, exist_ok=True)
         csv_path = unique_path(os.path.join(SNAP_DIR, 'darkbase_%s.csv' % _stamp()))
         meta = self._meta_line('暗本底基线')
-        with open(csv_path, 'w', encoding='utf-8') as f:
-            f.write('# %s\n' % meta)
-            f.write('# mean=%.1f  std=%.1f  cv=%.2f%%  n=%d\n'
-                    % (mean, std, res['cv'], len(vals)))
-            f.write('index,cps\n')
-            for i, v in enumerate(vals):
-                f.write('%d,%.0f\n' % (i, v))
+        _o = io.StringIO()
+        _o.write('# %s\n' % meta)
+        _o.write('# mean=%.1f  std=%.1f  cv=%.2f%%  n=%d\n'
+                 % (mean, std, res['cv'], len(vals)))
+        _o.write('index,cps\n')
+        for i, v in enumerate(vals):
+            _o.write('%d,%.0f\n' % (i, v))
+        sp_optics.atomic_write_text(csv_path, _o.getvalue())
         # ★ 记录测基线时的高压（fun 2026-10-07）：PMT 增益随高压变，
         #   不同高压下测的两条基线**不能直接相减**。存下来供扫描时校验。
         res['hv'] = self.current_hv()
@@ -1980,8 +2001,12 @@ class Worker:
         #   含人工登记的**出口缝螺旋刻度** —— 它 SDK 读不到、只能人工登记，
         #   但同样是实验条件的一部分，必须跟着数据走（不换算成 µm，见 sp_optics）。
         res['cond'] = self._cond_now()
-        with open(os.path.join(BASE, '暗本底基线.json'), 'w', encoding='utf-8') as f:
-            json.dump(res, f, ensure_ascii=False, indent=1)
+        # ★ 2026-10-20：原子写。直接 open('w') 是"先截断再写"，写一半崩溃
+        #   （掉电/被杀/磁盘满）⇒ 半截 JSON；而读侧 `except: return None` 静默吞
+        #   ⇒ 扫描照跑、基线不扣、无人报错。见 sp_optics.atomic_write_text。
+        sp_optics.atomic_write_text(
+            os.path.join(BASE, '暗本底基线.json'),
+            json.dumps(res, ensure_ascii=False, indent=1))
         _cd = res['cond']
         emit({'t': 'log', 'msg': '已连测量条件一起存档（HV=%s V 光栅=%s 入缝=%sμm 滤光片=%s '
                                  '摆镜=%s 出口缝刻度=%s BWTH=%s）'
@@ -2127,6 +2152,7 @@ class Worker:
                 emit({'t': 'sample', 'kind': 'darkscan',
                       'i': i + 1, 'n': n, 'nm': w, 'cps': cps, 'cps_net': cps,
                       'wl': w, 'elapsed': time.time() - t0,
+                      'bwth': self.bwth,          # ★ 界面据此算真实采集窗
                       'msg': '%d/%d  %.1f nm  %.0f cps' % (i + 1, n, w, cps)})
         finally:
             self.task_name = ''
@@ -2163,20 +2189,26 @@ class Worker:
         mean = statistics.mean(vals)
 
         def _write_csv(path, role):
-            """把这份基线写成一个 CSV。role 只进注释头，用来区分正式件/归档件。"""
-            with open(path, 'w', encoding='utf-8', newline='') as f:
-                f.write('# 暗本底扫描基线（逐波长）  %s\n' % self._meta_line('').strip())
-                f.write('# ts=%s  n=%d  mean=%.1f  min=%.1f  max=%.1f  BWTH=%d window=%.4f\n'
-                        % (time.strftime('%Y-%m-%d %H:%M:%S'), len(rows), mean,
-                           min(vals), max(vals), want, self.rec_window))
-                f.write('# hv=%.0f\n' % (self.current_hv() or 0.0))
-                if tag:
-                    f.write('# tag=%s\n' % tag)
-                f.write('# 文件角色=%s\n' % role)
-                f.write('# ★ 配合 scan:bg_sub=scan 使用：扫描时按波长插值取此表做扣减\n')
-                f.write('wavelength_nm,cps\n')
-                for w, cps in rows:
-                    f.write('%.4f,%.1f\n' % (w, cps))
+            """把这份基线写成一个 CSV。role 只进注释头，用来区分正式件/归档件。
+
+            ★ 2026-10-20：先在内存里拼完整文本，再一次原子落盘 ——
+              边写边发的方式一旦中断，留下的就是半截 CSV（而 CSV 读侧
+              对坏行也是静默跳过）。
+            """
+            out = io.StringIO()
+            out.write('# 暗本底扫描基线（逐波长）  %s\n' % self._meta_line('').strip())
+            out.write('# ts=%s  n=%d  mean=%.1f  min=%.1f  max=%.1f  BWTH=%d window=%.4f\n'
+                      % (time.strftime('%Y-%m-%d %H:%M:%S'), len(rows), mean,
+                         min(vals), max(vals), want, self.rec_window))
+            out.write('# hv=%.0f\n' % (self.current_hv() or 0.0))
+            if tag:
+                out.write('# tag=%s\n' % tag)
+            out.write('# 文件角色=%s\n' % role)
+            out.write('# ★ 配合 scan:bg_sub=scan 使用：扫描时按波长插值取此表做扣减\n')
+            out.write('wavelength_nm,cps\n')
+            for w, cps in rows:
+                out.write('%.4f,%.1f\n' % (w, cps))
+            sp_optics.atomic_write_text(path, out.getvalue())
 
         # ① 正式基线：固定名（扫描扣减按这个名字取）。**会被下一次 darkscan 覆盖**，
         #    这是有意为之 —— 它表达的是"当前条件下该扣的那张表"。
@@ -2395,7 +2427,8 @@ class Worker:
             hvm = self._hv_manual_eff()
             return (bool(hvm), (hvm or None))
         hv = -abs(hv_aux2) if hv_aux2 is not None else 0.0
-        if abs(hv) < 800:
+        # ★ 2026-10-20：阈值取 sp_optics.HV_LOW_V（唯一来源），不再这里写 800
+        if abs(hv) < sp_optics.HV_LOW_V:
             emit({'t': 'issue', 'msg': u'★ 高压=%.0f V（未达工作点 −1000 V）—— %s继续，'
                                        u'但 PMT 无增益，测到的基本是暗噪声/杂散光；'
                                        u'「这批数据不能与有高压的测量互相比较」。'
@@ -2691,7 +2724,7 @@ class Worker:
             bad.append('出口摆镜=%d（应为 1，否则光到不了 PMT）' % fp.value)
         if abs(sw.value - STD_SLIT) > 0.5:
             bad.append('狭缝=%.1f µm（应为 10）' % sw.value)
-        if abs(hv) < 800:
+        if abs(hv) < sp_optics.HV_LOW_V:
             bad.append('高压=%.0f V（应在工作点 −1000 V）%s'
                        % (hv, '〔面板人工登记〕' if hv_registered else ''))
         if bad:
@@ -2753,14 +2786,15 @@ class Worker:
         os.makedirs(SNAP_DIR, exist_ok=True)
         csv_path = unique_path(
             os.path.join(SNAP_DIR, 'wlcal_%s_%.2fnm.csv' % (_stamp(), center)))
-        with open(csv_path, 'w', encoding='utf-8') as f:
-            f.write('# %s\n' % self._meta_line('Hg 波长标定'))
-            f.write('# nominal=%.4f span=%.2f step=%.3f bg_wl=%.2f bg=%.0f\n'
-                    % (center, span, step, bg_wl, bg))
-            f.write('wavelength_nm,cps,bg_subtracted\n')
-            for w, c in zip(wls, counts):
-                f.write('%.4f,%.0f,%.0f\n' % (w, c, c - bg))
-            f.write('# peak_nm=%.4f delta_nm=%+.4f trusted=%d\n' % (peak_nm, delta, int(ok)))
+        _o = io.StringIO()
+        _o.write('# %s\n' % self._meta_line('Hg 波长标定'))
+        _o.write('# nominal=%.4f span=%.2f step=%.3f bg_wl=%.2f bg=%.0f\n'
+                 % (center, span, step, bg_wl, bg))
+        _o.write('wavelength_nm,cps,bg_subtracted\n')
+        for w, c in zip(wls, counts):
+            _o.write('%.4f,%.0f,%.0f\n' % (w, c, c - bg))
+        _o.write('# peak_nm=%.4f delta_nm=%+.4f trusted=%d\n' % (peak_nm, delta, int(ok)))
+        sp_optics.atomic_write_text(csv_path, _o.getvalue())
         emit({'t': 'wlcal', 'nominal': center, 'peak_nm': peak_nm, 'peak_cps': peak_c,
               'bg': bg, 'delta': delta, 'trusted': ok, 'file': os.path.basename(csv_path)})
         log_to_file('波长标定 %.2f nm：峰位 %.4f，Δ=%+.4f nm%s'
@@ -2772,6 +2806,12 @@ class Worker:
         if ok:
             try:
                 _wlc = wl_cal.load()
+                # ★ 2026-10-20：load() 不再"一个坏点整表回退"，坏点会记在
+                #   LAST_LOAD_BAD 里 —— 必须把话说出来，否则用户以为修正量
+                #   还是自己的标定值（扫描照跑、数据头照写 wlcal=，不报错）。
+                for _b in (wl_cal.LAST_LOAD_BAD or []):
+                    emit({'t': 'issue', 'msg': u'波长标定表有问题：%s' % _b})
+                    log_to_file('波长标定表有问题：%s' % _b)
                 if _wlc.get('auto_update', True):
                     _msg, _ = wl_cal.update_from_wlcal(center, delta)
                     emit({'t': 'log',
@@ -3913,7 +3953,8 @@ class Worker:
                         emit({'t': 'sample', 'kind': 'tscan',
                               'elapsed': el, 'i': idx, 'n': n_want,
                               'wl': wl_act, 'cps': cps, 'cps_net': cps - bg,
-                              'total': total, 'peak_bin': pk, 'peak_bin_idx': pidx})
+                              'total': total, 'peak_bin': pk, 'peak_bin_idx': pidx,
+                              'bwth': self.bwth})    # ★ 界面据此算真实采集窗
                         if idx % 10 == 0:
                             emit({'t': 'progress', 'what': 'tscan',
                                   'done': idx, 'total': n_want or 0,
@@ -4106,7 +4147,8 @@ class Worker:
                     self.mon['csv'].flush()
                     emit({'t': 'sample', 'elapsed': el, 'cps': cps, 'total': tot,
                           'peak_bin': self.last_peak_bin,
-                          'peak_bin_idx': self.last_peak_idx})
+                          'peak_bin_idx': self.last_peak_idx,
+                          'bwth': self.bwth})     # ★ 界面据此算真实采集窗
                 time.sleep(0.1)
 
         self.mon['th'] = threading.Thread(target=loop, daemon=True)
@@ -4321,7 +4363,8 @@ def _c_once(w, arg):
         emit({'t': 'log', 'msg': '单次计数率：%.0f cps（总计数 %d cnts，单 bin 峰值 %d @bin#%d）'
                                  % (res[0], res[1], w.last_peak_bin, w.last_peak_idx)})
         emit({'t': 'sample', 'elapsed': 0.0, 'cps': res[0], 'total': res[1],
-              'peak_bin': w.last_peak_bin, 'peak_bin_idx': w.last_peak_idx})
+              'peak_bin': w.last_peak_bin, 'peak_bin_idx': w.last_peak_idx,
+              'bwth': w.bwth})              # ★ 界面据此算真实采集窗（不是恒 16 档）
     else:
         emit({'t': 'issue', 'msg': '读数失败'})
 
@@ -4609,8 +4652,11 @@ def main():
     ok_lock, holder = sp_lock.acquire('worker')
     if not ok_lock:
         emit({'t': 'ready'})
-        emit({'t': 'issue', 'msg': '已有另一个实例在运行（pid=%s, %s）→ 请只保留一个窗口，'
-                                   '关掉多余的再启动' % (holder.get('pid'), holder.get('owner'))})
+        if holder.get('error'):
+            emit({'t': 'issue', 'msg': holder['error'] + ' → 不启动（无法确认是否独占仪器）'})
+        else:
+            emit({'t': 'issue', 'msg': '已有另一个实例在运行（pid=%s, %s）→ 请只保留一个窗口，'
+                                       '关掉多余的再启动' % (holder.get('pid'), holder.get('owner'))})
         emit({'t': 'done', 'cmd': 'lock-busy'})
         sys.exit(3)
     # 启动清理：<根>/日志/ 只保留近 sp_log.KEEP_DAYS 天（以前只增不减）

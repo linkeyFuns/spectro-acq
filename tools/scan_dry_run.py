@@ -392,6 +392,15 @@ def main():
     _real_wlcal_file = _wlc_sbx.WLCAL_FILE
     _wlcal_real_before = _fp_one(_real_wlcal_file)
     _wlc_sbx.WLCAL_FILE = os.path.join(tmp, u'波长标定.json')
+    # ★★ 2026-10-20：sp_lock 的锁文件也沙箱。
+    #   sp_lock **自己算 BASE**（不受 sp_worker.BASE 影响）⇒ 以前任何用例只要调
+    #   acquire()，就会往**真实仓库根目录**写 .spectro_*.json。用例 41 要测
+    #   "原子建锁 / 写失败返回 False"，所以必须先把 BASE 与 LOCK 都指到 tmp。
+    import sp_lock as _lk_sbx
+    _real_lock_base = _lk_sbx.BASE
+    _real_lock_file = _lk_sbx.LOCK
+    _lk_sbx.BASE = tmp
+    _lk_sbx.LOCK = os.path.join(tmp, u'.spectro_lock.json')
     # ★★ 2026-10-10（血的教训）：「撤销沙箱」以前**只写在 finally 里**，
     #   而用例 36/37/38 是**在 finally 之后**追加的 —— 那几条用例跑的时候沙箱
     #   已经撤掉、tmp 也删了，于是它们直接读写**真实文件**：
@@ -414,6 +423,8 @@ def main():
         _opt_real_after = _fp_one(_real_opt_file)
         _wlc_sbx.WLCAL_FILE = _real_wlcal_file
         _wlcal_real_after = _fp_one(_real_wlcal_file)
+        _lk_sbx.BASE = _real_lock_base          # ★ 2026-10-20：锁文件沙箱还原
+        _lk_sbx.LOCK = _real_lock_file
 
     try:
         print('=' * 64)
@@ -1720,10 +1731,10 @@ def main():
               bool(d_sl), 'points=%s' % d_sl.get('points'))
         check('19e 入缝不对时提醒与 10 µm 不可比',
               '不可直接比较' in m_sl, m_sl[-90:])
-        # 波长标定仍应硬拦
+        # 波长标定仍应硬拦（★ 2026-10-20：阈值改用 sp_optics.HV_LOW_V，语义不变）
         src_wlcal = inspect.getsource(sp_worker.Worker.do_wlcal) if hasattr(inspect, 'getsource') else ''
         check('19e 波长标定 do_wlcal 仍保留高压硬检查（标定需要真实信号）',
-              "abs(hv) < 800" in src_wlcal and 'bad.append' in src_wlcal.split('abs(hv) < 800')[1][:80],
+              "sp_optics.HV_LOW_V" in src_wlcal and 'bad.append' in src_wlcal.split('HV_LOW_V')[1][:80],
               '')
         # ---- 19e-2 read_once 解包（2026-10-19 修 GUI 标定按钮必崩）----
         # 现象：点「波长标定」约 14 秒后结束、无结果。根因：read_once() 返回
@@ -3463,8 +3474,11 @@ def main():
               'GROUPS = (' in _g34
               and all(n in _g34 for n in (u'实验采集', u'仪器调试', u'数据与维护')))
         check('34k 有「采集模式」页；Local 时高压按钮置灰（不给按不动的假按钮）',
+              # ★ 2026-10-20：置灰不再直接 configure（会被"仪器忙"刷新刷回去），
+              #   改成 gate 判据 + _reg_busy_btn 叠加 ⇒ 断言跟着换成新机制。
               'tab_mode' in _g34 and '_sync_hv_mode' in _g34
-              and "'disabled' if local else 'normal'" in _g34)
+              and 'def _hv_buttons_gated' in _g34
+              and 'gate=self._hv_buttons_gated' in _g34)
 
         # ---------- 用例 35：控制按钮 / 状态显示 / 顺序逻辑的互斥门禁（2026-10-09）----------
         # 背景（fun："检查各控制按钮、状态显示是否正常可用，顺序逻辑有无漏洞"）：
@@ -4094,6 +4108,188 @@ def main():
     check('40e do_scan 对非法 grating 明示 issue（不再静默当 0）',
           '不合法：只支持' in _insp.getsource(sp_worker.Worker.do_scan))
 
+    # ---------- 用例 41：健壮性加固（2026-10-20 审查后第一批，11 项）----------
+    # 钉死这七类，改回去必须变红：
+    #   ① 高压判据唯一来源（界面/后端/控制台同阈值，不再 150 vs 120 打架）
+    #   ② GPIB 超时档无条件恢复（drain_gpib 的 finally）
+    #   ③ 单实例锁原子建锁 + 写失败必须 False
+    #   ④ 波长标定表：坏点逐点降级（不再整表静默回退）+ 原子写
+    #   ⑤ 原子写：内容正确、不留 .tmp
+    #   ⑥ 时间戳秒级 + unique_path + 生产文件里再无裸 %Y%m%d_%H%M
+    #   ⑦ 界面兜底：_drain 不断链、_on_cmd_end 复位 mon/once、高压键进门禁
+    print()
+    print('[41] 健壮性加固：高压判据 / 超时档 / 锁 / 原子写 / 时间戳 / 界面兜底')
+
+    import sp_paths as _sp41
+
+    # --- 41a 高压四档判据（唯一来源）---
+    _cases41 = ((-1000.0, 'ok'), (-900.0, 'ok'), (-880.0, 'off_point'),
+                (-700.0, 'low'), (-5.0, 'off'), (0.0, 'off'))
+    _bad41 = [(v, sp_optics.hv_workpoint_state(v)[0], w) for v, w in _cases41
+              if sp_optics.hv_workpoint_state(v)[0] != w]
+    check('41a 高压四档判据（−1000/−900=ok、−880=偏离、−700=未达、0=未开）',
+          not _bad41, repr(_bad41))
+    _txt41 = sp_optics.hv_workpoint_state(-900.0)[1]
+    check('41a 判据文案带 ✅（界面靠它上绿色）', u'✅' in _txt41, _txt41)
+
+    # --- 41b drain_gpib：抛异常也必须把超时档恢复成 3 s ---
+    class _Boom41(object):
+        def __init__(self):
+            self.tmo = []
+            self.ibtmo = _FakeFn(self._ibtmo)
+            self.ibrd = _FakeFn(self._ibrd)
+
+        def _ibtmo(self, ud, t):
+            self.tmo.append(t)
+            return 0
+
+        def _ibrd(self, ud, buf, n):
+            raise RuntimeError('boom')       # 模拟链路异常
+
+    class _W41(object):
+        pass
+
+    _w41 = _W41()
+    _w41.g = _Boom41()
+    _w41.ud = 1
+    _n41 = sp_worker.Worker.drain_gpib(_w41)
+    check('41b drain_gpib 抛异常时仍恢复超时档（ibtmo 依次收到 8 → 11）',
+          _n41 == 0 and _w41.g.tmo == [8, 11], repr(_w41.g.tmo))
+    _w41b = _W41()
+    _w41b.g = _Boom41()
+    _w41b.g.ibrd = _FakeFn(lambda ud, buf, n: 0)      # 正常：读到空就停
+    _w41b.ud = 1
+    sp_worker.Worker.drain_gpib(_w41b)
+    check('41b 正常路径同样以 11 收尾（不会把 100 ms 留给后续命令）',
+          _w41b.g.tmo == [8, 11], repr(_w41b.g.tmo))
+
+    # --- 41c 单实例锁：O_EXCL 原子建锁 + 写失败必须 False ---
+    _lp41 = _lk_sbx.lock_path()
+    try:
+        if os.path.exists(_lp41):
+            os.remove(_lp41)
+    except OSError:
+        pass
+    _ok41a, _i41a = _lk_sbx.acquire('test41')
+    _ok41b, _i41b = _lk_sbx.acquire('test41')
+    check('41c 同一把锁第二次 acquire 必须失败（原子 O_EXCL，不再 TOCTOU）',
+          bool(_ok41a) and not _ok41b, '%s / %s' % (_ok41a, _ok41b))
+    _lk_sbx.release()
+    _keep41 = _lk_sbx.LOCK
+    _lk_sbx.LOCK = os.path.join(tmp, 'no_such_dir_41', '.spectro_lock.json')
+    _ok41c, _i41c = _lk_sbx.acquire('test41')
+    _lk_sbx.LOCK = _keep41
+    check('41c 写锁失败 → False 且带 error（不再"以为拿到锁"然后抢仪器挂死）',
+          (not _ok41c) and bool(_i41c.get('error')), repr(_i41c))
+
+    # --- 41d 波长标定表：坏点逐点降级 + 原子写 ---
+    _p41 = os.path.join(tmp, u'wlcal_bad41.json')
+    with io.open(_p41, 'w', encoding='utf-8') as _f41:
+        _f41.write(u'{"grating1": [[253.65, -0.003], ["坏点"], [546.07, 0.056]],'
+                   u' "grating2": [[576.96, 0.091]]}')
+    _keepw41 = _wlc_sbx.WLCAL_FILE
+    _wlc_sbx.WLCAL_FILE = _p41
+    _d41 = _wlc_sbx.load()
+    _msg41 = list(_wlc_sbx.LAST_LOAD_BAD)
+    check('41d 一个坏点只丢自己，好点保留（G1 仍有 2 点）',
+          len(_d41['grating1']) == 2, repr(_d41['grating1']))
+    check('41d 坏点被如实记录（LAST_LOAD_BAD 提到跳过 1 个）',
+          bool(_msg41) and any(u'跳过 1 个' in m for m in _msg41), repr(_msg41))
+    with io.open(_p41, 'w', encoding='utf-8') as _f41:
+        _f41.write(u'{"grating1": ["x", "y"], "grating2": [[576.96, 0.091]]}')
+    _d41b = _wlc_sbx.load()
+    check('41d 整段全坏 → 回默认表且记录原因（不静默）',
+          len(_d41b['grating1']) == 3 and bool(_wlc_sbx.LAST_LOAD_BAD),
+          repr((_d41b['grating1'], _wlc_sbx.LAST_LOAD_BAD)))
+    _wlc_sbx.save(_d41b)
+    with io.open(_p41, encoding='utf-8') as _f41:
+        _txt41w = _f41.read()
+    check('41d save 后文件是完整 JSON（原子写，不会留半截）',
+          isinstance(json.loads(_txt41w), dict))
+    check('41d 原子写不留临时文件',
+          not os.path.exists(os.path.join(tmp, u'.wlcal_bad41.json.tmp')))
+    _wlc_sbx.WLCAL_FILE = _keepw41
+
+    # --- 41e 原子写：内容正确、无 .tmp 残留 ---
+    _ap41 = os.path.join(tmp, u'atomic41.txt')
+    sp_optics.atomic_write_text(_ap41, u'第一版')
+    sp_optics.atomic_write_text(_ap41, u'第二版')
+    with io.open(_ap41, encoding='utf-8') as _f41:
+        _at41 = _f41.read()
+    check('41e atomic_write_text 覆盖后内容正确', _at41 == u'第二版', repr(_at41))
+    check('41e atomic_write_text 不留 .tmp',
+          not os.path.exists(os.path.join(tmp, u'.atomic41.txt.tmp')))
+
+    # --- 41f 时间戳：秒级 + 撞名不覆盖 ---
+    _st41 = _sp41.stamp()
+    check('41f stamp 精确到秒（%Y%m%d_%H%M%S）',
+          bool(re.match(r'^\d{8}_\d{6}$', _st41)), _st41)
+    _dup41 = os.path.join(tmp, u'dup41.csv')
+    open(_dup41, 'w').close()
+    _u41 = _sp41.unique_path(_dup41)
+    check('41f unique_path 撞名自动加 _2（绝不覆盖已有数据）',
+          os.path.basename(_u41) == u'dup41_2.csv', _u41)
+
+    # --- 41g/g2 生产文件里不再有裸分钟级时间戳 ---
+    _src41 = {}
+    for _f41n in ('sp_gui.py', 'py32/spectro_console.py',
+                  'py32/sp_wavelength_cal.py', 'py32/sp_worker.py',
+                  'py32/spectro_daemon.py'):
+        with io.open(os.path.join(BASE, _f41n), encoding='utf-8') as _f41:
+            _src41[_f41n] = _f41.read()
+    _bare41 = [k for k, v in _src41.items()
+               if (u"%Y%m%d_%H%M'" in v or u'%Y%m%d_%H%M"' in v)]
+    check('41g 生产文件里没有裸 %Y%m%d_%H%M（分钟级时间戳已全部收口）',
+          not _bare41, repr(_bare41))
+    check('41g sp_worker 的时间戳走 sp_paths（唯一实现）',
+          'return sp_paths.stamp()' in _src41['py32/sp_worker.py'])
+
+    # --- 41h 界面兜底：心跳不断链 / mon+once 复位 / 高压键进门禁 ---
+    _g41 = _src41['sp_gui.py']
+    _i41s = _g41.index('def _drain')
+    _i41e = _g41.index('\n    def ', _i41s + 10)
+    _dr41 = _g41[_i41s:_i41e]
+    check('41h _drain：逐条 try 且 finally 里续排（一次异常不再让界面永久卡死）',
+          'finally:' in _dr41 and u'事件处理异常' in _dr41
+          and 'after(120, self._drain)' in _dr41)
+    _i41s = _g41.index('def _on_cmd_end')
+    _i41e = _g41.index('\n    def ', _i41s + 10)
+    _ce41 = _g41[_i41s:_i41e]
+    check('41h _on_cmd_end 覆盖 mon / once（监测与预检不再永久卡死）',
+          "'mon'" in _ce41 and "'once'" in _ce41, _ce41[-200:])
+    _i41s = _g41.index('def do_hv')
+    _i41e = _g41.index('\n    def ', _i41s + 10)
+    _dh41 = _g41[_i41s:_i41e]
+    check('41h do_hv 先查"仪器忙"（扫描中途点归零不再出无增益假数据）',
+          '_instr_busy' in _dh41, _dh41[:160])
+    check('41h 高压键登记进置灰名单（gate 让 Local 置灰不被刷掉）',
+          'self._reg_busy_btn(_b, gate=self._hv_buttons_gated)' in _g41)
+
+    # --- 41i 界面不再自己写高压阈值 / 活时间不再恒按 BWTH=16 算 ---
+    check('41i 界面高压判据改调 sp_optics（旧的 <150 已删除）',
+          'hv_workpoint_state' in _g41 and '< 150' not in _g41)
+    check('41i 后端高压判据同源（旧的 <120 已删除）',
+          'hv_workpoint_state' in _src41['py32/sp_worker.py']
+          and '1000) < 120' not in _src41['py32/sp_worker.py'])
+    check('41i 界面活时间用真实档位（self.rec_window + sample 事件带 bwth）',
+          'self.rec_window = BWTH_WINDOW[self.cur_bwth]' in _g41
+          and u"'bwth': self.bwth" in _src41['py32/sp_worker.py']
+          and 'live = n * REC_WINDOW' not in _g41)
+
+    # --- 41j 看门狗：读不到 AUX2 不再当成 0 V 跳过归零 ---
+    _dm41 = _src41['py32/spectro_daemon.py']
+    check('41j 看门狗：读不到 AUX2 时明确告警（不再把 None 当 0 V 静默跳过归零）',
+          u'无法判断当前高压' in _dm41)
+    check('41j 看门狗：归零异常不再 pass（有 issue 留痕）',
+          u'自动归零高压时出错' in _dm41)
+
+    # --- 41k 基线/配置写入全部走原子写 ---
+    check('41k 暗本底基线 JSON 与 CSV 都走 atomic_write_text',
+          _src41['py32/sp_worker.py'].count('sp_optics.atomic_write_text') >= 4,
+          str(_src41['py32/sp_worker.py'].count('sp_optics.atomic_write_text')))
+    check('41k 控制台的暗本底基线也走原子写',
+          'sp_optics.atomic_write_text' in _src41['py32/spectro_console.py'])
+
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
     #   而 ★ 断言取的 after 值早于那次写入 ⇒ 全绿放行（这次踩到的正是这个坑）。
@@ -4121,7 +4317,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（40 组用例）')
+    print(' ✓ 全部通过（41 组用例）')
     print('=' * 64)
     return 0
 

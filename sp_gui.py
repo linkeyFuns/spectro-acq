@@ -82,8 +82,12 @@ DAEMON_PORT = 47653
 
 # 采集常量（与 py32/sp_worker.py 一致；界面只用来显示，不参与任何硬件操作）
 NBINS = 1024                 # 记录长度（BWTH=16、BREC=1 时的 bin 数）
-BIN_WIDTH_MS = 1.31072       # BWTH=16 → 每个 bin 的宽度（ms）
-REC_WINDOW = NBINS * BIN_WIDTH_MS / 1000.0    # 窗口（活时间）≈ 1.34218 s = cps 的分母
+BIN_WIDTH_MS = 1.31072       # BWTH=16 → 每个 bin 的宽度（ms）【仅 BWTH=16 档】
+# ★★ 2026-10-20：`REC_WINDOW` 以前焊死在 BWTH=16 档（1.34218 s），而默认档是 14
+#   （0.33554 s）⇒ 界面上"窗口 / 累计活时间"**一律错 4 倍**，还会被抄进实验记录。
+#   现在：REC_WINDOW 只作**缺省值**，实际显示用 self.rec_window ——
+#   后端在 sample 事件里带 `bwth`，界面按 BWTH_WINDOW[bwth] 换算（见 _handle）。
+REC_WINDOW = NBINS * BIN_WIDTH_MS / 1000.0    # 缺省（BWTH=16 档）；不要直接用于显示
 # 样式统一从 sp_style.py 取：字号只有 5 档 + 等宽，颜色全部 C_* 常量。
 # 规则与验收见 sp_style.py 头部注释；残留检查用 tools/check_gui_style.py。
 from sp_style import (  # noqa: E402
@@ -372,6 +376,10 @@ class App:
         self.monitoring = False
         self.samples = []
         self.peak = 0.0
+        # ★ 2026-10-20：当前真实采集窗（秒）与档位。默认档 14 的窗口是 0.33554 s，
+        #   不是 REC_WINDOW（1.34218 s）—— 显示必须用这个，见 _handle 的 sample 分支。
+        self.cur_bwth = DEFAULT_BWTH
+        self.rec_window = BWTH_WINDOW[DEFAULT_BWTH]
         self.last_peak_bin = 0          # 单 bin 峰值计数（后端每次采样带回）
         self.last_peak_idx = 0          # 峰值所在 bin 号（1 起数，便于和面板对照）
         self.cursor_txt = '—'           # 光标所在 bin 的计数文本（读配置时刷新）
@@ -1209,13 +1217,19 @@ class App:
             who.append(self.aux_task)
         return (bool(who), '、'.join(who))
 
-    def _reg_busy_btn(self, btn, normal='normal', own=None):
+    def _reg_busy_btn(self, btn, normal='normal', own=None, gate=None):
         """登记一个"仪器忙时该置灰"的按钮（各页构建时调用一次）。
 
         own = 这个按钮**属于哪个任务**。忙的恰好是它自己时**不置灰** ——
         否则会出现"监测跑着、停止监测的按钮却灰了"这种死锁（见 _apply_busy_ui）。
+
+        gate = 可选的**额外禁用条件**（返回 True 表示"现在就不该点"）。
+        ★ 2026-10-20 加：高压按钮同时受两件事约束 —— ① 仪器忙；② Local（手动增压）
+          下 AUX2 不起作用、按钮本来就不该点。以前只有 _sync_hv_mode 管 ②，按钮
+          也就没敢登记进 ①（登记了会被 _apply_busy_ui 又刷回 normal）。现在两个
+          条件**叠加**（任一成立就灰），互不覆盖。
         """
-        self._busy_btns.append((btn, normal, own))
+        self._busy_btns.append((btn, normal, own, gate))
 
     def _apply_busy_ui(self):
         """按"仪器忙不忙"统一刷新那批按钮的可用性。幂等；只在状态翻转时动手。
@@ -1226,12 +1240,26 @@ class App:
           新加一条任务就漏一处）。
         """
         busy, _who = self._instr_busy()
-        if busy == self._busy_ui_state:
+        # ★ 2026-10-20：缓存键必须含"额外禁用条件"的状态。只比 busy 的话，
+        #   切 Local↔Remote（busy 没变）时按钮不会刷新，高压键会停在错的状态上。
+        _gate_states = []
+        for _b, _n, _o, _g in self._busy_btns:
+            try:
+                _gate_states.append(bool(_g()) if _g is not None else None)
+            except Exception:                # noqa: BLE001  判据本身出错 → 按"该灰"处理
+                _gate_states.append(True)
+        _sig = (busy, tuple(_gate_states))
+        if _sig == self._busy_ui_state:
             return
-        self._busy_ui_state = busy
-        for btn, normal, own in self._busy_btns:
+        self._busy_ui_state = _sig
+        for btn, normal, own, gate in self._busy_btns:
             # 忙的是"它自己"时保持可用（例：监测运行中，停止监测键必须能点）
             b = self._instr_busy(exclude=(own,))[0] if own else busy
+            if gate is not None:
+                try:
+                    b = b or bool(gate())
+                except Exception:            # noqa: BLE001
+                    b = True
             try:
                 btn.config(state=('disabled' if b else normal))
             except Exception:                # noqa: BLE001
@@ -2303,6 +2331,11 @@ class App:
                            bg=C_CARD, activebackground=C_HOVER)
             _b.pack(side='left', padx=(0, 5))
             self._hv_btns.append(_b)
+            # ★ 2026-10-20：登记进"仪器忙"置灰名单 —— 扫描/监测/标定跑着的时候
+            #   这两颗键以前完全不受门禁，点一下就归零高压，后续所有点都是
+            #   "无增益"假数据且不报错（2026-09-23 那次事故的通道）。
+            #   gate 让 Local 下的置灰继续生效（两个条件叠加，不互相覆盖）。
+            self._reg_busy_btn(_b, gate=self._hv_buttons_gated)
         # ⚠ 这一行是**三态状态行**（未开高压 / 在工作点 ✅ / 偏离告警），颜色由
         #   _refresh_hv_warn 按语义给绿/红 —— 属日志色系，不是六类文字，故不走 sem()。
         self.lbl_hv_warn = tk.Label(f2, text='', bg=C_BG, fg=C_BAD, font=F_CAPTION)
@@ -2475,11 +2508,10 @@ class App:
                 self._log(u'模式未生效 → 采集会被模式闸门拦下，请重新选择', 'err')
 
         local = (h == 'local')
-        for b in getattr(self, '_hv_btns', ()) or ():
-            try:
-                b.configure(state=('disabled' if local else 'normal'))
-            except Exception:                        # noqa: BLE001
-                pass
+        # ★ 2026-10-20：置灰不再直接 configure（那样会被 _apply_busy_ui 刷回去，
+        #   两个来源打架）。改成让 gate 判据决定，这里只强制重算一次。
+        self._busy_ui_state = None
+        self._apply_busy_ui()
         if getattr(self, 'lbl_hv_mode', None) is not None:
             try:
                 self.lbl_hv_mode.configure(
@@ -3219,7 +3251,23 @@ class App:
         self._log('写入配置：%s' % ', '.join(parts))
         self.send('sr430:set:' + ','.join(parts))
 
+    def _hv_buttons_gated(self):
+        """高压键是否该"永远置灰"：Local（面板手动增压）下 AUX2 不起作用。
+
+        ★ 2026-10-20：抽成判据函数，同时供 `_reg_busy_btn(gate=...)` 与 `do_hv` 用。
+          以前只有 _sync_hv_mode 里一段 configure 置灰，而按钮不在"仪器忙"名单里
+          —— 补进门禁时两者会互相覆盖，所以统一成"gate 条件"。
+        """
+        try:
+            return (self.var_hvmode.get() or '').strip().lower() == 'local'
+        except Exception:                    # noqa: BLE001  控件未建好时按"不拦"处理
+            return False
+
     def do_aux2(self):
+        busy, who = self._instr_busy()
+        if busy:
+            self._log('仪器忙（%s）→ AUX2 电压未下发' % who, 'issue')
+            return
         v = self.var_aux2.get().strip()
         lim = sp_optics.AUX2_MAX_V if sp_optics else 9.05
         if not v:
@@ -3252,13 +3300,23 @@ class App:
         txt = ''
         try:
             v = float(hv or 0)
-            if abs(v) < 20:
+            # ★★ 2026-10-20：判据取 sp_optics.hv_workpoint_state（与后端同源）。
+            #   以前这里用 ±150 V 容差，后端用 ±120 V —— 实测 −880 V 时
+            #   界面打「在工作点 ✅」、后端判「偏离工作点」并在数据头标红，
+            #   用户按绿灯往下扫，出来的数据后端认为不可比。
+            if sp_optics is not None:
+                _st, _txt = sp_optics.hv_workpoint_state(v)
+            else:                                # 极端降级（sp_optics 导入失败）
+                _st = ('off' if abs(v) < 20 else
+                       'ok' if abs(abs(v) - 1000) < 120 else 'off_point')
+                _txt = '高压 %.0f V' % v
+            if _st == 'off':
                 txt = ('★ 高压未开（0 V）—— PMT 无增益，现在测到的全是暗噪声。'
                        '扫描前请：电源拨 Remote → AUX2 设 7.24（→ −1000 V）→ 等 ≥1.2 秒')
-            elif abs(abs(v) - 1000) < 150:
-                txt = '高压在工作点 ✅（−1000 V）'
+            elif _st == 'ok':
+                txt = _txt
             else:
-                txt = '⚠ 高压 %.0f V 偏离工作点 −1000 V —— 计数率与其他次不可比' % v
+                txt = '⚠ ' + _txt
         except (TypeError, ValueError):
             txt = ''
         try:
@@ -3349,6 +3407,14 @@ class App:
         if self._sock_lost or self.closing:
             return
         self._sock_lost = True
+        # ★ 2026-10-20：先 close 再置 None。以前只把引用清掉 —— 每次"失联→重连"
+        #   都泄漏一个 socket 句柄，而接收线程仍阻塞在 readline 上（永远不返回，
+        #   因为没人 close 它）。close 之后阻塞的 recv 立刻抛错退出，线程自然收尾。
+        try:
+            if self.sock is not None:
+                self.sock.close()
+        except OSError:
+            pass
         self.sock = None
         # ① 连接灯
         self._set_link_state(False, why or '服务已退出')
@@ -3439,27 +3505,42 @@ class App:
     def _drain(self):
         if self.closing:
             return
+        # ★★ 2026-10-20：整段加 finally 续排 + 逐条 try。改之前是
+        #    `try: while True: ev=q.get_nowait(); self._handle(ev) except queue.Empty`，
+        #    _handle 里大量 `ev['msg']` / `ev['ok']` 直接下标 —— 任何一次
+        #    KeyError/TypeError 都会**冲出 _drain**，而末尾的 after(120,…) 就不再
+        #    注册：队列照收、没人消费，界面永久停在"扫描中"、按钮永久灰着，
+        #    而 GUI 用 pythonw 启动没有控制台 ⇒ 一行报错都看不到。
         try:
             while True:
-                ev = self.q.get_nowait()
-                self._handle(ev)
-        except queue.Empty:
-            pass
-        except tk.TclError:
-            return
-        # ★ 每轮顺带刷一次"仪器忙"按钮可用性（2026-10-09）——
-        #   幂等 + 状态翻转才动手，所以放在这里最省心：任何任务开始/结束都不用
-        #   记着去改按钮（那种写法一定会漏），见 _apply_busy_ui。
-        self._apply_busy_ui()
-        # ★ 兜底存活探测（2026-10-08）：接收线程若因意外异常结束，
-        #   EOF 那条路就走不到，界面会一直以为还连着。每 120 ms 查一次很便宜。
-        if (self.sock is not None and not self._sock_lost
-                and self._reader_th is not None and not self._reader_th.is_alive()):
-            self._disconnected('接收线程已结束')
-        try:
-            self.root.after(120, self._drain)
-        except tk.TclError:
-            pass
+                try:
+                    ev = self.q.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._handle(ev)
+                except Exception as e:          # noqa: BLE001
+                    try:
+                        self._log('事件处理异常：%r（事件类型 %r）'
+                                  % (e, ev.get('t') if isinstance(ev, dict) else ev), 'err')
+                    except Exception:           # noqa: BLE001  日志控件本身不可用时也别死
+                        pass
+            # ★ 每轮顺带刷一次"仪器忙"按钮可用性（2026-10-09）——
+            #   幂等 + 状态翻转才动手，所以放在这里最省心：任何任务开始/结束都不用
+            #   记着去改按钮（那种写法一定会漏），见 _apply_busy_ui。
+            self._apply_busy_ui()
+            # ★ 兜底存活探测（2026-10-08）：接收线程若因意外异常结束，
+            #   EOF 那条路就走不到，界面会一直以为还连着。每 120 ms 查一次很便宜。
+            if (self.sock is not None and not self._sock_lost
+                    and self._reader_th is not None and not self._reader_th.is_alive()):
+                self._disconnected('接收线程已结束')
+        finally:
+            # ★ 这条 after 链就是界面的"心跳"：断了之后所有事件都没人处理。
+            #   任何路径（含 TclError、_apply_busy_ui 抛异常）都必须续排。
+            try:
+                self.root.after(120, self._drain)
+            except tk.TclError:
+                pass
 
     def _session_log(self, ev):
         """把后端事件追加到诊断日志（<根>/日志/gui_YYYYMMDD.log，诊断用）
@@ -3569,13 +3650,23 @@ class App:
             self.samples.append((el, cps))
             self.lbl_cps.config(text='%.0f cps' % cps,
                                 fg=C_BAD if cps > 1e7 else (C_TEXT2))
+            # ★ 2026-10-20：用后端带回的**真实档位**换算采集窗。
+            #   以前界面焊死 BWTH=16（1.34218 s），而默认档是 14（0.33554 s）
+            #   ⇒ "窗口 / 累计活时间"一律错 4 倍。老后端不带 bwth 时退回缺省档。
+            _b = ev.get('bwth')
+            try:
+                if _b is not None and 0 <= int(_b) <= 19:
+                    self.cur_bwth = int(_b)
+                    self.rec_window = BWTH_WINDOW[self.cur_bwth]
+            except (TypeError, ValueError):
+                pass
+            _win = self.rec_window
             # 采样节奏：时间计数 + 采样点数 + 采样间隔/采样率 + 累计活时间
             if self.monitoring:
                 if self.last_elapsed is not None and el > self.last_elapsed:
                     self.intervals.append(el - self.last_elapsed)
                 self.last_elapsed = el
                 n = len(self.samples)
-                live = n * REC_WINDOW                       # 累计活时间 = 点数 × 窗口
                 sub = '峰值 %.0f · 采样 %d 点 · 用时 %.0f s' % (self.peak, n, el)
                 if self.intervals:
                     iv = sum(self.intervals) / len(self.intervals)
@@ -3589,10 +3680,11 @@ class App:
             self.last_peak_idx = ev.get('peak_bin_idx', self.last_peak_idx)
             n = len(self.samples)
             self.var_read.set(
-                'CNTS %d  ·  单 bin 均 %.3f / 峰 %d  ·  窗口 %.3f s（1024 × %.5f ms）'
+                'CNTS %d  ·  单 bin 均 %.3f / 峰 %d  ·  窗口 %.3f s（1024 × %.5f ms，BWTH=%d）'
                 '  ·  累计活时间 %.1f s（%d × %.3f s）'
                 % (tot, tot / float(NBINS), self.last_peak_bin,
-                   REC_WINDOW, BIN_WIDTH_MS, n * REC_WINDOW, n, REC_WINDOW))
+                   _win, _win * 1000.0 / NBINS, self.cur_bwth,
+                   n * _win, n, _win))
             self.var_panel.set('　｜　面板对表：Y(光标 bin) = %s　峰值 bin #%s = %d cnts'
                                % (self.cursor_txt,
                                   self.last_peak_idx or '?', self.last_peak_bin))
@@ -3889,6 +3981,26 @@ class App:
                       '原因看后端最后那条红/橙提示（例如"需要 SR430 与单色仪都在线"）。'
                       % name, 'warn')
             self._apply_busy_ui()
+        elif head in ('mon', 'once') and (self.monitoring or self.pre.get('on')):
+            # ★★ 2026-10-20：后端对**每条**命令都发 cmd_end（spectro_daemon 的 finally），
+            #   但上面只认 5 个 head。mon:start 失败时 self.monitoring 已置 True、
+            #   按钮已切成「■ 停止监测」，后端只回一条 issue + cmd_end ⇒ 界面永远
+            #   停在监测中并挡住一切启动；进光预检 pre['on']=True 更狠：之后每次点
+            #   「进光预检」都被 _instr_busy 挡回「仪器正忙（进光预检）」，功能等于废掉。
+            #   （_disconnected 已覆盖"断连"这条路，这里是"命令失败"那条漏网的路。）
+            _was = '光路监测' if self.monitoring else '进光预检'
+            self.monitoring = False
+            if self.pre.get('on'):
+                self.pre = {'on': False, 'left': 0, 'vals': []}
+            try:
+                self.btn_mon.config(text='▶ 光路监测', bg=C_PRIMARY,
+                                    activebackground=C_PRIMARY_DOWN)
+            except Exception:                # noqa: BLE001
+                pass
+            self._apply_busy_ui()
+            self._log('★ 后端结束了「%s」却没有结果事件 → 界面已复位。'
+                      '原因看后端最后那条红/橙提示（例如"需要 SR430 与单色仪都在线"）。'
+                      % _was, 'warn')
 
     # ---------- 日志（分级 / 过滤 / 搜索 / 上限 / 导出）----------
     @staticmethod
@@ -4032,7 +4144,8 @@ class App:
 
     def _log_export(self):
         """导出日志（UTF-8，含被过滤隐藏的级别，带级别标签）。"""
-        default = 'spectro_log_%s.txt' % time.strftime('%Y%m%d_%H%M')
+        # ★ 2026-10-20：秒级时间戳（分钟级在同一分钟内导出两次会撞名）
+        default = 'spectro_log_%s.txt' % time.strftime('%Y%m%d_%H%M%S')
         path = filedialog.asksaveasfilename(
             title='导出日志', defaultextension='.txt', initialfile=default,
             filetypes=[('文本文件', '*.txt'), ('日志文件', '*.log'),
@@ -4088,6 +4201,20 @@ class App:
         self.send('chain')
 
     def do_hv(self, v):
+        """高压按钮的唯一入口（★ 2026-10-20 加门禁）。
+
+        为什么必须拦：高压命令经 `apply_control` **就地生效**，不排在长任务后面
+        （这是设计：中止/归零必须能立刻停）。也就是说扫描跑着点「归零」，
+        下一个点就是"无增益"读数 —— 数据不报错、事后也看不出来。
+        """
+        busy, who = self._instr_busy()
+        if busy:
+            self._log('仪器忙（%s）→ 高压命令未发送（扫描中改高压会得到无增益的假数据）'
+                      % who, 'issue')
+            return
+        if self._hv_buttons_gated():
+            self._log('增压方式 = Local（面板手动）→ 程序不控 AUX2，高压命令未发送', 'issue')
+            return
         self.send('hv:%s' % v)
 
     def do_once(self):
@@ -4444,16 +4571,18 @@ def main():
     if sp_lock is not None:
         _ok_lk, _holder_lk = sp_lock.acquire('gui', name='gui')
         if not _ok_lk:
+            _why = (_holder_lk.get('error')
+                    or '已经有「一个界面在跑」（进程 %s，%s）。\n\n'
+                       '两个界面会互相打架：这边点的「停止」会把那边正在跑的扫描停掉，\n'
+                       '而"仪器占用"的互斥只管得住「同一个界面内」，管不到另一个。\n\n'
+                       '请先用已经在跑的那个界面 —— 它就在任务栏里。'
+                       % (_holder_lk.get('pid'), _holder_lk.get('owner', 'gui')))
+            if _holder_lk.get('error'):
+                _why += '\n\n仪器占用状态无法确认 —— 为避免两个界面同时抢仪器，本次不启动。'
             try:
                 _r = tk.Tk()
                 _r.withdraw()
-                messagebox.showwarning(
-                    '光谱仪控制台',
-                    '已经有「一个界面在跑」（进程 %s，%s）。\n\n'
-                    '两个界面会互相打架：这边点的「停止」会把那边正在跑的扫描停掉，\n'
-                    '而"仪器占用"的互斥只管得住「同一个界面内」，管不到另一个。\n\n'
-                    '请先用已经在跑的那个界面 —— 它就在任务栏里。'
-                    % (_holder_lk.get('pid'), _holder_lk.get('owner', 'gui')))
+                messagebox.showwarning('光谱仪控制台', _why)
                 _r.destroy()
             except Exception:
                 pass

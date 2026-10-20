@@ -11,6 +11,7 @@
 """
 import ctypes
 import datetime
+import io
 import json
 import os
 import subprocess
@@ -331,7 +332,10 @@ def do_selfcheck():
         aux2 = INS.fv('AUX2?')
         if aux2 is not None:
             hv = -abs(aux2) * HV_SCALE
-            tag = '已归零' if abs(hv) < 20 else ('工作点 ✅' if abs(abs(hv) - 1000) < 120 else '偏离工作点')
+            # ★ 2026-10-20：判据与文案统一走 sp_optics.hv_workpoint_state
+            _st, _txt = sp_optics.hv_workpoint_state(hv)
+            tag = {'off': '已归零', 'ok': '工作点 ✅',
+                   'low': '未达工作点', 'off_point': '偏离工作点'}[_st]
             info('  高压      : AUX2 %.3f → %.0f V  [%s]' % (aux2, hv, tag))
         else:
             issues.append('AUX2 读失败')
@@ -440,8 +444,9 @@ def do_monitor():
     rows = []
     t0 = time.time()
     os.makedirs(SNAP_DIR, exist_ok=True)
-    csv_path = os.path.join(SNAP_DIR, 'monitor_%s.csv'
-                            % datetime.datetime.now().strftime('%Y%m%d_%H%M'))
+    # ★ 2026-10-20：时间戳统一 sp_paths.stamp()（秒级）+ unique_path 兜底
+    csv_path = sp_paths.unique_path(os.path.join(
+        SNAP_DIR, 'monitor_%s.csv' % sp_paths.stamp()))
     f = open(csv_path, 'w', encoding='utf-8')
     f.write('elapsed_s,cps,total_counts,peak_bin_counts\n')
 
@@ -579,21 +584,26 @@ def do_darkbase(n=30):
     info('   范围 %.0f ~ %.0f cps' % (min(vals), max(vals)))
     info('=' * 58)
     os.makedirs(SNAP_DIR, exist_ok=True)
-    ts = datetime.datetime.now().strftime('%Y%m%d_%H%M')
-    path = os.path.join(SNAP_DIR, 'darkbase_%s.csv' % ts)
-    with open(path, 'w', encoding='utf-8') as f:
-        f.write('# 暗本底基线 %s  n=%d  mean=%.1f std=%.1f cv=%.2f%%\n'
-                % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), len(vals), mean, std, cv))
-        f.write('index,cps\n')
-        for i, v in enumerate(vals):
-            f.write('%d,%.0f\n' % (i, v))
+    # ★ 2026-10-20：秒级时间戳 + unique_path（分钟级 + open('w') 会静默覆盖）
+    path = sp_paths.unique_path(os.path.join(
+        SNAP_DIR, 'darkbase_%s.csv' % sp_paths.stamp()))
+    _o = io.StringIO()
+    _o.write('# 暗本底基线 %s  n=%d  mean=%.1f std=%.1f cv=%.2f%%\n'
+             % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                len(vals), mean, std, cv))
+    _o.write('index,cps\n')
+    for i, v in enumerate(vals):
+        _o.write('%d,%.0f\n' % (i, v))
+    sp_optics.atomic_write_text(path, _o.getvalue())
     # ★ 2026-10-08：原来写失败是 pass，紧接着照样打印"已存 … 与 暗本底基线.json"
     #   —— **数据没落盘却报成功**，是最坏的一种静默。
     try:
-        with open(os.path.join(BASE, '暗本底基线.json'), 'w', encoding='utf-8') as f:
-            json.dump({'n': len(vals), 'mean': mean, 'std': std, 'cv': cv,
-                       'ts': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')},
-                      f, ensure_ascii=False, indent=1)
+        # ★ 2026-10-20：改原子写（半截 JSON 会被读侧静默吞成"无基线"）
+        sp_optics.atomic_write_text(
+            os.path.join(BASE, '暗本底基线.json'),
+            json.dumps({'n': len(vals), 'mean': mean, 'std': std, 'cv': cv,
+                        'ts': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')},
+                       ensure_ascii=False, indent=1))
         info('   已存 %s 与 暗本底基线.json' % os.path.basename(path))
     except OSError as e:
         info('   已存 %s' % os.path.basename(path))
@@ -653,6 +663,10 @@ def main():
           % datetime.datetime.now().strftime('%Y-%m-%d %H:%M'))
     ok_lock, holder = sp_lock.acquire('console')
     if not ok_lock:
+        if holder.get('error'):
+            print('\n[!] %s' % holder['error'])
+            print('    仪器占用状态无法确认 —— 为避免两个程序同时抢仪器，本次退出。')
+            sys.exit(3)
         owner = holder.get('owner')
         print('\n[!] 仪器已被占用（pid=%s，持有者：%s）' % (holder.get('pid'), owner))
         if owner == 'daemon':

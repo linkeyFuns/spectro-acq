@@ -70,15 +70,39 @@ def holder(name=None):
 
 
 def acquire(owner, name=None):
+    """尝试占用仪器 → (ok, info)。
+
+    ★ 2026-10-20 修：原来是「读 holder() → open('w') 写」两步，中间没有排他
+      （TOCTOU：两个进程可以同时看到"没锁"然后一起写），而且 `except OSError:
+      pass` 之后**照样返回 True** —— 目录只读 / 磁盘满 / 权限不足时，
+      调用方以为拿到了锁，直接连仪器，然后挂死。
+      现在改成 `O_CREAT|O_EXCL` 原子建锁：只有真正创建成功的那个进程算拿到，
+      写失败必须返回 False（把原因带回给调用方去报）。
+    """
     h = holder(name)
     if h:
         return False, h
     info = {'pid': os.getpid(), 'owner': owner, 'ppid': os.getppid()}
+    path = lock_path(name)
     try:
-        with open(lock_path(name), 'w', encoding='utf-8') as f:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        # 极小概率：上一个持锁者刚退出、holder() 还没来得及清掉失效锁
+        holder(name)
+        return False, holder(name) or {'owner': 'unknown'}
+    except OSError as e:
+        return False, {'pid': 0, 'owner': 'unknown',
+                       'error': '写锁失败：%r（无法确认是否独占仪器）' % (e,)}
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(info, f, ensure_ascii=False)
-    except OSError:
-        pass
+    except OSError as e:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return False, {'pid': 0, 'owner': 'unknown',
+                       'error': '写锁失败：%r（无法确认是否独占仪器）' % (e,)}
     return True, info
 
 

@@ -30,6 +30,47 @@ PMT_V_MAX = 1250.0
 # ⇒ AUX2 的安全上限
 AUX2_MAX_V = PMT_V_MAX / HV_SCALE          # ≈ 9.05 V
 
+# ============================================================
+#  PMT 高压工作点判据（★ 2026-10-20 收敛成唯一来源）
+#
+#  为什么收敛：改之前"是否在工作点"这句话在三个文件里各写一遍，
+#  而且容差还不一样 —— 界面 ±150 V、后端 ±120 V。实测 −880 V 时
+#  界面打「高压在工作点 ✅」、后端判「偏离工作点」并在数据头标红，
+#  用户按绿灯往下扫，出来的数据后端认为不可比。
+#
+#  分四档而不是简单二分，是因为不同场景要的是不同档：
+#    off        未加高压（<20 V）—— 测到的基本是暗噪声/杂散光
+#    low        未达工作点（<800 V）—— 提醒不拦；标定要硬拒
+#    ok         在工作点（−1000 V ±120）
+#    off_point  偏离工作点 —— 计数率与其他次不可比
+#  ⚠ `low` 的 800 V 是**独立**的一条线（fun 2026-10-07 定），
+#    不要和 ±120 容差混为一谈：它回答的是"PMT 有没有有效增益"。
+# ============================================================
+HV_WORK_V = -1000.0        # 工作点
+HV_OFF_V = 20.0            # |HV| < 20 V 视为未加高压
+HV_LOW_V = 800.0           # |HV| < 800 V 视为未达工作点
+HV_WORK_TOL_V = 120.0      # 工作点容差
+
+
+def hv_workpoint_state(hv):
+    """高压 → (state, 文案)。state ∈ 'off' | 'low' | 'ok' | 'off_point'。
+
+    ★ 界面（64 位）与后端（32 位）共用的唯一判据；文案可直接进日志/标签。
+    """
+    try:
+        v = float(hv or 0.0)
+    except (TypeError, ValueError):
+        return 'off', '高压读数不可用（%r）' % (hv,)
+    a = abs(v)
+    if a < HV_OFF_V:
+        return 'off', '高压未开（%.0f V）—— PMT 无增益，读数基本是暗噪声' % v
+    if a < HV_LOW_V:
+        return 'low', ('高压 %.0f V 未达工作点（<%.0f V）—— PMT 增益不足，'
+                       '计数与其他次不可比' % (v, HV_LOW_V))
+    if abs(a - abs(HV_WORK_V)) < HV_WORK_TOL_V:
+        return 'ok', '高压在工作点 ✅（−1000 V）'
+    return 'off_point', '高压 %.0f V 偏离工作点 −1000 V —— 计数率与其他次不可比' % v
+
 # 可读写参数。依据 2026-09-22 GPIB 实测：下列查询形式均有响应。
 # 实测无响应、不可加入的：GATE? CONF? DSPL? SCL? CRST? MSKD? NEWC? SSCN?(查询) AUXV?(全部形式)
 # 字段：(命令, 中文名, 类型, 最小, 最大, 说明)
@@ -105,15 +146,32 @@ def load():
     return d
 
 
+def atomic_write_text(path, text, encoding='utf-8'):
+    """原子写文本：先写同目录临时文件，再 `os.replace` 覆盖。**唯一实现**。
+
+    ★ 为什么需要（2026-10-20 审查结论）
+      直接 `open(path, 'w')` 是"先截断、再慢慢写"：写到一半崩溃
+      （掉电 / 进程被杀 / 磁盘满）⇒ 文件变成空的或半截的。
+      而所有读侧都是 `except (OSError, ValueError): return None` 静默吞
+      ⇒ 现场表现为"基线不扣了 / 配置回默认了，但没有任何报错"。
+      `os.replace` 在同盘 NTFS 上是原子的：读者要么看到旧内容，
+      要么看到新内容，永远看不到半个文件。
+    """
+    d = os.path.dirname(os.path.abspath(path)) or '.'
+    tmp = os.path.join(d, '.%s.tmp' % os.path.basename(path))
+    with open(tmp, 'w', encoding=encoding, newline='') as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
 def save(**kw):
     """更新登记项（原子写：先写临时文件再替换，避免读到半个文件）"""
     d = load()
     d.update(kw)
     d['updated'] = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
-    tmp = FILE + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(d, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, FILE)
+    atomic_write_text(FILE, json.dumps(d, ensure_ascii=False, indent=1))
     return d
 
 

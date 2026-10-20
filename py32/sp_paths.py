@@ -57,6 +57,41 @@ SNAP_DIR = os.path.join(BASE, '现场验证_SR430快照')
 LOG_PATH = os.path.join(BASE, '操作日志.md')
 
 
+# ============================================================
+#  数据文件名时间戳 + 防覆盖（★ 2026-10-20 收敛成唯一实现）
+#
+#  为什么收敛：2026-10-08 在 sp_worker 里修过一次"分钟级时间戳 + open('w')
+#  ⇒ 同一分钟连跑两次，第二次静默覆盖第一次"。当时只改了 sp_worker，
+#  spectro_console / sp_wavelength_cal 各自还有一份 `%Y%m%d_%H%M` ——
+#  "修了一处漏了两处"在同一个仓库里发生了第二次。
+#  现在所有写数据文件的地方都用这两个函数。
+# ============================================================
+def stamp():
+    """文件名时间戳，精确到**秒**（`%Y%m%d_%H%M%S`）。
+
+    只到分钟不够：改个参数重扫 / 中止后立刻重来 / "测一次暗本底"点两下，
+    都落在同一分钟里，会算出同一个文件名。
+    """
+    import datetime as _dt
+    return _dt.datetime.now().strftime('%Y%m%d_%H%M%S')
+
+
+def unique_path(path):
+    """文件已存在则自动加 `_2` / `_3` … 后缀，**绝不覆盖已有数据**。
+
+    与 `stamp()` 是两道独立防线：秒级时间戳把碰撞概率降到接近 0，
+    这个函数保证"万一还是撞了"也不会毁掉先到的那份。
+    返回真正可用的路径（调用方必须用返回值，不要再用原 path）。
+    """
+    if not os.path.exists(path):
+        return path
+    root, ext = os.path.splitext(path)
+    n = 2
+    while os.path.exists('%s_%d%s' % (root, n, ext)):
+        n += 1
+    return '%s_%d%s' % (root, n, ext)
+
+
 def describe():
     """给自检脚本用：打印当前解析出的路径，便于现场核对。"""
     return {

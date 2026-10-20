@@ -26,6 +26,7 @@
 import argparse
 import ctypes
 import datetime
+import io
 import os
 import statistics
 import sys
@@ -34,6 +35,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # 本文件所在目录
 import sp_paths  # noqa: E402  路径唯一来源
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（与 sp_worker 共用）
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_optics  # noqa: E402  原子写唯一实现（根目录模块，见 atomic_write_text）
 BASE = sp_paths.BASE                          # ★ 不再写死绝对路径
 DLL_DIR = sp_paths.DLL_DIR
 OUTDIR = sp_paths.SNAP_DIR
@@ -363,22 +366,25 @@ def main():
     print('=' * 66)
 
     os.makedirs(OUTDIR, exist_ok=True)
-    ts = datetime.datetime.now().strftime('%Y%m%d_%H%M')
-    csv_path = os.path.join(OUTDIR, 'wlcal_%s_%.2fnm.csv' % (ts, args.center))
-    with open(csv_path, 'w', encoding='utf-8') as f:
-        f.write('# Hg 波长标定  nominal_nm=%.4f  span=%.2f  step=%.3f  '
-                'slit_um=10  grating=1  bg_wl=%.2f  bg_cps=%.0f\n'
-                % (args.center, args.span, args.step, bg_wl, bg))
-        f.write('wavelength_nm,cps,bg_subtracted\n')
-        for w, c in zip(wls, counts):
-            f.write('%.4f,%.0f,%.0f\n' % (w, c, c - bg))
-        f.write('# peak_nm=%.4f  delta_nm=%+.4f  trusted=%d\n' % (peak_nm, delta, int(ok)))
-        if r and rld:
-            f.write('# fwhm_nm=%.4f  rld_nm_per_mm=%.4f  implied_exit_slit_um=%.1f\n'
-                    % (r[0], rld, r[0] / rld * 1000.0))
-        elif r:
-            f.write('# fwhm_nm=%.4f  rld_nm_per_mm=(不可算)  implied_exit_slit_um=(不可算)\n'
-                    % r[0])
+    # ★ 2026-10-20：秒级时间戳 + unique_path。以前是分钟级 + open('w')：
+    #   同一 center 一分钟内重跑一次，**静默覆盖**上一份标定原始数据。
+    csv_path = sp_paths.unique_path(os.path.join(
+        OUTDIR, 'wlcal_%s_%.2fnm.csv' % (sp_paths.stamp(), args.center)))
+    _o = io.StringIO()
+    _o.write('# Hg 波长标定  nominal_nm=%.4f  span=%.2f  step=%.3f  '
+             'slit_um=10  grating=1  bg_wl=%.2f  bg_cps=%.0f\n'
+             % (args.center, args.span, args.step, bg_wl, bg))
+    _o.write('wavelength_nm,cps,bg_subtracted\n')
+    for w, c in zip(wls, counts):
+        _o.write('%.4f,%.0f,%.0f\n' % (w, c, c - bg))
+    _o.write('# peak_nm=%.4f  delta_nm=%+.4f  trusted=%d\n' % (peak_nm, delta, int(ok)))
+    if r and rld:
+        _o.write('# fwhm_nm=%.4f  rld_nm_per_mm=%.4f  implied_exit_slit_um=%.1f\n'
+                 % (r[0], rld, r[0] / rld * 1000.0))
+    elif r:
+        _o.write('# fwhm_nm=%.4f  rld_nm_per_mm=(不可算)  implied_exit_slit_um=(不可算)\n'
+                 % (r[0],))
+    sp_optics.atomic_write_text(csv_path, _o.getvalue())
     print('  数据已存: %s' % os.path.basename(csv_path))
 
     try:
