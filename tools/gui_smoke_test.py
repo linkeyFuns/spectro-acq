@@ -540,21 +540,21 @@ def main():
     app._curve_reset(600.0, 700.0)
     for k in range(20):
         app._curve_add(600.0 + k, 1000.0 + k * 50)
-    chk(len(app.scan_pts) == 20, '曲线累计 %d 点' % len(app.scan_pts))
-    chk(app._curve_rendered == 20, '重画标记同步（%d）' % app._curve_rendered)
+    chk(len(app.scan_state.pts) == 20, '曲线累计 %d 点' % len(app.scan_state.pts))
+    chk(app.scan_state.rendered == 20, '重画标记同步（%d）' % app.scan_state.rendered)
     app._curve_add(619.0, 55555.0)
-    chk(len(app.scan_pts) == 20 and app.scan_pts[-1][1] == 55555.0,
+    chk(len(app.scan_state.pts) == 20 and app.scan_state.pts[-1][1] == 55555.0,
         '同波长重复上报 → 覆盖（%d 点，末值 %.0f）'
-        % (len(app.scan_pts), app.scan_pts[-1][1]))
+        % (len(app.scan_state.pts), app.scan_state.pts[-1][1]))
     app._curve_add(500.0, 1.0)
-    chk(len(app.scan_pts) == 20, '逆序点被忽略（仍 %d 点）' % len(app.scan_pts))
+    chk(len(app.scan_state.pts) == 20, '逆序点被忽略（仍 %d 点）' % len(app.scan_state.pts))
 
     # 5c-2 步长小 → 点密集：只高亮当前点，不逐点画圆（fun 2026-10-13）
     def _ovals():
         return [i for i in app.curve_canvas.find_all()
                 if app.curve_canvas.type(i) == 'oval']
     app._curve_reset(600.0, 700.0)
-    app.scan_pts = [(600.0 + k * 0.05, (k % 7 - 3) * 100.0)   # 含负值：扣本底可能为负
+    app.scan_state.pts = [(600.0 + k * 0.05, (k % 7 - 3) * 100.0)   # 含负值：扣本底可能为负
                     for k in range(2000)]
     app._curve_redraw('scan')
     _ov = _ovals()
@@ -600,7 +600,7 @@ def main():
             chk(False, 'SVG 解析失败：%r' % e)
 
     # 5e 摘要文本：口径说明与数据来源必须齐全
-    app.scan_file = 'x.csv'
+    app.scan_state.file = 'x.csv'
     txt = app._summary_text({'points': 51, 'fail': 0, 'skip': 0, 'elapsed_s': 126.5,
                              'peak_nm': 660.0, 'peak_cps': 16901.0, 'bg': 18.0})
     for kw in ('扫描参数', '结果', '口径说明', '模式 B', '数据文件'):
@@ -821,11 +821,11 @@ def main():
     chk('已继续' in app.var_scan_state.get(),
         '★ scan_resumed 事件更新状态行：%s' % app.var_scan_state.get())
     # ⑦ 暂停心跳不能被画进曲线（否则出现假点）
-    n_before = len(app.scan_pts)
+    n_before = len(app.scan_state.pts)
     app._handle({'t': 'tick', 'paused': True, 'msg': '已暂停 12/51  620.00 nm',
                   'i': 12, 'n': 51})
-    chk(len(app.scan_pts) == n_before,
-        '★ 暂停心跳不入曲线（点 %d → %d）' % (n_before, len(app.scan_pts)))
+    chk(len(app.scan_state.pts) == n_before,
+        '★ 暂停心跳不入曲线（点 %d → %d）' % (n_before, len(app.scan_state.pts)))
     app.scan_active = False
     app._scan_busy(False)
     # ⑧ 估时：默认档不再按 BWTH=18 高估
@@ -1005,19 +1005,19 @@ def main():
     app.do_tscan_start()
     chk(bool(t_sent) and t_sent[-1].startswith('tscan:'),
         '开始时间扫描发 tscan: 命令：%s' % (t_sent[-1][:96] if t_sent else '（没发）'))
-    chk(app.tscan_active is True and app.tscan_pts == [],
+    chk(app.tscan_active is True and app.tscan_state.pts == [],
         '启动后进入扫描态且曲线已清空')
 
     # ④ 逐点 sample 只进时间曲线，不污染波长曲线
-    n_scan_before = len(app.scan_pts)
+    n_scan_before = len(app.scan_state.pts)
     for i in range(5):
         app._handle({'t': 'sample', 'kind': 'tscan', 'elapsed': i * 1.2,
                      'i': i + 1, 'n': 60, 'wl': 656.3,
                      'cps': 10000.0 + i * 10, 'cps_net': 9000.0 + i * 10,
                      'total': 3355, 'peak_bin': 40, 'peak_bin_idx': 3})
-    chk(len(app.tscan_pts) == 5, '时间曲线累计 %d 点（应为 5）' % len(app.tscan_pts))
-    chk(len(app.scan_pts) == n_scan_before,
-        '时间扫描不会污染波长扫描曲线（仍 %d 点）' % len(app.scan_pts))
+    chk(len(app.tscan_state.pts) == 5, '时间曲线累计 %d 点（应为 5）' % len(app.tscan_state.pts))
+    chk(len(app.scan_state.pts) == n_scan_before,
+        '时间扫描不会污染波长扫描曲线（仍 %d 点）' % len(app.scan_state.pts))
     svg_t = app._curve_plot_svg(src='tscan')
     # ⚠ 2026-10-11：轴标签改成「时间 (s)」（量/单位分离的学术写法）。
     #   断言**分开**绑"量名"和"单位"，不绑整串 —— 原来写死 '时间 s'，
@@ -1031,9 +1031,9 @@ def main():
                  'discarded': False, 'mean': 9000.0, 'std': 20.0, 'cv': 0.22,
                  'min': 8960.0, 'max': 9040.0, 'first': 8990.0, 'last': 9010.0,
                  'drift_cps': 20.0, 'drift_pct': 0.22, 'slope': 1.7})
-    chk(app.tscan_active is False and app.tscan_file == 'x.csv',
+    chk(app.tscan_active is False and app.tscan_state.file == 'x.csv',
         'tscan_done 收尾：退出扫描态并记录文件')
-    s_txt = app._tscan_summary_text(app.tscan_meta)
+    s_txt = app._tscan_summary_text(app.tscan_state.meta)
     for kw in ('均值', 'CV', '漂移', '斜率', '模式 B', '数据文件'):
         chk(kw in s_txt, '时间扫描摘要含「%s」' % kw)
 
@@ -1042,7 +1042,7 @@ def main():
                  'elapsed_s': 2.4, 'wl_nm': 656.3, 'bg': 0.0, 'aborted': True,
                  'discarded': True, 'mean': None, 'cv': None, 'slope': None,
                  'drift_pct': None, 'first': None, 'last': None})
-    chk(app.tscan_file is None and '不足' in app.var_tscan_state.get(),
+    chk(app.tscan_state.file is None and '不足' in app.var_tscan_state.get(),
         '不足 3 点 → 提示数据未生成：%s' % app.var_tscan_state.get()[:40])
 
     # ⑦ 互斥：时间扫描在跑时，波长扫描不该启动

@@ -344,26 +344,21 @@ class App:
         # 日志缓冲：(时间戳, 级别, 消息)。分级过滤 / 搜索 / 导出全部基于它 ——
         # 采用"内存缓冲 + 按需重画"，而不是直接往 Text 里塞，这样过滤时才不会丢内容。
         self.log_lines = []
-        # ---- 扫描与曲线状态（R4）----
-        self.scan_pts = []              # [(nm, 扣本底 cps), ...] 波长递增
-        self.scan_range = (600.0, 700.0)  # 曲线 x 轴范围（= 本次扫描起止）
+        # ---- 扫描与曲线状态（R4）：曲线数据收进 CurveState（见 sp_curve）----
+        self.scan_state = sp_curve.CurveState()        # 波长扫描曲线状态（点/范围/文件/元信息）
+        self.scan_state.range = (600.0, 700.0)         # 曲线 x 轴范围（= 本次扫描起止）
         self.scan_active = False        # 扫描进行中（决定按钮态与能否再启动）
         self.scan_paused = False        # ★ 2026-10-07 扫描已暂停（可"继续"，不同于"中止"）
-        self.scan_file = None           # 最近一次扫描的 CSV 完整路径
-        self.scan_meta = {}             # 最近一次 scan_done 的全部字段
         # ---- 时间扫描（第 5 页，2026-09-29 新增）----
-        self.tscan_pts = []             # [(elapsed_s, 扣本底 cps), ...] 时间递增
-        self.tscan_range = (0.0, 60.0)  # 曲线 x 轴范围（秒）
+        self.tscan_state = sp_curve.CurveState()       # 时间扫描曲线状态
+        self.tscan_state.range = (0.0, 60.0)           # 曲线 x 轴范围（秒）
         self.tscan_active = False       # 时间扫描进行中
         self.tscan_paused = False       # ★ 2026-10-07 时间扫描已暂停
-        self.tscan_file = None          # 最近一次时间扫描的 CSV
         # ★ 2026-10-07：自检逐项的成败，用来在 summary 处汇总成一行绿/红
         #   （明细是 dev 级默认隐藏，没有汇总会让"一键自检各项是灰的"）。
         self._chk_ok = []
         self._chk_bad = []
-        self.tscan_meta = {}            # 最近一次 tscan_done 的全部字段
-        self._curve_hover_ids = ()      # 悬停十字线的 canvas item id
-        self._curve_rendered = 0        # 已画出的点数（避免同一帧重复重画）
+        # scan_state.meta / tscan_state.meta：最近一次 scan_done / tscan_done 的全部字段
         self.pre = {'on': False, 'left': 0, 'vals': []}   # 进光预检状态机
         self.pre_last_bad = False       # 上次预检不合格 → 启动扫描前要确认一次
         # ★ 2026-10-09：辅助任务（暗本底基线 / 暗本底扫描 / 波长标定）的名字。
@@ -779,24 +774,28 @@ class App:
             self.curve_placeholder = ph
             self.var_curve_info = var_info
 
+    def _curve_state(self, src='scan'):
+        """返回该源的曲线状态对象（sp_curve.CurveState 实例）。"""
+        return self.tscan_state if src == 'tscan' else self.scan_state
+
     def _curve_src(self, src='scan'):
         """曲线数据源表：一页一份（画布 / 数据点 / x 轴范围 / 轴标签）。
 
         ★ 两页共用同一套绘制代码（_curve_layout / _curve_redraw / _curve_plot_svg），
           差别只在这张表里 —— 加第三种曲线时也只需要加一行。
+        ★ pts / rng / st 都从 CurveState 实例取（不再散在 App 上）。
         """
+        st = self._curve_state(src)
         if src == 'tscan':
-            return dict(src='tscan',
+            return dict(src='tscan', st=st,
                         cv=getattr(self, 'tscan_canvas', None),
-                        pts=getattr(self, 'tscan_pts', []),
-                        rng=getattr(self, 'tscan_range', (0.0, 60.0)),
+                        pts=st.pts, rng=st.range,
                         xlabel='时间 (s)', xfmt='%.1f s',
                         ph='tscan_placeholder',
                         info=getattr(self, 'var_tscan_curve_info', None))
-        return dict(src='scan',
+        return dict(src='scan', st=st,
                     cv=getattr(self, 'curve_canvas', None),
-                    pts=getattr(self, 'scan_pts', []),
-                    rng=getattr(self, 'scan_range', (600.0, 700.0)),
+                    pts=st.pts, rng=st.range,
                     xlabel='波长 (nm)', xfmt='%.2f nm',
                     ph='curve_placeholder',
                     info=getattr(self, 'var_curve_info', None))
@@ -1788,20 +1787,17 @@ class App:
 
         src='scan' → x 是波长；src='tscan' → x 是时间（秒）。
         """
-        if src == 'tscan':
-            self.tscan_pts = []
-            self.tscan_range = (float(x0), float(x1))
-        else:
-            self.scan_pts = []
-            self.scan_range = (float(x0), float(x1))
-        self._curve_rendered = -1
+        st = self._curve_state(src)
+        st.pts = []
+        st.range = (float(x0), float(x1))
+        st.rendered = -1
         self._curve_hover_off(src)
         self._curve_redraw(src)
 
     def _curve_add(self, x, cps, src='scan'):
         """追一个点（同 x 覆盖，x 递减忽略 —— 别把折线画乱）。"""
         x = float(x)
-        pts = self.tscan_pts if src == 'tscan' else self.scan_pts
+        pts = self._curve_state(src).pts
         if pts and abs(pts[-1][0] - x) < 1e-9:
             pts[-1] = (x, float(cps))
         elif pts and x < pts[-1][0]:
@@ -1855,7 +1851,7 @@ class App:
             return
         cv.delete('all')
         setattr(self, S['ph'], None)
-        self._curve_hover_ids = ()
+        S['st'].hover_ids = ()
         L = self._curve_layout(src=src)
         pts = L['pts']
         # 网格 + 刻度（★ 2026-10-20：刻度值/锚点/间隔都来自 sp_curve，屏幕与导出同源）
@@ -1907,7 +1903,7 @@ class App:
             cv.create_oval(x - 3, y - 3, x + 3, y + 3, outline=C_ERR, width=2)
             cv.create_text(x + 6, y - 6, anchor='sw', fill=C_ERR, font=F_CAPTION,
                            text='峰 ' + L['xfmt'] % pnm + '\n%.0f cps' % pv)
-        self._curve_rendered = len(pts)
+        S['st'].rendered = len(pts)
         self._curve_info(src)
 
     def _curve_info(self, src='scan'):
@@ -1934,12 +1930,12 @@ class App:
             return
         cv = S['cv']
         x, y = L['sx'](best[0]), L['sy'](best[1])
-        if not self._curve_hover_ids:
+        if not S['st'].hover_ids:
             ln = cv.create_line(x, L['y0'], x, L['y1'], fill=C_SUB, dash=(2, 3))
             tx = cv.create_text(x, y - 10, anchor='s', fill=C_TEXT, font=F_CAPTION,
                                 text='')
-            self._curve_hover_ids = (ln, tx)
-        ln, tx = self._curve_hover_ids
+            S['st'].hover_ids = (ln, tx)
+        ln, tx = S['st'].hover_ids
         cv.coords(ln, x, L['y0'], x, L['y1'])
         cv.coords(tx, x, y - 10)
         cv.itemconfig(tx, text=(L['xfmt'] % best[0]) + '  %.0f cps' % best[1])
@@ -1947,11 +1943,11 @@ class App:
     def _curve_hover_off(self, src='scan'):
         S = self._curve_src(src)
         cv = S['cv']
-        if cv is None or not self._curve_hover_ids:
+        if cv is None or not S['st'].hover_ids:
             return
-        for i in self._curve_hover_ids:
+        for i in S['st'].hover_ids:
             cv.delete(i)
-        self._curve_hover_ids = ()
+        S['st'].hover_ids = ()
 
     def _curve_plot_svg(self, w=900, h=420, src='scan'):
         """把当前曲线画成独立 SVG（矢量，可直接插进报告 / 浏览器打印成 PDF）。
@@ -2011,13 +2007,14 @@ class App:
 
         ★ 扫描页与时间扫描页共用导出代码，差别只在这张表里。
         """
+        st = self._curve_state(src)
         if src == 'tscan':
-            return dict(pts=self.tscan_pts, file=self.tscan_file,
-                        meta=self.tscan_meta, src='tscan',
+            return dict(pts=st.pts, file=st.file,
+                        meta=st.meta, src='tscan',
                         lbl=getattr(self, 'lbl_tscan_export', None),
                         what='时间扫描数据')
-        return dict(pts=self.scan_pts, file=self.scan_file,
-                    meta=self.scan_meta, src='scan',
+        return dict(pts=st.pts, file=st.file,
+                    meta=st.meta, src='scan',
                     lbl=getattr(self, 'lbl_export', None),
                     what='扫描数据')
 
@@ -2144,7 +2141,7 @@ class App:
 
     def _summary_text(self, m):
         """摘要正文：参数 + 结果 + 口径说明（数据来源要写清楚）。"""
-        nm0, nm1 = self.scan_range
+        nm0, nm1 = self.scan_state.range
         lines = [
             '波长扫描摘要',
             '生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -2171,7 +2168,7 @@ class App:
             '· 强度只在进光固定的前提下可跨扫描比较（光纤必须夹持，不能手持）。',
             '',
             '— 数据文件 —',
-            '%s' % (self.scan_file or '（无）'),
+            '%s' % (self.scan_state.file or '（无）'),
         ]
         return '\n'.join(lines) + '\n'
 
@@ -3779,8 +3776,8 @@ class App:
         """波长扫描结束"""
         self.scan_active = False
         self._scan_busy(False)
-        self.scan_file = ev.get('file')
-        self.scan_meta = dict(ev)
+        self.scan_state.file = ev.get('file')
+        self.scan_state.meta = dict(ev)
         # ★ 2026-10-07：把单色仪真实波长同步回「单色仪与光路」页的输入框。
         #   那个框是可编辑字段，扫描不会自动改它 —— 以前扫完 700 nm 它还显示 500 nm，
         #   导致时间扫描页「用当前波长」拿到过期值。
@@ -3854,7 +3851,7 @@ class App:
         """时间扫描结束"""
         self.tscan_active = False
         self._tscan_busy(False)
-        self.tscan_meta = dict(ev)
+        self.tscan_state.meta = dict(ev)
         self.pbar['value'] = 0
         self.lbl_prog.config(text='')
         el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
@@ -3869,14 +3866,14 @@ class App:
         if ev.get('discarded'):
             # 后端 <3 点会直接删文件 —— 这里必须说清楚"没落盘"，
             # 否则用户以为跑完了却找不到 CSV。
-            self.tscan_file = None
+            self.tscan_state.file = None
             self._log('时间扫描结束%s：有效点 %s 个（<3），数据不足未生成文件'
                       % (ab, ev.get('points')), 'issue')
             self.var_tscan_state.set('时间扫描结束%s：有效点不足 3 个，未生成数据文件'
                                      % ab)
             self.lbl_tscan_export.config(text='数据不足，未生成文件', fg=C_WARN)
         else:
-            self.tscan_file = ev.get('file')
+            self.tscan_state.file = ev.get('file')
             self._log('时间扫描完成%s：有效 %s 点，用时 %s'
                       % (ab, ev.get('points'), el), 'ok')
             self._log('均值 %.0f cps（CV %.2f%%）；首 %.0f → 末 %.0f cps，'

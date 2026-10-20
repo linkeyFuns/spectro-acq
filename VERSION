@@ -1,10 +1,20 @@
-1.19.1-rc2
+1.19.1-rc3
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.19.1-rc3（2026-10-20 · 第 16 条第三步：曲线状态收敛成 CurveState）
+  · ★ 需求（fun）：「先做」—— 审查清单第 16 条第三步。
+  · 把 App 上散落的曲线运行时状态（scan_pts/scan_range/scan_file/scan_meta 与
+    同名 tscan_*，以及 _curve_hover_ids/_curve_rendered）收敛成单个
+    `sp_curve.CurveState` 类，每源一个实例（self.scan_state / self.tscan_state）。
+  · _curve_src / _export_ctx 仍是 dict 转发，但字段从 CurveState 实例取；新增
+    _curve_state(src) 助手统一取实例。加第三种曲线时只需加一个实例 + 一行转发。
+  · 回归：gui_smoke / scan_dry_run 47 组 / check_gui_style / build_dist --check-only
+    / check_eol 全绿，零行为变更。
+
 1.19.1-rc2（2026-10-20 · 第 21 条第二、三批：测试锚点集中 + main() 拆分）
   · ★ 需求（fun）：「拆 scan_dry_run 的 main()」（第二批顺带收尾锚点集中）。
   · 【第二批·锚点集中】把测试里散落的 23 处产品源码直读全部收进统一

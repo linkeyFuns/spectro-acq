@@ -30,6 +30,33 @@
 """
 import math
 
+
+class CurveState:
+    """单条曲线的**运行时数据**捆（每个数据源一个实例）。
+
+    为什么单独一个类
+    ----------------
+    之前这些字段散在 `App` 上（`scan_pts` / `scan_range` / `scan_file` /
+    `scan_meta` 以及时间扫描的同名 `tscan_*`），加第三种曲线就得在 `App` 上
+    再添一整套属性、并在每个 `_curve_*` 方法里加 `if src == ...`。现在每源一份
+    `CurveState`，`_curve_src` / `_export_ctx` 只做「取哪一份 + 拼 GUI 接线」的转发。
+
+    边界（有意为之）
+    ----------------
+    · 本类只存**数据**（点序列 / x 轴范围 / 最近文件 / 最近元信息 / 悬停 item id /
+      已画点数）；不碰任何 tkinter、不知道画布控件叫什么。
+    · 几何 / 轴标签 / 颜色由调用方（`sp_gui.App._curve_*`）负责，本类不掺和。
+    """
+
+    def __init__(self, xr=(0.0, 0.0)):
+        self.pts = []              # [(x, 扣本底 cps), ...] x 递增
+        self.range = tuple(xr)     # 曲线 x 轴范围（= 本次扫描起止 / 时间窗）
+        self.file = None           # 最近一次落盘的 CSV 完整路径
+        self.meta = {}             # 最近一次 *_done 事件的全部字段
+        self.hover_ids = ()        # 悬停十字线的 canvas item id（tuple）
+        self.rendered = 0          # 已画出的点数（避免同一帧重复重画）
+
+
 # ============ 曲线几何常量（画图与"几何回归测试"共用同一份）============
 # ★ 2026-10-08：这些数字原来直接写死在 App._curve_redraw 里，
 #   而 tools/check_curve_text.py 是**照着公式另抄了一遍**去验证的 ——
