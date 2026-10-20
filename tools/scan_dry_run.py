@@ -3448,8 +3448,12 @@ def main():
               and u'● SR430 未连接' in _srcg33)
         check('33f GUI 兜底探测接收线程存活（_reader_th.is_alive()）',
               '_reader_th' in _srcg33 and 'is_alive()' in _srcg33)
+        # ★ 2026-10-20：_handle 拆成分派表后，锚点从 `t == 'cmd_end'`
+        #   改成"分派表里登记了 cmd_end"（语义没变：命令结束仍走 _on_cmd_end）。
         check('33f GUI 处理 cmd_end（后端提前 return 不发 *_done 时复位"扫描中"）',
-              "t == 'cmd_end'" in _srcg33 and 'def _on_cmd_end(' in _srcg33)
+              "'cmd_end': '_ev_cmd_end'" in _srcg33
+              and 'def _on_cmd_end(' in _srcg33
+              and 'def _ev_cmd_end(self, ev):' in _srcg33)
         check('33f GUI「连接 / 重连」在服务已停止时会把它重新拉起来',
               '_connect_daemon()' in _srcg33.split('def do_connect(')[-1][:400])
 
@@ -4484,6 +4488,44 @@ def main():
                                 [763.51, 0.110], [912.30, 0.125]]})
     _wlc_sbx.WLCAL_FILE = _real_wlcal_file
 
+    # ---------- 用例 45：GUI 事件分派表必须覆盖后端全部事件（2026-10-20 第 16 条）----------
+    # 背景：`_handle` 原来是约 370 行的 if/elif 链，"后端加了新事件但 GUI 没接"
+    #   这种事**没有任何守卫能发现** —— 事件被静默丢掉，界面就是没反应。
+    #   2026-10-20 拆成分派表后，这条对账就能自动化：后端 emit 的每种事件
+    #   都必须有 _ev_* handler（本例当场抓到一个真实的漏接：`mono`）。
+    print()
+    print('[45] GUI 事件分派表 ↔ 后端 emit 事件对账')
+
+    _g45 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+    _i45 = _g45.index('_EVENT_HANDLERS = {')
+    _j45 = _g45.index('}', _i45)
+    _tbl45 = re.findall(r"'([A-Za-z_0-9]+)':\s*'_ev_([A-Za-z_0-9]+)'",
+                        _g45[_i45:_j45])
+    check('45a 分派表非空，且键与方法名一一对应',
+          bool(_tbl45) and all(a == b for a, b in _tbl45),
+          'n=%d' % len(_tbl45))
+    _miss45 = [b for _a, b in _tbl45
+               if ('def _ev_%s(self, ev):' % b) not in _g45]
+    check('45b 表里每个 _ev_* 都真实存在（没有指向不存在的方法）',
+          not _miss45, repr(_miss45))
+    # 后端实际 emit 的事件类型（worker + daemon）
+    _be45 = set()
+    for _f45 in ('py32/sp_worker.py', 'py32/spectro_daemon.py'):
+        _s45 = io.open(os.path.join(BASE, _f45), encoding='utf-8',
+                       errors='replace').read()
+        _be45 |= set(re.findall(r"'t':\s*'([a-z_0-9]+)'", _s45))
+    # `_link_lost` 是 GUI 的 _reader 线程自己塞进队列的，后端不 emit —— 合法例外。
+    _gui_only45 = {'_link_lost'}
+    _unh45 = sorted(_be45 - {a for a, _b in _tbl45} - _gui_only45)
+    check('45c 后端 emit 的每种事件在 GUI 都有 handler（漏接会被静默丢弃）',
+          not _unh45, '未处理：%s' % _unh45)
+    _dead45 = sorted({a for a, _b in _tbl45} - _be45 - _gui_only45)
+    check('45d 没有死条目（表里有、后端从不发、也不是 GUI 内部事件）',
+          not _dead45, '死条目：%s' % _dead45)
+    check('45e _handle 已瘦身成查表分发（不再是 if/elif 长链）',
+          'name = self._EVENT_HANDLERS.get' in _g45
+          and "elif t == 'log'" not in _g45, '')
+
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
     #   而 ★ 断言取的 after 值早于那次写入 ⇒ 全绿放行（这次踩到的正是这个坑）。
@@ -4511,7 +4553,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（43 组用例）')
+    print(' ✓ 全部通过（44 组用例）')
     print('=' * 64)
     return 0
 

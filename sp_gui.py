@@ -3640,380 +3640,478 @@ class App:
         except Exception as e:          # json 里混进不可序列化对象时别让界面挂
             sp_log.write('gui', '日志序列化失败：%s' % type(e).__name__)
 
-    def _handle(self, ev):
-        self._session_log(ev)
-        t = ev.get('t')
-        if t == '_link_lost':
-            # 接收线程发现连接没了（★ 2026-10-08，见 _disconnected 的说明）
-            self._disconnected(ev.get('why') or '')
-        elif t == 'ready':
-            self._set_link_state(True)
-            # 后端刚上线 ⇒ 之前"服务已断开"的提醒该重置了
-            self._send_warned = False
-            self._log('后端已就绪')
-        elif t == 'log':
-            self._log(ev['msg'])
-        elif t == 'issue':
-            self._log('⚠ ' + ev['msg'], 'issue')
-        elif t == 'field':
-            name, val, ok = ev['name'], ev['value'], ev.get('ok', True)
-            # ★ 2026-10-07（fun 指出"一键自检各项是灰色，链路自检各项是绿色"）：
-            #   同一个界面里两种自检、两种颜色，看着像"一键自检没结果"。
-            #   现在统一：**正常项=绿、异常项=红**，与链路自检一致。
-            #   这些是仪器参数明细 → 仍归dev 级（默认隐藏，有异常时自动展开）。
-            self._log('  %-8s %s  %s' % (name, val, '✅' if ok else '← 异常'),
-                      'dev' if ok else 'issue')
-            # 非 dev 级：把所有 field 的成败汇总成一行，绿/红一目了然
-            if not ok:
-                self._chk_bad.append(name)
-            else:
-                self._chk_ok.append(name)
-        elif t == 'summary':
-            if ev['ok']:
-                self._log('✅ 自检全绿，可以开工', 'ok')
-                # ★ 把正常项汇总成一行**绿字**：这样即使明细是dev 级（默认隐藏），
-                #   也能一眼看到"哪些项通过了"，与链路自检的观感统一。
-                if self._chk_ok:
-                    self._log('✅ 通过 %d 项：%s'
-                              % (len(self._chk_ok),'、'.join(self._chk_ok)), 'ok')
-            else:
-                # 异常项是 dev 级、默认隐藏 → 这里自动展开，否则用户只看到
-                # "发现 N 项问题"却看不到是哪几项（见异常项就藏在明细里）。
-                self._log_show_dev()
-                self._log('⚠ 自检发现 %d 项问题（见上方红字）' % ev['n'], 'issue')
-                if self._chk_ok:
-                    self._log('✅ 通过 %d 项：%s'
-                              % (len(self._chk_ok), '、'.join(self._chk_ok)), 'ok')
-                if self._chk_bad:
-                    self._log('✗ 未通过 %d 项：%s'
-                              % (len(self._chk_bad), '、'.join(self._chk_bad)), 'issue')
-            self._chk_ok, self._chk_bad = [], []
-        elif t == 'sr430cfg':
-            self._fill_sr430(ev)
-        elif t == 'sample':
-            cps = ev.get('cps', 0)
-            el = ev.get('elapsed', 0.0)
-            # ★ 暗本底扫描：同步显示基线曲线（fun 2026-10-07 要求）。
-            #   以前 darkscan 只发 tick 不画线，用户看不到基线长什么样——
-            #   而"基线应该是平的"正是判断遮光是否有效的主要依据，必须画出来。
-            if ev.get('kind') == 'darkscan':
-                nm, raw = ev.get('nm'), ev.get('cps')
-                if nm is not None and raw is not None:
-                    self._curve_add(nm, raw, src='darkscan')
-                    self.peak = max(self.peak, raw)
-                    i, n = ev.get('i'), ev.get('n')
-                    pos = (' · 第 %d/%d 点' % (i, n)) if (i and n) else ''
-                    self.lbl_cps.config(text='%.0f cps' % raw,
-                                        fg=C_BAD if raw > 1e7 else C_TEXT2)
-                    self.lbl_sub.config(text='测基线中%s · 峰值 %.0f' % (pos, self.peak))
-                self.var_scan_state.set('测暗本底基线：%s' % ev.get('msg', ''))
-                return
-            # ★ 时间扫描：后端每点发一个带 kind='tscan' 的 sample。
-            #   它既画时间曲线，也充当心跳（客户端"静默 3 秒即认为命令结束"）。
-            if ev.get('kind') == 'tscan':
-                net = ev.get('cps_net')
-                if net is None:
-                    net = cps
-                self._curve_add(el, net, src='tscan')
-                self.peak = max(self.peak, cps)
-                i, n = ev.get('i'), ev.get('n')
-                pos = (' · 第 %d 点' % i) if i is not None else ''
-                self.lbl_cps.config(text='%.0f cps' % cps,
-                                    fg=C_BAD if cps > 1e7 else C_TEXT2)
-                self.lbl_sub.config(text='时间扫描中%s · 峰值 %.0f' % (pos, self.peak))
-                self.var_tscan_state.set(
-                    '时间扫描中：%.1f s · %s nm · %.0f cps%s'
-                    % (el, ev.get('wl'), net, pos))
-                return
-            # 进光预检：把单次读数依次喂进去（连采 N 次后出 CV 结论）
-            if self.pre['on']:
-                self._precheck_feed(cps)
-            self.peak = max(self.peak, cps)
-            self.samples.append((el, cps))
-            self.lbl_cps.config(text='%.0f cps' % cps,
-                                fg=C_BAD if cps > 1e7 else (C_TEXT2))
-            # ★ 2026-10-20：用后端带回的**真实档位**换算采集窗。
-            #   以前界面焊死 BWTH=16（1.34218 s），而默认档是 14（0.33554 s）
-            #   ⇒ "窗口 / 累计活时间"一律错 4 倍。老后端不带 bwth 时退回缺省档。
-            _b = ev.get('bwth')
-            try:
-                if _b is not None and 0 <= int(_b) <= 19:
-                    self.cur_bwth = int(_b)
-                    self.rec_window = BWTH_WINDOW[self.cur_bwth]
-            except (TypeError, ValueError):
-                pass
-            _win = self.rec_window
-            # 采样节奏：时间计数 + 采样点数 + 采样间隔/采样率 + 累计活时间
-            if self.monitoring:
-                if self.last_elapsed is not None and el > self.last_elapsed:
-                    self.intervals.append(el - self.last_elapsed)
-                self.last_elapsed = el
-                n = len(self.samples)
-                sub = '峰值 %.0f · 采样 %d 点 · 用时 %.0f s' % (self.peak, n, el)
-                if self.intervals:
-                    iv = sum(self.intervals) / len(self.intervals)
-                    sub += ' · 间隔 %.1f s（%.2f 点/s）' % (iv, 1.0 / iv if iv else 0)
-                self.lbl_sub.config(text=sub)
-            else:
-                self.lbl_sub.config(text='单次读数 · 峰值 %.0f · 采样 %d 点'
-                                         % (self.peak, len(self.samples)))
-            tot = ev.get('total', 0)
-            self.last_peak_bin = ev.get('peak_bin', self.last_peak_bin)
-            self.last_peak_idx = ev.get('peak_bin_idx', self.last_peak_idx)
-            n = len(self.samples)
-            self.var_read.set(
-                'CNTS %d  ·  单 bin 均 %.3f / 峰 %d  ·  窗口 %.3f s（1024 × %.5f ms，BWTH=%d）'
-                '  ·  累计活时间 %.1f s（%d × %.3f s）'
-                % (tot, tot / float(NBINS), self.last_peak_bin,
-                   _win, _win * 1000.0 / NBINS, self.cur_bwth,
-                   n * _win, n, _win))
-            self.var_panel.set('　｜　面板对表：Y(光标 bin) = %s　峰值 bin #%s = %d cnts'
-                               % (self.cursor_txt,
-                                  self.last_peak_idx or '?', self.last_peak_bin))
-        elif t == 'tick':
-            # 扫描逐点心跳。优先用结构化字段（2026-09-27 起后端会带）；
-            # 老后端只有 msg（'12/51  622.00 nm  16901 cps'）→ 退回解析文本，
-            # 这样界面不强依赖后端版本。
-            # ★ 2026-10-07：暂停期间后端也发 tick（防客户端"静默 3 秒"误判断开），
-            #   但那只是保活心跳，**不能画进曲线**，否则会出现一个假点 + 顶部 cps 跳 0。
-            if ev.get('paused'):
-                self.var_scan_state.set('已暂停于 %s（可点「继续」接着跑）'
-                                        % (ev.get('msg') or '').replace('已暂停 ', ''))
-                return
-            nm, cps = ev.get('nm'), ev.get('cps_net')     # cps_net = 扣本底后（画曲线）
-            raw = ev.get('cps')                            # 未扣本底（顶部显示，与单次读数同口径）
-            if nm is None or cps is None:
-                mt = re.match(r'\s*\d+/\d+\s+([\d.]+)\s+nm\s+(-?[\d.]+)\s+cps',
-                              ev.get('msg', ''))
-                if mt:
-                    nm, cps = float(mt.group(1)), float(mt.group(2))
-                    raw = cps
-            if nm is not None and cps is not None:
-                self._curve_add(nm, cps)
-                # ★ 顶部 cps 也要随扫描实时跳（R4 当时只画了曲线、忘了更新顶部，
-                #   结果扫描全程顶部 cps 停在 0，只有曲线在动 —— 2026-09-27 现场发现）。
-                show = raw if raw is not None else cps
-                self.peak = max(self.peak, show)
-                i, n = ev.get('i'), ev.get('n')
-                pos = (' · 第 %d/%d 点' % (i, n)) if (i is not None and n is not None) else ''
-                self.lbl_cps.config(text='%.0f cps' % show,
-                                    fg=C_BAD if show > 1e7 else C_TEXT2)
-                self.lbl_sub.config(text='扫描中%s · 峰值 %.0f' % (pos, self.peak))
-            self.var_scan_state.set('扫描中：%s' % ev.get('msg', ''))
-        elif t == 'scan_paused':
-            # ★ 2026-10-07：后端确认已停在某个点之前（按钮态以本地点击为准，这里只更新状态行）
-            pos = ev.get('pos') or ''
-            self.var_scan_state.set('已暂停于 %s ｜ 仪器不动、数据不丢，可「继续」或「中止」' % pos)
-            self._log('扫描已暂停：%s（可点「继续」接着跑）' % pos, 'warn')
-            if not self.scan_paused:      # 后端先于界面切态时兜底
-                self.scan_paused = True
-                self.btn_scan_pause.config(text='继续')
-        elif t == 'scan_resumed':
-            self.var_scan_state.set('已继续：%s' % ev.get('msg', ''))
-            self._log('扫描已继续', 'scan')
-            if self.scan_paused:
-                self.scan_paused = False
-                self.btn_scan_pause.config(text='暂停')
-        elif t == 'scan_done':
-            self.scan_active = False
-            self._scan_busy(False)
-            self.scan_file = ev.get('file')
-            self.scan_meta = dict(ev)
-            # ★ 2026-10-07：把单色仪真实波长同步回「单色仪与光路」页的输入框。
-            #   那个框是可编辑字段，扫描不会自动改它 —— 以前扫完 700 nm 它还显示 500 nm，
-            #   导致时间扫描页「用当前波长」拿到过期值。
-            wl_end = ev.get('wl_nm')
-            if wl_end:
-                try:
-                    self.var_wl.set('%g' % float(wl_end))
-                    self._log('单色仪当前波长 → %.2f nm（已同步到「单色仪与光路」页）'
-                              % wl_end, 'scan')
-                except (ValueError, tk.TclError, AttributeError):
-                    pass
-            # ★ 2026-10-13（fun：「两次扫描之间仪器是否先归到扫描设置的配置」自查）：
-            #   「按波长自动换」的扫描结束后，转塔停在新片上，而本页光栅下拉还显示
-            #   旧片号 ⇒ 下一次「不换光栅」扫描的"波段↔片号"匹配检查拿旧片号去比，
-            #   该报警的可能不报（例：转塔实际在光栅 2、界面还写 1，扫 600~700 会
-            #   误判"匹配"）。后端结束时会回读转塔实际位置，这里同步过来。
-            gr_end = ev.get('grating')
-            if gr_end in (1, 2):
-                try:
-                    if str(self.var_gr.get()) != str(gr_end):
-                        self.var_gr.set('%d' % gr_end)
-                        self._log('单色仪转塔当前光栅 → %d（已同步到「单色仪与光路」页）'
-                                  % gr_end, 'scan')
-                except (ValueError, tk.TclError, AttributeError):
-                    pass
-            self.pbar['value'] = 0
-            self.lbl_prog.config(text='')
-            el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
-            # ★ 2026-10-07：区分"跑完了"与"被中止了"—— 被中止时要说清还能续扫，
-            #   否则用户以为数据完整。
-            # ★ 中止 vs 终止（2026-10-07）：文案必须让用户一眼看出数据能不能用
-            if ev.get('terminated'):
-                ab = '（已终止 · 当前点作废）'
-            elif ev.get('aborted'):
-                ab = '（已中止 · 数据保留）'
-            else:
-                ab = ''
-            self._log('═' * 46, 'scan')
-            self._log('扫描完成%s：成功 %s 点，失败 %s，跳过 %s，用时 %s'
-                      % (ab, ev.get('points'), ev.get('fail'), ev.get('skip'), el), 'ok')
-            if ev.get('peak_nm'):
-                self._log('峰位 %.2f nm，峰值 %.0f cps（扣暗本底后）'
-                          % (ev['peak_nm'], ev.get('peak_cps') or 0), 'ok')
-            self._log('数据：%s' % (ev.get('file') or '?'), 'scan')
-            # ★ 2026-10-10：双光栅分段扫描要当场说清"这份数据混了两种条件"，
-            #   否则后处理的人会把分界处的台阶当成谱线/仪器异常。
-            if (ev.get('gr_switch') or 0) > 0:
-                if ev.get('gr_switches'):
-                    self._log('本次为「双光栅分段」扫描（分界 %.1f nm）：文件里含两片光栅的数据，'
-                              '以 # [光栅 N] 注释行分段；跨分界的曲线有台阶，'
-                              '分界重叠点可用于两段归一化拼接。'
-                              % ev['gr_switch'], 'warn')
-                else:
-                    self._log('光栅策略：按波长自动换（分界 %.1f nm），本波段未跨分界，'
-                              '全程只用一片。' % ev['gr_switch'], 'scan')
-            if ev.get('terminated'):
-                self._log('已终止：当前采到的那一点作废、未落盘。'
-                          '如果这次测的不代表你要的工况（参数填错/光路被碰/样品变了），'
-                          '直接重测即可。', 'warn')
-            elif ev.get('aborted'):
-                self._log('已中止：文件里只有跑到一半的点。想接着跑就用「断点续扫」'
-                          '（把同一个 CSV 作为 resume_from），不会丢已采到的数据。', 'warn')
-            self._log('═' * 46, 'scan')
-            self.var_scan_state.set('扫描%s：%s 点，峰位 %.2f nm，用时 %s'
-                                    % ('已中止' if ev.get('aborted') else '完成',
-                                       ev.get('points'), ev.get('peak_nm') or 0, el))
-            self.lbl_export.config(text='可导出（曲线图 / 数据 / 摘要）', fg=C_OK)
-            self._curve_redraw('scan')
-        elif t == 'tscan_done':
-            self.tscan_active = False
-            self._tscan_busy(False)
-            self.tscan_meta = dict(ev)
-            self.pbar['value'] = 0
-            self.lbl_prog.config(text='')
-            el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
-            # ★ 中止 vs 终止（2026-10-07）：文案必须让用户一眼看出数据能不能用
-            if ev.get('terminated'):
-                ab = '（已终止 · 当前点作废）'
-            elif ev.get('aborted'):
-                ab = '（已中止 · 数据保留）'
-            else:
-                ab = ''
-            self._log('═' * 46, 'scan')
-            if ev.get('discarded'):
-                # 后端 <3 点会直接删文件 —— 这里必须说清楚"没落盘"，
-                # 否则用户以为跑完了却找不到 CSV。
-                self.tscan_file = None
-                self._log('时间扫描结束%s：有效点 %s 个（<3），数据不足未生成文件'
-                          % (ab, ev.get('points')), 'issue')
-                self.var_tscan_state.set('时间扫描结束%s：有效点不足 3 个，未生成数据文件'
-                                         % ab)
-                self.lbl_tscan_export.config(text='数据不足，未生成文件', fg=C_WARN)
-            else:
-                self.tscan_file = ev.get('file')
-                self._log('时间扫描完成%s：有效 %s 点，用时 %s'
-                          % (ab, ev.get('points'), el), 'ok')
-                self._log('均值 %.0f cps（CV %.2f%%）；首 %.0f → 末 %.0f cps，'
-                          '漂移 %+.0f cps（%+.2f%%）；斜率 %+.3f cps/s'
-                          % (ev.get('mean') or 0, ev.get('cv') or 0,
-                             ev.get('first') or 0, ev.get('last') or 0,
-                             ev.get('drift_cps') or 0, ev.get('drift_pct') or 0,
-                             ev.get('slope') or 0), 'ok')
-                self._log('数据：%s' % (ev.get('file') or '?'), 'scan')
-                self.var_tscan_state.set(
-                    '时间扫描完成%s：%s 点 · 均值 %.0f cps · CV %.2f%% · 漂移 %+.2f%% · 用时 %s'
-                    % (ab, ev.get('points'), ev.get('mean') or 0, ev.get('cv') or 0,
-                       ev.get('drift_pct') or 0, el))
-                self.lbl_tscan_export.config(text='可导出（曲线图 / 数据 / 摘要）', fg=C_OK)
-            self._log('⚠ 时间轴为模式 B 内部触发，不可用于寿命/时间分辨结论', 'warn')
-            self._log('═' * 46, 'scan')
-            self._curve_redraw('tscan')
-        elif t == 'progress':
-            done, total = ev.get('done', 0), max(1, ev.get('total', 1))
-            self.pbar['maximum'] = total
-            self.pbar['value'] = done
-            self.lbl_prog.config(text='%s  %d/%d  %s'
-                                 % (ev.get('what', ''), done, total, ev.get('text', '')))
-        elif t == 'baseline':
-            self.aux_task = None
-            self.lbl_prog.config(text='')
-            self.pbar['value'] = 0
-            self._log('暗本底基线：%.0f ± %.0f cps（CV %.1f%%，%d 点）'
-                      % (ev['mean'], ev['std'], ev['cv'], ev['n']), 'ok')
-            messagebox.showinfo('暗本底基线',
-                                '均值 %.0f cps\n标准差 %.0f（CV %.1f%%）\n点数 %d\n\n已存 %s，'
-                                '并写入 暗本底基线.json'
-                                % (ev['mean'], ev['std'], ev['cv'], ev['n'], ev['file']))
-            self._refresh_bg_note(str(self.var_bg.get() or 'none'))
-        elif t == 'baseline_scan':
-            # ★ 2026-10-07 逐波长暗本底基线（fun 提的设计）
-            self.aux_task = None
-            self.lbl_prog.config(text='')
-            self.pbar['value'] = 0
-            if ev.get('terminated'):
-                # ★ 2026-10-08：被「终止」时**没有写任何文件**（后端一个字节都没落盘），
-                #   这里必须说清楚，否则用户以为基线更新了、继续拿旧基线扣减。
-                self._log('暗本底扫描被「终止」：测到的 %d 点作废，'
-                          '没有写 暗本底扫描基线.csv（现在文件里还是上一次的基线）'
-                          % ev.get('n', 0), 'err')
-                self.var_scan_state.set('暗本底扫描已终止：结果作废，'
-                                        '暗本底扫描基线.csv 未被改动')
-                return
-            self._log('暗本底扫描基线：%d 点（%.0f~%.0f nm），均值 %.0f cps'
-                      % (ev['n'], ev['wl_min'], ev['wl_max'], ev['mean']),
-                      'warn' if ev.get('aborted') else 'ok')
-            self._log('已写入 暗本底扫描基线.csv；之后波长扫描把「暗本底」'
-                      '选成「扣扫描基线」就会逐点扣它', 'ok')
-            self.var_scan_state.set('暗本底扫描基线已就绪（%d 点，%.0f~%.0f nm）'
-                                    % (ev['n'], ev['wl_min'], ev['wl_max']))
-            self._refresh_bg_note(str(self.var_bg.get() or 'none'))
-            messagebox.showinfo('暗本底扫描基线',
-                                '%d 点，覆盖 %.0f ~ %.0f nm\n均值 %.0f cps\n\n'
-                                '已存 暗本底扫描基线.csv\n\n'
-                                '之后在「波长扫描」页把「暗本底」选成\n'
-                                '「扣扫描基线」，扫描就会按波长逐点扣减。'
-                                % (ev['n'], ev['wl_min'], ev['wl_max'], ev['mean']))
-        elif t == 'wlcal':
-            self.aux_task = None
-            self.lbl_prog.config(text='')
-            self.pbar['value'] = 0
-            msg = ('标称 %.4f nm\n实测峰位 %.4f nm\n峰计数 %.0f cps（背景 %.0f）\n'
-                   '偏差 Δ = %+.4f nm\n\n修正：要测 %.2f nm 就设 %.2f nm\n\n数据 %s'
-                   % (ev['nominal'], ev['peak_nm'], ev['peak_cps'], ev['bg'],
-                      ev['delta'], ev['nominal'], ev['nominal'] - ev['delta'], ev['file']))
-            if not ev.get('trusted'):
-                msg = '⚠ 峰位落在扫描边界，可信度低，建议加宽范围重扫\n\n' + msg
-            self._log('波长标定：峰位 %.4f nm，Δ = %+.4f nm'
-                      % (ev['peak_nm'], ev['delta']), 'ok' if ev.get('trusted') else 'issue')
-            messagebox.showinfo('波长标定结果', msg)
-        elif t == 'status':
-            self.lbl_sr430.config(text='● SR430 %s' % ('已连接' if ev['sr430'] else '未连接'),
-                                  fg=C_OK if ev['sr430'] else C_BAD)
-            self.lbl_sham.config(text='● 单色仪 %s' % ('已连接' if ev['sham'] else '未连接'),
-                                 fg=C_OK if ev['sham'] else C_BAD)
-            if not ev['sham'] and ev.get('sham_err') == 'timeout':
-                self.lbl_sham.config(text='● 单色仪 USB 假死（重插 USB）')
-            hv = ev.get('hv', 0)
-            self.lbl_hv.config(text='高压 %s' % ('已归零' if abs(hv) < 20 else '%.0f V' % hv),
-                               fg=C_TEXT2 if abs(hv) >= 20 else C_IDLE)
-            # 连上后自动读一次 SR430 配置，让面板直接显示真实值（只做一次）
-            if ev['sr430'] and not self.sr_shown and not self.closing:
-                self.root.after(300, lambda: self.send('sr430:read'))
-        elif t == 'cmd_end':
-            self._on_cmd_end(ev.get('cmd') or '')
-        elif t == 'done':
-            if ev.get('cmd') == 'lock-busy':
-                self._log('后端因"已有实例在运行"退出 —— 关掉刚才那个窗口后再启动', 'issue')
-                messagebox.showwarning(
-                    '仪器已被占用',
-                    '检测到另一个程序正在使用这台仪器。\n\n'
-                    '同一台仪器只能被一个程序连接，请：\n'
-                    '1. 先关闭另一个图形界面 / 控制台窗口\n'
-                    '2. 再重新启动本程序\n\n'
-                    '（另一个程序若已异常退出，直接重启本程序即可，失效锁会自动清理）')
+    # ---------- 事件分派表（★ 2026-10-20，审查第 16 条第一步）----------
+    #   原来 _handle 是一条约 370 行的 if/elif 链：加一种事件要读懂整条链，
+    #   也没法对单个事件做单测。现在每种事件一个 `_ev_*` 方法，这里只查表分发。
+    #   ⚠ 未登记的事件类型 = **静默忽略**（与旧行为一致：旧链没有 else 分支）。
+    #   ⚠ 新增事件时：① 写 _ev_xxx 方法 ② 在下面登记 ——
+    #     用例 45 会拿"后端实际 emit 的事件集合"和这张表对账，漏登记会红。
+    _EVENT_HANDLERS = {
+        '_link_lost': '_ev__link_lost',
+        'ready': '_ev_ready',
+        'log': '_ev_log',
+        'issue': '_ev_issue',
+        'field': '_ev_field',
+        'summary': '_ev_summary',
+        'sr430cfg': '_ev_sr430cfg',
+        'sample': '_ev_sample',
+        'tick': '_ev_tick',
+        'scan_paused': '_ev_scan_paused',
+        'scan_resumed': '_ev_scan_resumed',
+        'scan_done': '_ev_scan_done',
+        'tscan_done': '_ev_tscan_done',
+        'progress': '_ev_progress',
+        'baseline': '_ev_baseline',
+        'baseline_scan': '_ev_baseline_scan',
+        'wlcal': '_ev_wlcal',
+        'status': '_ev_status',
+        'cmd_end': '_ev_cmd_end',
+        'mono': '_ev_mono',
+        'done': '_ev_done',
+    }
 
+    def _handle(self, ev):
+        """后端事件入口：查表分发到 _ev_*（见 _EVENT_HANDLERS 的说明）。"""
+        self._session_log(ev)
+        name = self._EVENT_HANDLERS.get(ev.get('t'))
+        if name:
+            getattr(self, name)(ev)
+
+    def _ev__link_lost(self, ev):
+        """接收线程发现连接没了（★ 2026-10-08，见 _disconnected 的说明）"""
+        # 接收线程发现连接没了（★ 2026-10-08，见 _disconnected 的说明）
+        self._disconnected(ev.get('why') or '')
+
+    def _ev_ready(self, ev):
+        """后端刚上线"""
+        self._set_link_state(True)
+        # 后端刚上线 ⇒ 之前"服务已断开"的提醒该重置了
+        self._send_warned = False
+        self._log('后端已就绪')
+
+    def _ev_log(self, ev):
+        """后端日志行"""
+        self._log(ev['msg'])
+
+    def _ev_issue(self, ev):
+        """后端告警行（★ 影响正确结果/有危险）"""
+        self._log('⚠ ' + ev['msg'], 'issue')
+
+    def _ev_field(self, ev):
+        """自检明细项（仪器参数逐项回报）"""
+        name, val, ok = ev['name'], ev['value'], ev.get('ok', True)
+        # ★ 2026-10-07（fun 指出"一键自检各项是灰色，链路自检各项是绿色"）：
+        #   同一个界面里两种自检、两种颜色，看着像"一键自检没结果"。
+        #   现在统一：**正常项=绿、异常项=红**，与链路自检一致。
+        #   这些是仪器参数明细 → 仍归dev 级（默认隐藏，有异常时自动展开）。
+        self._log('  %-8s %s  %s' % (name, val, '✅' if ok else '← 异常'),
+                  'dev' if ok else 'issue')
+        # 非 dev 级：把所有 field 的成败汇总成一行，绿/红一目了然
+        if not ok:
+            self._chk_bad.append(name)
+        else:
+            self._chk_ok.append(name)
+
+    def _ev_summary(self, ev):
+        """自检汇总"""
+        if ev['ok']:
+            self._log('✅ 自检全绿，可以开工', 'ok')
+            # ★ 把正常项汇总成一行**绿字**：这样即使明细是dev 级（默认隐藏），
+            #   也能一眼看到"哪些项通过了"，与链路自检的观感统一。
+            if self._chk_ok:
+                self._log('✅ 通过 %d 项：%s'
+                          % (len(self._chk_ok),'、'.join(self._chk_ok)), 'ok')
+        else:
+            # 异常项是 dev 级、默认隐藏 → 这里自动展开，否则用户只看到
+            # "发现 N 项问题"却看不到是哪几项（见异常项就藏在明细里）。
+            self._log_show_dev()
+            self._log('⚠ 自检发现 %d 项问题（见上方红字）' % ev['n'], 'issue')
+            if self._chk_ok:
+                self._log('✅ 通过 %d 项：%s'
+                          % (len(self._chk_ok), '、'.join(self._chk_ok)), 'ok')
+            if self._chk_bad:
+                self._log('✗ 未通过 %d 项：%s'
+                          % (len(self._chk_bad), '、'.join(self._chk_bad)), 'issue')
+        self._chk_ok, self._chk_bad = [], []
+
+    def _ev_sr430cfg(self, ev):
+        """SR430 配置回报 → 填「SR430 配置」页"""
+        self._fill_sr430(ev)
+
+    def _ev_sample(self, ev):
+        """单次/连续采样（含暗本底扫描、时间扫描、进光预检、监测的子类型）"""
+        cps = ev.get('cps', 0)
+        el = ev.get('elapsed', 0.0)
+        # ★ 暗本底扫描：同步显示基线曲线（fun 2026-10-07 要求）。
+        #   以前 darkscan 只发 tick 不画线，用户看不到基线长什么样——
+        #   而"基线应该是平的"正是判断遮光是否有效的主要依据，必须画出来。
+        if ev.get('kind') == 'darkscan':
+            nm, raw = ev.get('nm'), ev.get('cps')
+            if nm is not None and raw is not None:
+                self._curve_add(nm, raw, src='darkscan')
+                self.peak = max(self.peak, raw)
+                i, n = ev.get('i'), ev.get('n')
+                pos = (' · 第 %d/%d 点' % (i, n)) if (i and n) else ''
+                self.lbl_cps.config(text='%.0f cps' % raw,
+                                    fg=C_BAD if raw > 1e7 else C_TEXT2)
+                self.lbl_sub.config(text='测基线中%s · 峰值 %.0f' % (pos, self.peak))
+            self.var_scan_state.set('测暗本底基线：%s' % ev.get('msg', ''))
+            return
+        # ★ 时间扫描：后端每点发一个带 kind='tscan' 的 sample。
+        #   它既画时间曲线，也充当心跳（客户端"静默 3 秒即认为命令结束"）。
+        if ev.get('kind') == 'tscan':
+            net = ev.get('cps_net')
+            if net is None:
+                net = cps
+            self._curve_add(el, net, src='tscan')
+            self.peak = max(self.peak, cps)
+            i, n = ev.get('i'), ev.get('n')
+            pos = (' · 第 %d 点' % i) if i is not None else ''
+            self.lbl_cps.config(text='%.0f cps' % cps,
+                                fg=C_BAD if cps > 1e7 else C_TEXT2)
+            self.lbl_sub.config(text='时间扫描中%s · 峰值 %.0f' % (pos, self.peak))
+            self.var_tscan_state.set(
+                '时间扫描中：%.1f s · %s nm · %.0f cps%s'
+                % (el, ev.get('wl'), net, pos))
+            return
+        # 进光预检：把单次读数依次喂进去（连采 N 次后出 CV 结论）
+        if self.pre['on']:
+            self._precheck_feed(cps)
+        self.peak = max(self.peak, cps)
+        self.samples.append((el, cps))
+        self.lbl_cps.config(text='%.0f cps' % cps,
+                            fg=C_BAD if cps > 1e7 else (C_TEXT2))
+        # ★ 2026-10-20：用后端带回的**真实档位**换算采集窗。
+        #   以前界面焊死 BWTH=16（1.34218 s），而默认档是 14（0.33554 s）
+        #   ⇒ "窗口 / 累计活时间"一律错 4 倍。老后端不带 bwth 时退回缺省档。
+        _b = ev.get('bwth')
+        try:
+            if _b is not None and 0 <= int(_b) <= 19:
+                self.cur_bwth = int(_b)
+                self.rec_window = BWTH_WINDOW[self.cur_bwth]
+        except (TypeError, ValueError):
+            pass
+        _win = self.rec_window
+        # 采样节奏：时间计数 + 采样点数 + 采样间隔/采样率 + 累计活时间
+        if self.monitoring:
+            if self.last_elapsed is not None and el > self.last_elapsed:
+                self.intervals.append(el - self.last_elapsed)
+            self.last_elapsed = el
+            n = len(self.samples)
+            sub = '峰值 %.0f · 采样 %d 点 · 用时 %.0f s' % (self.peak, n, el)
+            if self.intervals:
+                iv = sum(self.intervals) / len(self.intervals)
+                sub += ' · 间隔 %.1f s（%.2f 点/s）' % (iv, 1.0 / iv if iv else 0)
+            self.lbl_sub.config(text=sub)
+        else:
+            self.lbl_sub.config(text='单次读数 · 峰值 %.0f · 采样 %d 点'
+                                     % (self.peak, len(self.samples)))
+        tot = ev.get('total', 0)
+        self.last_peak_bin = ev.get('peak_bin', self.last_peak_bin)
+        self.last_peak_idx = ev.get('peak_bin_idx', self.last_peak_idx)
+        n = len(self.samples)
+        self.var_read.set(
+            'CNTS %d  ·  单 bin 均 %.3f / 峰 %d  ·  窗口 %.3f s（1024 × %.5f ms，BWTH=%d）'
+            '  ·  累计活时间 %.1f s（%d × %.3f s）'
+            % (tot, tot / float(NBINS), self.last_peak_bin,
+               _win, _win * 1000.0 / NBINS, self.cur_bwth,
+               n * _win, n, _win))
+        self.var_panel.set('　｜　面板对表：Y(光标 bin) = %s　峰值 bin #%s = %d cnts'
+                           % (self.cursor_txt,
+                              self.last_peak_idx or '?', self.last_peak_bin))
+
+    def _ev_tick(self, ev):
+        """波长扫描逐点心跳"""
+        # 扫描逐点心跳。优先用结构化字段（2026-09-27 起后端会带）；
+        # 老后端只有 msg（'12/51  622.00 nm  16901 cps'）→ 退回解析文本，
+        # 这样界面不强依赖后端版本。
+        # ★ 2026-10-07：暂停期间后端也发 tick（防客户端"静默 3 秒"误判断开），
+        #   但那只是保活心跳，**不能画进曲线**，否则会出现一个假点 + 顶部 cps 跳 0。
+        if ev.get('paused'):
+            self.var_scan_state.set('已暂停于 %s（可点「继续」接着跑）'
+                                    % (ev.get('msg') or '').replace('已暂停 ', ''))
+            return
+        nm, cps = ev.get('nm'), ev.get('cps_net')     # cps_net = 扣本底后（画曲线）
+        raw = ev.get('cps')                            # 未扣本底（顶部显示，与单次读数同口径）
+        if nm is None or cps is None:
+            mt = re.match(r'\s*\d+/\d+\s+([\d.]+)\s+nm\s+(-?[\d.]+)\s+cps',
+                          ev.get('msg', ''))
+            if mt:
+                nm, cps = float(mt.group(1)), float(mt.group(2))
+                raw = cps
+        if nm is not None and cps is not None:
+            self._curve_add(nm, cps)
+            # ★ 顶部 cps 也要随扫描实时跳（R4 当时只画了曲线、忘了更新顶部，
+            #   结果扫描全程顶部 cps 停在 0，只有曲线在动 —— 2026-09-27 现场发现）。
+            show = raw if raw is not None else cps
+            self.peak = max(self.peak, show)
+            i, n = ev.get('i'), ev.get('n')
+            pos = (' · 第 %d/%d 点' % (i, n)) if (i is not None and n is not None) else ''
+            self.lbl_cps.config(text='%.0f cps' % show,
+                                fg=C_BAD if show > 1e7 else C_TEXT2)
+            self.lbl_sub.config(text='扫描中%s · 峰值 %.0f' % (pos, self.peak))
+        self.var_scan_state.set('扫描中：%s' % ev.get('msg', ''))
+
+    def _ev_scan_paused(self, ev):
+        """后端确认已暂停"""
+        # ★ 2026-10-07：后端确认已停在某个点之前（按钮态以本地点击为准，这里只更新状态行）
+        pos = ev.get('pos') or ''
+        self.var_scan_state.set('已暂停于 %s ｜ 仪器不动、数据不丢，可「继续」或「中止」' % pos)
+        self._log('扫描已暂停：%s（可点「继续」接着跑）' % pos, 'warn')
+        if not self.scan_paused:      # 后端先于界面切态时兜底
+            self.scan_paused = True
+            self.btn_scan_pause.config(text='继续')
+
+    def _ev_scan_resumed(self, ev):
+        """后端确认已继续"""
+        self.var_scan_state.set('已继续：%s' % ev.get('msg', ''))
+        self._log('扫描已继续', 'scan')
+        if self.scan_paused:
+            self.scan_paused = False
+            self.btn_scan_pause.config(text='暂停')
+
+    def _ev_scan_done(self, ev):
+        """波长扫描结束"""
+        self.scan_active = False
+        self._scan_busy(False)
+        self.scan_file = ev.get('file')
+        self.scan_meta = dict(ev)
+        # ★ 2026-10-07：把单色仪真实波长同步回「单色仪与光路」页的输入框。
+        #   那个框是可编辑字段，扫描不会自动改它 —— 以前扫完 700 nm 它还显示 500 nm，
+        #   导致时间扫描页「用当前波长」拿到过期值。
+        wl_end = ev.get('wl_nm')
+        if wl_end:
+            try:
+                self.var_wl.set('%g' % float(wl_end))
+                self._log('单色仪当前波长 → %.2f nm（已同步到「单色仪与光路」页）'
+                          % wl_end, 'scan')
+            except (ValueError, tk.TclError, AttributeError):
+                pass
+        # ★ 2026-10-13（fun：「两次扫描之间仪器是否先归到扫描设置的配置」自查）：
+        #   「按波长自动换」的扫描结束后，转塔停在新片上，而本页光栅下拉还显示
+        #   旧片号 ⇒ 下一次「不换光栅」扫描的"波段↔片号"匹配检查拿旧片号去比，
+        #   该报警的可能不报（例：转塔实际在光栅 2、界面还写 1，扫 600~700 会
+        #   误判"匹配"）。后端结束时会回读转塔实际位置，这里同步过来。
+        gr_end = ev.get('grating')
+        if gr_end in (1, 2):
+            try:
+                if str(self.var_gr.get()) != str(gr_end):
+                    self.var_gr.set('%d' % gr_end)
+                    self._log('单色仪转塔当前光栅 → %d（已同步到「单色仪与光路」页）'
+                              % gr_end, 'scan')
+            except (ValueError, tk.TclError, AttributeError):
+                pass
+        self.pbar['value'] = 0
+        self.lbl_prog.config(text='')
+        el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
+        # ★ 2026-10-07：区分"跑完了"与"被中止了"—— 被中止时要说清还能续扫，
+        #   否则用户以为数据完整。
+        # ★ 中止 vs 终止（2026-10-07）：文案必须让用户一眼看出数据能不能用
+        if ev.get('terminated'):
+            ab = '（已终止 · 当前点作废）'
+        elif ev.get('aborted'):
+            ab = '（已中止 · 数据保留）'
+        else:
+            ab = ''
+        self._log('═' * 46, 'scan')
+        self._log('扫描完成%s：成功 %s 点，失败 %s，跳过 %s，用时 %s'
+                  % (ab, ev.get('points'), ev.get('fail'), ev.get('skip'), el), 'ok')
+        if ev.get('peak_nm'):
+            self._log('峰位 %.2f nm，峰值 %.0f cps（扣暗本底后）'
+                      % (ev['peak_nm'], ev.get('peak_cps') or 0), 'ok')
+        self._log('数据：%s' % (ev.get('file') or '?'), 'scan')
+        # ★ 2026-10-10：双光栅分段扫描要当场说清"这份数据混了两种条件"，
+        #   否则后处理的人会把分界处的台阶当成谱线/仪器异常。
+        if (ev.get('gr_switch') or 0) > 0:
+            if ev.get('gr_switches'):
+                self._log('本次为「双光栅分段」扫描（分界 %.1f nm）：文件里含两片光栅的数据，'
+                          '以 # [光栅 N] 注释行分段；跨分界的曲线有台阶，'
+                          '分界重叠点可用于两段归一化拼接。'
+                          % ev['gr_switch'], 'warn')
+            else:
+                self._log('光栅策略：按波长自动换（分界 %.1f nm），本波段未跨分界，'
+                          '全程只用一片。' % ev['gr_switch'], 'scan')
+        if ev.get('terminated'):
+            self._log('已终止：当前采到的那一点作废、未落盘。'
+                      '如果这次测的不代表你要的工况（参数填错/光路被碰/样品变了），'
+                      '直接重测即可。', 'warn')
+        elif ev.get('aborted'):
+            self._log('已中止：文件里只有跑到一半的点。想接着跑就用「断点续扫」'
+                      '（把同一个 CSV 作为 resume_from），不会丢已采到的数据。', 'warn')
+        self._log('═' * 46, 'scan')
+        self.var_scan_state.set('扫描%s：%s 点，峰位 %.2f nm，用时 %s'
+                                % ('已中止' if ev.get('aborted') else '完成',
+                                   ev.get('points'), ev.get('peak_nm') or 0, el))
+        self.lbl_export.config(text='可导出（曲线图 / 数据 / 摘要）', fg=C_OK)
+        self._curve_redraw('scan')
+
+    def _ev_tscan_done(self, ev):
+        """时间扫描结束"""
+        self.tscan_active = False
+        self._tscan_busy(False)
+        self.tscan_meta = dict(ev)
+        self.pbar['value'] = 0
+        self.lbl_prog.config(text='')
+        el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
+        # ★ 中止 vs 终止（2026-10-07）：文案必须让用户一眼看出数据能不能用
+        if ev.get('terminated'):
+            ab = '（已终止 · 当前点作废）'
+        elif ev.get('aborted'):
+            ab = '（已中止 · 数据保留）'
+        else:
+            ab = ''
+        self._log('═' * 46, 'scan')
+        if ev.get('discarded'):
+            # 后端 <3 点会直接删文件 —— 这里必须说清楚"没落盘"，
+            # 否则用户以为跑完了却找不到 CSV。
+            self.tscan_file = None
+            self._log('时间扫描结束%s：有效点 %s 个（<3），数据不足未生成文件'
+                      % (ab, ev.get('points')), 'issue')
+            self.var_tscan_state.set('时间扫描结束%s：有效点不足 3 个，未生成数据文件'
+                                     % ab)
+            self.lbl_tscan_export.config(text='数据不足，未生成文件', fg=C_WARN)
+        else:
+            self.tscan_file = ev.get('file')
+            self._log('时间扫描完成%s：有效 %s 点，用时 %s'
+                      % (ab, ev.get('points'), el), 'ok')
+            self._log('均值 %.0f cps（CV %.2f%%）；首 %.0f → 末 %.0f cps，'
+                      '漂移 %+.0f cps（%+.2f%%）；斜率 %+.3f cps/s'
+                      % (ev.get('mean') or 0, ev.get('cv') or 0,
+                         ev.get('first') or 0, ev.get('last') or 0,
+                         ev.get('drift_cps') or 0, ev.get('drift_pct') or 0,
+                         ev.get('slope') or 0), 'ok')
+            self._log('数据：%s' % (ev.get('file') or '?'), 'scan')
+            self.var_tscan_state.set(
+                '时间扫描完成%s：%s 点 · 均值 %.0f cps · CV %.2f%% · 漂移 %+.2f%% · 用时 %s'
+                % (ab, ev.get('points'), ev.get('mean') or 0, ev.get('cv') or 0,
+                   ev.get('drift_pct') or 0, el))
+            self.lbl_tscan_export.config(text='可导出（曲线图 / 数据 / 摘要）', fg=C_OK)
+        self._log('⚠ 时间轴为模式 B 内部触发，不可用于寿命/时间分辨结论', 'warn')
+        self._log('═' * 46, 'scan')
+        self._curve_redraw('tscan')
+
+    def _ev_progress(self, ev):
+        """进度条"""
+        done, total = ev.get('done', 0), max(1, ev.get('total', 1))
+        self.pbar['maximum'] = total
+        self.pbar['value'] = done
+        self.lbl_prog.config(text='%s  %d/%d  %s'
+                             % (ev.get('what', ''), done, total, ev.get('text', '')))
+
+    def _ev_baseline(self, ev):
+        """暗本底基线（固定波长）测完"""
+        self.aux_task = None
+        self.lbl_prog.config(text='')
+        self.pbar['value'] = 0
+        self._log('暗本底基线：%.0f ± %.0f cps（CV %.1f%%，%d 点）'
+                  % (ev['mean'], ev['std'], ev['cv'], ev['n']), 'ok')
+        messagebox.showinfo('暗本底基线',
+                            '均值 %.0f cps\n标准差 %.0f（CV %.1f%%）\n点数 %d\n\n已存 %s，'
+                            '并写入 暗本底基线.json'
+                            % (ev['mean'], ev['std'], ev['cv'], ev['n'], ev['file']))
+        self._refresh_bg_note(str(self.var_bg.get() or 'none'))
+
+    def _ev_baseline_scan(self, ev):
+        """暗本底扫描基线（逐波长）测完"""
+        # ★ 2026-10-07 逐波长暗本底基线（fun 提的设计）
+        self.aux_task = None
+        self.lbl_prog.config(text='')
+        self.pbar['value'] = 0
+        if ev.get('terminated'):
+            # ★ 2026-10-08：被「终止」时**没有写任何文件**（后端一个字节都没落盘），
+            #   这里必须说清楚，否则用户以为基线更新了、继续拿旧基线扣减。
+            self._log('暗本底扫描被「终止」：测到的 %d 点作废，'
+                      '没有写 暗本底扫描基线.csv（现在文件里还是上一次的基线）'
+                      % ev.get('n', 0), 'err')
+            self.var_scan_state.set('暗本底扫描已终止：结果作废，'
+                                    '暗本底扫描基线.csv 未被改动')
+            return
+        self._log('暗本底扫描基线：%d 点（%.0f~%.0f nm），均值 %.0f cps'
+                  % (ev['n'], ev['wl_min'], ev['wl_max'], ev['mean']),
+                  'warn' if ev.get('aborted') else 'ok')
+        self._log('已写入 暗本底扫描基线.csv；之后波长扫描把「暗本底」'
+                  '选成「扣扫描基线」就会逐点扣它', 'ok')
+        self.var_scan_state.set('暗本底扫描基线已就绪（%d 点，%.0f~%.0f nm）'
+                                % (ev['n'], ev['wl_min'], ev['wl_max']))
+        self._refresh_bg_note(str(self.var_bg.get() or 'none'))
+        messagebox.showinfo('暗本底扫描基线',
+                            '%d 点，覆盖 %.0f ~ %.0f nm\n均值 %.0f cps\n\n'
+                            '已存 暗本底扫描基线.csv\n\n'
+                            '之后在「波长扫描」页把「暗本底」选成\n'
+                            '「扣扫描基线」，扫描就会按波长逐点扣减。'
+                            % (ev['n'], ev['wl_min'], ev['wl_max'], ev['mean']))
+
+    def _ev_wlcal(self, ev):
+        """波长标定结果"""
+        self.aux_task = None
+        self.lbl_prog.config(text='')
+        self.pbar['value'] = 0
+        msg = ('标称 %.4f nm\n实测峰位 %.4f nm\n峰计数 %.0f cps（背景 %.0f）\n'
+               '偏差 Δ = %+.4f nm\n\n修正：要测 %.2f nm 就设 %.2f nm\n\n数据 %s'
+               % (ev['nominal'], ev['peak_nm'], ev['peak_cps'], ev['bg'],
+                  ev['delta'], ev['nominal'], ev['nominal'] - ev['delta'], ev['file']))
+        if not ev.get('trusted'):
+            msg = '⚠ 峰位落在扫描边界，可信度低，建议加宽范围重扫\n\n' + msg
+        self._log('波长标定：峰位 %.4f nm，Δ = %+.4f nm'
+                  % (ev['peak_nm'], ev['delta']), 'ok' if ev.get('trusted') else 'issue')
+        messagebox.showinfo('波长标定结果', msg)
+
+    def _ev_status(self, ev):
+        """连接/高压状态"""
+        self.lbl_sr430.config(text='● SR430 %s' % ('已连接' if ev['sr430'] else '未连接'),
+                              fg=C_OK if ev['sr430'] else C_BAD)
+        self.lbl_sham.config(text='● 单色仪 %s' % ('已连接' if ev['sham'] else '未连接'),
+                             fg=C_OK if ev['sham'] else C_BAD)
+        if not ev['sham'] and ev.get('sham_err') == 'timeout':
+            self.lbl_sham.config(text='● 单色仪 USB 假死（重插 USB）')
+        hv = ev.get('hv', 0)
+        self.lbl_hv.config(text='高压 %s' % ('已归零' if abs(hv) < 20 else '%.0f V' % hv),
+                           fg=C_TEXT2 if abs(hv) >= 20 else C_IDLE)
+        # 连上后自动读一次 SR430 配置，让面板直接显示真实值（只做一次）
+        if ev['sr430'] and not self.sr_shown and not self.closing:
+            self.root.after(300, lambda: self.send('sr430:read'))
+
+    def _ev_cmd_end(self, ev):
+        """后端某条命令跑完（兜底复位，见 _on_cmd_end）"""
+        self._on_cmd_end(ev.get('cmd') or '')
+
+    def _ev_mono(self, ev):
+        """单色仪当前状态（`mono:state` 只读回报）→ 同步到「单色仪与光路」页的输入框。
+
+        ★ 2026-10-20：这条事件**早就存在但界面一直没接**（分派表对账时发现的）——
+          后端读回光栅/波长/滤光片/入缝/摆镜，GUI 只拿到那条人读日志行，
+          「单色仪与光路」页的四个框不会被刷新。脚本/控制台发 mono:state 时，
+          界面上的值就与仪器实际值脱节了（和 scan_done 同步 var_wl/var_gr 同一目的）。
+        """
+        try:
+            wl = ev.get('wl')
+            if wl is not None:
+                self.var_wl.set('%g' % float(wl))
+            gr = ev.get('grating')
+            if gr in (1, 2):
+                self.var_gr.set('%d' % gr)
+            fl = ev.get('filter')
+            if fl is not None:
+                self.var_fl.set('%g' % float(fl))
+            sl = ev.get('slit')
+            if sl is not None:
+                self.var_slit.set('%g' % float(sl))
+            self._log('单色仪状态已同步到本页：光栅 %s ｜ %s nm ｜ 滤光片 %s ｜ 入缝 %s µm ｜ 摆镜 %s'
+                      % (gr, wl, fl, sl, ev.get('flipper')), 'scan')
+        except (TypeError, ValueError, tk.TclError, AttributeError):
+            pass
+
+    def _ev_done(self, ev):
+        """后端进程级通知（目前只有 lock-busy）"""
+        if ev.get('cmd') == 'lock-busy':
+            self._log('后端因"已有实例在运行"退出 —— 关掉刚才那个窗口后再启动', 'issue')
+            messagebox.showwarning(
+                '仪器已被占用',
+                '检测到另一个程序正在使用这台仪器。\n\n'
+                '同一台仪器只能被一个程序连接，请：\n'
+                '1. 先关闭另一个图形界面 / 控制台窗口\n'
+                '2. 再重新启动本程序\n\n'
+                '（另一个程序若已异常退出，直接重启本程序即可，失效锁会自动清理）')
     def _on_cmd_end(self, cmd):
         """后端某条命令跑完了 → 兜底复位界面忙碌态（★ 2026-10-08）。
 
