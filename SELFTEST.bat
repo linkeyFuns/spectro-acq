@@ -11,7 +11,7 @@ rem    [2/8] GUI smoke test   builds the real UI headless
 rem    [3/8] Log levels       three-tier color classification
 rem    [4/8] Curve text       tick/label geometry (imports real sp_gui)
 rem    [5/8] GUI text rules   no Markdown ** in UI copy, font-size whitelist
-rem    [6/8] Backend dry run  46 cases, fake instrument
+rem    [6/8] Backend dry run  47 cases, fake instrument
 rem    [7/8] Package manifest copy list + import closure completeness
 rem    [8/8] Package drift    release package vs current sources
 rem
@@ -108,7 +108,7 @@ echo [5/8] GUI style / text rules (fonts, colors, no Markdown in UI)
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [6/8] Backend dry run (46 cases, fake instrument)
+echo [6/8] Backend dry run (47 cases, fake instrument)
 "%~dp0py32\python.exe" -u "%~dp0tools\scan_dry_run.py"
 if errorlevel 1 set "FAIL=1"
 

@@ -12,6 +12,7 @@
 
 用法: py32\\python.exe tools\\scan_dry_run.py
 """
+import atexit
 import io
 import json
 import os
@@ -305,6 +306,69 @@ def patch_snapshot(tmp):
     sp_worker.SNAP_DIR = tmp
 
 
+# ---- 全仓递归指纹（★ 2026-10-20，审查第 21 条）----
+#   逐文件指纹（_fp_one / _fp_bg）只能覆盖**已知**的那几个文件；而沙箱漏一条路径
+#   （sp_log.BASE 就是这么漏的）时，测试会往真实仓库里写东西而没有任何断言变红。
+#   ⇒ 加一道兜底：开跑前对整个仓库根做一次递归指纹，跑完再取一次，
+#     要求"一个字节没动"。漏写路径会在这里现形。
+#   排除项（都不是测试写的）：
+#     · .git / __pycache__ —— git 与解释器自己的事
+#     · 日志/ —— GUI 进程同时在写；且 sp_log.BASE 已单独沙箱（见 main()）
+#     · .spectro_* 锁文件 —— GUI/daemon 是外部进程，会自行更新
+# ⚠ 2026-10-20 第二次修订：豁免范围**聚焦到"仪器/程序会写的东西"**。
+#   第一次上线就连抓两次"开发者在自测运行期间并行编辑仓库"（改 CHANGELOG /
+#   README / VERSION / docs）—— 守卫是有效的，但那不是污染：
+#   开发中改文档是正常活动，而这条断言的目的是**兜住被测代码写脏数据/配置**。
+#   ⇒ 纯文档、记忆、版本文件全部豁免；留下的是代码 / 配置 / 数据 / 手册成品，
+#     也就是"程序和仪器真正会动"的那一类。
+_ROOT_SKIP_DIRS = {'.git', '__pycache__', u'日志', 'docs', '.workbuddy'}
+_ROOT_SKIP_FILES = ('.spectro_lock.json', '.spectro_gui_lock.json')
+_ROOT_SKIP_ROOT_FILES = ('VERSION', 'CHANGELOG.md', 'README.md', 'SELFTEST.bat')
+
+
+def _fp_root(root, skip_log=True):
+    """仓库根递归指纹 {相对路径: (size, mtime_ns)}（排除见 _ROOT_SKIP_*）。
+
+    `skip_log=False` 时**不排除** `日志/` —— 用于"专门验证日志路径能被检出"
+    的场景（真实仓库里 GUI 同时在写日志，不能盯；临时树里没有这个竞争）。
+    """
+    _skip = set(_ROOT_SKIP_DIRS)
+    if not skip_log:
+        _skip.discard(u'日志')
+    out = {}
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns
+                  if d not in _skip and not d.startswith('_tmp_')]
+        for fn in fns:
+            if fn in _ROOT_SKIP_FILES or fn.endswith(('.pyc', '.pyo')):
+                continue
+            if dp == root and fn in _ROOT_SKIP_ROOT_FILES:
+                continue
+            if dp == root and fn.endswith('.md'):
+                continue                      # 根目录说明书 / 笔记：开发者写的
+            p = os.path.join(dp, fn)
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            out[os.path.relpath(p, root)] = (st.st_size, st.st_mtime_ns)
+    return out
+
+
+def _fp_diff(before, after):
+    """两份指纹的差异 → 人读列表（新增 / 删除 / 改动）。"""
+    out = []
+    for k in sorted(set(before) | set(after)):
+        b, a = before.get(k), after.get(k)
+        if b is None:
+            out.append('新增 %s' % k)
+        elif a is None:
+            out.append('删除 %s' % k)
+        elif b != a:
+            out.append('改动 %s（%s → %s）' % (k, b, a))
+    return out
+
+
 def _fp_bg(d):
     """真实 BASE 下基线文件的**指纹**：[(名, 大小, mtime_ns), ...]。
 
@@ -362,6 +426,16 @@ def main():
     _bg_in_real_before = _fp_bg(_real_base)
     sp_worker.BASE = tmp
 
+    # ★★ 2026-10-20（审查第 21 条）：sp_log.BASE 也沙箱。
+    #   sp_log 与 sp_lock 一样**自己算 BASE**（`dirname(abspath(__file__))`），
+    #   不受 sp_worker.BASE 影响 ⇒ 以前任何用例只要触发 log_to_file / sp_log.write，
+    #   就往**真实 <根>/日志/** 里追加。上面那行 `log_to_file = lambda: None`
+    #   只堵住了 sp_worker 一条路，堵不住直接 import sp_log 的代码（用例 30 就是）。
+    _real_log_base = sp_log.BASE
+    sp_log.BASE = tmp
+    # ★★ 全仓递归指纹（before）—— 兜底任何漏掉的写路径
+    _root_before = _fp_root(_real_base)
+
     # ★★ 2026-10-09：把 sp_optics 读的那份「光学条件.json」也沙箱到 tmp。
     #   发现经过：真机跑完一趟，工作区的 光学条件.json 被写成
     #   trig_mode=A / hv_mode=local（用户现场的实际接法）。第二天开发机跑这份自测，
@@ -413,8 +487,15 @@ def main():
     _opt_real_after = None
     _wlcal_real_after = None
 
+    _root_after = None
+    _sbx_done = [False]          # 幂等：正常路径撤一次，atexit 兜底不再重复
+
     def _undo_sandbox():
-        nonlocal _bg_in_real_after, _opt_real_after, _wlcal_real_after
+        nonlocal _bg_in_real_after, _opt_real_after, _wlcal_real_after, _root_after
+        if _sbx_done[0]:
+            return
+        _sbx_done[0] = True
+        sp_log.BASE = _real_log_base           # ★ 2026-10-20：日志沙箱还原
         sp_worker.BASE = _real_base            # ★ 先摘掉 BASE 沙箱，再删 tmp
         _bg_in_real_after = _fp_bg(_real_base)
         # ★ 先摘掉 sp_optics 沙箱，再删 tmp（否则 FILE 指向一个即将消失的目录）
@@ -425,6 +506,17 @@ def main():
         _wlcal_real_after = _fp_one(_real_wlcal_file)
         _lk_sbx.BASE = _real_lock_base          # ★ 2026-10-20：锁文件沙箱还原
         _lk_sbx.LOCK = _real_lock_file
+        # ★ 全仓指纹放在**所有沙箱都还原之后**取：此时任何"测试写了真实文件"
+        #   的痕迹都会体现在 before/after 的差异里。
+        _root_after = _fp_root(_real_base)
+
+    # ★★ 2026-10-20（审查第 21 条）：**异常路径**的沙箱撤销。
+    #   原来只有正常路径调 _undo_sandbox()，main() 没有外层 try/finally
+    #   （给 3800 行加缩进风险更大）⇒ 用例半途抛异常时进程直接退，
+    #   沙箱留在内存里没人用、tmp 目录永久残留。
+    #   atexit 在正常返回 / 异常 / SystemExit 时都会跑，配合幂等标志最省事。
+    atexit.register(_undo_sandbox)
+    atexit.register(shutil.rmtree, tmp, True)
 
     try:
         print('=' * 64)
@@ -4676,6 +4768,68 @@ def main():
           and "sp_optics.OPTICS_SPECS['filter']['choices']" in _f47
           and 'BLAZE = sp_optics.GRATING_BLAZE' in _f47, '')
 
+    # ---------- 用例 48：全仓指纹兜底真的能抓到漏写（审查第 21 条）----------
+    print()
+    print('[48] 沙箱兜底：_fp_root/_fp_diff 检出能力 + 排除项不误报')
+    _r48 = tempfile.mkdtemp(prefix='fp48_')
+    try:
+        os.makedirs(os.path.join(_r48, 'sub'))
+        os.makedirs(os.path.join(_r48, '.git'))
+        os.makedirs(os.path.join(_r48, '__pycache__'))
+        os.makedirs(os.path.join(_r48, u'日志'))
+        for _rel, _txt in (('a.txt', 'hello'), ('sub/b.txt', 'bbb'),
+                           ('.git/cfg', 'git-internal'),
+                           ('__pycache__/x.pyc', 'pyc'),
+                           (u'日志/d.log', 'log'),
+                           ('.spectro_lock.json', '{}')):
+            with io.open(os.path.join(_r48, _rel), 'w', encoding='utf-8') as _f:
+                _f.write(_txt)
+        _b48 = _fp_root(_r48)
+        check('48a 指纹只收真实文件（.git / __pycache__ / 日志 / .spectro_* 全排除）',
+              len(_b48) == 2 and 'a.txt' in _b48
+              and os.path.join('sub', 'b.txt') in _b48
+              and not any('.git' in k for k in _b48)
+              and not any(k.startswith(u'日志') for k in _b48)
+              and not any('spectro' in k for k in _b48),
+              sorted(_b48))
+
+        # 三种改动都必须现形
+        with io.open(os.path.join(_r48, 'c.txt'), 'w', encoding='utf-8') as _f:
+            _f.write('new')
+        with io.open(os.path.join(_r48, 'a.txt'), 'w', encoding='utf-8') as _f:
+            _f.write('hello world')
+        os.remove(os.path.join(_r48, 'sub', 'b.txt'))
+        # 排除项改动**不许**报（否则 GUI 一开这个守卫就红，等于没有）
+        with io.open(os.path.join(_r48, u'日志', 'd.log'), 'a', encoding='utf-8') as _f:
+            _f.write('more')
+        with io.open(os.path.join(_r48, '.spectro_lock.json'), 'w', encoding='utf-8') as _f:
+            _f.write('{"pid": 1}')
+        _d48 = _fp_diff(_b48, _fp_root(_r48))
+        check('48b 新增 / 改动 / 删除都能检出（漏写路径会现形）',
+              len(_d48) == 3
+              and any(x.startswith('新增 c.txt') for x in _d48)
+              and any(x.startswith('改动 a.txt') for x in _d48)
+              and any(x.startswith('删除 sub') for x in _d48), str(_d48))
+
+        # 因果链演示：把 sp_log.BASE 指到一个"忘沙箱"的目录 → 指纹变红
+        #   （在临时树里做，不碰真实 日志/）
+        #   ⚠ before 必须是**此刻**的状态（48b 刚改过这个树），不能再用 _b48 ——
+        #     第一版就是忘了这条，diff 里全是 48b 造的三个改动，48c 直接红。
+        _real_log_base48 = sp_log.BASE
+        # ⚠ skip_log=False：真实仓库里 `日志/` 被豁免（GUI 同时在写），
+        #   但这里要**专门验证"日志写入能被指纹抓到"**，所以临时树里不豁免。
+        _before_leak = _fp_root(_r48, skip_log=False)
+        sp_log.BASE = _r48                      # ← 模拟"漏沙箱"
+        sp_log.write('worker', u'这一行会写进 _r48/日志/', None,
+                     __import__('datetime').date(2026, 3, 4))
+        sp_log.BASE = _real_log_base48
+        _leak48 = _fp_diff(_before_leak, _fp_root(_r48, skip_log=False))
+        check('48c 若忘沙箱 sp_log.BASE，指纹立刻报"新增 日志\\worker_20260304.log"',
+              any(u'新增 日志' in x and 'worker_20260304' in x for x in _leak48),
+              str(_leak48[:3]))
+    finally:
+        shutil.rmtree(_r48, ignore_errors=True)
+
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
     #   而 ★ 断言取的 after 值早于那次写入 ⇒ 全绿放行（这次踩到的正是这个坑）。
@@ -4697,13 +4851,27 @@ def main():
           _wlcal_real_after == _wlcal_real_before,
           '前 %s → 后 %s' % (_wlcal_real_before, _wlcal_real_after))
 
+    # ★★ 2026-10-20（审查第 21 条）：全仓递归指纹兜底。
+    #   逐文件断言只能覆盖已知路径；这条兜住"漏沙箱的路径"——
+    #   sp_log.BASE 当年就是这么漏的（往真实 日志/ 追加，没有任何断言变红）。
+    #   ⚠ 唯一豁免：**本脚本自己**。第一次跑就抓到了"改动 tools\scan_dry_run.py"——
+    #      那是因为开发者在自测运行期间并行编辑测试文件（加用例时）。
+    #      这不是被测代码的问题，但每次都红会很烦，所以排除自身。
+    #      代价：测试脚本写脏自己没人管 —— 可接受（它就是干这个的）。
+    _self48 = os.path.relpath(os.path.abspath(__file__), _real_base)
+    _root_diff = [d for d in _fp_diff(_root_before, _root_after) if _self48 not in d]
+    check('★★ 全仓指纹：自测期间代码/配置/数据一个字节都没动'
+          '（豁免 docs/、.workbuddy/、根目录 *.md、VERSION、CHANGELOG、README、'
+          'SELFTEST、.spectro_*锁、本脚本自身）',
+          not _root_diff, '；'.join(_root_diff[:8]) or '')
+
     print()
     print('=' * 64)
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（46 组用例）')
+    print(' ✓ 全部通过（47 组用例）')
     print('=' * 64)
     return 0
 
