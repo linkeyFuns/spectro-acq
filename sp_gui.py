@@ -115,6 +115,11 @@ from sp_style import (  # noqa: E402
     sem, sem_font, sem_fg, marked,
 )
 
+# ★ 2026-10-21：界面显示口径收敛成"事实快照 → 渲染表"的单向数据流。
+#   本文件里的控件**不再各自 configure**，统一由 sp_uistate 的 render_* 决定。
+#   详见 sp_uistate.py 头部说明（为什么要收、怎么加新区域）。
+import sp_uistate  # noqa: E402
+
 # ---- 日志分级：(级别, 中文名, 颜色, 默认是否显示) ----
 # 顺序即日志工具条里的排列顺序。颜色全部取自 sp_style 的 C_* 常量（验收脚本会查残留）。
 # 'dev' = 仪器细节报文（field / sr430cfg / status），**默认关闭** ——
@@ -371,6 +376,12 @@ class App:
         # 由 _apply_busy_ui 统一刷新（见那里注释：不在每个分支手工开关，免得漏）。
         self._busy_btns = []
         self._busy_ui_state = None
+        # ★ 2026-10-21：显示口径收敛（单向数据流）。这三个是「高压 + 采集模式」区的
+        #   **事实容器** —— 只在这里存，显示由 sp_uistate.render_hv_mode_region 决定。
+        self._sr_aux2 = ''      # 最近一次读回的 AUX2 实测（字符串，原样显示）
+        self._sr_hv = None      # 后端按 AUX2 换算的高压（V）；None = 还没读过
+        self._mode_reg_ts = ''   # 「登记于 …」的时间戳（缓存，避免每 120ms 读盘）
+        self._hv_region_state = None   # 该区渲染结果的差异缓存（幂等，只在变化时写控件）
         self._write_heartbeat()
         self._build_ui()
         self._spawn_worker()
@@ -819,27 +830,17 @@ class App:
 
         纯粹的值读取与校验（不读模式）—— 因为"切换到 Local"那一刻新模式
         还没落盘，不能靠 acq_mode_strict() 判断该不该问。
-        高压恒为负（−1000 V），所以统一返回 -abs(v)。
+
+        ★ 2026-10-21：校验规则收敛到 `sp_uistate.hv_field_check`（唯一来源）——
+          这里只负责"把控件里的原文取出来交过去"。以前三处各写一份 float()
+          转换加判断，漏改一处就会出现"这边拒了、那边收了"的自相矛盾。
         """
         if raw is None:
             try:
                 raw = self.var_hv_manual.get()
             except Exception:                       # noqa: BLE001
                 raw = ''
-        _s = str(raw if raw is not None else '').strip()
-        if not _s:
-            return False, 0.0, u'文本框是空的'
-        try:
-            fv = float(_s)
-        except (TypeError, ValueError):
-            return False, 0.0, u'填的不是数字（%s）' % _s
-        try:
-            _vmax = float(sp_optics.PMT_V_MAX)
-        except Exception:                           # noqa: BLE001
-            _vmax = 1250.0
-        if abs(fv) > _vmax:
-            return False, 0.0, u'超出 PMT 上限 ±%.0f V' % _vmax
-        return True, -abs(fv), ''
+        return sp_uistate.hv_field_check(raw)
 
     def _do_confirm_hv_manual(self):
         """「确认默认值」按钮：校验文本框 → 落盘 → 回显。
@@ -850,13 +851,11 @@ class App:
         """
         ok, fv, err = self._hv_manual_from_field()
         if not ok:
+            # ★ 2026-10-21：原因不再瞬时写进回显行（下一帧就被渲染刷掉，
+            #   还会让"回显"有两个来源）。现在：日志记原因，
+            #   回显行由 sp_uistate 按同一份校验规则**自己**显示"为什么不能登记"。
             self._log(u'实际高压登记失败：%s —— Local 手动增压请填面板读数（例 -1000）'
                       % err, 'issue')
-            try:
-                self.lbl_hv_manual.configure(text=marked('reg', u'未登记：%s' % err),
-                                             fg=C_BAD)
-            except Exception:                       # noqa: BLE001
-                pass
             return False
         try:
             self.var_hv_manual.set('%g' % fv)
@@ -871,16 +870,10 @@ class App:
                 self._log(u'实际高压写盘失败：%s' % u'；'.join(_mp), 'warn')
         except Exception as _e:                     # noqa: BLE001
             self._log(u'实际高压写盘失败：%r' % (_e,), 'warn')
-        try:
-            self.lbl_hv_manual.configure(
-                text=marked('reg', u'已登记默认值 %.0f V%s' %
-                            (fv, u'' if _wrote else u'（⚠ 写盘失败，仅本次会话有效）')),
-                fg=(sem_fg('reg') if _wrote else C_WARN))
-        except Exception:                           # noqa: BLE001
-            pass
         self._log(u'已确认默认值：实际高压 %.0f V（Local 手动增压）→ 写进数据头、'
-                  u'参与基线条件核对' % fv, 'ok')
-        # 让「登记值」行与 PMT 高压页的说明跟着刷新（不写模式，只刷新显示）
+                  u'参与基线条件核对%s' % (fv, u'' if _wrote else
+                                    u'（⚠ 写盘失败，仅本次会话有效）'), 'ok')
+        # ★ 落盘/失败都会改变事实 ⇒ 重刷一次（回显行会自己反映"已落盘"还是"未确认"）
         self._sync_hv_mode(save=False)
         return True
 
@@ -896,58 +889,98 @@ class App:
         except Exception:                           # noqa: BLE001  控件未建好时按"不是"处理
             return False
 
+    # ================= 显示口径：事实快照 → 渲染表 =================
+    # ★ 2026-10-21（P1 试点）：「高压 + 采集模式」区的显示全部收敛到这里。
+    #   以前这段散在 _sync_hv_mode / _sync_hv_manual_ui / _refresh_hv_warn /
+    #   _fill_sr430 四处，各自算一遍"当前高压是多少"、各自 configure ——
+    #   于是出现 Local 下拿 AUX2 换算当高压显示的 bug（面板 −1000 V 显示成 0 V）。
+    #   现在：事实只收集一次，显示全由 sp_uistate 的纯函数决定。
+    _HV_REGION_ORDER = ('lbl_aux2', 'lbl_hv_warn', 'lbl_hv_manual',
+                        'lbl_hv_mode', 'lbl_mode_reg', 'lbl_mode_note',
+                        'ent_hv_manual', 'btn_hv_manual')
+
+    def _ui_state(self):
+        """汇集「高压 + 采集模式」区的全部事实 → sp_uistate.UiState。
+
+        ★ 事实**只在这里收集一次**；显示决策全在 sp_uistate.render_* 里。
+          加新显示元素 ⇒ 在这里加一个字段 + 在渲染表里加一行，
+          不要再回到"各处直接 configure"的老路上去。
+        """
+        def _var(name, fallback):
+            v = getattr(self, name, None)
+            if v is None:
+                return fallback
+            try:
+                return v.get()
+            except Exception:                       # noqa: BLE001  控件已销毁
+                return fallback
+
+        try:
+            _t, _h = (sp_optics.acq_mode() if sp_optics is not None
+                      else ('B', 'remote'))
+        except Exception:                           # noqa: BLE001
+            _t, _h = 'B', 'remote'
+        _reg = None
+        if sp_optics is not None:
+            try:
+                _reg = sp_optics.get_hv_manual()
+            except Exception:                       # noqa: BLE001
+                _reg = None
+        return sp_uistate.UiState(
+            hv_mode=_var('var_hvmode', _h),
+            trig_mode=_var('var_trig', _t),
+            hv_disk=_reg,
+            hv_field_raw=_var('var_hv_manual', ''),
+            aux2=getattr(self, '_sr_aux2', ''),
+            hv_meas=getattr(self, '_sr_hv', None),
+            reg_ts=getattr(self, '_mode_reg_ts', ''))
+
+    def _render_hv_region(self):
+        """按 UiState 快照统一刷新「高压 + 采集模式」区（幂等，只在变化时写控件）。
+
+        ★ 与 `_apply_busy_ui` 同一套机制：快照 → 渲染表 → 差异缓存。
+          `_drain` 里每 120 ms 兜底刷一次，状态变化处再立刻调一次 ——
+          这样"忘了在某个事件里补一句刷新"不会再让界面停在旧值上。
+        """
+        try:
+            want = sp_uistate.render_hv_mode_region(self._ui_state())
+        except Exception as e:                      # noqa: BLE001
+            # 渲染出错也不能拖死心跳（_drain 的 after 链是界面的命脉）
+            try:
+                self._log(u'高压区渲染异常：%r' % (e,), 'err')
+            except Exception:                       # noqa: BLE001
+                pass
+            return
+        if want == self._hv_region_state:
+            return                                  # 没变化 ⇒ 一个字节都不写
+        self._hv_region_state = want
+        for name in self._HV_REGION_ORDER:
+            spec = want.get(name)
+            w = getattr(self, name, None)
+            if spec is None or w is None:
+                continue
+            text, fg, stt = spec
+            try:
+                if text is not None:
+                    w.config(text=text)
+                if fg is not None:
+                    w.config(fg=fg)
+                if stt is not None:
+                    w.config(state=stt)
+            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
+                pass
+
     def _sync_hv_manual_ui(self):
         """按增压方式同步「面板实际高压」输入行的可用态与回显。
 
         Remote 下这个值与实测无关（高压由程序设定并读回）⇒ 置灰，避免人误以为
         填了就有用；Local 下常亮，并在回显行写明当前登记到多少 V。
+
+        ★ 2026-10-21：这段原来自己算口径、自己 configure，与 _sync_hv_mode /
+          _refresh_hv_warn 各算一套。现在只负责"触发一次渲染" ——
+          口径统一在 sp_uistate.render_hv_mode_region（含"未确认"的回显规则）。
         """
-        _local = self._is_local_mode()
-        try:
-            self.ent_hv_manual.configure(
-                state=('normal' if _local else 'disabled'))
-            self.btn_hv_manual.configure(
-                state=('normal' if _local else 'disabled'))
-        except Exception:                           # noqa: BLE001
-            pass
-        if getattr(self, 'lbl_hv_manual', None) is None:
-            return
-        try:
-            if not _local:
-                self.lbl_hv_manual.configure(
-                    text=marked('reg', u'Remote 模式：高压由程序设定并读回，'
-                                       u'无需手动登记'), fg=sem_fg('reg'))
-                return
-            _v = None
-            try:
-                _v = sp_optics.get_hv_manual() if sp_optics is not None else None
-            except Exception:                   # noqa: BLE001
-                _v = None
-            # ★ 文本框里的值与盘上不一致 ⇒ 必须说"未确认"。
-            #   否则界面上框里是 -950、回显却写"当前登记值 -1000 V"，自相矛盾 ——
-            #   而真正写进数据头的是盘上那个值，看回显的人会被误导。
-            _fv = None
-            try:
-                _fv = -abs(float(str(self.var_hv_manual.get() or '').strip()))
-            except (TypeError, ValueError):
-                _fv = None
-            if _v and _fv is not None and abs(_fv - float(_v)) < 1e-6:
-                self.lbl_hv_manual.configure(
-                    text=marked('reg', u'当前登记值 %.0f V（已落盘，'
-                                       u'会写进数据头）' % float(_v)),
-                    fg=sem_fg('reg'))
-            elif _fv is not None:
-                self.lbl_hv_manual.configure(
-                    text=marked('reg', u'⚠ 文本框 %.0f V 尚未确认 —— 点「确认默认值」'
-                                       u'才写盘；现在数据头用的仍是 %s'
-                                % (_fv, (u'%.0f V' % _v) if _v else u'（无）')),
-                    fg=C_WARN)
-            else:
-                self.lbl_hv_manual.configure(
-                    text=marked('reg', u'未登记：请填面板实际高压（例 -1000）'
-                                       u'后点「确认默认值」'), fg=C_BAD)
-        except Exception:                           # noqa: BLE001
-            pass
+        self._render_hv_region()
 
     def _ask_hv_manual(self, what='本次采集'):
         """Local 手动增压时登记「本次实际高压」→ (是否继续, 值 V)。
@@ -2619,89 +2652,21 @@ class App:
             else:
                 self._log(u'模式未生效 → 采集会被模式闸门拦下，请重新选择', 'err')
 
-        local = (h == 'local')
         # ★ 2026-10-20：置灰不再直接 configure（那样会被 _apply_busy_ui 刷回去，
         #   两个来源打架）。改成让 gate 判据决定，这里只强制重算一次。
         self._busy_ui_state = None
         self._apply_busy_ui()
-        # ★ 2026-10-20：增压方式变了 ⇒ 「面板实际高压」输入行的可用态与回显跟着变
-        self._sync_hv_manual_ui()
-        if getattr(self, 'lbl_hv_mode', None) is not None:
-            try:
-                if local:
-                    _hvreg = None
-                    if sp_optics is not None:
-                        try:
-                            _hvreg = sp_optics.get_hv_manual()
-                        except Exception:        # noqa: BLE001
-                            _hvreg = None
-                    _t = (u'⚠ 增压方式 = Local（手动）：程序设不动也读不到高压；'
-                          + (u'已登记实际高压 %.0f V（写进数据头、参与基线核对）。' % _hvreg
-                             if _hvreg else
-                             u'「尚未登记」实际高压 → 数据头里的 HV 不可信，'
-                             u'任务启动时会再问一次。'))
-                else:
-                    _t = u'增压方式 = Remote（程序控压）：高压经 AUX2 设定，可读回核对。'
-                self.lbl_hv_mode.configure(text=_t,
-                                           fg=(C_WARN if local else sem_fg('note')))
-            except Exception:                        # noqa: BLE001
-                pass
-        # 登记值 → ② reg（带登记时间）；选择后果 → ⑥ note。两类分开显示，
-        # 免得"人选的值"和"程序补的说明"混成一团（2026-10-09 风格统一第五批）。
-        if getattr(self, 'lbl_mode_reg', None) is not None:
-            try:
-                # ★ 登记行显示的是**界面当前选中的值**（t / h），不是再去盘上读一遍。
-                #   原来这里读 sp_optics.trig_mode_text() / hv_mode_text() —— 那是**盘上的值**。
-                #   两者平时一致（页面初始化时 var 就是从 acq_mode() 灌进来的；
-                #   改选项时 save=True 先存盘再显示），但 save=False 的两处
-                #   （页面构建收尾、测试注入）会不一致：界面选了 Local，
-                #   登记行却显示盘上的 Remote —— 显示与选择脱节。
-                #   ⇒ "选了什么"归控件，"什么时候登记的"才归盘（下面的 _ts）。
-                if sp_optics:
-                    def _lab19f(table, key, fb):
-                        for _k, _lab in table:
-                            if _k == key:
-                                return _lab
-                        return fb
-                    _tm = _lab19f(sp_optics.TRIG_MODES, t,
-                                  '模式 B · 内部自触发（AUX1）')
-                    _hm = _lab19f(sp_optics.HV_MODES, h,
-                                  'Remote · 程序控压（AUX2）')
-                else:
-                    _tm = ('模式 B · 内部自触发（AUX1）' if t == 'B'
-                           else '模式 A · 外部 TTL 边沿触发')
-                    _hm = ('Remote · 程序控压（AUX2）' if h == 'remote'
-                           else 'Local · 面板电位器手动')
-                try:                                 # 登记时间来自 光学条件.json
-                    _ts = sp_optics.load().get('updated') or ''
-                except Exception:                    # noqa: BLE001
-                    _ts = ''
-                # ★ 2026-10-20（fun）：Local 时把**登记的实际高压**一并显示 ——
-                #   它是数据头 HV 的来源，藏在别处就等于没登记。
-                _hvbit = ''
-                if h == 'local':
-                    try:
-                        _vreg = sp_optics.get_hv_manual()
-                    except Exception:                # noqa: BLE001
-                        _vreg = None
-                    _hvbit = u'　|　实际高压 = %s' % (u'%.0f V' % _vreg if _vreg
-                                                     else u'未登记')
-                self.lbl_mode_reg.configure(
-                    text=marked('reg', '触发 = %s　|　增压 = %s%s　（登记于 %s）'
-                                % (_tm, _hm, _hvbit, _ts or '—')))
-            except Exception:                        # noqa: BLE001
-                pass
-        if getattr(self, 'lbl_mode_note', None) is not None:
-            try:
-                _tn = ('模式 B 无物理零点 ⇒ 时间轴只能比较相对时间，不能据此下寿命结论'
-                       if t == 'B' else
-                       '⚠ 模式 A 采集路径尚未上机验证 —— 当前只登记，实际采集仍走模式 B')
-                _hn = ('Remote 下高压经 AUX2 设定并可回读核对，数据头里的 HV 可信'
-                       if h == 'remote' else
-                       'Local 下程序读不到真实高压 ⇒ 数据头里的 HV 不可信，高压按钮已置灰')
-                self.lbl_mode_note.configure(text='· %s\n· %s' % (_tn, _hn))
-            except Exception:                        # noqa: BLE001
-                pass
+        # ★ 2026-10-21：登记时间只在**模式可能变过的时刻**读一次盘并缓存。
+        #   渲染每 120 ms 跑一次，绝不能在渲染里直接 sp_optics.load()（那等于每秒读 8 次文件）。
+        try:
+            self._mode_reg_ts = (sp_optics.load().get('updated') or ''
+                                 if sp_optics is not None else '')
+        except Exception:                        # noqa: BLE001
+            pass
+        # ★ 2026-10-21：增压方式变了 ⇒ 「面板实际高压」输入行、高压显示、登记行、
+        #   说明行全部跟着变。口径统一由 sp_uistate.render_hv_mode_region 决定，
+        #   这里只负责触发一次渲染（以前是四个地方各自 configure，口径会打架）。
+        self._render_hv_region()
 
     # ---------- 标签页③-2：数据与维护组 · 日志与诊断 ----------
     def _build_tab_diag(self):
@@ -3430,52 +3395,14 @@ class App:
         ★ 2026-10-20：`local=True`（面板手动增压）时**不能按 AUX2 判工作点** ——
           那时 hv 是登记值而非实测，判"未开/偏离"都会是假结论。改为只报登记值
           并提示"面板拧过请到采集模式页改"。
+
+        ★ 2026-10-21：口径已收敛到 `sp_uistate.render_hv_mode_region` ——
+          这里只负责"把新读到的事实存进快照，然后触发一次渲染"。
+          `local` 参数保留仅为兼容旧调用：口径现在一律由快照里的 `hv_mode` 决定，
+          不再由调用方传进来 —— 那正是"两边各判一套"的根源。
         """
-        txt = ''
-        fg = C_BAD
-        if local:
-            try:
-                _v = float(hv or 0)
-            except (TypeError, ValueError):
-                _v = 0.0
-            if _v:
-                txt = (u'★ Local（面板手动）：高压以登记值 %.0f V 为准 —— '
-                       u'程序读不到实测；面板拧过请先到「采集模式」页改。' % _v)
-                fg = C_WARN
-            else:
-                txt = (u'★ Local（面板手动）：尚未登记实际高压 → 数据头里的 HV 不可信。'
-                       u'请到「采集模式」页填面板读数后点「确认默认值」。')
-                fg = C_BAD
-        else:
-            try:
-                v = float(hv or 0)
-                # ★★ 2026-10-20：判据取 sp_optics.hv_workpoint_state（与后端同源）。
-                #   以前这里用 ±150 V 容差，后端用 ±120 V —— 实测 −880 V 时
-                #   界面打「在工作点 ✅」、后端判「偏离工作点」并在数据头标红，
-                #   用户按绿灯往下扫，出来的数据后端认为不可比。
-                if sp_optics is not None:
-                    _st, _txt = sp_optics.hv_workpoint_state(v)
-                else:                            # 极端降级（sp_optics 导入失败）
-                    _st = ('off' if abs(v) < 20 else
-                           'ok' if abs(abs(v) - 1000) < 120 else 'off_point')
-                    _txt = '高压 %.0f V' % v
-                if _st == 'off':
-                    txt = ('★ 高压未开（0 V）—— PMT 无增益，现在测到的全是暗噪声。'
-                           '扫描前请：电源拨 Remote → AUX2 设 7.24（→ −1000 V）→ 等 ≥1.2 秒')
-                    fg = C_BAD
-                elif _st == 'ok':
-                    txt = _txt
-                    fg = C_OK if u'✅' in txt else C_SUB
-                else:
-                    txt = '⚠ ' + _txt
-                    fg = C_BAD
-            except (TypeError, ValueError):
-                txt = ''
-                fg = C_SUB
-        try:
-            self.lbl_hv_warn.config(text=txt, fg=fg)
-        except Exception:                    # noqa: BLE001
-            pass
+        self._sr_hv = hv
+        self._render_hv_region()
 
     def _fill_sr430(self, ev):
         """用仪器读回值刷新面板"""
@@ -3490,23 +3417,16 @@ class App:
         if a1:
             self.var_aux1.set(a1)
         a2 = (vals.get('AUX2') or '').strip()
-        hv = ev.get('hv')
         # ★★ 2026-10-20：Local（面板电位器手动）下 **AUX2 与实际高压无关** ——
         #   照 AUX2 换算显示会把"面板其实在 −1000 V"显示成"高压 0 V"，并误报
         #   「高压未开，现在测到的全是暗噪声」；反过来 AUX2 有残留值时又会显示一个
         #   根本不存在的"高压"。⇒ Local 一律以**登记值**为准，并写明程序读不到实测。
-        if self._is_local_mode():
-            try:
-                _vreg = sp_optics.get_hv_manual() if sp_optics is not None else None
-            except Exception:                    # noqa: BLE001
-                _vreg = None
-            self.lbl_aux2.config(
-                text=(u'登记值 %.0f V（面板手动）' % _vreg) if _vreg
-                else u'未登记（面板手动）')
-            self._refresh_hv_warn(_vreg, local=True)
-        else:
-            self.lbl_aux2.config(text='%s V → 高压 %.0f V' % (a2 or '—', hv or 0))
-            self._refresh_hv_warn(hv, local=False)
+        # ★ 2026-10-21：上面这条口径（连同 AUX2 显示、工作点告警）已收进
+        #   sp_uistate.render_hv_mode_region。这里只把读回值存进快照、触发一次渲染 ——
+        #   不再自己拼文本、自己 configure（那是"两边各判一套"的根源）。
+        self._sr_aux2 = a2
+        self._sr_hv = ev.get('hv')
+        self._render_hv_region()
         # 仪器状态行（点「读取配置」时刷新；字段含义见 SR430_通信与参数实测.md）
         scan = (vals.get('SCAN') or '').strip()
         locl = (vals.get('LOCL') or '').strip()
@@ -3694,6 +3614,10 @@ class App:
             #   幂等 + 状态翻转才动手，所以放在这里最省心：任何任务开始/结束都不用
             #   记着去改按钮（那种写法一定会漏），见 _apply_busy_ui。
             self._apply_busy_ui()
+            # ★ 2026-10-21：同一套机制推广到「高压 + 采集模式」区 ——
+            #   快照 → 渲染表 → 差异缓存，所以放这里最省心：任何事件改了事实，
+            #   界面都会自己跟上，不用记着在哪个分支补一句刷新。见 _render_hv_region。
+            self._render_hv_region()
             # ★ 兜底存活探测（2026-10-08）：接收线程若因意外异常结束，
             #   EOF 那条路就走不到，界面会一直以为还连着。每 120 ms 查一次很便宜。
             if (self.sock is not None and not self._sock_lost

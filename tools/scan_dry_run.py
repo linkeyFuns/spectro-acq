@@ -375,6 +375,7 @@ ANCHORS = [
     ('34j/k', 'sp_gui.py', '三组页签、Local 高压按钮 gate'),
     ('35', 'py32/sp_worker.py', 'do_scan 逐点落盘 + resume_from'),
     ('41', 'sp_gui.py', '_on_cmd_end 覆盖 mon/once；do_hv 查 _instr_busy'),
+    ('41i', 'sp_uistate.py', '界面高压判据与后端同源（显示口径收敛处）'),
     ('45', 'sp_gui.py', '事件分派表：每种后端事件都有 handler'),
     ('45', 'py32/sp_worker.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
     ('45', 'py32/spectro_daemon.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
@@ -4541,7 +4542,7 @@ def main():
 
     # --- 41g/g2 生产文件里不再有裸分钟级时间戳 ---
     _src41 = {}
-    for _f41n in ('sp_gui.py', 'py32/spectro_console.py',
+    for _f41n in ('sp_gui.py', 'sp_uistate.py', 'py32/spectro_console.py',
                   'py32/sp_wavelength_cal.py', 'py32/sp_worker.py',
                   'py32/spectro_daemon.py'):
         _src41[_f41n] = src(_f41n)
@@ -4574,8 +4575,12 @@ def main():
           'self._reg_busy_btn(_b, gate=self._hv_buttons_gated)' in _g41)
 
     # --- 41i 界面不再自己写高压阈值 / 活时间不再恒按 BWTH=16 算 ---
+    # ★ 2026-10-21：界面判据已从 sp_gui.py 搬进 sp_uistate.py（显示口径收敛），
+    #   所以"界面侧"= sp_gui + sp_uistate 两份一起查 —— 判据仍必须与后端同源，
+    #   两边都不许再自己写阈值。
+    _ui41 = _g41 + _src41['sp_uistate.py']
     check('41i 界面高压判据改调 sp_optics（旧的 <150 已删除）',
-          'hv_workpoint_state' in _g41 and '< 150' not in _g41)
+          'hv_workpoint_state' in _ui41 and '< 150' not in _ui41)
     check('41i 后端高压判据同源（旧的 <120 已删除）',
           'hv_workpoint_state' in _src41['py32/sp_worker.py']
           and '1000) < 120' not in _src41['py32/sp_worker.py'])

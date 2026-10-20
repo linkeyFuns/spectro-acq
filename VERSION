@@ -1,10 +1,37 @@
-1.19.1-rc6
+1.19.1-rc7
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.19.1-rc7（2026-10-21 · GUI 显示逻辑收敛：事实快照 + 渲染表（P0+P1 试点））
+  · ★ 需求（fun）：「整理一下 gui 的显示逻辑，先列出有哪些元素，然后该如何统一实现，
+    先确定框架」。盘点结果：sp_gui.py 4881 行 / 147 方法 / **92 处散落 .configure()**，
+    同一事实（"当前高压是多少"）在三四个地方各算一遍、各写一次控件。
+  · 框架（单向数据流，沿用 _apply_busy_ui 已验证的机制）：
+      事实源（后端事件 / 盘上 sp_optics / 用户输入）
+        → UiState 快照（一处归约，口径唯一）
+        → render_*() 纯映射（控件 → 文本 / 颜色 / 可用态）
+        → 差异缓存（只在变化时 configure，幂等）
+    触发：_drain 里每 120 ms 兜底刷一次 + 状态变化处立刻调一次。
+  · 新增 sp_uistate.py（纯标准库、不 import tkinter）：UiState（只装事实）
+    + hv_field_check()（校验规则唯一来源）+ render_hv_mode_region()（8 个控件）。
+  · P1 试点范围（「高压 + 采集模式」区 8 个控件）：lbl_aux2 / lbl_hv_warn /
+    lbl_hv_manual / lbl_hv_mode / lbl_mode_reg / lbl_mode_note / ent_hv_manual /
+    btn_hv_manual —— 这 8 个现在**只由渲染表写**，sp_gui 内零残留 configure。
+    原四处各自 configure（_sync_hv_mode / _sync_hv_manual_ui / _refresh_hv_warn /
+    _fill_sr430）改为"存事实 + 触发渲染"。
+  · 顺带收口：_hv_manual_from_field 的校验委托给 sp_uistate.hv_field_check；
+    「确认默认值」的瞬时回显改为由渲染表按同一份校验规则自己显示原因
+    （非数字/超限会直接写在回显行上，不再只进日志、也不再下一帧就被刷掉）。
+  · 新不变式：Remote 未读回（hv_meas=None）⇒ 不置评，不把"没数据"当"高压 0 V"。
+  · 测试：gui_smoke 新增第 10 节（sp_uistate 纯函数单测，10 条，不建窗口即可断言）；
+    scan_dry_run 41i 锚点改为 sp_gui + sp_uistate 合查，sp_uistate.py 登记进 ANCHORS。
+  · 打包：build_dist 的 ROOT_PY 加入 sp_uistate.py（import 闭包守卫已认到）。
+  · 光学件 / 进度·日志·自检·基线 等其余区留待 P2/P3（框架已就位，加区 = 加字段 +
+    加一个 render_*）。
+
 1.19.1-rc6（2026-10-20 · Local 手动增压：弹框 → 界面控件 + 修 Local 假高压显示）
   · ★ 需求（fun）：「光谱手动增压的表示方式更改一下，GUI 里面应该有一个文本框输入，
     然后有一个按钮确认默认值，全面检查一下 gui 的显示逻辑」。

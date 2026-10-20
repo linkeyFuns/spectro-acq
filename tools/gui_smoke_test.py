@@ -1422,7 +1422,68 @@ def main():
         except Exception:                              # noqa: BLE001
             pass
 
-    ok = ok and scan_ok
+    # ================= 10) 显示口径收敛：sp_uistate 纯函数单测 =================
+    # ★ 2026-10-21：显示口径收进纯函数后的**最大好处** —— 口径可以脱离 Tk 直接断言，
+    #   不用真建一个窗口、也不用真的去点按钮。下面这几条正是历史上真坏过、
+    #   或最容易被后人改坏的不变式。
+    print('\n10) 显示口径（sp_uistate 纯函数，不建窗口即可断言）…')
+    _s10 = [True]
+
+    def chk10(good, what):
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _s10[0] = _s10[0] and bool(good)
+
+    try:
+        import sp_uistate
+
+        # ① Local 下 AUX2 完全不参与显示（修前 bug：面板 −1000 V 被显示成"高压 0 V"）
+        _r = sp_uistate.render_hv_mode_region(
+            sp_uistate.UiState(hv_mode='local', hv_disk=-1000.0,
+                               aux2='0.000', hv_meas=0))
+        chk10(u'登记值 -1000 V' in _r['lbl_aux2'][0],
+              'Local：AUX2=0 时仍显示登记值｜%s' % (_r['lbl_aux2'][0],))
+        chk10(u'未开' not in _r['lbl_hv_warn'][0],
+              'Local：不因 AUX2=0 误报「高压未开」｜%s' % (_r['lbl_hv_warn'][0][:40],))
+
+        # ② Remote 下按 AUX2 实测换算（不能把这条也改坏）
+        _r2 = sp_uistate.render_hv_mode_region(
+            sp_uistate.UiState(hv_mode='remote', aux2='7.244', hv_meas=-1000.0))
+        chk10(u'-1000' in _r2['lbl_aux2'][0],
+              'Remote：按 AUX2 换算显示｜%s' % (_r2['lbl_aux2'][0],))
+
+        # ③ 还没读过（hv_meas=None）⇒ 不置评："没数据"不等于"高压是 0 V"
+        _r3 = sp_uistate.render_hv_mode_region(
+            sp_uistate.UiState(hv_mode='remote', hv_meas=None))
+        chk10(_r3['lbl_hv_warn'][0] == u'',
+              'Remote 未读回 ⇒ 不置评（不误报未开）｜%r' % (_r3['lbl_hv_warn'][0],))
+
+        # ④ 校验规则唯一来源（空 / 非数字 / 超限 / 高压恒为负）
+        chk10(sp_uistate.hv_field_check('')[0] is False, '校验：空 → 拒')
+        chk10(sp_uistate.hv_field_check('abc')[0] is False, '校验：非数字 → 拒')
+        chk10(sp_uistate.hv_field_check('-2000')[0] is False, '校验：超 PMT 上限 → 拒')
+        _ok4, _v4, _e4 = sp_uistate.hv_field_check('1000')
+        chk10(_ok4 and abs(_v4 + 1000.0) < 1e-6,
+              '校验：填 1000 也按 −1000 记（高压恒为负）｜%s' % (_v4,))
+
+        # ⑤ 文本框改了但没确认 ⇒ 必须说"尚未确认"（写进数据头的是盘上那个）
+        _r5 = sp_uistate.render_hv_mode_region(
+            sp_uistate.UiState(hv_mode='local', hv_disk=-1000.0,
+                               hv_field_raw='-950'))
+        chk10(u'尚未确认' in _r5['lbl_hv_manual'][0],
+              '文本框 −950 与盘上 −1000 不一致 ⇒ 提示尚未确认｜%s'
+              % (_r5['lbl_hv_manual'][0][:46],))
+
+        # ⑥ 渲染结果是**可比较的标量** ⇒ 能直接当差异缓存的签名（幂等的前提）
+        _a = sp_uistate.render_hv_mode_region(
+            sp_uistate.UiState(hv_mode='local', hv_disk=-1000.0))
+        _b = sp_uistate.render_hv_mode_region(
+            sp_uistate.UiState(hv_mode='local', hv_disk=-1000.0))
+        chk10(_a == _b, '同事实 ⇒ 渲染结果可比较（差异缓存靠它省掉重复写控件）')
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10 节执行异常：%s' % _e)
+        _s10[0] = False
+
+    ok = ok and scan_ok and _s10[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

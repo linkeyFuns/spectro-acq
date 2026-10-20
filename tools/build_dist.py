@@ -36,6 +36,7 @@ ROOT_PY = [
     'sp_gui.py', 'sp_style.py', 'sp_optics.py', 'sp_config.py', 'sp_log.py',
     'wl_cal.py',              # 波长标定修正表（2026-10-19；界面与后端共用）
     'sp_curve.py',            # 曲线几何/刻度/折线的纯计算（2026-10-20；GUI 与 SVG 导出共用）
+    'sp_uistate.py',          # 界面事实快照与显示口径（2026-10-21；收敛散落的 configure）
 ]
 
 # ---- 32 位侧：只拷这些运行时脚本（其余是一次性诊断，不进包）----
