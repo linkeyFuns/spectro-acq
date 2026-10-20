@@ -272,86 +272,33 @@ def grating_fit_note(g, nm0, nm1):
                    % (g, GRATING_BLAZE.get(g, 0), lo, hi, why))
 
 
-def _nice_step(span, target):
-    """给坐标轴挑一个好看的刻度间隔（1/2/2.5/5 × 10^n）。"""
-    if span <= 0:
-        return 1.0
-    raw = span / float(target)
-    mag = 10.0 ** math.floor(math.log10(raw))
-    for m in (1.0, 2.0, 2.5, 5.0, 10.0):
-        if raw <= m * mag:
-            return m * mag
-    return 10.0 * mag
-
-
-def _nice_step_for_width(span, px, per_label=44):
-    """★ 2026-10-07：按**画布实际像素宽**挑刻度间隔，避免刻度数字互相叠字。
-
-    fun 反馈"波长刻度和标签文字重叠"。原来固定 `_nice_step(span, 8)`（目标 8 个刻度），
-    但画布只有 200 px 宽时，8 个标签必然挤在一起。
-    现在按"每个标签至少占 per_label 像素"反推最大可放几个：
-      max_labels = max(2, 可用宽 // 每标签宽)
-      step = _nice_step(span, max_labels)   —— 再向上取整到 1/2/2.5/5×10^n
-    这样窄画布自动少画几个刻度，宽画布照旧密集。
-    """
-    if span <= 0 or px <= 0:
-        return 1.0
-    usable = max(60.0, float(px) - 24.0)      # 24 = 左右留白
-    n = int(usable // float(per_label))
-    n = max(2, min(12, n))# 至少 2 个，最多 12 个
-    return _nice_step(span, n)
-
-
-# ============ 曲线几何常量（画图与"几何回归测试"共用同一份）============
-# ★ 2026-10-08：这些数字原来直接写死在 App._curve_redraw 里，
-#   而 tools/check_curve_text.py 是**照着公式另抄了一遍**去验证的 ——
-#   公式改了、抄的那份没跟着改，验证照样全绿，等于没验。
-#   现在抽成模块常量 + curve_geom() 纯函数：绘制代码和验证脚本引用**同一份**，
-#   几何一旦被改坏，验证会立刻失败（而不是安静地继续打印"全部通过"）。
-CURVE_PAD = (68, 16, 14, 40)     # 左 / 右 / 上 / 下 内边距
-CURVE_EDGE_GUARD = 14            # 刻度离左右边界小于它 → 换锚点（防被框切掉）
-CURVE_TICK_DY = 6                # x 刻度数字在轴线下方的偏移
-CURVE_TITLE_DY = 22              # 轴标题单独占底部一行（与刻度分开，防叠字）
-CURVE_YLABEL_DX = 6              # y 轴数字与轴线之间的间隙
-CURVE_LABEL_H = 10               # 单行文字包围盒高度（8 px 字号 + 余量）
-CURVE_CHAR_W = 4.5               # 保守字宽（用于估算包围盒，宁可估宽不估窄）
-# ★ 2026-10-13（fun："步长小的时候曲线上的点太密集"）：相邻数据点的像素间距
-#   小于它时不再逐点画圆点（0.01 nm 步长下 100 nm 有一万个点，逐点画圆必然糊成
-#   一片、且每 tick 重画上万个圆会卡），改为只高亮"当前测量点"；
-#   间距足够时才逐点画小圆点（保留每点可见的细节）。
-CURVE_MARKER_MIN_GAP = 6         # 逐点画圆点的最小像素间距（px）
-
-
-def curve_geom(w, h, nm0, nm1, vmax, xlabel='波长 (nm)', vmin=0.0):
-    """纯几何：画布尺寸 + 数据范围 → "数据 → 像素"映射与刻度间隔。
-
-    只看数值、不碰任何控件，所以能在无界面环境里被验证脚本直接调用。
-    """
-    if nm1 <= nm0:
-        nm1 = nm0 + 1.0
-    pad_l, pad_r, pad_t, pad_b = CURVE_PAD
-    x0, y0, x1, y1 = pad_l, pad_t, w - pad_r, h - pad_b
-    vtop = max(vmax * 1.12, 1.0)
-    # ★ 2026-10-13（fun："显示值留下负值，扣除基底可能有负"）：
-    #   扣暗本底后的 cps 完全可能为负（本底是估计值，统计涨落会越过 0）。
-    #   旧 sy() 把负值一律钳到底部轴线 ⇒ 负值贴边成一条线、看不出大小。
-    #   现在下界 vbot 也随数据最小值下探（仅当真有负值时才低于 0）；
-    #   vmin=0（默认）时 vbot=0、span=vtop，与旧行为逐像素一致。
-    vbot = min(vmin * 1.12, 0.0)
-    span = vtop - vbot
-    if span <= 0:
-        span = 1.0
-
-    def sx(nm):
-        return x0 + (nm - nm0) / (nm1 - nm0) * (x1 - x0)
-
-    def sy(v):
-        return y1 - (max(min(v, vtop), vbot) - vbot) / span * (y1 - y0)
-
-    return dict(w=w, h=h, x0=x0, y0=y0, x1=x1, y1=y1, nm0=nm0, nm1=nm1,
-                vtop=vtop, vbot=vbot, sx=sx, sy=sy, xlabel=xlabel,
-                xstep=_nice_step_for_width(nm1 - nm0, x1 - x0),
-                ystep=_nice_step(span, 5))
+# ★★ 2026-10-20（审查第 16 条第二步）：曲线几何整体搬到 sp_curve.py
+#   （纯数值、不碰 tkinter）。这里按名导入，**本文件其余代码一行都不用改**，
+#   同时 tools/check_curve_text.py 的 `sp_gui.CURVE_PAD` 之类引用继续有效。
+#   新增几何能力请改 sp_curve.py，别在这里加副本。
+from sp_curve import (          # noqa: E402,F401  几何唯一来源
+    CURVE_PAD,
+    CURVE_EDGE_GUARD,
+    CURVE_TICK_DY,
+    CURVE_TITLE_DY,
+    CURVE_YLABEL_DX,
+    CURVE_LABEL_H,
+    CURVE_CHAR_W,
+    CURVE_MARKER_MIN_GAP,
+    curve_geom,
+    flat_polyline,
+    info_line,
+    marker_circles,
+    nearest_point,
+    nice_step,
+    nice_step_for_width,
+    peak_point,
+    polyline_points_svg,
+    tick_anchor,
+    x_ticks,
+    y_ticks,
+)
+import sp_curve                 # noqa: E402  需要模块对象本身（sp_curve.xxx）
 
 
 def _fmt_dur(sec):
@@ -1890,32 +1837,22 @@ class App:
         _vals = [v for _n, v in S['pts']]
         vmax = max(_vals, default=0.0)
         vmin = min(_vals, default=0.0)      # ★ 2026-10-13：允许负值（扣本底可能为负）
-        g = curve_geom(w, h, nm0, nm1, vmax, S['xlabel'], vmin)
+        g = sp_curve.curve_geom(w, h, nm0, nm1, vmax, S['xlabel'], vmin)
         # ★ 2026-10-13：相邻点像素间距决定 marker 画法 —— 太密就只高亮当前点。
         _gap = (g['x1'] - g['x0']) / max(len(S['pts']) - 1, 1)
         g.update(pts=S['pts'], cv=cv, xfmt=S['xfmt'], src=src,
-                 dense=_gap < CURVE_MARKER_MIN_GAP)
+                 dense=_gap < sp_curve.CURVE_MARKER_MIN_GAP)
         return g
 
     @staticmethod
     def _curve_yticks(L):
-        """y 轴刻度值：以 0 为锚向两侧展开（2026-10-13 起 vbot 可能为负）。
+        """y 轴刻度值（★ 2026-10-20 起只是 sp_curve.y_ticks 的薄转发）。
 
         Canvas 与 SVG 导出共用这一份，保证屏幕与导出的刻度一致；
         0 基线（扣本底后的零点）一定是刻度点，绘制时画成实线。
         vbot=0（无负值）时退化为 [0 … vtop]，与旧行为一致。
         """
-        ys = L['ystep']
-        out = [0.0]
-        v = ys
-        while v <= L['vtop'] + 1e-9:
-            out.append(v)
-            v += ys
-        v = -ys
-        while v >= L['vbot'] - 1e-9:
-            out.append(v)
-            v -= ys
-        return out
+        return sp_curve.y_ticks(L)
 
     def _curve_redraw(self, src='scan'):
         """重画曲线（坐标轴 + 网格 + 折线 + 峰值标注）。点数少，整幅重画最简单也最稳。"""
@@ -1928,27 +1865,17 @@ class App:
         self._curve_hover_ids = ()
         L = self._curve_layout(src=src)
         pts = L['pts']
-        # 网格 + 刻度
-        nm = math.ceil(L['nm0'] / L['xstep']) * L['xstep']
-        while nm <= L['nm1'] + 1e-9:
+        # 网格 + 刻度（★ 2026-10-20：刻度值/锚点/间隔都来自 sp_curve，屏幕与导出同源）
+        for nm in sp_curve.x_ticks(L):
             x = L['sx'](nm)
             cv.create_line(x, L['y0'], x, L['y1'], fill=C_LINE)
             # ★ 边缘刻度换个锚点：贴着框的刻度用 'w'/'e' 向内画，
             #   否则半个字被框边切掉（fun 指出"有的文字被框遮住了部分"）。
-            if x - L['x0'] < CURVE_EDGE_GUARD:
-                anc = 'w'                     # 最左：向左让
-                dx = 3
-            elif L['x1'] - x < CURVE_EDGE_GUARD:
-                anc = 'e'                     # 最右：向右让
-                dx = -3
-            else:
-                anc = 'n'
-                dx = 0
+            anc, dx = sp_curve.tick_anchor(x, L)
             cv.create_text(x + dx, L['y1'] + CURVE_TICK_DY, anchor=anc, fill=C_SUB,
                            font=F_CAPTION, text='%g' % round(nm, 6))
-            nm += L['xstep']
         # ★ 2026-10-13：y 刻度以 0 为锚向两侧展开（vbot 可能为负），负值区也有刻度可循。
-        for v in self._curve_yticks(L):
+        for v in sp_curve.y_ticks(L):
             y = L['sy'](v)
             cv.create_line(L['x0'], y, L['x1'], y,
                            fill=C_LINE, dash=None if abs(v) < 1e-9 else (2, 3))
@@ -1968,28 +1895,21 @@ class App:
                        fill=C_SUB, font=F_CAPTION, text=L['xlabel'])
         # 折线 + 数据点
         if pts:
-            flat = []
-            for _nm, _v in pts:
-                flat += [L['sx'](_nm), L['sy'](_v)]
+            flat = sp_curve.flat_polyline(pts, L)
             if len(flat) >= 4:
                 cv.create_line(*flat, fill=C_PRIMARY, width=2, smooth=False)
             # ★ 2026-10-13（fun："步长小的时候曲线上的点太密集"）：
             #   间距不足 CURVE_MARKER_MIN_GAP 时不逐点画圆（会糊成一片），
             #   只高亮"当前测量点"（最新一点，深色实心圆，随扫描移动）；
             #   间距足够时才逐点画小圆点，保留每点可见的细节。
-            if L.get('dense'):
-                _cm, _cv = pts[-1]
-                x, y = L['sx'](_cm), L['sy'](_cv)
+            for x0, y0, x1, y1 in sp_curve.marker_circles(pts, L, L.get('dense')):
                 # 当前点 = C_TEXT 深色实心圆：与蓝线、红峰值圈都区分开，且不新增语义色
-                cv.create_oval(x - 3, y - 3, x + 3, y + 3,
-                               fill=C_TEXT, outline=C_TEXT)
-            else:
-                for _nm, _v in pts:
-                    x, y = L['sx'](_nm), L['sy'](_v)
-                    cv.create_oval(x - 2, y - 2, x + 2, y + 2,
-                                   fill=C_PRIMARY, outline=C_PRIMARY)
+                _cur = L.get('dense')
+                cv.create_oval(x0, y0, x1, y1,
+                               fill=C_TEXT if _cur else C_PRIMARY,
+                               outline=C_TEXT if _cur else C_PRIMARY)
             # 峰值标注
-            pnm, pv = max(pts, key=lambda t: t[1])
+            pnm, pv = sp_curve.peak_point(pts)
             x, y = L['sx'](pnm), L['sy'](pv)
             cv.create_oval(x - 3, y - 3, x + 3, y + 3, outline=C_ERR, width=2)
             cv.create_text(x + 6, y - 6, anchor='sw', fill=C_ERR, font=F_CAPTION,
@@ -2003,11 +1923,8 @@ class App:
         pts = S['pts']
         if not pts:
             return
-        nm, v = pts[-1]
-        pnm, pv = max(pts, key=lambda t: t[1])
         try:
-            S['info'].set('最近点 %s = %.0f cps　｜　峰值 %s @ %.0f cps　｜　已画 %d 点'
-                          % (S['xfmt'] % nm, v, S['xfmt'] % pnm, pv, len(pts)))
+            S['info'].set(sp_curve.info_line(pts, S['xfmt']))
         except Exception:                    # noqa: BLE001
             pass
 
@@ -2018,12 +1935,8 @@ class App:
         if not pts or S['cv'] is None:
             return
         L = self._curve_layout(src=src)
-        best, bd = None, 1e9
-        for nm, v in pts:
-            d = abs(L['sx'](nm) - ev.x)
-            if d < bd:
-                bd, best = d, (nm, v)
-        if best is None or bd > 30:
+        best = sp_curve.nearest_point(pts, L, ev.x)
+        if best is None:
             self._curve_hover_off(src)
             return
         cv = S['cv']
@@ -2057,17 +1970,17 @@ class App:
         o = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" '
              'viewBox="0 0 %d %d">' % (w, h, w, h),
              '<rect x="0" y="0" width="%d" height="%d" fill="%s"/>' % (w, h, C_CARD)]
-        nm = math.ceil(L['nm0'] / L['xstep']) * L['xstep']
-        while nm <= L['nm1'] + 1e-9:
+        # ★ 2026-10-20：刻度与折线都走 sp_curve —— 屏幕（Canvas）和导出（SVG）
+        #   从此不可能再各算一份。
+        for nm in sp_curve.x_ticks(L):
             x = L['sx'](nm)
             o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" '
                      'stroke-width="0.5"/>' % (x, L['y0'], x, L['y1'], C_LINE))
             o.append('<text x="%.1f" y="%.1f" font-size="11" fill="%s" '
                      'text-anchor="middle">%g</text>' % (x, L['y1'] + 14, C_SUB,
                                                          round(nm, 6)))
-            nm += L['xstep']
         # ★ 2026-10-13：y 刻度以 0 为锚向两侧展开（与屏幕一致，vbot 可能为负）。
-        for v in self._curve_yticks(L):
+        for v in sp_curve.y_ticks(L):
             y = L['sy'](v)
             _sw = '1' if abs(v) < 1e-9 else '0.5'      # 0 基线略粗
             o.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" '
@@ -2086,11 +1999,10 @@ class App:
                  'text-anchor="end">cps</text>' % (L['x0'] - 8, L['y0'] - 4, C_SUB))
         pts = L['pts']
         if pts:
-            pts_s = ' '.join('%.2f,%.2f' % (L['sx'](a), L['sy'](b))
-                             for a, b in pts)
             o.append('<polyline fill="none" stroke="%s" stroke-width="1.8" '
-                     'points="%s"/>' % (C_PRIMARY, pts_s))
-            pnm, pv = max(pts, key=lambda t: t[1])
+                     'points="%s"/>' % (C_PRIMARY,
+                                        sp_curve.polyline_points_svg(pts, L)))
+            pnm, pv = sp_curve.peak_point(pts)
             x, y = L['sx'](pnm), L['sy'](pv)
             o.append('<circle cx="%.2f" cy="%.2f" r="4" fill="none" stroke="%s" '
                      'stroke-width="1.5"/>' % (x, y, C_ERR))

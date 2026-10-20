@@ -1,10 +1,28 @@
-1.17.1-rc1
+1.17.2-rc1
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.17.2-rc1（2026-10-20 · 曲线几何抽成 sp_curve.py；屏幕与导出同源）
+  · ★ 需求（fun）：「继续」—— 审查第 16 条的第二步。
+  · 新增 `sp_curve.py`（纯数值，不 import tkinter）：搬走 `CURVE_*` 常量、
+    `nice_step` / `nice_step_for_width` / `curve_geom`，并把原来内联在 GUI 方法里的
+    计算抽成纯函数：`x_ticks` / `tick_anchor` / `y_ticks` / `flat_polyline` /
+    `marker_circles` / `peak_point` / `nearest_point` / `polyline_points_svg` /
+    `info_line`。
+  · `sp_gui` 只做"照着这些数字画"（Canvas 原语 + SVG 字符串），
+    并通过 `from sp_curve import ...` 按名转发 ⇒ 其余 GUI 代码一行没改，
+    `sp_gui.CURVE_PAD` 之类旧引用继续有效。
+  · 收益：① 屏幕（Canvas）与导出（SVG）**不可能再各算一份**刻度/折线；
+    ② `check_curve_text.py` 直接 import sp_curve，几何验证不再依赖 tkinter；
+    ③ `App` 少约 120 行。
+  · `check_curve_text` 元断言升级：常量必须在 sp_curve 且 sp_gui 仍转发；
+    Canvas 与 SVG 都要走 `sp_curve.x_ticks/y_ticks`（≥2 处）；
+    GUI 里不许再有自算的 `math.ceil(L[...])` 刻度起点。
+  · `build_dist.ROOT_PY` 加入 `sp_curve.py`（清单守卫随即覆盖它）。
+
 1.17.1-rc1（2026-10-20 · GUI 事件改分派表；顺手接上被漏掉的 mono 事件）
   · ★ 需求（fun）：「16 继续」—— 审查第 16 条的第一步。
   · `_handle`（约 370 行、18 类事件的 if/elif 链）拆成 **事件分派表 + 20 个

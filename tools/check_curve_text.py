@@ -31,27 +31,33 @@ import sys
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
 
+# ★ 2026-10-20（审查第 16 条第二步）：曲线几何搬到 sp_curve.py（纯数值、不依赖
+#   tkinter）。这里改成**直接 import sp_curve** —— 几何验证不再需要带 tkinter 的
+#   64 位 Python，32 位也能跑。sp_gui 仍然导入（下面的元断言要读它的源码），
+#   但它只是"转发层"，真正的实现在 sp_curve。
+import sp_curve
+
 try:
     import sp_gui
 except ImportError as e:
     raise SystemExit('[SKIP/FAIL] 无法导入 sp_gui（需要带 tkinter 的 64 位 Python）：%s' % e)
 
-# ---- 真实几何：常量与纯函数都来自 sp_gui ----
-CURVE_PAD = sp_gui.CURVE_PAD
-EDGE_GUARD = sp_gui.CURVE_EDGE_GUARD
-TICK_DY = sp_gui.CURVE_TICK_DY
-TITLE_DY = sp_gui.CURVE_TITLE_DY
-YLABEL_DX = sp_gui.CURVE_YLABEL_DX
-TICK_H = sp_gui.CURVE_LABEL_H
-CHAR_W = sp_gui.CURVE_CHAR_W          # 唯一属于"测试自己的近似"
+# ---- 真实几何：常量与纯函数都来自 sp_curve（唯一来源）----
+CURVE_PAD = sp_curve.CURVE_PAD
+EDGE_GUARD = sp_curve.CURVE_EDGE_GUARD
+TICK_DY = sp_curve.CURVE_TICK_DY
+TITLE_DY = sp_curve.CURVE_TITLE_DY
+YLABEL_DX = sp_curve.CURVE_YLABEL_DX
+TICK_H = sp_curve.CURVE_LABEL_H
+CHAR_W = sp_curve.CURVE_CHAR_W        # 唯一属于"测试自己的近似"
 
 # ---- 测试用的数据范围（与 sp_gui 里扫描曲线的默认量程一致）----
 NM0, NM1, VMAX = 400.0, 700.0, 12000.0
 
 
 def layout(w, h):
-    """真实几何：sp_gui.curve_geom（不是抄本）。"""
-    return sp_gui.curve_geom(w, h, NM0, NM1, VMAX, '波长 nm')
+    """真实几何：sp_curve.curve_geom（不是抄本）。"""
+    return sp_curve.curve_geom(w, h, NM0, NM1, VMAX, '波长 nm')
 
 
 def texts_of(L):
@@ -124,19 +130,27 @@ def ck(cond, name, detail=''):
                          ('（%s）' % detail) if detail else ''))
 
 
-print('== 曲线文字几何验证（几何取自 sp_gui 真实实现）==')
+print('== 曲线文字几何验证（几何取自 sp_curve 真实实现）==')
 
 # ---- 元断言：产品代码里必须还留着这些常量/函数，且绘制代码引用它们 ----
 _src = open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+_cur = open(os.path.join(BASE, 'sp_curve.py'), encoding='utf-8').read()
 for _n in ('CURVE_PAD', 'CURVE_EDGE_GUARD', 'CURVE_TICK_DY', 'CURVE_TITLE_DY',
            'CURVE_YLABEL_DX', 'CURVE_LABEL_H', 'CURVE_CHAR_W', 'curve_geom'):
-    ck(hasattr(sp_gui, _n), 'sp_gui 仍导出 %s（否则本验证会静默失效）' % _n)
+    ck(hasattr(sp_curve, _n), 'sp_curve 仍导出 %s（唯一来源，否则本验证会静默失效）' % _n)
+    ck(hasattr(sp_gui, _n), 'sp_gui 仍转发 %s（GUI 侧代码与旧引用不破）' % _n)
 ck('curve_geom' in _src and '_curve_layout' in _src
-   and 'curve_geom(w, h, nm0, nm1, vmax' in _src.replace('\n', ' ').replace('  ', ' '),
-   'App._curve_layout 确实调用模块级 curve_geom（没有另起一份公式）')
+   and 'sp_curve.curve_geom(w, h, nm0, nm1, vmax' in _src.replace('\n', ' ').replace('  ', ' '),
+   'App._curve_layout 调用 sp_curve.curve_geom（没有另起一份公式）')
 ck("L['y1'] + CURVE_TICK_DY" in _src and "L['y1'] + CURVE_TITLE_DY" in _src
    and "L['x0'] - CURVE_YLABEL_DX" in _src,
    '绘制代码引用常量而不是写死 6 / 22 / -6（常量没被架空）')
+# 屏幕与导出必须共用同一份刻度/折线计算（2026-10-20 抽出 sp_curve 的全部理由）
+ck('sp_curve.x_ticks(L)' in _src and 'sp_curve.y_ticks(L)' in _src
+   and _src.count('sp_curve.x_ticks(L)') >= 2,
+   'Canvas 与 SVG 导出都从 sp_curve 取刻度（不再各算一份）')
+ck('math.ceil(L[' not in _src, 'GUI 里不再有自算的刻度起点（已收口到 sp_curve.x_ticks）')
+ck('from sp_curve import' in _src, 'sp_gui 从 sp_curve 导入几何（转发层）')
 
 print()
 for w, h in ((200, 100), (320, 182), (500, 200), (760, 300)):
@@ -156,17 +170,17 @@ wide = len([1 for t in texts_of(layout(760, 300)) if t[0].startswith('x:')])
 print('200px → %d 个刻度；760px → %d 个' % (narrow, wide))
 ck(narrow < wide, '窄画布刻度更少', '%d < %d' % (narrow, wide))
 # 直接对真实函数下断言，而不是通过渲染结果间接推断
-ck(sp_gui._nice_step_for_width(300.0, 200 - CURVE_PAD[0] - CURVE_PAD[1])
-   > sp_gui._nice_step_for_width(300.0, 760 - CURVE_PAD[0] - CURVE_PAD[1]),
-   '_nice_step_for_width 本身随像素宽单调变化（真实函数）')
+ck(sp_curve.nice_step_for_width(300.0, 200 - CURVE_PAD[0] - CURVE_PAD[1])
+   > sp_curve.nice_step_for_width(300.0, 760 - CURVE_PAD[0] - CURVE_PAD[1]),
+   'nice_step_for_width 本身随像素宽单调变化（真实函数）')
 
 print()
 print('== 负值场景（fun 2026-10-13：扣暗本底后 cps 可能为负，负值必须可见）==')
-_g = sp_gui.curve_geom(500, 200, 400.0, 700.0, 5000.0, '波长 nm', -3000.0)
+_g = sp_curve.curve_geom(500, 200, 400.0, 700.0, 5000.0, '波长 nm', -3000.0)
 ck(_g['vbot'] < 0, '有负值时 vbot<0（Y 轴下探容纳负值）', 'vbot=%g' % _g['vbot'])
 ck(_g['sy'](-2000.0) < _g['y1'] - 1e-6, '负值点画在底部轴线之上（不再被钳成一条线）',
    'sy(-2000)=%.1f y1=%.1f' % (_g['sy'](-2000.0), _g['y1']))
-_yticks = sp_gui.App._curve_yticks(_g)
+_yticks = sp_curve.y_ticks(_g)
 ck(0.0 in _yticks and any(t < 0 for t in _yticks),
    'y 刻度以 0 为锚、含负值', str(sorted(_yticks)))
 ck(all(_g['vbot'] - 1e-6 <= t <= _g['vtop'] + 1e-6 for t in _yticks),
