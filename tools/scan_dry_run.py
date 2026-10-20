@@ -4359,6 +4359,38 @@ def main():
           sp_optics.acq_mode() == ('B', 'remote') and sp_optics.get_hv_manual() is None,
           repr((sp_optics.acq_mode(), sp_optics.get_hv_manual())))
 
+    # ---------- 用例 43：第二层"覆盖默认"（2026-10-20 fun：两层填写）----------
+    # 第一层（选 Local 时登记的默认值）由 42 钉住；这里钉第二层：
+    #   任务里显式带 hv_manual 必须**覆盖**默认值（面板临时拧过电位器时用）。
+    print()
+    print('[43] 第二层：任务级 hv_manual 覆盖盘上默认值')
+
+    sp_optics.set_mode('B', 'local', hv_manual=-1000)
+    _w43 = make_worker(FakeInstrument(), tmp)
+    _w43.hv_manual = -880.0            # 第二层：本次实际拧到了 −880
+    _w43._task_mode_begin(u'波长扫描')
+    check('43a 任务级登记优先于盘上默认（−880 生效，不是 −1000）',
+          _w43._hv_manual_eff() == -880.0, 'eff=%r' % (_w43._hv_manual_eff(),))
+    _ml43 = sp_worker.Worker._meta_line(_w43, u'波长扫描（光谱）')
+    check('43a 数据头写本次覆盖值 −880', u'HV=-880V' in _ml43, _ml43[:120])
+
+    _w43b = make_worker(FakeInstrument(), tmp)
+    _w43b._task_mode_begin(u'波长扫描')
+    check('43b 不带任务级登记 → 回落到盘上默认 −1000',
+          _w43b._hv_manual_eff() == -1000.0, 'eff=%r' % (_w43b._hv_manual_eff(),))
+
+    _w43c = make_worker(FakeInstrument(), tmp)
+    _w43c._task_mode_begin(u'波长扫描')
+    _ok43, _hv43 = _w43c._hv_preflight(_w43c._aux2_hv(), u'扫描')
+    check('43c 前置判据也用生效值（Local 默认 −1000 ⇒ 通过，不报未达工作点）',
+          bool(_ok43) and _hv43 == -1000.0, repr((_ok43, _hv43)))
+
+    sp_optics.set_mode('B', 'remote')
+    sp_optics.set_hv_manual('')
+    check('43d 收尾：回到 remote 且清空登记',
+          sp_optics.acq_mode() == ('B', 'remote') and sp_optics.get_hv_manual() is None,
+          repr((sp_optics.acq_mode(), sp_optics.get_hv_manual())))
+
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
     #   而 ★ 断言取的 after 值早于那次写入 ⇒ 全绿放行（这次踩到的正是这个坑）。
@@ -4386,7 +4418,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（42 组用例）')
+    print(' ✓ 全部通过（43 组用例）')
     print('=' * 64)
     return 0
 

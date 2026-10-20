@@ -14,7 +14,7 @@
 |---|---|
 | 起界面（最常用） | `sp_gui.bat`（或发布包里的 `START_GUI.bat`） |
 | 跑全部自检（**不接仪器**，约 1 分钟） | `SELFTEST.bat` |
-| 后端离线干跑（42 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
+| 后端离线干跑（43 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
 | 出谱图 | `tools\plot_spectrum.py --latest`（需隔离环境的 numpy/matplotlib） |
 | 重新打包 | `py32\python.exe tools\build_dist.py` |
 | 核对发布包是否为当前源码 | `py32\python.exe tools\check_dist_drift.py` |

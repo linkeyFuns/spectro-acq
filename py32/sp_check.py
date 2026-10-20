@@ -11,10 +11,13 @@ import os
 import sys
 
 import sp_paths  # 路径唯一来源：DLL 目录由它反推（★ 原先写死了开发机绝对路径）
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_optics  # noqa: E402  AUX2→高压换算的唯一来源（★ 2026-10-20 收敛）
 
 DLL_DIR = sp_paths.DLL_DIR
 # Remote 控压标定系数（2026-09-21 实测：面板 921V @ AUX2 6.67V）
-HV_SCALE = 138.1
+# ★ 2026-10-20：不再本地写 138.1 —— 与界面 / 后端 / 控制台同源
+HV_SCALE = sp_optics.HV_SCALE
 # 期望值
 EXPECT = {
     'grating': 1,           # 光栅 1

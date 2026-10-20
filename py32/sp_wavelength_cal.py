@@ -41,7 +41,8 @@ BASE = sp_paths.BASE                          # ★ 不再写死绝对路径
 DLL_DIR = sp_paths.DLL_DIR
 OUTDIR = sp_paths.SNAP_DIR
 
-HV_SCALE = 138.1
+# ★ 2026-10-20：收敛到 sp_optics（AUX2→高压换算的唯一来源）
+HV_SCALE = sp_optics.HV_SCALE
 T_BIN = 1.3107e-3
 NBINS = 1024
 REC_WINDOW = NBINS * T_BIN

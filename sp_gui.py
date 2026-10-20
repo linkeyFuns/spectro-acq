@@ -74,8 +74,9 @@ except Exception:
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # 本文件在根目录（推荐）；若被放回 py32\ 下也能工作
 BASE = os.path.dirname(_HERE) if os.path.basename(_HERE).lower() == 'py32' else _HERE
+# ★ 2026-10-20：删掉了 WORKER = .../sp_worker.py —— 全仓库无任何引用
+#   （grep 只有定义处），留着只会让人以为 GUI 会直接跑 worker 脚本。
 PY32 = os.path.join(BASE, 'py32', 'python.exe')
-WORKER = os.path.join(BASE, 'py32', 'sp_worker.py')
 
 DAEMON_HOST = '127.0.0.1'
 DAEMON_PORT = 47653
@@ -879,23 +880,25 @@ class App:
         纯粹的值输入与校验（不读模式）—— 因为"切换到 Local"那一刻新模式
         还没落盘，不能靠 acq_mode_strict() 判断该不该问。
         """
+        # 两层填写（fun 2026-10-20）：第一层选 Local 时登记**默认值**（必填、落盘）；
+        # 第二层每次采集启动时再问一次，用来**覆盖默认**。预填值始终取盘上默认值，
+        # 所以第二层多数情况直接回车即可。
+        _reg = None
+        try:
+            _reg = sp_optics.get_hv_manual() if sp_optics is not None else None
+        except Exception:                       # noqa: BLE001
+            _reg = None
         last = default if default is not None else ''
         if not last:
-            try:
-                _reg = sp_optics.get_hv_manual() if sp_optics is not None else None
-                if _reg:
-                    last = '%g' % _reg
-            except Exception:                   # noqa: BLE001
-                last = ''
-        if not last:
-            last = getattr(self, '_hv_manual_last', '') or '-1000'
+            last = ('%g' % _reg) if _reg else (
+                getattr(self, '_hv_manual_last', '') or '-1000')
+        _dflt = (u'\n\n当前默认值（选 Local 时登记）：%.0f V —— 与默认相同直接回车；'
+                 u'本次拧过电位器就改成面板实际读数。' % _reg) if _reg else u''
         v = simpledialog.askstring(
-            '登记实际高压',
-            '增压方式 =「Local（面板电位器手动）」：\n'
-            '程序既设不动、也读不到高压，数据头里的值只会是 AUX2 的残留值。\n\n'
-            '请填%s时电源面板上的实际高压（V）：\n'
-            '（照面板读数填，含符号，例如 -1000）\n\n'
-            '注：这里填的值会存进 光学条件.json，以后不用每次再问。' % what,
+            u'登记实际高压',
+            u'增压方式 =「Local（面板电位器手动）」：\n'
+            u'程序既设不动、也读不到高压，数据头里的值只会是 AUX2 的残留值。%s\n\n'
+            u'请填%s时电源面板上的实际高压（V，含符号，例如 -1000）：' % (_dflt, what),
             initialvalue=last, parent=self.root)
         if v is None:
             self._log('已取消（未登记实际高压）', 'warn')
@@ -2533,20 +2536,25 @@ class App:
         t = self.var_trig.get() if getattr(self, 'var_trig', None) else _disk_t
         h = self.var_hvmode.get() if getattr(self, 'var_hvmode', None) else _disk_h
         if save and sp_optics is not None:
-            # ★★ 2026-10-20（fun）：切到 Local 时**顺手把面板实际高压记上**
-            #   （写在同一个 set_mode 里，模式与高压一起落盘 → 不会出现
-            #   "模式对了但高压没记，数据头 HV 不可信"这种半截状态）。
-            #   取消登记也不拦着用 Local（有人就是想临时手动调），只是高压留空，
-            #   任务启动时再问一次。
+            # ★★ 2026-10-20（fun 要求）：切到 Local **必须**同时登记默认实际高压。
+            #   这是"两层填写"的第一层：选模式时登记**默认值**（落盘）；
+            #   第二层在每次采集启动时再问一次，用来覆盖默认（面板临时拧过就用新的）。
+            #   不填 ⇒ 不切过去，保持原模式 —— 绝不能留下
+            #   "Local 但没登记高压"的半截状态（那种状态下数据头里的 HV 不可信）。
             _hv_reg = None
             if (h or '').strip().lower() == 'local':
-                _okp, _v = self._prompt_hv_value('切换到 Local 时')
+                _okp, _v = self._prompt_hv_value('切换到 Local 时（登记为默认值）')
                 if _okp:
                     _hv_reg = _v
                     self._hv_manual_last = '%g' % _v
                 else:
-                    self._log('注意：Local 模式下「实际高压尚未登记」→ '
-                              '数据头里的 HV 不可信；任务启动时会再问你一次', 'warn')
+                    h = _disk_h if _disk_h else 'remote'
+                    try:
+                        self.var_hvmode.set(h)
+                    except Exception:            # noqa: BLE001
+                        pass
+                    self._log(u'未登记实际高压 → 不切换到 Local，已保留原模式（%s）'
+                              u'（两层填写的第一层是必填的）' % h, 'issue')
             # ★ 2026-10-20：写入走**严格校验 + 回读核对**（原来是裸 save，
             #   写错值 / 被别的进程覆盖都无从发现）。
             try:

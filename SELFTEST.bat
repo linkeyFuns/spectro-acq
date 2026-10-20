@@ -6,14 +6,18 @@ rem  NOTHING IS TOUCHED ON THE INSTRUMENT. Every step runs against
 rem  a fake instrument, so this is safe to run at any time.
 rem
 rem  Steps:
-rem    [1/6] GUI style        no hardcoded fonts / colors
-rem    [2/6] GUI smoke test   builds the real UI headless
-rem    [3/6] Log levels       three-tier color classification
-rem    [4/6] Curve text       tick/label geometry (imports real sp_gui)
-rem    [5/6] Backend dry run  42 cases, fake instrument
-rem    [6/6] Package drift    release package vs current sources
+rem    [1/8] GUI style        no hardcoded fonts / colors / sizes
+rem    [2/8] GUI smoke test   builds the real UI headless
+rem    [3/8] Log levels       three-tier color classification
+rem    [4/8] Curve text       tick/label geometry (imports real sp_gui)
+rem    [5/8] GUI text rules   no Markdown ** in UI copy, font-size whitelist
+rem    [6/8] Backend dry run  43 cases, fake instrument
+rem    [7/8] Package manifest copy list + import closure completeness
+rem    [8/8] Package drift    release package vs current sources
 rem
-rem  Steps 1-4 need a 64-bit Python WITH tkinter; step 5 uses the
+rem  Steps 1-5 need a 64-bit Python WITH tkinter; steps 6-8 use the
+rem  bundled 32-bit interpreter.
+rem
 rem  bundled 32-bit interpreter for the backend.
 rem  Lookup order: SPECTRO_PY env var -> runtime_python.txt -> common paths
 rem
@@ -79,32 +83,42 @@ echo  Python: %PY%
 echo ============================================================
 echo.
 
-echo [1/6] GUI style (no hardcoded fonts / colors)
+echo [1/8] GUI style (no hardcoded fonts / colors)
 "%PY%" "%~dp0tools\check_gui_style.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [2/6] GUI smoke test (builds the real UI headless)
+echo [2/8] GUI smoke test (builds the real UI headless)
 "%PY%" "%~dp0tools\gui_smoke_test.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [3/6] Log levels and colors
+echo [3/8] Log levels and colors
 "%PY%" "%~dp0tools\log_verify.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [4/6] Curve text geometry (tick / label overlap, imports real sp_gui)
+echo [4/8] Curve text geometry (tick / label overlap, imports real sp_gui)
 "%PY%" "%~dp0tools\check_curve_text.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [5/6] Backend dry run (42 cases, fake instrument)
+echo [5/8] GUI style / text rules (fonts, colors, no Markdown in UI)
+"%PY%" "%~dp0tools\check_gui_style.py"
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo [6/8] Backend dry run (43 cases, fake instrument)
 "%~dp0py32\python.exe" -u "%~dp0tools\scan_dry_run.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [6/6] Package drift (release package vs current sources)
+echo [7/8] Package manifest completeness (copy list + import closure)
+"%~dp0py32\python.exe" "%~dp0tools\build_dist.py" --check-only
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo [8/8] Package drift (release package vs current sources)
 "%~dp0py32\python.exe" "%~dp0tools\check_dist_drift.py"
 if errorlevel 1 set "FAIL=1"
 

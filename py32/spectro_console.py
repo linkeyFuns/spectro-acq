@@ -32,7 +32,8 @@ LOG_PATH = sp_paths.LOG_PATH
 SNAP_DIR = sp_paths.SNAP_DIR
 
 # ---- 实测常数（2026-09-21）----
-HV_SCALE = 138.1          # Remote 控压标定：V/AUX2
+# ★ 2026-10-20：收敛到 sp_optics（界面 / 后端 / 本控制台同源，不再各写一份）
+HV_SCALE = sp_optics.HV_SCALE   # Remote 控压标定：V/AUX2
 WORK_HV = -1000.0         # 平台曲线确定的工作点
 T_BIN = 1.3107e-3         # BWTH=16
 NBINS = 1024

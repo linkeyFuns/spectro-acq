@@ -17,6 +17,7 @@ DLL 要在 dll\\ 而不是原来那个 LabVIEW 目录里……），而且拷错
   import 闭包反查"有没有该拷却漏拷的模块"，在**打包前**就把漏拷拦下来。
 - .bat 一律 **纯 ASCII + CRLF**（cmd 会把 UTF-8 的中文解成乱码），写完立刻断言。
 """
+import argparse
 import ast
 import datetime
 import hashlib
@@ -970,7 +971,15 @@ def check_manifest():
     return (not msgs), msgs
 
 
-def main():
+def main(argv=None):
+    # ★ 2026-10-20：加 --check-only，让清单守卫能进 SELFTEST。
+    #   以前它只藏在 main() 开头 ⇒ "漏拷模块"这种事只能等下次打包才暴露，
+    #   而打包是要连 发布包 一起删掉重建的重动作，不会天天跑。
+    ap = argparse.ArgumentParser(description='打包 / 只跑清单守卫')
+    ap.add_argument('--check-only', action='store_true',
+                    help='只跑拷贝清单守卫，不打包（供 SELFTEST 调用）')
+    args = ap.parse_args(argv)
+
     # 打包前先跑清单守卫：漏拷一旦进了包，check_dist_drift 也查不出来
     ok, msgs = check_manifest()
     if not ok:
@@ -978,6 +987,9 @@ def main():
         for m in msgs:
             print('   - %s' % m)
         raise SystemExit(1)
+    if args.check_only:
+        print('[OK] 拷贝清单完整：三份清单 + import 闭包都齐')
+        return 0
 
     if os.path.isdir(DIST):
         print('清掉旧包：%s' % DIST)
