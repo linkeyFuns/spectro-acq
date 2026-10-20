@@ -1,10 +1,24 @@
-1.19.1-rc4
+1.19.1-rc5
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.19.1-rc5（2026-10-20 · 真机复核续：Shamrock 自动归位 + 门禁诊断改进）
+  · ★ 需求（fun）：「重跑」→ 重跑仍被门禁拦（仪器状态与上轮一致全 0）。
+  · 根因确诊：Shamrock SR-500i 上电后运动轴（波长/光栅塔、狭缝、摆镜）处于未初始化态，
+    Get 系列返回 20201、值恒为 0（光栅 0 本就是非法值）。本旧版 ShamrockCIF.dll **无 *Home
+    函数**，归位靠各 *Reset（已用 Python 解析 DLL 导出表 + Andor Solis/pylablib 三方资料交叉确认）：
+    WavelengthReset 驱动光栅塔到机械零位（含光栅定位）、AutoSlitReset 狭缝、FlipperMirrorReset
+    摆镜。此前能扫成功是 LabVIEW/console 流程启动做了 Reset，wlcal 脚本遗漏。
+  · 修复：① Rig.connect() 声明三个 *Reset + SetGrating/SetAutoSlitWidth/SetFlipperMirror 的
+    argtypes/restype；② 新增 home_shamrock()：标定前自动 WavelengthReset + AutoSlitReset +
+    FlipperMirrorReset（各 2s 缓冲），再 SetGrating(1)/SetAutoSlitWidth(10µm)/SetFlipperMirror(出口1)
+    到 UV 段标定就绪态；幂等，手动已归位也安全；③ status_report() 现检查每个 Get 返回码，20201
+    明确提示"轴未归位 rc=20201，需先 Home"，消除此前误导性的"光栅: 0 ⚠"。
+  · 用户选「暂不执行」，代码就位、py_compile 通过，真机归位+标定留待正式上机时跑（约 3 分钟）。
+
 1.19.1-rc4（2026-10-20 · 真机复核：修 wlcal 的 BWTH 漏设 bug）
   · ★ 需求（fun）：「真机复核」。
   · 修复 py32/sp_wavelength_cal.py 的 cps 口径 bug：脚本此前**从不设 BWTH**，却按

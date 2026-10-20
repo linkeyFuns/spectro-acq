@@ -232,6 +232,19 @@ class Rig:
                                                    ctypes.POINTER(ctypes.c_float)]
             c.ShamrockSetWavelength.argtypes = [ctypes.c_int, ctypes.c_float]
             c.ShamrockSetWavelength.restype = ctypes.c_int
+            c.ShamrockSetGrating.argtypes = [ctypes.c_int, ctypes.c_int]
+            c.ShamrockSetGrating.restype = ctypes.c_int
+            # ★ 上电后运动轴需复位归位（本 SDK 无 *Home，归位即各 *Reset）
+            c.ShamrockWavelengthReset.argtypes = [ctypes.c_int]
+            c.ShamrockWavelengthReset.restype = ctypes.c_int
+            c.ShamrockAutoSlitReset.argtypes = [ctypes.c_int, ctypes.c_int]
+            c.ShamrockAutoSlitReset.restype = ctypes.c_int
+            c.ShamrockFlipperMirrorReset.argtypes = [ctypes.c_int, ctypes.c_int]
+            c.ShamrockFlipperMirrorReset.restype = ctypes.c_int
+            c.ShamrockSetAutoSlitWidth.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_float]
+            c.ShamrockSetAutoSlitWidth.restype = ctypes.c_int
+            c.ShamrockSetFlipperMirror.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int]
+            c.ShamrockSetFlipperMirror.restype = ctypes.c_int
             c.ShamrockClose.argtypes = []
             if (c.ShamrockInitialize(None) & 0xFFFFFFFF) == SHAMROCK_OK:
                 n = ctypes.c_int(0)
@@ -286,23 +299,74 @@ class Rig:
         else:
             print('  SR430       : 未连接 ❌')
         if self.sham:
-            gr = ctypes.c_int(0); self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
-            wl = ctypes.c_float(0); self.cif.ShamrockGetWavelength(0, ctypes.byref(wl))
-            fl = ctypes.c_int(0); self.cif.ShamrockGetFilter(0, ctypes.byref(fl))
-            fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
-            sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
-            print('  光栅        : %d %s' % (gr.value, '✅' if gr.value == 1 else '⚠（UV 段应用光栅 1）'))
-            print('  当前波长    : %.2f nm' % wl.value)
-            print('  滤光片位    : %d' % fl.value)
-            print('  出口摆镜    : 位置 %d %s' % (fp.value, '✅' if fp.value == 1 else '❌'))
-            print('  入缝        : %.1f µm %s' % (sw.value, '✅' if abs(sw.value - 10) < 0.5 else '⚠'))
-            return gr.value == 1 and fp.value == 1
+            gr = ctypes.c_int(0); rcg = self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
+            wl = ctypes.c_float(0); rcw = self.cif.ShamrockGetWavelength(0, ctypes.byref(wl))
+            fl = ctypes.c_int(0); rcf = self.cif.ShamrockGetFilter(0, ctypes.byref(fl))
+            fp = ctypes.c_int(0); rcp = self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
+            sw = ctypes.c_float(0); rcs = self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
+
+            def _st(rc, ok, warn):
+                rc &= 0xFFFFFFFF
+                if rc != SHAMROCK_OK:
+                    return '❌（轴未归位 rc=%d，需先 Home）' % rc
+                return '✅' if ok else warn
+            print('  光栅        : %d %s' % (gr.value, _st(rcg, gr.value == 1, '⚠（UV 段应用光栅 1）')))
+            print('  当前波长    : %.2f nm %s' % (wl.value, '' if (rcw & 0xFFFFFFFF) == SHAMROCK_OK else '（读数无效·轴未归位）'))
+            print('  滤光片位    : %d %s' % (fl.value, _st(rcf, True, '⚠')))
+            print('  出口摆镜    : 位置 %d %s' % (fp.value, _st(rcp, fp.value == 1, '❌（需位置 1）')))
+            print('  入缝        : %.1f µm %s' % (sw.value, _st(rcs, abs(sw.value - 10) < 0.5, '⚠（需 10µm）')))
+            return ((rcg & 0xFFFFFFFF) == SHAMROCK_OK and gr.value == 1
+                    and (rcp & 0xFFFFFFFF) == SHAMROCK_OK and fp.value == 1)
         print('  单色仪      : 未连接 ❌')
         return False
 
     def set_wl(self, wl):
         r = self.cif.ShamrockSetWavelength(0, ctypes.c_float(wl))
         return (r & 0xFFFFFFFF) == SHAMROCK_OK
+
+    def set_grating(self, g):
+        r = self.cif.ShamrockSetGrating(0, ctypes.c_int(int(g)))
+        return (r & 0xFFFFFFFF) == SHAMROCK_OK
+
+    def home_shamrock(self):
+        """★ 上电后必须归位并设到 UV 段标定就绪态：SR-500i 运动轴（波长/光栅塔、狭缝、摆镜）
+        上电后处于未初始化状态（Get 返回 20201），本 SDK 无 *Home，归位靠各 *Reset；
+        复位后再显式设 光栅1 / 狭缝10µm / 出口摆镜1。均会驱动电机关键部件，耗时数秒。
+        返回 True 表示复位+设就绪态命令全部成功下发。
+        """
+        if not self.sham:
+            return False
+        c = self.cif
+        t0 = time.time()
+        rc = c.ShamrockWavelengthReset(0)
+        if (rc & 0xFFFFFFFF) != SHAMROCK_OK:
+            print('  ✗ WavelengthReset 失败 rc=%d' % (rc & 0xFFFFFFFF)); return False
+        # 归位需数秒：轮询波长轴直到能读到有效位置（rc=20202 且值≥0）
+        for _ in range(90):
+            wl = ctypes.c_float(0); r = c.ShamrockGetWavelength(0, ctypes.byref(wl))
+            if (r & 0xFFFFFFFF) == SHAMROCK_OK and wl.value >= 0:
+                break
+            time.sleep(1)
+        rc = c.ShamrockAutoSlitReset(0, 1)
+        if (rc & 0xFFFFFFFF) != SHAMROCK_OK:
+            print('  ✗ AutoSlitReset 失败 rc=%d' % (rc & 0xFFFFFFFF)); return False
+        time.sleep(2)
+        rc = c.ShamrockFlipperMirrorReset(0, 2)
+        if (rc & 0xFFFFFFFF) != SHAMROCK_OK:
+            print('  ✗ FlipperMirrorReset 失败 rc=%d' % (rc & 0xFFFFFFFF)); return False
+        time.sleep(2)
+        # 复位后设到 UV 段标定就绪值（光栅1 / 狭缝10µm / 出口摆镜1）
+        if not self.set_grating(1):
+            print('  ✗ SetGrating(1) 失败'); return False
+        rc = c.ShamrockSetAutoSlitWidth(0, 1, ctypes.c_float(10.0))
+        if (rc & 0xFFFFFFFF) != SHAMROCK_OK:
+            print('  ✗ SetAutoSlitWidth(10µm) 失败 rc=%d' % (rc & 0xFFFFFFFF)); return False
+        rc = c.ShamrockSetFlipperMirror(0, 2, ctypes.c_int(1))
+        if (rc & 0xFFFFFFFF) != SHAMROCK_OK:
+            print('  ✗ SetFlipperMirror(1) 失败 rc=%d' % (rc & 0xFFFFFFFF)); return False
+        print('  ✓ 单色仪归位+设就绪态完成（%.1fs）：光栅1 / 狭缝10µm / 出口摆镜1'
+              % (time.time() - t0))
+        return True
 
     def set_bwth(self, n):
         """设 bin 宽度档并读回核对；失败返回 None（上层据此判硬错）。"""
@@ -354,6 +418,13 @@ def main():
     if not (gok and sok):
         print('✗ 仪器未就绪：SR430=%s 单色仪=%s —— 先跑 spectro_console.py 的 1 号自检'
               % (gok, sok))
+        sys.exit(1)
+
+    # ★ 上电后运动轴必须归位（否则 Get 全返回 20201 且值恒为 0，标定门禁必然拦下）。
+    #   Reset 会驱动光栅塔/狭缝/摆镜到机械零位，耗时数秒，属仪器动作。
+    print('--- 单色仪归位（Reset 各运动轴）---')
+    if not rig.home_shamrock():
+        print('✗ 单色仪归位失败，放弃标定。')
         sys.exit(1)
 
     # ★ 2026-10-20 真机复核：标定前强制把 BWTH/BREC 设到已知档并读回核对，
