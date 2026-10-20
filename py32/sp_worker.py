@@ -368,6 +368,12 @@ def long_task(fn):
             #   （不知道光栅停在哪，宁可多等 0.9 s，也不要第一点测在没到位的位置上）。
             self._prev_set_wl = None
             self._last_move_nm = None
+            # 快照只在本任务内有效：出任务必须清掉，否则下一个任务会用上一个任务的
+            # 标定表/基线（比不拍更糟：看起来"有依据"，其实是别人的工况）。
+            self.wlcal_snap = None
+            self._bg_cache = {}
+            # 下次任务重新尝试 BINB（降级只影响本任务）
+            self._binb_downgraded = False
     wrapper._is_long_task = True      # 供用例 21 用 AST/属性枚举
     return wrapper
 
@@ -407,6 +413,13 @@ class Worker:
         # 上一次**实际下发**的波长 + 本次移动量（nm）—— settle 按位移量缩放的依据
         self._prev_set_wl = None
         self._last_move_nm = None
+        # ★★ 2026-10-20（审查第 14 条）：任务内快照。
+        #   波长标定表 / 暗本底基线以前是**每点现读盘**（301 点 = 602 次 open），
+        #   更要紧的是正确性：任务中途手改配置 ⇒ 同一份数据前后用两套 Δ/基线，
+        #   而数据头只写一个版本号 ⇒ 事后完全看不出不一致。
+        #   与 mode_locked 同一道闸门：进任务拍一次，循环内只读内存。
+        self.wlcal_snap = None
+        self._bg_cache = {}
         # ★ 必须是可重入锁（RLock），不是 Lock（2026-09-23 现场踩到死锁）：
         #   read_records() 会 `with io_lock:` 包住整段采集，
         #   而它内部又要调 fv('SCAN?')，fv() 自己也 `with io_lock:`。
@@ -465,8 +478,13 @@ class Worker:
         #   只做一次：把二进制读数与 ASCII 读数逐值比对，不一致就自动回退，绝不静默出错。
         self._binb_verified = False
         # ★ 连续失败计数：BINB? 失败一次要白等约 10 s（超时），所以连续失败 2 次
-        #   就直接永久切回 ASCII，不再每点重试（否则整个扫描会慢得离谱）。
+        #   就把**本任务**切回 ASCII，不再每点重试（否则这个扫描会慢得离谱）。
+        #   ★ 2026-10-20：从"进程级永久"改成"任务级" —— 详见下面 _binb_downgraded。
         self._binb_fails = 0
+        # ★ 2026-10-20：BINB 连败时的**本次任务内**降级标志（原来是改全局
+        #   SCAN_READ_MODE 永久切 ASCII ⇒ 一次链路抖动就让后续所有扫描全程慢
+        #   2.4 s/点，而且必须重启 daemon 才恢复，日志里那行 issue 早被刷走）。
+        self._binb_downgraded = False
         # ★ 2026-09-26：read_records 的分段计时（准备 / 触发等待 / 收尾+读数），
         #   供 do_scan 打印，用来定位"每点为什么 19 s"这种问题。
         self.last_timing = (0.0, 0.0, 0.0)
@@ -596,8 +614,12 @@ class Worker:
         ★ 2026-10-20：顺带记录**本次实际移动了多少 nm**（`_last_move_nm`），
           供 settle 按位移量缩放（见 settle_for）。
         """
+        _snap = getattr(self, 'wlcal_snap', None)
         try:
-            w_set, dl, _g = wl_cal.apply(w)
+            if _snap is not None:
+                w_set, dl, _g = wl_cal.apply_snap(_snap, w)
+            else:
+                w_set, dl, _g = wl_cal.apply(w)
         except Exception:                               # noqa: BLE001
             w_set, dl = float(w), 0.0
         self.last_wl_delta = dl
@@ -1048,7 +1070,8 @@ class Worker:
           不一致 ⇒ 判定二进制解析有问题，**自动切回 ASCII** 并报 issue，绝不带病继续。
         """
         global SCAN_READ_MODE
-        if SCAN_READ_MODE == 'binb':
+        # ★ 2026-10-20：降级是**任务级**的 —— 见 __init__ 里 _binb_downgraded 的注释。
+        if SCAN_READ_MODE == 'binb' and not self._binb_downgraded:
             v = self._read_binb()
             if v and len(v) == NBINS:
                 self._binb_fails = 0
@@ -1082,10 +1105,16 @@ class Worker:
             #   连续失败 2 次就永久切回 ASCII，并把原因摊在日志里。
             self._binb_fails += 1
             if self._binb_fails >= 2:
-                SCAN_READ_MODE = 'bina'
+                # ★★ 2026-10-20：只降级**本任务**。原来是
+                #   `SCAN_READ_MODE = 'bina'`（进程级永久）—— 一次 GPIB 抖动
+                #   （USB 重枚举 / 线松）就会让接下来每次扫描都慢 2.4 s/点，
+                #   301 点白等 12 分钟，而且要重启 daemon 才能恢复；
+                #   日志里那行 issue 会被后面的扫描刷走，运维上完全看不出来。
+                self._binb_downgraded = True
                 emit({'t': 'issue',
-                      'msg': 'BINB? 连续 %d 次失败/长度不符 → 本次会话永久切回 ASCII 读数'
-                             '（每点约多 2.4 s）。请把这一行连同上下文发给阿七排查。'
+                      'msg': 'BINB? 连续 %d 次失败/长度不符 → 「本次任务内」切回 ASCII 读数'
+                             '（每点约多 2.4 s）；下次扫描会重新尝试 BINB。'
+                             '请把这一行连同上下文发给阿七排查。'
                              % self._binb_fails})
                 return self._read_bina()
             emit({'t': 'log', 'msg': 'BINB? 读数失败/长度不符 → 本次回退 ASCII BINA?'})
@@ -1838,6 +1867,19 @@ class Worker:
                                             用于「扫波长」的场合（波长扫描）
           附带"几小时前测的" age_h。返回 None = 没有可用基线。
         """
+        # ★ 2026-10-20：任务内缓存（_task_mode_begin 里清空、@long_task 收尾也清）。
+        #   bg_at() 每点都问一次基线，301 点 = 301 次 open；缓存后整个任务只读一次，
+        #   同时保证"中途改基线文件"不会让同一份数据前后用两个基线。
+        _c = getattr(self, '_bg_cache', None)
+        if _c is not None and kind in _c:
+            return _c[kind]
+        out = self._load_baseline(kind)
+        if _c is not None:
+            _c[kind] = out
+        return out
+
+    def _load_baseline(self, kind='fixed'):
+        """真正读盘（无缓存）—— load_baseline 的内部实现。"""
         if kind == 'scan':
             return self._load_baseline_scan()
         p = os.path.join(BASE, '暗本底基线.json')
@@ -2402,6 +2444,13 @@ class Worker:
         self.trig_mode, self.hv_mode = t, h
         self.mode_locked = True
         self.mode_bad = list(bad)
+        # ★ 2026-10-20：标定表 / 基线也在这里拍一次（与模式快照同一处、同一原则）。
+        #   放在"模式看不懂就返回 False"之后 ⇒ 任务真的会跑才拍。
+        try:
+            self.wlcal_snap = wl_cal.snapshot()
+        except Exception:                        # noqa: BLE001
+            self.wlcal_snap = None               # 拍不到就退回逐点现读（老行为）
+        self._bg_cache = {}
 
         if bad:
             # 模式看不懂 ⇒ 不知道该按哪套判据跑 ⇒ 一律不启动。

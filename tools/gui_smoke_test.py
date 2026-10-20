@@ -25,7 +25,9 @@ import tkinter as tk                # noqa: E402
 
 import sp_style                     # noqa: E402
 
-ALLOWED_SIZE = {8, 9, 10, 12, 20}   # F_CAPTION/F_BODY/F_EMPH/F_TITLE/F_READING
+# ★ 2026-10-20：允许档位从 sp_style.FONT_SIZES 导入（唯一来源，不再抄一份）
+ALLOWED_SIZE = set(sp_style.FONT_SIZES) if hasattr(sp_style, 'FONT_SIZES') \
+    else {8, 9, 10, 12, 20}
 
 
 class _StubSock:

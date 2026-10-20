@@ -88,11 +88,16 @@ def decode_binary_bins(raw):
 
 
 def read_ascii_bins(g, ud, wr, tmo_read=13, tmo_restore=11,
-                    chunk=8191, max_loops=60):
+                    chunk=8191, max_loops=60, total_budget_s=45.0):
     """`BINA?` 读 1024 个 bin（ASCII 路径，约 2.5 s/次）。
 
     超时档 T10s 前后切到 T13/T11 —— SR430 一次 BINA? 会分多次吐字，慢的时候
     确实能超过 T10s，所以读期间放宽到 T13，读完立刻还原 T11。
+
+    ★ 2026-10-20（审查第 15 条）：加**总时长上界** `total_budget_s`。
+      原来只有轮数上界 max_loops=60，而每轮最坏等 tmo_read=T13s ⇒ 理论上界
+      **13 分钟**，且整段在 `io_lock` 里独占 GPIB —— 真出现"读不完"时，
+      界面看着像死机、别的命令也全排不进来。现在 45 s 还没读完就放弃返回 None。
 
     ★★ 关键一行：**先取字节数（ThreadIbcntl），再判有没有数据**。
        不要写成"先判 ibrd 的 ibsta 错误位就退出" —— 那会把超时时已经
@@ -105,7 +110,10 @@ def read_ascii_bins(g, ud, wr, tmo_read=13, tmo_restore=11,
             return None
         chunks = []
         buf = ctypes.create_string_buffer(chunk + 1)
+        _deadline = time.time() + float(total_budget_s)
         for _ in range(max_loops):
+            if time.time() > _deadline:
+                return None                     # 超预算：放弃，让上层走失败分支
             g.ibrd(ud, buf, chunk)              # 丢弃 ibsta：见上面 ★★
             n = g.ThreadIbcntl()                # 先取字节数
             if n <= 0:
@@ -119,7 +127,10 @@ def read_ascii_bins(g, ud, wr, tmo_read=13, tmo_restore=11,
         g.ibtmo(ud, tmo_restore)                # ★ 无论如何都还原超时档
 
 
-def read_binary_bins(g, ud, wr, tmo_read=12, tmo_restore=11, max_loops=200):
+# ★ 2026-10-20：tmo_read 由 12(T10s) 改成 11(T3s) —— 注释一直写 T3s，
+#   值却是 T10s。实测 BINB? 正常 0.055 s 返回，T3s 已是 50 倍余量；
+#   原来读失败一次要白等 10 s（_read_bins 连败 2 次就降级 ASCII）。
+def read_binary_bins(g, ud, wr, tmo_read=11, tmo_restore=11, max_loops=200):
     """`BINB?` 二进制读 1024 个 bin（实测 0.055 s，比 ASCII 快约 25 倍）。
 
     ★★★ 请求字节数 = **2048**，不是 2049（2026-09-26 真机实测，代价 16.78 s/点）

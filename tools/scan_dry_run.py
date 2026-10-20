@@ -774,7 +774,10 @@ def main():
               'len=%s 前 8 个=%s' % (len(got_ck) if got_ck is not None else None,
                                      got_ck[:len(expect)] if got_ck else None))
 
-        # ★ 连续失败 2 次后必须永久切回 ASCII（避免每点白等 10 s）
+        # ★★ 2026-10-20：连续失败 2 次 ⇒ **只把本任务**切回 ASCII（原来是改全局
+        #   SCAN_READ_MODE 永久切，一次 GPIB 抖动就让之后每次扫描都慢 2.4 s/点，
+        #   还要重启 daemon 才恢复）。出任务（@long_task 收尾）标志复位，
+        #   下次任务重新尝试 BINB。
         wrong = list(raw_vals) + [0] * (sp_worker.NBINS - len(raw_vals))
         bad_payload = bytearray()
         for v in wrong:
@@ -782,14 +785,28 @@ def main():
         real_mode = sp_worker.SCAN_READ_MODE
         sp_worker.SCAN_READ_MODE = 'binb'
         w10._binb_fails = 0
+        w10._binb_downgraded = False
         w10._binb_verified = True          # 跳过首轮比对，专测失败计数
         w10._read_bina = lambda: list(wrong)
         w10.g = FakeGpib(bytes(bad_payload[:100]))     # 永远读不满
         w10._read_bins()
+        check('10g 第一次失败只回退本次，不降级',
+              not w10._binb_downgraded, 'downgraded=%s' % w10._binb_downgraded)
         w10.g = FakeGpib(bytes(bad_payload[:100]))
         w10._read_bins()
-        check('★ BINB? 连续失败 2 次后永久切回 ASCII',
-              sp_worker.SCAN_READ_MODE == 'bina', 'mode=%s' % sp_worker.SCAN_READ_MODE)
+        check('★ BINB? 连败 2 次 → 本任务内切回 ASCII（不再动全局 SCAN_READ_MODE）',
+              w10._binb_downgraded and sp_worker.SCAN_READ_MODE == 'binb',
+              'downgraded=%s mode=%s' % (w10._binb_downgraded, sp_worker.SCAN_READ_MODE))
+        w10.g = FakeGpib(bytes(payload))   # 链路恢复
+        check('10g 降级期间即使链路恢复也继续走 ASCII（不来回切）',
+              w10._read_bins() == wrong)
+        # 模拟出任务：@long_task 收尾会把标志复位
+        w10._binb_downgraded = False
+        w10._binb_fails = 0
+        got_after = w10._read_bins()
+        check('10g 下一个任务重新尝试 BINB（链路恢复即可用回二进制）',
+              got_after is not None and len(got_after) == sp_worker.NBINS,
+              'len=%s' % (len(got_after) if got_after else None))
         sp_worker.SCAN_READ_MODE = real_mode
 
         # ---------- 用例 11：标准配置分档（SR430 与单色仪解耦，2026-09-27）----------
@@ -2617,8 +2634,10 @@ def main():
         check('25f BINB? 二进制补码解析正确（-1 / -32768 这类负数不能错）',
               got25d == exp25, 'exp[0:4]=%s got[0:4]=%s'
               % (exp25[:4], (got25d or [])[:4]))
-        check('25g 二进制路径也还原超时档（12 → 11）',
-              g25d.tmo_hist == [12, 11], str(g25d.tmo_hist))
+        # ★ 2026-10-20：BINB 的读超时由 12(T10s) 收紧到 11(T3s) —— 注释一直
+        #   写 T3s，值却是 T10s；实测正常 0.055 s 返回，失败一次原来要白等 10 s。
+        check('25g 二进制路径读超时收紧到 T3s 并还原（11 → 11）',
+              g25d.tmo_hist == [11, 11], str(g25d.tmo_hist))
         check('25h 诊断元组 = (EOS?, EOS原值, 折返次数, 耗时, 字节数)，字节数应为 2048',
               len(st25d) == 5 and st25d[4] == 2048, str(st25d))
 
@@ -4390,6 +4409,80 @@ def main():
     check('43d 收尾：回到 remote 且清空登记',
           sp_optics.acq_mode() == ('B', 'remote') and sp_optics.get_hv_manual() is None,
           repr((sp_optics.acq_mode(), sp_optics.get_hv_manual())))
+
+    # ---------- 用例 44：标定表/基线任务内快照（2026-10-20 审查第 14 条）----------
+    # 背景：wl_cal / 暗本底基线以前**每点现读盘**（301 点 = 602 次 open）。
+    #   更要紧的是正确性：任务中途手改配置 ⇒ 同一份数据前半用旧 Δ、后半用新 Δ，
+    #   而数据头只写一个版本号 —— 与"模式快照（mode_locked）"同一类风险。
+    print()
+    print('[44] 标定表 / 基线的任务内快照（扫描中途改配置不影响本次）')
+
+    _p44 = os.path.join(tmp, u'wlcal44.json')
+    _wlc_sbx.WLCAL_FILE = _p44
+    _wlc_sbx.save({'enabled': True, 'grating1': [[500.0, 0.010]],
+                   'grating2': [[600.0, 0.020]]})
+    _snap44 = _wlc_sbx.snapshot()
+    check('44a snapshot + apply_snap 与 apply 一致',
+          _wlc_sbx.apply_snap(_snap44, 500)[1] == 0.010
+          and _wlc_sbx.apply(500)[1] == 0.010,
+          '%s / %s' % (_wlc_sbx.apply_snap(_snap44, 500)[1], _wlc_sbx.apply(500)[1]))
+    # 改盘：Δ 从 +0.010 变成 +0.100
+    _wlc_sbx.save({'enabled': True, 'grating1': [[500.0, 0.100]],
+                   'grating2': [[600.0, 0.020]]})
+    check('44a 快照不受改盘影响（仍是 +0.010）',
+          _wlc_sbx.apply_snap(_snap44, 500)[1] == 0.010
+          and _wlc_sbx.apply(500)[1] == 0.100,
+          'snap=%s live=%s' % (_wlc_sbx.apply_snap(_snap44, 500)[1],
+                               _wlc_sbx.apply(500)[1]))
+
+    # ---- 44b：Worker 的任务内快照 ----
+    # 顺序要紧：先把盘**恢复**成 +0.010，再进任务拍快照，然后才改盘 ——
+    # 这样才真正模拟"扫描跑到一半被人改了配置"。
+    _wlc_sbx.save({'enabled': True, 'grating1': [[500.0, 0.010]],
+                   'grating2': [[600.0, 0.020]]})
+    _fk44 = FakeInstrument()
+    _w44 = make_worker(_fk44, tmp)
+    _g44 = _w44._task_mode_begin(u'波长扫描')
+    _snap_in_task = _w44.wlcal_snap
+    _wlc_sbx.save({'enabled': True, 'grating1': [[500.0, 0.100]],
+                   'grating2': [[600.0, 0.020]]})
+    _w44._set_wl(500.0)
+    # ⚠ 容差 1e-3：fake.wl 来自 ctypes.c_float（单精度），499.99 的 ULP ≈ 3e-5，
+    #   用 1e-6 会误判。要分辨的是 499.990 与 499.900（差 0.09），1e-3 足够。
+    check('44b 任务内 _set_wl 用快照值（设 499.990，不是改盘后的 499.900）',
+          bool(_g44) and abs(_fk44.wl - 499.990) < 1e-3, 'wl=%.6f' % _fk44.wl)
+
+    # 基线缓存：任务内只读一次盘
+    with io.open(os.path.join(tmp, u'暗本底基线.json'), 'w', encoding='utf-8') as f:
+        f.write(u'{"n": 30, "mean": 100.0, "ts": "2026-10-20 10:00:00"}')
+    _b44a = _w44.load_baseline('fixed')
+    with io.open(os.path.join(tmp, u'暗本底基线.json'), 'w', encoding='utf-8') as f:
+        f.write(u'{"n": 30, "mean": 999.0, "ts": "2026-10-20 10:00:00"}')
+    _b44b = _w44.load_baseline('fixed')
+    check('44c 基线任务内只读一次（改盘后仍是 100）',
+          _b44a and _b44a['mean'] == 100.0 and _b44b['mean'] == 100.0,
+          '%s → %s' % (_b44a and _b44a['mean'], _b44b and _b44b['mean']))
+    _w44._bg_cache = {}
+    _b44c = _w44.load_baseline('fixed')
+    check('44c 缓存清掉后读新值（= 出任务后的行为）',
+          _b44c and _b44c['mean'] == 999.0, '%s' % (_b44c and _b44c['mean']))
+
+    check('44d 任务在跑时快照在位（且是本任务开始那份）',
+          _w44.wlcal_snap is not None and _snap_in_task is _w44.wlcal_snap)
+    # 出任务：@long_task 收尾会清快照（这里手动触发装饰器收尾逻辑）
+    _w44.wlcal_snap = None
+    _w44._bg_cache = {}
+    _w44._set_wl(500.0)
+    check('44d 出任务后按盘上现值设（499.900）',
+          abs(_fk44.wl - 499.900) < 1e-3, 'wl=%.6f' % _fk44.wl)
+
+    # 还原，别影响后面的用例
+    _wlc_sbx.save({'enabled': True, 'grating1': [[253.65, -0.003], [365.02, 0.008],
+                                                 [435.84, 0.018], [546.07, 0.056],
+                                                 [576.96, 0.091]],
+                   'grating2': [[576.96, 0.091], [696.54, 0.102], [706.72, 0.104],
+                                [763.51, 0.110], [912.30, 0.125]]})
+    _wlc_sbx.WLCAL_FILE = _real_wlcal_file
 
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，

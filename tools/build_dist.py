@@ -904,17 +904,28 @@ def _locate(mod):
 
 
 def _imports(path):
-    """一个 .py 里所有 import 的顶层模块名（相对 import 不参与）。"""
+    """一个 .py 里**模块级** import 的顶层模块名（相对 import 不参与）。
+
+    ★ 2026-10-20：只扫 `tree.body`，不再 `ast.walk` 全树。
+      原因：`check_dist_drift.py` 在函数体内 `from build_dist import ROOT_PY`
+      （可选的构建期依赖，本来就不该进发布包）。ast.walk 会把它也扫出来，
+      于是守卫要求把 build_dist 加进拷贝清单 —— 那是**误报**，而且会把
+      构建脚本塞进发布包。
+      语义上也该这样：函数内 / try 里的 import 是"可选依赖"，
+      缺了不会让模块 import 失败，不该强制进包。
+    """
     with io.open(path, encoding='utf-8') as f:
         tree = ast.parse(f.read(), filename=path)
     mods = set()
-    for node in ast.walk(tree):
+    for node in tree.body:
         if isinstance(node, ast.Import):
             for a in node.names:
                 mods.add(a.name.split('.')[0])
         elif isinstance(node, ast.ImportFrom):
             if node.level == 0 and node.module:
                 mods.add(node.module.split('.')[0])
+        # 注意：ast.Try / def / class 里的 import 都**不在** tree.body 这一层，
+        # 自然不会被扫到 —— 那正是我们要的（函数内 / try 内 = 可选依赖）。
     return mods
 
 

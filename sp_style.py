@@ -43,6 +43,13 @@ F_READING_B = _f(20, True)
 
 F_MONO = (MONO_FONT, 10)
 
+# ★★ 2026-10-20（审查第 22 条）：**允许的字号的唯一来源**。
+#   以前 check_gui_style.py 与 gui_smoke_test.py 各抄一份 {8,9,10,12,20}，
+#   sp_style 加档位时两份不会跟着变（要么漏放行、要么误报）。
+#   现在两个守卫都 import 这个集合；这里由上面 5 个常量推导，天然不会不一致。
+FONT_SIZES = tuple(sorted({F_CAPTION[1], F_BODY[1], F_EMPH[1], F_TITLE[1],
+                           F_READING[1]}))
+
 # ---- 控件的字号档（★ 2026-10-09：按"角色"分两档，不按页面分）----
 #   为什么单列成常量：改造前 42 个按钮 / 复选框 / 单选钮在 F_CAPTION(8) /
 #   F_BODY(9) / F_EMPH(10) 三档之间乱跳 —— 同一个「导出」，在扫描页是 9、

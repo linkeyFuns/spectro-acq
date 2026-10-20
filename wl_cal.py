@@ -19,6 +19,7 @@
   本模块只服务"按标称值采谱"的路径（scan / tscan / darkscan / optics 设波长）。
 """
 import io
+import copy
 import json
 import os
 import time
@@ -149,14 +150,36 @@ def delta_for(wl, grating=None):
     return _interp(pts, float(wl))
 
 
+def snapshot():
+    """读一份标定表快照（深拷贝）—— 供长任务在**开始时**拍一次、循环内只读内存。
+
+    ★ 2026-10-20（审查第 14 条）：`apply()` 每次都 `load()` 一次盘，
+      301 点扫描 = 301 次文件 open；更严重的是**正确性**：任务中途手改
+      波长标定.json ⇒ 同一个任务前半段用旧 Δ、后半段用新 Δ，
+      数据头却只写一个 wlcal= 版本 ⇒ 事后完全看不出前后不一致。
+      这与"模式快照（mode_locked）"是同一类风险，所以用同一套解法。
+    """
+    return copy.deepcopy(load())
+
+
+def apply_snap(snap, wl, grating=None):
+    """与 `apply()` 同语义，但用**传入的快照**，不读盘（快照来自 snapshot()）。"""
+    if not snap.get('enabled', True):
+        dl = 0.0
+    else:
+        g = grating if grating in (1, 2) else grating_for(wl)
+        pts = snap['grating1'] if g == 1 else snap['grating2']
+        dl = _interp(pts, float(wl))
+    return float(wl) - dl, dl, grating_for(wl)
+
+
 def apply(wl, grating=None):
     """标称 → 实际设定值。返回 (实际值, Δ, 段号)。
 
     例：apply(500) → (499.990, +0.010, 1)（G1 段 500 nm 处插值 Δ）。
+    ⚠ 长任务内请用 apply_snap(snapshot(), ...)（见 snapshot 的说明）。
     """
-    wl = float(wl)
-    dl = delta_for(wl, grating)
-    return wl - dl, dl, grating_for(wl)
+    return apply_snap(snapshot(), wl, grating)
 
 
 def update_from_wlcal(center, delta):

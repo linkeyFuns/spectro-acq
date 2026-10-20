@@ -23,7 +23,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 GUI = ROOT / 'sp_gui.py'
 STYLE = ROOT / 'sp_style.py'
 
-ALLOWED_SIZES = {8, 9, 10, 12, 20}      # F_CAPTION/F_BODY/F_EMPH/F_TITLE/F_READING
+# ★ 2026-10-20（审查第 22 条）：允许档位**从 sp_style 导入**，不再抄一份。
+#   抄两份的后果：sp_style 加新档位时这里不会跟着变，要么漏放行、要么误报。
+sys.path.insert(0, str(ROOT))
+import sp_style                                   # noqa: E402
+ALLOWED_SIZES = set(sp_style.FONT_SIZES) if hasattr(sp_style, 'FONT_SIZES') \
+    else {8, 9, 10, 12, 20}
 HEX = re.compile(r"'#[0-9A-Fa-f]{3,8}'")
 NAMED = re.compile(r"'(?:white|black|gray|grey|red|green|blue|yellow)'")
 MD = re.compile(r'\*\*[^*]+?\*\*')

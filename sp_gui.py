@@ -43,10 +43,12 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-try:
-    import sp_optics          # 人工登记的光学条件（与界面同目录）
-except Exception:
-    sp_optics = None
+# ★★ 2026-10-20（审查第 19 条）：改成**硬导入**。
+#   sp_optics 与 sp_gui **同目录、只依赖标准库**，导入失败意味着文件丢了/被改坏 ——
+#   那时候界面应当直接起不来并给出栈，而不是降级成 None、然后在每个使用点
+#   抄一份兜底常数（1250 V / 9.05 / 138.1）。抄出来的兜底会**架空"单一来源"**：
+#   哪天改了 sp_optics 的上限，界面还在按老数字放行，而且是静默的。
+import sp_optics              # 人工登记的光学条件（与界面同目录；失败即抛栈）
 
 try:
     import sp_config          # 配置打包 / 解包（纯逻辑，py32 侧也能自测）
@@ -885,7 +887,7 @@ class App:
         # 所以第二层多数情况直接回车即可。
         _reg = None
         try:
-            _reg = sp_optics.get_hv_manual() if sp_optics is not None else None
+            _reg = sp_optics.get_hv_manual()
         except Exception:                       # noqa: BLE001
             _reg = None
         last = default if default is not None else ''
@@ -909,7 +911,7 @@ class App:
             self._log('实际高压填的不是数字（%r）→ 已取消' % v, 'issue')
             messagebox.showwarning('登记无效', '实际高压必须是数字（V），例如 -1000。')
             return False, 0.0
-        _vmax = float(getattr(sp_optics, 'PMT_V_MAX', 1250.0))
+        _vmax = float(sp_optics.PMT_V_MAX)
         if abs(fv) > _vmax:
             self._log('实际高压 %.0f V 超出 PMT 上限 %.0f V → 已取消' % (fv, _vmax), 'issue')
             messagebox.showwarning(
@@ -2530,12 +2532,12 @@ class App:
         #   **盘上登记值**，而不是硬编码 'B'/'remote' —— 老写法会让"盘上是 Local"
         #   与"按 Remote 逻辑处理"同时成立：Local 该置灰的高压按钮却亮着。
         try:
-            _disk_t, _disk_h = (sp_optics.acq_mode() if sp_optics else ('B', 'remote'))
+            _disk_t, _disk_h = sp_optics.acq_mode()
         except Exception:                        # noqa: BLE001
             _disk_t, _disk_h = 'B', 'remote'
         t = self.var_trig.get() if getattr(self, 'var_trig', None) else _disk_t
         h = self.var_hvmode.get() if getattr(self, 'var_hvmode', None) else _disk_h
-        if save and sp_optics is not None:
+        if save:
             # ★★ 2026-10-20（fun 要求）：切到 Local **必须**同时登记默认实际高压。
             #   这是"两层填写"的第一层：选模式时登记**默认值**（落盘）；
             #   第二层在每次采集启动时再问一次，用来覆盖默认（面板临时拧过就用新的）。
@@ -2620,14 +2622,13 @@ class App:
                     _hm = ('Remote · 程序控压（AUX2）' if h == 'remote'
                            else 'Local · 面板电位器手动')
                 try:                                 # 登记时间来自 光学条件.json
-                    _ts = ((sp_optics.load().get('updated') or '') if sp_optics
-                           else '')
+                    _ts = sp_optics.load().get('updated') or ''
                 except Exception:                    # noqa: BLE001
                     _ts = ''
                 # ★ 2026-10-20（fun）：Local 时把**登记的实际高压**一并显示 ——
                 #   它是数据头 HV 的来源，藏在别处就等于没登记。
                 _hvbit = ''
-                if h == 'local' and sp_optics is not None:
+                if h == 'local':
                     try:
                         _vreg = sp_optics.get_hv_manual()
                     except Exception:                # noqa: BLE001
@@ -3183,7 +3184,7 @@ class App:
         box = tk.Frame(parent, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
-        params = list(sp_optics.SR430_PARAMS) if sp_optics else []
+        params = list(sp_optics.SR430_PARAMS)
         if not params:
             tk.Label(box, text='（sp_optics 未载入，参数表不可用）',
                      bg=C_BG, fg=C_BAD).pack(padx=10, pady=6)
@@ -3350,7 +3351,7 @@ class App:
             self._log('仪器忙（%s）→ AUX2 电压未下发' % who, 'issue')
             return
         v = self.var_aux2.get().strip()
-        lim = sp_optics.AUX2_MAX_V if sp_optics else 9.05
+        lim = sp_optics.AUX2_MAX_V
         if not v:
             self._log('请先填 AUX2 电压（V），上限 ±%.2f' % lim, 'issue')
             return
@@ -3363,7 +3364,7 @@ class App:
             self._log('AUX2 %.3f V 超过上限 ±%.2f V（PMT 供电上限 1250 V），已拒绝'
                       % (fv, lim), 'issue')
             return
-        hv = -abs(fv) * (sp_optics.HV_SCALE if sp_optics else 138.1)
+        hv = -abs(fv) * sp_optics.HV_SCALE
         if abs(hv) > 200 and not messagebox.askokcancel(
                 '确认高压', '即将把 AUX2 设为 %.3f V → PMT 高压约 %.0f V。\n\n'
                             '确认继续？' % (fv, hv)):

@@ -43,7 +43,23 @@ else:
     DEV = ROOT
 
 # 顶层运行时脚本：它们必须出现在清单里，缺一个就是打包漏了
-TOP_RUNTIME = ('sp_gui.py', 'sp_style.py', 'sp_optics.py')
+# ★ 2026-10-20（审查第 22 条）：不再手写三份 —— 直接取 build_dist 的拷贝清单。
+#   原来这里只列 3 个，sp_config.py / sp_log.py / wl_cal.py 都不在检查范围内；
+#   而这三个是 2026-10-19 之后才进根目录的运行时模块（漏拷 = 发布包起不来）。
+# ⚠ 导入必须放在**函数里**：check_manifest 会扫模块级 import 闭包，
+#   顶层 `from build_dist import ...` 会被它当成"漏拷 build_dist"——
+#   而 build_dist 是**构建期**脚本，本来就不该进发布包清单。
+def _top_runtime():
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from build_dist import ROOT_PY                    # noqa: E402
+        return tuple(ROOT_PY)
+    except Exception:                                     # noqa: BLE001
+        # 在发布包里跑（没有 build_dist）时退回原来的三项
+        return ('sp_gui.py', 'sp_style.py', 'sp_optics.py')
+
+
+TOP_RUNTIME = _top_runtime()
 
 
 def sha256(path):
