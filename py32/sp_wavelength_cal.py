@@ -22,6 +22,10 @@
   · 光栅 1（1200 l/mm，闪耀 300 nm —— UV 段效率更高）
   · 出口摆镜位 1、狭缝 10 µm、滤光片位 1
   · Hg 灯已点亮并稳定，光纤收光端对准 Hg 灯，环境遮光
+
+  脚本会**强制**把 SR430 的 BWTH 设为 16（记录窗 1.342 s）并读回核对，
+  再开始采集；若读回不一致直接放弃，避免 cps 因窗口不符被静默算错。
+
 """
 import argparse
 import ctypes
@@ -48,6 +52,24 @@ NBINS = 1024
 REC_WINDOW = NBINS * T_BIN
 SHAMROCK_OK = 20202
 SETTLE_S = 0.9          # 波长机械到位后的稳定时间
+
+# ★ 2026-10-20 真机复核：各 BWTH 档对应的单 bin 宽度（权威表，与 sp_worker.BIN_WIDTH
+#   完全一致，已交叉核对）。此前的 bug：脚本**从不设 BWTH**，却又按 BWTH=16 的窗口
+#   （1.342 s）除计数 → 仪器若停在别的档，cps 被按比例算错且静默不报错
+#   （停在默认 14 → 窗口 0.336 s → cps 低估 4 倍，记忆里点名的"最危险"那类）。
+#   修复：标定前强制设 BWTH 并读回核对；cps 分母一律按"读回档位"的真实窗口算。
+BIN_WIDTH = {0: 5e-9, 1: 40e-9, 2: 80e-9, 3: 160e-9, 4: 320e-9, 5: 640e-9,
+             6: 1.28e-6, 7: 2.56e-6, 8: 5.12e-6, 9: 10.24e-6, 10: 20.48e-6,
+             11: 40.96e-6, 12: 81.92e-6, 13: 163.84e-6, 14: 327.68e-6,
+             15: 655.36e-6, 16: 1.31072e-3, 17: 2.62144e-3, 18: 5.24288e-3,
+             19: 10.48576e-3}
+TARGET_BWTH = 16            # 标定用最长窗（1.342 s）：弱 Hg 线要最大信噪比
+TARGET_BREC = 1             # 记录长度 = 1×1024 bins（read_once 按 1024 bin 读数）
+
+
+def bin_width_s(bwth):
+    """单 bin 宽度（秒），按读回的 BWTH 档位换算。"""
+    return BIN_WIDTH.get(int(bwth), 1.31072e-3)
 
 os.environ['PATH'] = DLL_DIR + ';' + os.environ.get('PATH', '')
 os.add_dll_directory(DLL_DIR)
@@ -150,6 +172,22 @@ def dry_run(center, span, step):
     err = abs(peak_nm - true_peak)
     print('  定位误差       : %.4f nm  %s' % (err, '✅ 通过（<1/4 步长）' if err < step / 4 else '❌ 偏大'))
 
+    # ★ 2026-10-20 真机复核：窗口表自检 + 复现"cps 随档位走"的 bug 修复点
+    print('  窗口表自检     :')
+    for b in (14, 16):
+        print('    BWTH=%2d → 单 bin %.6g s，记录窗 %.4f s'
+              % (b, bin_width_s(b), NBINS * bin_width_s(b)))
+    assert abs(bin_width_s(16) - 1.31072e-3) < 1e-12
+    assert abs(bin_width_s(14) - 327.68e-6) < 1e-12
+    tot = 1000.0
+    cps14 = tot / (NBINS * bin_width_s(14))
+    cps16 = tot / (NBINS * bin_width_s(16))
+    print('  同 1000 计数   : 真窗(BWTH=14)=%.1f cps, 旧脚本误用窗(BWTH=16)=%.1f cps'
+          % (cps14, cps16))
+    print('  → 旧脚本把"14 窗的真实计数"拿去除以 16 的窗 → 仅得真值 %.2f×'
+          % (cps16 / cps14))
+    print('  → 修复后 read_once 一律按读回档位算分母，停在 14 也不会再低估 4 倍')
+
 
 # ---------------- 硬件 ----------------
 class Rig:
@@ -217,15 +255,22 @@ class Rig:
         return ','.join(t.split(',')[-2:]) if s.startswith('*IDN') else t
 
     def read_once(self):
+        # ★ 先读回实际 BWTH，按"真实窗口"算 cps —— 分母随档位走，永不硬编码偏差
+        bw = self.qy('BWTH?')
+        try:
+            bw = int(bw)
+        except (TypeError, ValueError):
+            bw = TARGET_BWTH
+        rec_window = NBINS * bin_width_s(bw)
         self.wr('CLRS'); time.sleep(0.15)
         self.wr('SSCN'); time.sleep(0.3)
         self.wr('AUX1 5'); time.sleep(0.30)
-        self.wr('AUX1 -5'); time.sleep(REC_WINDOW + 0.5)
+        self.wr('AUX1 -5'); time.sleep(rec_window + 0.5)
         self.wr('PAUS'); time.sleep(0.2)
         vals = sp_bins.read_ascii_bins(self.g, self.ud, self.wr) or []
         if len(vals) != NBINS:
             return None
-        return sum(vals) / REC_WINDOW
+        return sum(vals) / rec_window
 
     def status_report(self):
         print('--- 前置检查 ---')
@@ -259,6 +304,28 @@ class Rig:
         r = self.cif.ShamrockSetWavelength(0, ctypes.c_float(wl))
         return (r & 0xFFFFFFFF) == SHAMROCK_OK
 
+    def set_bwth(self, n):
+        """设 bin 宽度档并读回核对；失败返回 None（上层据此判硬错）。"""
+        if not self.gpib:
+            return None
+        if not self.wr('BWTH %d' % int(n)):
+            return None
+        try:
+            return int(self.qy('BWTH?'))
+        except (TypeError, ValueError):
+            return None
+
+    def set_brec(self, k):
+        """设记录长度（×1024 bins）并读回核对；失败返回 None。"""
+        if not self.gpib:
+            return None
+        if not self.wr('BREC %d' % int(k)):
+            return None
+        try:
+            return int(self.qy('BREC?'))
+        except (TypeError, ValueError):
+            return None
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -288,6 +355,22 @@ def main():
         print('✗ 仪器未就绪：SR430=%s 单色仪=%s —— 先跑 spectro_console.py 的 1 号自检'
               % (gok, sok))
         sys.exit(1)
+
+    # ★ 2026-10-20 真机复核：标定前强制把 BWTH/BREC 设到已知档并读回核对，
+    #   否则 cps 分母与真实窗口不符 → 静默算错（停在默认 14 会低估 4 倍）。
+    bw = rig.set_bwth(TARGET_BWTH)
+    if bw != TARGET_BWTH:
+        print('✗ BWTH 设 %d 失败（读回=%s）—— cps 口径不可信，放弃'
+              % (TARGET_BWTH, bw))
+        sys.exit(1)
+    brec = rig.set_brec(TARGET_BREC)
+    if brec != TARGET_BREC:
+        print('✗ BREC 设 %d 失败（读回=%s）—— 1024-bin 读数条件不满足，放弃'
+              % (TARGET_BREC, brec))
+        sys.exit(1)
+    print('  采集窗口      : BWTH=%d → 单 bin %.6g s，记录窗 %.4f s'
+          % (bw, bin_width_s(bw), NBINS * bin_width_s(bw)))
+
     if not rig.status_report():
         print('✗ 前置条件不满足（光栅/摆镜），标定结果不可信。请先修正后再跑。')
         sys.exit(1)
@@ -373,8 +456,8 @@ def main():
         OUTDIR, 'wlcal_%s_%.2fnm.csv' % (sp_paths.stamp(), args.center)))
     _o = io.StringIO()
     _o.write('# Hg 波长标定  nominal_nm=%.4f  span=%.2f  step=%.3f  '
-             'slit_um=10  grating=1  bg_wl=%.2f  bg_cps=%.0f\n'
-             % (args.center, args.span, args.step, bg_wl, bg))
+             'slit_um=10  grating=1  bwth=%d  bg_wl=%.2f  bg_cps=%.0f\n'
+             % (args.center, args.span, args.step, bw, bg_wl, bg))
     _o.write('wavelength_nm,cps,bg_subtracted\n')
     for w, c in zip(wls, counts):
         _o.write('%.4f,%.0f,%.0f\n' % (w, c, c - bg))
