@@ -4526,6 +4526,75 @@ def main():
           'name = self._EVENT_HANDLERS.get' in _g45
           and "elif t == 'log'" not in _g45, '')
 
+    # ---------- 用例 46：GUI ↔ 后端 重复口径收敛（审查第 17 条）----------
+    print()
+    print('[46] 光栅常数 / 基线统计：两侧必须是同一份（数值相等 + 无本地副本）')
+    import statistics as _st46
+    _g46 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+    _w46 = io.open(os.path.join(BASE, 'py32', 'sp_worker.py'), encoding='utf-8').read()
+    _c46 = io.open(os.path.join(BASE, 'py32', 'spectro_console.py'),
+                   encoding='utf-8').read()
+
+    # ① 数值：sp_optics 是唯一来源，GUI 与后端必须**相等**（不是"差不多"）
+    check('46a 光栅切换耗时三处相等（62.0）',
+          sp_optics.GRATING_SWITCH_S == sp_worker.GRATING_SWITCH_S == 62.0,
+          'optics=%s worker=%s' % (sp_optics.GRATING_SWITCH_S,
+                                   sp_worker.GRATING_SWITCH_S))
+    check('46b 效率分界三处相等（575 nm）',
+          sp_optics.GRATING_CROSS_NM == sp_worker.GRATING_CROSS_NM == 575.0
+          and sp_optics.GRATING_CROSS_NM == sp_optics.grating_cross_nm(),
+          'optics=%s worker=%s' % (sp_optics.GRATING_CROSS_NM,
+                                   sp_worker.GRATING_CROSS_NM))
+    check('46c 闪耀波长 / 名称两侧同一份',
+          sp_optics.GRATING_BLAZE == {1: 300.0, 2: 850.0}
+          and sp_worker.GRATING_LABEL == sp_optics.GRATING_LABEL,
+          'blaze=%s label=%s' % (sp_optics.GRATING_BLAZE, sp_worker.GRATING_LABEL))
+
+    # ② 源码：不许再出现本地副本（防"改完又抄回来"）
+    check('46d sp_gui 从 sp_optics 导入光栅常数（不再本地定义）',
+          'from sp_optics import (' in _g46
+          and 'GRATING_SWITCH_S,' in _g46 and 'grating_cross_nm,' in _g46
+          and 'GRATING_SWITCH_S = 62.0' not in _g46
+          and '(300.0 + 850.0) / 2.0' not in _g46, '')
+    check('46e sp_worker 的三个光栅常量都取自 sp_optics',
+          'GRATING_LABEL = sp_optics.GRATING_LABEL' in _w46
+          and 'GRATING_SWITCH_S = sp_optics.GRATING_SWITCH_S' in _w46
+          and 'GRATING_CROSS_NM = sp_optics.GRATING_CROSS_NM' in _w46
+          and 'GRATING_CROSS_NM = (300.0 + 850.0) / 2.0' not in _w46, '')
+
+    # ③ 基线统计：worker 与控制台共用 sp_optics.darkbase_stats
+    _wb46 = _w46[_w46.index('def do_darkbase'):]
+    _wb46 = _wb46[:_wb46.index('\n    def ')]
+    _cb46 = _c46[_c46.index('def do_darkbase'):]
+    _cb46 = _cb46[:_cb46.index('\ndef ')]
+    check('46f worker 的暗本底统计走 sp_optics.darkbase_stats',
+          'sp_optics.darkbase_stats(vals)' in _wb46
+          and "statistics.mean(vals)" not in _wb46, '')
+    check('46g 控制台的暗本底统计走同一个函数',
+          'sp_optics.darkbase_stats(vals)' in _cb46
+          and 'statistics.mean(vals)' not in _cb46, '')
+
+    # ④ darkbase_stats 本身：与 statistics 手算一致 + 边界
+    _v46 = [60.0, 64.0, 58.0, 62.0]
+    _s46 = sp_optics.darkbase_stats(_v46)
+    _m46, _d46 = _st46.mean(_v46), _st46.pstdev(_v46)
+    check('46h darkbase_stats 与 statistics 手算一致（mean/std/cv/min/max/n）',
+          abs(_s46['mean'] - _m46) < 1e-9 and abs(_s46['std'] - _d46) < 1e-9
+          and abs(_s46['cv'] - _d46 / _m46 * 100.0) < 1e-9
+          and _s46['min'] == 58.0 and _s46['max'] == 64.0 and _s46['n'] == 4
+          and _s46['ts'], str(_s46))
+    # ⚠ 单点时 std=0（pstdev 需要 ≥2 个点）⇒ cv 也必须是 0，不是 100 ——
+    #   第一版断言写成 cv==100，是自己想错了：CV 的分母是 std。
+    check('46i 空列表 / 单点不炸（std=0、cv=0）',
+          sp_optics.darkbase_stats([])['n'] == 0
+          and sp_optics.darkbase_stats([])['cv'] == 0.0
+          and sp_optics.darkbase_stats([])['min'] == 0.0
+          and sp_optics.darkbase_stats([42.0])['std'] == 0.0
+          and sp_optics.darkbase_stats([42.0])['cv'] == 0.0
+          and sp_optics.darkbase_stats([42.0])['mean'] == 42.0, '')
+    check('46j 全 0 时 cv=0（不除零）',
+          sp_optics.darkbase_stats([0.0, 0.0])['cv'] == 0.0, '')
+
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
     #   而 ★ 断言取的 after 值早于那次写入 ⇒ 全绿放行（这次踩到的正是这个坑）。
@@ -4553,7 +4622,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（44 组用例）')
+    print(' ✓ 全部通过（45 组用例）')
     print('=' * 64)
     return 0
 

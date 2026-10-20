@@ -576,13 +576,13 @@ def do_darkbase(n=30):
     if len(vals) < 3:
         info('   有效点太少，基线测量失败')
         return
-    import statistics
-    mean = statistics.mean(vals)
-    std = statistics.pstdev(vals)
-    cv = std / mean * 100 if mean else 0.0
+    # ★ 2026-10-20（审查第 17 条）：统计口径与后端 sp_worker.do_darkbase 同一实现
+    #   （sp_optics.darkbase_stats）—— 以前两份各自算，控制台那份还没有 min/max。
+    st = sp_optics.darkbase_stats(vals)
+    mean, std, cv = st['mean'], st['std'], st['cv']
     info('=' * 58)
-    info('   暗本底基线：%.0f ± %.0f cps    CV %.1f%%    n=%d' % (mean, std, cv, len(vals)))
-    info('   范围 %.0f ~ %.0f cps' % (min(vals), max(vals)))
+    info('   暗本底基线：%.0f ± %.0f cps    CV %.1f%%    n=%d' % (mean, std, cv, st['n']))
+    info('   范围 %.0f ~ %.0f cps' % (st['min'], st['max']))
     info('=' * 58)
     os.makedirs(SNAP_DIR, exist_ok=True)
     # ★ 2026-10-20：秒级时间戳 + unique_path（分钟级 + open('w') 会静默覆盖）
@@ -602,8 +602,8 @@ def do_darkbase(n=30):
         # ★ 2026-10-20：改原子写（半截 JSON 会被读侧静默吞成"无基线"）
         sp_optics.atomic_write_text(
             os.path.join(BASE, '暗本底基线.json'),
-            json.dumps({'n': len(vals), 'mean': mean, 'std': std, 'cv': cv,
-                        'ts': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')},
+            json.dumps({'n': st['n'], 'mean': mean, 'std': std, 'cv': cv,
+                        'ts': st['ts']},
                        ensure_ascii=False, indent=1))
         info('   已存 %s 与 暗本底基线.json' % os.path.basename(path))
     except OSError as e:

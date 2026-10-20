@@ -1,10 +1,30 @@
-1.17.2-rc1
+1.18.0-rc1
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.18.0-rc1（2026-10-20 · 第 17 条：GUI/后端重复口径收敛到 sp_optics）
+  · ★ 需求（fun）：「继续」—— 接着系统性审查清单往下做。
+  · 【光栅常数】`GRATING_BLAZE` / `GRATING_NAMES` / `grating_cross_nm()` /
+    `GRATING_SWITCH_S` 全部收敛到 `sp_optics.py`：
+    · `sp_gui.py` 删掉本地 4 个定义 + `grating_cross_nm()` 函数，改成
+      `from sp_optics import (...)` 按名转发（其余 GUI 代码一行没改）；
+    · `py32/sp_worker.py` 的 `GRATING_LABEL` / `GRATING_SWITCH_S` /
+      `GRATING_CROSS_NM` 三个常量都赋成 `sp_optics.xxx`
+      （原来 `GRATING_CROSS_NM = (300.0 + 850.0) / 2.0` 是字面量）。
+    · 动机：这个项目已经真实裂过一次（高压判据界面 ±150 / 后端 ±120），
+      而"改一处记得改另一处"的注释不会在任何守卫里报错。
+  · 【暗本底统计】新增 `sp_optics.darkbase_stats(vals)` → `{n,mean,std,min,max,cv,ts}`；
+    `sp_worker.do_darkbase` 与 `spectro_console.do_darkbase` 都改成调它
+    （原来各算一份，控制台那份还没有 min/max；落盘 JSON 的 ts 也同源）。
+  · 【测试】新增用例 46（10 条）：数值三处相等、源码不许有本地副本、
+    两个 do_darkbase 必须走同一函数、darkbase_stats 与 statistics 手算一致 + 边界。
+  · 【文档】`波长扫描_光栅自动切换约定.md` / `核查_光栅闪耀波长与扫描波段匹配.md`
+    的位置说明同步更新。
+  · 验证：scan_dry_run 45 组全过 / check_eol 通过。
+
 1.17.2-rc1（2026-10-20 · 曲线几何抽成 sp_curve.py；屏幕与导出同源）
   · ★ 需求（fun）：「继续」—— 审查第 16 条的第二步。
   · 新增 `sp_curve.py`（纯数值，不 import tkinter）：搬走 `CURVE_*` 常量、

@@ -215,18 +215,15 @@ def pick_bwth(cps, target=1e4, max_bwth=MAX_AUTO_BWTH):
 
 STD_SLIT = 10.0
 STD_FLIPPER = 1
-# ★ 光栅闪耀波长（硬件实测 2026-09-17/18，ShamrockGetGratingInfo 读出）
-#   G1 = 1200 l/mm 闪耀 300 nm（UV 最优）｜G2 = 1200 l/mm 闪耀 850 nm（可见-近红外最优）
-#   两片效率分界 ≈ 575 nm = (300+850)/2
-GRATING_LABEL = {1: '闪耀 300 nm', 2: '闪耀 850 nm'}
-# ★ 光栅切换的机械耗时（2026-09-27 实测 56~62 s）。⚠️ 只用于**耗时预估**：
-#   真实等待以 SDK 阻塞调用返回为准（它不返回就是还没切完），这里不参与任何等待逻辑。
-GRATING_SWITCH_S = 62.0
-# ★ 波长扫描「按波长自动换光栅」的默认分界 = 两片闪耀波长的算术中值
-#   （= 575 nm，推导见 sp_gui.grating_cross_nm / docs/contract/核查_光栅闪耀波长与扫描波段匹配.md）。
+# ★ 光栅闪耀波长 / 切换耗时 / 效率分界（2026-10-20 收敛到 sp_optics，审查第 17 条）
+#   硬件实测 2026-09-17/18（ShamrockGetGratingInfo 读出）；以前后端这里各写一份，
+#   界面 sp_gui 再写一份 —— 现在两侧都从 sp_optics 取，改名只改一处。
 #   规则固定：λ ≤ 分界 → 光栅 1（闪耀 300 nm）；λ > 分界 → 光栅 2（闪耀 850 nm）。
-#   ⚠️ 方向不可反 —— 短波配 UV 闪耀片、长波配可见-近红外闪耀片，反了就是全程跑在低效区。
-GRATING_CROSS_NM = (300.0 + 850.0) / 2.0
+#   ⚠️ 方向不可反 —— 短波配 UV 闪耀片、长波配可见-近红外闪耀片，反了就是全程低效区。
+#   ⚠️ GRATING_SWITCH_S 只用于**耗时预估**：真实等待以 SDK 阻塞调用返回为准。
+GRATING_LABEL = sp_optics.GRATING_LABEL
+GRATING_SWITCH_S = sp_optics.GRATING_SWITCH_S
+GRATING_CROSS_NM = sp_optics.GRATING_CROSS_NM
 
 # ---- AUX1 触发同步输出电平（AUX1 已接 trigger in，2026-09-23 用户确认静止值 0 V）----
 # ★ 规格核对（2026-09-27，对照 SR430 手册触发输入硬性要求，逐项满足）：
@@ -2077,10 +2074,11 @@ class Worker:
         if len(vals) < n * 0.8:
             emit({'t': 'issue', 'msg': '只采到 %d/%d 点，点数不足，未生成基线' % (len(vals), n)})
             return
-        mean = statistics.mean(vals)
-        std = statistics.pstdev(vals) if len(vals) > 1 else 0.0
-        res = {'n': len(vals), 'mean': mean, 'std': std, 'min': min(vals), 'max': max(vals),
-               'cv': (std / mean * 100 if mean else 0.0), 'ts': time.strftime('%Y-%m-%d %H:%M:%S')}
+        # ★ 2026-10-20（审查第 17 条）：统计口径收敛到 sp_optics.darkbase_stats ——
+        #   与控制台 spectro_console.do_darkbase 同一实现，界面显示的"均值±σ(CV)"
+        #   也由它保证同口径（以前两份各自算，改一处漏一处看不出）。
+        res = sp_optics.darkbase_stats(vals)
+        mean, std = res['mean'], res['std']
 
         # 存 CSV（带元数据头）+ JSON 基线文件
         os.makedirs(SNAP_DIR, exist_ok=True)

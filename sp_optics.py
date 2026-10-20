@@ -16,6 +16,7 @@ Andor SDK 完全读不到它。但它是实验条件的一部分（和电动入�
 import datetime
 import json
 import os
+import time
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 
@@ -260,6 +261,61 @@ def slots_to_um(text):
 #    · 电动入口狭缝宽度可设范围 **10~2500 µm**（Andor 用户指南 §4.6）。
 #    · 波长 **0~2000 nm**（2026-09-20 总检读出侧出口软限 = 0~2000 nm）。
 # ============================================================
+# ============================================================
+# 光栅闪耀波长 / 效率分界 / 切换耗时（★ 2026-10-20 收敛为唯一来源，审查第 17 条）
+#   · 硬件实测：2026-09-17/18 用 ShamrockGetGratingInfo 连机读出
+#   · 以前这三组值在 sp_gui 和 py32/sp_worker 各写一份（GRATING_SWITCH_S=62.0
+#     两边都有、分界 575 一边由公式算一边写字面量）—— 与高压判据那条同类的
+#     "同一个常数两处口径"，改一处漏一处就会静默不一致。现在两侧都从这里取。
+# ============================================================
+GRATING_BLAZE = {1: 300.0, 2: 850.0}          # 1200 l/mm，闪耀波长（nm）
+GRATING_NAMES = {1: u'光栅 1（闪耀 300 nm）', 2: u'光栅 2（闪耀 850 nm）'}
+GRATING_LABEL = {1: u'闪耀 300 nm', 2: u'闪耀 850 nm'}
+# 转塔切换的机械耗时（2026-09-27 实测 56~62 s，取上界）。
+# ⚠️ 只用于**耗时预估**：真实等待以 SDK 阻塞调用返回为准，不参与任何等待逻辑。
+GRATING_SWITCH_S = 62.0
+
+
+def grating_cross_nm():
+    """两片光栅效率相等的分界波长 = 两个闪耀波长的**算术中值**（= 575 nm）。
+
+    推导（一级效率标量近似 η = sinc²(π(1 − λ_b/λ))，sinc² 是偶函数）：
+        令 |1 − 300/λ| = |850/λ − 1|，在 300 < λ < 850 内两者同号 ⇒
+        1 − 300/λ = 850/λ − 1 ⇒ λ = (300 + 850)/2 = 575 nm。
+    ⚠️ 这是**模型估算**，真机效率还受镀层、刻槽形状、异常（Wood anomaly）影响 ——
+       该用哪片最终要靠实测（见 docs/contract/核查_光栅闪耀波长与扫描波段匹配.md）。
+    """
+    return (GRATING_BLAZE[1] + GRATING_BLAZE[2]) / 2.0
+
+
+# 波长扫描「按波长自动换光栅」的默认分界（规则固定，方向不可反：
+# λ ≤ 分界 → 光栅 1；λ > 分界 → 光栅 2 —— 短波配 UV 闪耀片、长波配近红外片）。
+GRATING_CROSS_NM = grating_cross_nm()
+
+# ============================================================
+# 暗本底统计（★ 2026-10-20 收敛为唯一实现，审查第 17 条）
+#   · 以前 py32/sp_worker.do_darkbase 与 py32/spectro_console.do_darkbase 各写
+#     一份 mean/std/cv —— 控制台少 min/max、worker 的 CV 有 mean==0 保护而
+#     控制台是 `if mean else 0.0`（mean 为 0.0 时同样短路，但写法不同步）。
+#   · 现在两侧都调这个函数；界面上显示的"均值 ± 标准差（CV）"也由它保证同口径。
+# ============================================================
+def darkbase_stats(vals):
+    """一串 cps → {'n','mean','std','min','max','cv','ts'}（ts = 当前时间字符串）。
+
+    vals 少于 1 个时 mean/std/cv 取 0.0、min/max 取 0.0（调用方先自己判点数）。
+    """
+    import statistics as _st
+    n = len(vals)
+    if n == 0:
+        return {'n': 0, 'mean': 0.0, 'std': 0.0, 'min': 0.0, 'max': 0.0,
+                'cv': 0.0, 'ts': time.strftime('%Y-%m-%d %H:%M:%S')}
+    mean = _st.mean(vals)
+    std = _st.pstdev(vals) if n > 1 else 0.0
+    return {'n': n, 'mean': mean, 'std': std,
+            'min': min(vals), 'max': max(vals),
+            'cv': (std / mean * 100.0 if mean else 0.0),
+            'ts': time.strftime('%Y-%m-%d %H:%M:%S')}
+
 FILTER_MIN = 1
 FILTER_MAX = 6
 # 下拉用的位号（字符串：直接进 ttk.Combobox 的 values）

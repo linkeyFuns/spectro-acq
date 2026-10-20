@@ -206,16 +206,17 @@ CSV_DIR = os.path.join(BASE, '现场验证_SR430快照')   # 扫描数据落盘�
 PRECHECK_N = 5              # 进光预检连采次数
 PRECHECK_CV_LIMIT = 5.0     # 预检 CV 上限（%）——超过就是"进光不稳"
 
-# ---- 光栅闪耀波长（★ 硬件实测值，2026-09-17/18 用 ShamrockGetGratingInfo 连机读出）----
-#   G1 = 1200 lines/mm，闪耀 300 nm（UV 段最优）
-#   G2 = 1200 lines/mm，闪耀 850 nm（可见-近红外段最优）
-#   转塔 3 位只装了 2 片（第 3 位空）。切换耗时 56~62 s。
-GRATING_BLAZE = {1: 300.0, 2: 850.0}
-GRATING_NAMES = {1: '光栅 1（闪耀 300 nm）', 2: '光栅 2（闪耀 850 nm）'}
-# ★ 转塔切换的机械耗时（实测 56~62 s，取上界）。**只用于耗时预估**，不做等待逻辑。
-#   ⚠️ 与后端 sp_worker.GRATING_SWITCH_S 是同一个实测值，改一处记得改另一处。
-GRATING_SWITCH_S = 62.0
-# 光栅的**选择**在「单色仪与光路」模块（下拉 1 / 2），扫描页只读它做匹配检查。
+# ---- 光栅闪耀波长 / 分界 / 切换耗时（★ 2026-10-20 收敛到 sp_optics，审查第 17 条）----
+#   界面与 32 位后端共用同一组值（两侧解释器不能互相 import ⇒ 都从 sp_optics 取）。
+#   以前这里写一份、py32/sp_worker.py 再写一份，靠注释"改一处记得改另一处"维持一致
+#   —— 高压判据（±150 vs ±120）就是这么裂的，所以这次直接收敛。
+#   光栅的**选择**在「单色仪与光路」模块（下拉 1 / 2），扫描页只读它做匹配检查。
+from sp_optics import (          # noqa: E402,F401  闪耀波长/名称/分界/切换耗时唯一来源
+    GRATING_BLAZE,
+    GRATING_NAMES,
+    GRATING_SWITCH_S,
+    grating_cross_nm,
+)
 
 # ---- 光学件合法取值（★ 2026-10-14 fun：输入控件限值 + 滤光片轮改下拉）----
 # 单一来源 = sp_optics.py 的「Shamrock 光学件合法取值表」（界面与 32 位后端共用，
@@ -230,18 +231,6 @@ WL_MIN = float(getattr(sp_optics, 'WL_MIN', 0.0))
 WL_MAX = float(getattr(sp_optics, 'WL_MAX', 2000.0))
 SLIT_UM_MIN = float(getattr(sp_optics, 'SLIT_UM_MIN', 10.0))
 SLIT_UM_MAX = float(getattr(sp_optics, 'SLIT_UM_MAX', 2500.0))
-
-
-def grating_cross_nm():
-    """两片光栅效率相等的分界波长 = 两个闪耀波长的**算术中值**。
-
-    推导（一级效率标量近似 η = sinc²(π(1 − λ_b/λ))，sinc² 是偶函数）：
-        令 |1 − 300/λ| = |850/λ − 1|，在 300 < λ < 850 内两者同号 ⇒
-        1 − 300/λ = 850/λ − 1 ⇒ λ = (300 + 850)/2 = 575 nm。
-    ⚠️ 这是**模型估算**，真机效率还受镀层、刻槽形状、异常（Wood anomaly）影响 ——
-       该用哪片最终要靠实测（见 波长扫描 文档的"双光栅对比"建议）。
-    """
-    return (GRATING_BLAZE[1] + GRATING_BLAZE[2]) / 2.0
 
 
 def suggest_grating(nm0, nm1):
