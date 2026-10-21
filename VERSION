@@ -1,10 +1,35 @@
-1.19.1-rc9
+1.19.1-rc10
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.19.1-rc10（2026-10-21 · GUI 显示逻辑收敛 P2：光学件区 + 光栅判据搬家）
+  · P2 范围（fun 选"推 p2"）：把「单色仪与光路」+ 扫描页光栅提示纳入
+    单向数据流（事实快照 → render_* 纯映射 → 差异缓存，120 ms 轮询兜底）。
+  · 新渲染表 sp_uistate.render_optics_region 收 3 个只读标签：
+    lbl_gr_note（光栅匹配/自动换提示）/ lbl_wl_cal（波长标定三态）/
+    lbl_exit_calc（出口缝刻度三态）—— sp_gui 内零残留 configure。
+  · ★ 顺手修掉一个真漏刷：光栅下拉 var_gr 没有 trace —— 用户在
+    「单色仪与光路」页换片后，扫描页的匹配提示以前停在旧值上
+    （只有改扫描参数时才顺带刷）。轮询兜底天然覆盖这类"忘了接 trace"。
+  · 光栅判据搬家：suggest_grating / grating_fit_note 从 sp_gui 搬进
+    sp_uistate（和 hv_field_check 一个家：纯函数、可脱离 Tk 单测），
+    sp_gui 按名转发（gui_smoke 的 sp_gui.grating_fit_note 引用不变）。
+  · 输入框的值**不进渲染表**（用户可编辑，轮询覆盖会打断输入）：
+    改收口 _sync_mono_fields —— 以前四处各自 set（_ev_mono / scan_done /
+    reset_optics / 页构建），格式还各写各的（'%g' % float / '%d'）。
+    返回值告知调用方"实际变了哪些字段"，据此写日志；没变就安静。
+  · 读盘的事实只在变化点刷新进缓存（_wl_cal_state / _refresh_reg_ts），
+    120 ms 渲染不碰文件。登记时间戳缓存被两个区共用（lbl_mode_reg 的
+    "登记于" 与 lbl_exit_calc 的"上次登记"本来就是盘上同一个 updated 字段）。
+  · 测试：gui_smoke 新增 10b 节（render_optics_region 纯函数断言 13 条）；
+    scan_dry_run 新增 41l 组（判据唯一来源 / 纯模块不 import tkinter /
+    渲染表接管 / 输入框收口）。
+  · 回归全绿：gui_smoke / scan_dry_run 47 组 / check_gui_style /
+    build_dist --check-only / check_eol --fix。
+
 1.19.1-rc9（2026-10-21 · BUILD_INFO 的"未提交改动"只数已跟踪文件）
   · 打包时 `tools/build_dist.py` 用 `git status --porcelain` 的行数当"工作区脏"的
     判据，未跟踪（`??`）的文件也算进去。未跟踪文件根本不进包，于是这条警告会在

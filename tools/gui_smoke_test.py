@@ -1483,6 +1483,77 @@ def main():
         print('   ✗ 第 10 节执行异常：%s' % _e)
         _s10[0] = False
 
+    # ---- 10b) P2「单色仪与光路」+ 扫描页光栅提示（render_optics_region）----
+    print('\n10b) 光学件区口径（sp_uistate.render_optics_region）…')
+    try:
+        import sp_uistate as _us
+        _ro = _us.render_optics_region
+        # ① 光栅匹配：选 2 扫 600~700 → ✅；选 1 → 黄字提醒换片
+        _g_ok = _ro(_us.UiState(gr_raw='2', scan_start=600.0, scan_stop=700.0))
+        chk10('✅' in _g_ok['lbl_gr_note'][0],
+              '光栅 2 扫 600~700 → 匹配 ✅')
+        _g_bad = _ro(_us.UiState(gr_raw='1', scan_start=600.0, scan_stop=700.0))
+        chk10(_g_bad['lbl_gr_note'][1] == _us.C_WARN
+              and '换片' in _g_bad['lbl_gr_note'][0],
+              '光栅 1 扫 600~700 → 黄字提醒换片（不硬拦）')
+        # ② 「按波长自动换」跨分界 ⇒ 说清"切一次、跨段不可当连续谱"
+        _g_sw = _ro(_us.UiState(gr_raw='1', scan_start=300.0, scan_stop=800.0,
+                                gr_switch=575.0))
+        chk10('自动换' in _g_sw['lbl_gr_note'][0]
+              and '不可当一条连续谱' in _g_sw['lbl_gr_note'][0]
+              and _g_sw['lbl_gr_note'][1] == _us.C_WARN,
+              '自动换跨分界 → 黄字说明代价（切 1 次 + 分界处有台阶）')
+        # ③ 不跨分界 ⇒ 绿字说明"均落在光栅 N 高效区"
+        _g_ns = _ro(_us.UiState(gr_raw='1', scan_start=600.0, scan_stop=700.0,
+                                gr_switch=575.0))
+        chk10(_g_ns['lbl_gr_note'][1] == _us.C_OK
+              and '不跨分界' in _g_ns['lbl_gr_note'][0],
+              '自动换不跨分界 → 绿字（落在光栅 2 高效区）')
+        # ④ 光栅没选 / 参数没填好 ⇒ 不置评（空文本，不误报不匹配）
+        _g_none = _ro(_us.UiState(gr_raw='', scan_start=None, scan_stop=None))
+        chk10(_g_none['lbl_gr_note'][0] == '',
+              '光栅未选/参数没填好 ⇒ 空文本不置评')
+        # ⑤ var_gr 从 1 改成 2 ⇒ 提示跟着翻盘（★ 轮询修掉的漏刷）
+        _g_a = _ro(_us.UiState(gr_raw='1', scan_start=600.0, scan_stop=700.0))
+        _g_b = _ro(_us.UiState(gr_raw='2', scan_start=600.0, scan_stop=700.0))
+        chk10(_g_a != _g_b, '同一波段换光栅 ⇒ 渲染结果不同（差异缓存能感知）')
+        # ⑥ 波长标定三态
+        _w_off = _ro(_us.UiState(wl_cal_state={'enabled': False}))
+        chk10('未启用' in _w_off['lbl_wl_cal'][0]
+              and _w_off['lbl_wl_cal'][1] == _us.C_WARN,
+              '波长标定未启用 → 黄字（设波长按标称原值下发）')
+        _w_on = _ro(_us.UiState(wl_cal_state={
+            'enabled': True, 'updated': '2026-10-19 10:00',
+            'grating1': [(1, 0.0), (2, 0.5)], 'grating2': [(1, 0.0)]}))
+        chk10('已启用' in _w_on['lbl_wl_cal'][0]
+              and '+0.500' in _w_on['lbl_wl_cal'][0],
+              '波长标定已启用 → 显示 Δ 范围')
+        _w_err = _ro(_us.UiState(wl_cal_err='FileNotFoundError()'))
+        chk10('读取失败' in _w_err['lbl_wl_cal'][0]
+              and _w_err['lbl_wl_cal'][1] == _us.C_BAD,
+              '波长标定读失败 → 红字（不是静默显示旧值）')
+        # ⑦ 出口缝三态（不显示 µm 换算，只显示刻度/满量程 + 登记时间）
+        _e_empty = _ro(_us.UiState(exit_raw=''))
+        chk10(_e_empty['lbl_exit_calc'][0] == '未登记'
+              and _e_empty['lbl_exit_calc'][1] == _us.C_WARN,
+              '出口缝未登记 → 黄字')
+        _e_out = _ro(_us.UiState(exit_raw='999'))
+        chk10('超出满量程' in _e_out['lbl_exit_calc'][0]
+              and _e_out['lbl_exit_calc'][1] == _us.C_BAD,
+              '出口缝刻度超范围 → 红字（请核对旋钮读数）')
+        _e_ok = _ro(_us.UiState(exit_raw='150', exit_reg_ts='2026-10-21 09:00'))
+        chk10('刻度' in _e_ok['lbl_exit_calc'][0]
+              and '150' in _e_ok['lbl_exit_calc'][0]
+              and '上次登记' in _e_ok['lbl_exit_calc'][0]
+              and 'µm' not in _e_ok['lbl_exit_calc'][0],
+              '出口缝正常登记 → 只显示刻度/满量程 + 登记时间（不换算 µm）')
+        # ⑧ 判据已搬家：sp_gui 的 grating_fit_note 是 sp_uistate 的转发
+        chk10(sp_gui.grating_fit_note is _us.grating_fit_note,
+              'sp_gui.grating_fit_note 按名转发自 sp_uistate（无副本）')
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10b 节执行异常：%s' % _e)
+        _s10[0] = False
+
     ok = ok and scan_ok and _s10[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))

@@ -376,6 +376,7 @@ ANCHORS = [
     ('35', 'py32/sp_worker.py', 'do_scan 逐点落盘 + resume_from'),
     ('41', 'sp_gui.py', '_on_cmd_end 覆盖 mon/once；do_hv 查 _instr_busy'),
     ('41i', 'sp_uistate.py', '界面高压判据与后端同源（显示口径收敛处）'),
+    ('41l', 'sp_uistate.py', '光栅判据唯一来源 + 显示模块不碰 tkinter'),
     ('45', 'sp_gui.py', '事件分派表：每种后端事件都有 handler'),
     ('45', 'py32/sp_worker.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
     ('45', 'py32/spectro_daemon.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
@@ -4588,6 +4589,32 @@ def main():
           'self.rec_window = BWTH_WINDOW[self.cur_bwth]' in _g41
           and u"'bwth': self.bwth" in _src41['py32/sp_worker.py']
           and 'live = n * REC_WINDOW' not in _g41)
+
+    # --- 41l P2：光栅判据唯一来源 + 纯显示模块不碰 tkinter ---
+    # ★ 2026-10-21：suggest_grating / grating_fit_note 从 sp_gui 搬进 sp_uistate
+    #   （和 hv_field_check 一个家：纯函数、可脱离 Tk 单测）。sp_gui 里只许按名
+    #   转发，不许再留一份实现 —— 判据出现第二份就是"两边各算一套"的开始。
+    check('41l 光栅判据唯一实现在 sp_uistate（sp_gui 只按名转发）',
+          'def grating_fit_note' in _src41['sp_uistate.py']
+          and 'def suggest_grating' in _src41['sp_uistate.py']
+          and 'def grating_fit_note' not in _g41
+          and 'def suggest_grating' not in _g41
+          and 'from sp_uistate import' in _g41)
+    check('41l 显示口径模块不 import tkinter（否则单测必须建窗口）',
+          # ★ 必须查**行首的 import 语句**：docstring 里"不 import tkinter"这句话
+          #   本身含 import tkinter 字样，裸 `in` 会误报（2026-10-21 踩过）。
+          re.search(r'^import tkinter', _src41['sp_uistate.py'], re.M) is None
+          and 'from tkinter' not in _src41['sp_uistate.py'])
+    check('41l 光学件区只读标签由渲染表写（sp_gui 无残留 configure）',
+          'lbl_gr_note.config(' not in _g41 and 'lbl_wl_cal.config(' not in _g41
+          and 'lbl_exit_calc.config(' not in _g41
+          and 'render_optics_region' in _g41)
+    check('41l 输入框值收口 _sync_mono_fields（不再四处各自 set）',
+          'def _sync_mono_fields' in _g41
+          and 'self.var_wl.set(' not in _g41
+          and 'self.var_gr.set(' not in _g41
+          and 'self.var_slit.set(' not in _g41
+          and 'self.var_fl.set(' not in _g41)
 
     # --- 41j 看门狗：读不到 AUX2 不再当成 0 V 跳过归零 ---
     _dm41 = _src41['py32/spectro_daemon.py']

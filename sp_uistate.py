@@ -20,10 +20,22 @@
   触发方式沿用 `_apply_busy_ui` 已验证的那一套：`_drain` 里每 120 ms 兜底刷一次，
   状态变化处再立刻调一次 —— "忘了在某个事件里补一句刷新"不会再让界面停在旧值上。
 
-★ 现在只收了「高压 + 采集模式」区（P1 试点）。加新区域 = 加字段 + 加一个
-  `render_*()`，不要回到"各处直接 configure"的老路上去。
+★ 现在收了两个区：
+    P1「高压 + 采集模式」8 控件（render_hv_mode_region）
+    P2「单色仪与光路」+ 扫描页光栅提示（render_optics_region）
+
+  加新区域 = 加字段 + 加一个 `render_*()`，不要回到"各处直接 configure"的老路上去。
+
+★ P2 的边界（与 P1 有个本质区别，2026-10-21）：
+    · **只读标签**（lbl_gr_note / lbl_wl_cal / lbl_exit_calc）→ 进渲染表，
+      由 120 ms 轮询兜底。这顺手修掉一个真漏刷：光栅下拉 `var_gr` 没有 trace，
+      用户在「单色仪与光路」页换片后，扫描页的匹配提示停在旧值上。
+    · **可编辑输入框的值**（var_wl / var_slit / var_gr / var_fl / var_exit）→
+      **不进渲染表**。轮询覆盖会打断用户正在进行的输入（打一半被刷回旧值）。
+      这些值由 `_sync_mono_fields()`（sp_gui）在"仪器实际值回报"的时刻收口同步 ——
+      以前有 4 处各自 `set()`，格式还各写各的。
 """
-from sp_style import C_OK, C_WARN, C_BAD, C_SUB, sem_fg, marked
+from sp_style import C_OK, C_WARN, C_BAD, C_SUB, C_TEXT, sem_fg, marked
 
 try:                                    # noqa: SIM105  导入失败时降级（见 _wp_state）
     import sp_optics
@@ -40,10 +52,15 @@ class UiState(object):
     """
 
     __slots__ = ('hv_mode', 'trig_mode', 'hv_disk', 'hv_field_raw',
-                 'aux2', 'hv_meas', 'reg_ts')
+                 'aux2', 'hv_meas', 'reg_ts',
+                 # ---- P2「单色仪与光路」+ 扫描页光栅提示 ----
+                 'gr_raw', 'scan_start', 'scan_stop', 'gr_switch',
+                 'wl_cal_state', 'wl_cal_err', 'exit_raw', 'exit_reg_ts')
 
     def __init__(self, hv_mode='remote', trig_mode='B', hv_disk=None,
-                 hv_field_raw='', aux2='', hv_meas=None, reg_ts=''):
+                 hv_field_raw='', aux2='', hv_meas=None, reg_ts='',
+                 gr_raw='', scan_start=None, scan_stop=None, gr_switch=0.0,
+                 wl_cal_state=None, wl_cal_err='', exit_raw='', exit_reg_ts=''):
         self.hv_mode = (hv_mode or 'remote').strip().lower()
         self.trig_mode = (trig_mode or 'B').strip().upper()
         self.hv_disk = hv_disk           # 盘上登记的实际高压（V，负值）；未登记 = None
@@ -51,6 +68,15 @@ class UiState(object):
         self.aux2 = aux2 or ''           # SR430 AUX2 实测值（字符串，原样显示）
         self.hv_meas = hv_meas           # 后端按 AUX2 换算的高压（V）；None = 还没读过
         self.reg_ts = reg_ts or ''       # 光学条件.json 的 updated（登记时间）
+        # ---- P2 ----
+        self.gr_raw = str(gr_raw or '')         # 「单色仪与光路」页光栅下拉的当前值
+        self.scan_start = scan_start      # 扫描起始波长（None = 参数没填好）
+        self.scan_stop = scan_stop        # 扫描终止波长（None = 参数没填好）
+        self.gr_switch = gr_switch or 0.0       # 「按波长自动换」分界（0 = 不自动换）
+        self.wl_cal_state = wl_cal_state  # wl_cal.load() 的结果（None = 还没读过）
+        self.wl_cal_err = wl_cal_err or ''      # 读失败的原因（有它就不看 state）
+        self.exit_raw = exit_raw or ''    # 出口缝登记框原文（刻度）
+        self.exit_reg_ts = exit_reg_ts or ''    # 出口缝上次登记时间
 
     @property
     def local(self):
@@ -92,6 +118,56 @@ def hv_field_check(raw):
     if abs(fv) > vmax:
         return False, 0.0, u'超出 PMT 上限 ±%.0f V' % vmax
     return True, -abs(fv), u''
+
+
+# ==================== 光栅匹配判据（纯函数，可单测）====================
+def _grating_blaze():
+    """闪耀波长表（唯一来源 sp_optics.GRATING_BLAZE；取不到时用同口径常量）。"""
+    if sp_optics is not None:
+        try:
+            return dict(sp_optics.GRATING_BLAZE)
+        except Exception:                # noqa: BLE001
+            pass
+    return {1: 300.0, 2: 850.0}
+
+
+def grating_cross_nm():
+    """两片光栅效率相等的分界波长 = 两个闪耀波长的算术中值（= 575 nm）。
+
+    ★ 2026-10-21 从 sp_optics 收敛到此：sp_gui 的 suggest_grating 调它、
+      sp_optics 自己也导出一份常量 GRATING_CROSS_NM。判据只留一处实现，
+      两边都问这里（sp_optics 的常量仍是唯一"盘上"值，本函数只是它的纯函数镜像）。
+    """
+    b = _grating_blaze()
+    return (b.get(1, 300.0) + b.get(2, 850.0)) / 2.0
+
+
+def suggest_grating(nm0, nm1):
+    """按波段建议光栅号 → (号 或 None, 说明文字)。
+
+    返回 None 表示**波段跨过分界**：没有单一最优片，两端都会掉效率，建议分段扫。
+    """
+    lo, hi = (nm0, nm1) if nm0 <= nm1 else (nm1, nm0)
+    cross = grating_cross_nm()
+    if hi <= cross:
+        return 1, (u'%.0f~%.0f nm 落在光栅 1（闪耀 300 nm）高效区' % (lo, hi))
+    if lo >= cross:
+        return 2, (u'%.0f~%.0f nm 落在光栅 2（闪耀 850 nm）高效区' % (lo, hi))
+    return None, (u'%.0f~%.0f nm 跨过 %.0f nm 分界：单一光栅两端都会掉效率 —— '
+                  u'建议分段扫（≤%.0f nm 用光栅 1，≥%.0f nm 用光栅 2）'
+                  % (lo, hi, cross, cross, cross))
+
+
+def grating_fit_note(g, nm0, nm1):
+    """手选的光栅配不配这个波段 → (是否匹配, 说明)。"""
+    lo, hi = (nm0, nm1) if nm0 <= nm1 else (nm1, nm0)
+    want, why = suggest_grating(lo, hi)
+    if want is None:
+        return True, why                    # 跨段本身无解，不再额外告警
+    if g == want:
+        return True, why
+    return False, (u'⚠ 光栅 %d（闪耀 %g nm）与 %.0f~%.0f nm 不匹配：%s'
+                   % (g, _grating_blaze().get(g, 0), lo, hi, why))
 
 
 # ==================== 内部小工具（纯函数）====================
@@ -207,6 +283,106 @@ def render_hv_mode_region(st):
     out['ent_hv_manual'] = (None, None, _s)
     out['btn_hv_manual'] = (None, None, _s)
     return out
+
+
+# ==================== P2 渲染表：「单色仪与光路」+ 扫描页光栅提示 ====================
+def render_optics_region(st):
+    """光学件区 → {控件名: (文本, 前景色, 可用态)}。
+
+    只涉及三个**只读标签**（可编辑输入框的值不走这里，见模块头部 P2 边界说明）：
+      lbl_gr_note  扫描页的光栅匹配 / 自动换提示
+      lbl_wl_cal   「单色仪与光路」页的波长标定修正状态行
+      lbl_exit_calc 出口缝登记框旁的刻度提示
+    """
+    return {
+        'lbl_gr_note': _render_gr_note(st),
+        'lbl_wl_cal': _render_wl_cal(st),
+        'lbl_exit_calc': _render_exit_calc(st),
+    }
+
+
+def _render_gr_note(st):
+    """扫描页光栅提示：不匹配就黄字明说（不硬拦，但要让操作者看见）。"""
+    # ---- 「按波长自动换」开着 ⇒ 不再报"不匹配"，改说分界在哪、会不会切 ----
+    if st.gr_switch and st.gr_switch > 0 and st.scan_start is not None \
+            and st.scan_stop is not None:
+        _sw = st.gr_switch
+        _lo, _hi = min(st.scan_start, st.scan_stop), max(st.scan_start, st.scan_stop)
+        if _lo < _sw < _hi:
+            return (u'光栅策略：按波长自动换（分界 %.1f nm）— 扫描中途切 1 次'
+                    u'（+56~62 s），分界处插重叠点；跨分界不可当一条连续谱' % _sw,
+                    C_WARN, None)
+        _which = 1 if _hi <= _sw else 2
+        return (u'光栅策略：按波长自动换（分界 %.1f nm）— 本波段均落在'
+                u'光栅 %d 高效区，不跨分界' % (_sw, _which), C_OK, None)
+    # ---- 手选光栅 vs 波段匹配检查 ----
+    try:
+        g = int(float(st.gr_raw))
+    except (TypeError, ValueError):
+        g = 0
+    if g not in (1, 2) or st.scan_start is None or st.scan_stop is None:
+        return (u'', sem_fg('note'), None)     # 读不到/未选/参数没填好 ⇒ 不拦也不提示
+    fit, why = grating_fit_note(g, st.scan_start, st.scan_stop)
+    if fit:
+        return (u'光栅（在「单色仪与光路」模块选的）：%s ｜ %s ✅'
+                % (_grating_name(g), why or u'匹配'), C_OK, None)
+    # why 已经是一句完整的判定（含片名与原因），别再包一层"…不匹配"，否则重复
+    return (u'%s —— 换片请到「单色仪与光路」模块（切换需 56~62 s）' % why,
+            C_WARN, None)
+
+
+def _grating_name(g):
+    """光栅中文名（唯一来源 sp_optics.GRATING_NAMES）。"""
+    if sp_optics is not None:
+        try:
+            return sp_optics.GRATING_NAMES.get(g, u'光栅 %s' % g)
+        except Exception:                    # noqa: BLE001
+            pass
+    return u'光栅 %s' % g
+
+
+def _render_wl_cal(st):
+    """「波长标定修正」状态行：已启用（常态）/ 未启用（黄）/ 读取失败（红）。"""
+    if st.wl_cal_err:
+        return (u'波长标定修正状态读取失败：%s' % st.wl_cal_err, C_BAD, None)
+    d = st.wl_cal_state
+    if not d:
+        return (u'', C_SUB, None)            # 还没读过（页面还没建起来）
+    if not d.get('enabled', True):
+        return (u'⚠ 波长标定修正未启用：设波长按标称原值下发'
+                u'（要恢复就把 波长标定.json 的 enabled 改回 true）', C_WARN, None)
+    try:
+        g1, g2 = d['grating1'], d['grating2']
+    except (KeyError, TypeError):
+        return (u'波长标定修正状态读取失败：五点表缺 grating1/grating2', C_BAD, None)
+    return (u'波长标定修正已启用（配置 %s）：设 W 自动设 W−Δ；'
+            u'光栅 1（≤575 nm）Δ %+.3f ~ %+.3f nm；'
+            u'光栅 2（>575 nm）Δ ≈ %+.3f nm'
+            % (d.get('updated', '?'), g1[0][1], g1[-1][1], g2[0][1]), C_TEXT, None)
+
+
+def _render_exit_calc(st):
+    """出口缝登记框旁的提示。
+
+    ★ 只显示"刻度 / 满量程"与登记时间，**不显示 µm 换算** —— 出口狭缝没有固定
+      换算关系（fun 2026-10-07 明确），显示换算值会让人误以为刻度 = 缝宽 µm，
+      进而拿它做跨次定量比较。判的始终是**刻度**，仍不换算。
+    """
+    v = (st.exit_raw or '').strip()
+    if sp_optics is not None:
+        try:
+            stt, hint = sp_optics.exit_slot_validate(v)
+        except Exception:                    # noqa: BLE001
+            stt, hint = ('empty', u'未登记') if not v else ('ok', v)
+    else:
+        stt, hint = ('empty', u'未登记') if not v else ('ok', v)
+    if stt == 'empty':
+        return (u'未登记', C_WARN, None)
+    if stt == 'out':
+        return (hint, C_BAD, None)
+    tail = (u'（上次登记 %s）' % st.exit_reg_ts) if st.exit_reg_ts else ''
+    # ② reg：登记值正常态用登记类样式（深色），比说明文字更醒目、一看就是"人填的值"
+    return (hint + tail, sem_fg('reg'), None)
 
 
 def _render_hv_warn(st):

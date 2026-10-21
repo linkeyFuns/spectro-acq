@@ -217,7 +217,6 @@ PRECHECK_CV_LIMIT = 5.0     # 预检 CV 上限（%）——超过就是"进光�
 #   —— 高压判据（±150 vs ±120）就是这么裂的，所以这次直接收敛。
 #   光栅的**选择**在「单色仪与光路」模块（下拉 1 / 2），扫描页只读它做匹配检查。
 from sp_optics import (          # noqa: E402,F401  闪耀波长/名称/分界/切换耗时唯一来源
-    GRATING_BLAZE,
     GRATING_NAMES,
     GRATING_SWITCH_S,
     grating_cross_nm,
@@ -241,32 +240,14 @@ from sp_optics import (          # noqa: E402,F401  光学件取值唯一来源
 )
 
 
-def suggest_grating(nm0, nm1):
-    """按波段建议光栅号 → (号 或 None, 说明文字)。
-
-    返回 None 表示**波段跨过分界**：没有单一最优片，两端都会掉效率，建议分段扫。
-    """
-    lo, hi = (nm0, nm1) if nm0 <= nm1 else (nm1, nm0)
-    cross = grating_cross_nm()
-    if hi <= cross:
-        return 1, ('%.0f~%.0f nm 落在光栅 1（闪耀 300 nm）高效区' % (lo, hi))
-    if lo >= cross:
-        return 2, ('%.0f~%.0f nm 落在光栅 2（闪耀 850 nm）高效区' % (lo, hi))
-    return None, ('%.0f~%.0f nm 跨过 %.0f nm 分界：单一光栅两端都会掉效率 —— '
-                  '建议分段扫（≤%.0f nm 用光栅 1，≥%.0f nm 用光栅 2）'
-                  % (lo, hi, cross, cross, cross))
-
-
-def grating_fit_note(g, nm0, nm1):
-    """手选的光栅配不配这个波段 → (是否匹配, 说明)。"""
-    lo, hi = (nm0, nm1) if nm0 <= nm1 else (nm1, nm0)
-    want, why = suggest_grating(lo, hi)
-    if want is None:
-        return True, why                    # 跨段本身无解，不再额外告警
-    if g == want:
-        return True, why
-    return False, ('⚠ 光栅 %d（闪耀 %g nm）与 %.0f~%.0f nm 不匹配：%s'
-                   % (g, GRATING_BLAZE.get(g, 0), lo, hi, why))
+# ★★ 2026-10-21（P2）：光栅匹配判据搬到 sp_uistate.py（纯函数、不碰 tkinter，
+#   与 hv_field_check 同一个家）。这里按名转发 —— 本文件其余代码一行不用改，
+#   tools/gui_smoke_test.py 里 `sp_gui.grating_fit_note(...)` 的引用继续有效。
+#   新增判据能力请改 sp_uistate.py，别在这里加副本。
+from sp_uistate import (      # noqa: E402,F401  光栅判据唯一来源
+    suggest_grating,
+    grating_fit_note,
+)
 
 
 # ★★ 2026-10-20（审查第 16 条第二步）：曲线几何整体搬到 sp_curve.py
@@ -382,6 +363,10 @@ class App:
         self._sr_hv = None      # 后端按 AUX2 换算的高压（V）；None = 还没读过
         self._mode_reg_ts = ''   # 「登记于 …」的时间戳（缓存，避免每 120ms 读盘）
         self._hv_region_state = None   # 该区渲染结果的差异缓存（幂等，只在变化时写控件）
+        # P2「单色仪与光路」区的事实容器（显示由 render_optics_region 决定）：
+        self._wl_cal_state = None      # wl_cal.load() 的结果（读盘，只在变化点刷新）
+        self._wl_cal_err = ''          # 读取失败的原因（有它就不看 state）
+        self._optics_region_state = None   # 该区渲染结果的差异缓存
         self._write_heartbeat()
         self._build_ui()
         self._spawn_worker()
@@ -898,13 +883,21 @@ class App:
     _HV_REGION_ORDER = ('lbl_aux2', 'lbl_hv_warn', 'lbl_hv_manual',
                         'lbl_hv_mode', 'lbl_mode_reg', 'lbl_mode_note',
                         'ent_hv_manual', 'btn_hv_manual')
+    # P2：光学件区的三个只读标签（可编辑输入框的值不走渲染表，见 sp_uistate 头部）
+    _OPTICS_REGION_ORDER = ('lbl_gr_note', 'lbl_wl_cal', 'lbl_exit_calc')
 
     def _ui_state(self):
-        """汇集「高压 + 采集模式」区的全部事实 → sp_uistate.UiState。
+        """汇集「高压 + 采集模式」区与「单色仪与光路」区的全部事实 → sp_uistate.UiState。
 
         ★ 事实**只在这里收集一次**；显示决策全在 sp_uistate.render_* 里。
           加新显示元素 ⇒ 在这里加一个字段 + 在渲染表里加一行，
           不要再回到"各处直接 configure"的老路上去。
+
+        ★ P2 注意：这里**不读盘**（120 ms 一次不能读文件）。两个读盘的事实
+          （波长标定状态、登记时间戳）由各自的变化点刷新进缓存字段：
+            _wl_cal_state/_wl_cal_err ← _sync_wl_cal（构建时、optics 下发后）
+            _mode_reg_ts            ← _refresh_reg_ts（模式登记、出口缝登记后）
+          扫描参数经 _scan_params() 解析（纯计算，不碰盘）。
         """
         def _var(name, fallback):
             v = getattr(self, name, None)
@@ -926,6 +919,12 @@ class App:
                 _reg = sp_optics.get_hv_manual()
             except Exception:                       # noqa: BLE001
                 _reg = None
+        # ---- P2：扫描参数（start/stop/gr_switch；None = 没填好，渲染时不置评）----
+        _p, _err = None, True
+        try:
+            _p, _err = self._scan_params()
+        except Exception:                           # noqa: BLE001
+            _p, _err = None, True
         return sp_uistate.UiState(
             hv_mode=_var('var_hvmode', _h),
             trig_mode=_var('var_trig', _t),
@@ -933,7 +932,15 @@ class App:
             hv_field_raw=_var('var_hv_manual', ''),
             aux2=getattr(self, '_sr_aux2', ''),
             hv_meas=getattr(self, '_sr_hv', None),
-            reg_ts=getattr(self, '_mode_reg_ts', ''))
+            reg_ts=getattr(self, '_mode_reg_ts', ''),
+            gr_raw=_var('var_gr', ''),
+            scan_start=(_p.get('start') if (not _err and _p) else None),
+            scan_stop=(_p.get('stop') if (not _err and _p) else None),
+            gr_switch=(float(_p.get('gr_switch') or 0.0) if (not _err and _p) else 0.0),
+            wl_cal_state=getattr(self, '_wl_cal_state', None),
+            wl_cal_err=getattr(self, '_wl_cal_err', ''),
+            exit_raw=_var('var_exit', ''),
+            exit_reg_ts=getattr(self, '_mode_reg_ts', ''))
 
     def _render_hv_region(self):
         """按 UiState 快照统一刷新「高压 + 采集模式」区（幂等，只在变化时写控件）。
@@ -955,6 +962,40 @@ class App:
             return                                  # 没变化 ⇒ 一个字节都不写
         self._hv_region_state = want
         for name in self._HV_REGION_ORDER:
+            spec = want.get(name)
+            w = getattr(self, name, None)
+            if spec is None or w is None:
+                continue
+            text, fg, stt = spec
+            try:
+                if text is not None:
+                    w.config(text=text)
+                if fg is not None:
+                    w.config(fg=fg)
+                if stt is not None:
+                    w.config(state=stt)
+            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
+                pass
+
+    def _render_optics_region(self):
+        """按 UiState 快照统一刷新「单色仪与光路」+ 扫描页光栅提示（幂等）。
+
+        ★ 与 _render_hv_region 同一套机制。轮询兜底在这里有个**顺手修掉的真漏刷**：
+          光栅下拉 var_gr 没有 trace —— 用户在「单色仪与光路」页换片后，
+          扫描页的匹配提示以前停在旧值上（只在扫描参数 trace 时才顺带刷）。
+        """
+        try:
+            want = sp_uistate.render_optics_region(self._ui_state())
+        except Exception as e:                      # noqa: BLE001
+            try:
+                self._log(u'光学件区渲染异常：%r' % (e,), 'err')
+            except Exception:                       # noqa: BLE001
+                pass
+            return
+        if want == self._optics_region_state:
+            return                                  # 没变化 ⇒ 一个字节都不写
+        self._optics_region_state = want
+        for name in self._OPTICS_REGION_ORDER:
             spec = want.get(name)
             w = getattr(self, name, None)
             if spec is None or w is None:
@@ -1263,40 +1304,13 @@ class App:
         return fit, g, why
 
     def _scan_refresh_grating(self):
-        """刷新光栅提示：不匹配就黄字明说（不硬拦，但要让操作者看见）。"""
-        lbl = getattr(self, 'lbl_gr_note', None)
-        if lbl is None:
-            return
-        # ★ 2026-10-10：选了「按波长自动换」就不再报"不匹配" —— 两段各自用最优片，
-        #   这里改为显示"分界在哪、会不会切、代价是什么"，让人一眼看到将产生双光栅数据。
-        try:
-            p, err = self._scan_params()
-        except Exception:                    # noqa: BLE001
-            p, err = None, 'err'
-        if not err and p and p.get('gr_switch', 0.0) > 0:
-            _sw = p['gr_switch']
-            _lo, _hi = min(p['start'], p['stop']), max(p['start'], p['stop'])
-            if _lo < _sw < _hi:
-                lbl.config(text='光栅策略：按波长自动换（分界 %.1f nm）— 扫描中途切 1 次'
-                                '（+56~62 s），分界处插重叠点；跨分界不可当一条连续谱'
-                           % _sw, fg=C_WARN)
-            else:
-                _which = 1 if _hi <= _sw else 2
-                lbl.config(text='光栅策略：按波长自动换（分界 %.1f nm）— 本波段均落在'
-                                '光栅 %d 高效区，不跨分界' % (_sw, _which), fg=C_OK)
-            return
-        fit, g, why = self._scan_grating_check()
-        if g == 0:
-            lbl.config(text='', fg=sem_fg('note'))
-            return
-        name = GRATING_NAMES.get(g, '光栅 %s' % g)
-        if fit:
-            lbl.config(text='光栅（在「单色仪与光路」模块选的）：%s ｜ %s ✅'
-                       % (name, why or '匹配'), fg=C_OK)
-        else:
-            # why 已经是一句完整的判定（含片名与原因），别再包一层"…不匹配"，否则重复
-            lbl.config(text='%s —— 换片请到「单色仪与光路」模块（切换需 56~62 s）'
-                       % why, fg=C_WARN)
+        """刷新光栅提示：不匹配就黄字明说（不硬拦，但要让操作者看见）。
+
+        ★ 2026-10-21（P2）：这段原来自己算口径、自己 configure（含"自动换"分支）。
+          现在只负责"触发一次渲染" —— 口径统一在 sp_uistate.render_optics_region。
+          调用点保持不变（扫描参数 trace、构建收尾、测试），轮询兜底另有一路。
+        """
+        self._render_optics_region()
 
 
     # ================= 仪器占用（"忙"）统一判据 =================
@@ -2569,30 +2583,36 @@ class App:
     def _sync_wl_cal(self):
         """刷新「波长标定修正」状态行（2026-10-19，wl_cal 五点表）。
 
-        三态：已启用（绿常态）/ 未启用（黄：设波长按标称原值下发）/
-        读取失败（红）。 optics 应用后、页构建时各刷一次。
+        三态：已启用（常态）/ 未启用（黄：设波长按标称原值下发）/ 读取失败（红）。
+
+        ★ 2026-10-21（P2）：这段原来自己 configure。现在只负责"把读到的**事实**
+          存进快照缓存，然后触发一次渲染" —— 口径在 sp_uistate._render_wl_cal。
+          读盘只发生在这里（构建时、optics 下发后各一次），120 ms 轮询不读文件。
         """
-        if getattr(self, 'lbl_wl_cal', None) is None:
-            return
         try:
             import wl_cal
             d = wl_cal.load()
-            if not d.get('enabled', True):
-                self.lbl_wl_cal.configure(
-                    text=u'⚠ 波长标定修正未启用：设波长按标称原值下发'
-                         u'（要恢复就把 波长标定.json 的 enabled 改回 true）',
-                    fg=C_WARN)
-                return
-            g1, g2 = d['grating1'], d['grating2']
-            self.lbl_wl_cal.configure(
-                text=u'波长标定修正已启用（配置 %s）：设 W 自动设 W−Δ；'
-                     u'光栅 1（≤575 nm）Δ %+.3f ~ %+.3f nm；'
-                     u'光栅 2（>575 nm）Δ ≈ %+.3f nm'
-                     % (d.get('updated', '?'), g1[0][1], g1[-1][1], g2[0][1]),
-                fg=C_TEXT)
-        except Exception as e:                           # noqa: BLE001
-            self.lbl_wl_cal.configure(text=u'波长标定修正状态读取失败：%r' % e,
-                                      fg=C_BAD)
+            # 五点表缺键也按"读取失败"算 —— 与原来的 KeyError 被 except 抓成红字同行为
+            _ = d['grating1'], d['grating2']
+            self._wl_cal_state, self._wl_cal_err = d, ''
+        except Exception as e:                       # noqa: BLE001
+            self._wl_cal_state, self._wl_cal_err = None, repr(e)
+        self._render_optics_region()
+
+    def _refresh_reg_ts(self):
+        """读一次盘，刷新「登记于 …」时间戳缓存。
+
+        ★ 这个缓存被两个区共用（P1 的 lbl_mode_reg「登记于」和 P2 的
+          lbl_exit_calc「上次登记」）—— 它们本来就是同一个字段
+          （光学条件.json 的 updated）。
+        ★ 只在**可能改盘的时刻**调：模式登记（_sync_hv_mode）、
+          出口缝登记（save_exit_slit）、页构建。渲染路径绝不调（见 _ui_state 注释）。
+        """
+        try:
+            self._mode_reg_ts = (sp_optics.load().get('updated') or ''
+                                 if sp_optics is not None else '')
+        except Exception:                        # noqa: BLE001
+            pass
 
     def _sync_hv_mode(self, save=True):
         """增压/触发方式改动 → 存盘 + 联动（Local 时置灰高压按钮）。
@@ -2658,11 +2678,7 @@ class App:
         self._apply_busy_ui()
         # ★ 2026-10-21：登记时间只在**模式可能变过的时刻**读一次盘并缓存。
         #   渲染每 120 ms 跑一次，绝不能在渲染里直接 sp_optics.load()（那等于每秒读 8 次文件）。
-        try:
-            self._mode_reg_ts = (sp_optics.load().get('updated') or ''
-                                 if sp_optics is not None else '')
-        except Exception:                        # noqa: BLE001
-            pass
+        self._refresh_reg_ts()
         # ★ 2026-10-21：增压方式变了 ⇒ 「面板实际高压」输入行、高压显示、登记行、
         #   说明行全部跟着变。口径统一由 sp_uistate.render_hv_mode_region 决定，
         #   这里只负责触发一次渲染（以前是四个地方各自 configure，口径会打架）。
@@ -3005,6 +3021,10 @@ class App:
             except Exception:
                 pass
         self.var_exit.trace_add('write', lambda *a: self.update_exit_calc())
+        # ★ 2026-10-21（P2）：登记时间戳缓存此刻可能还是空的（若本页构建早于
+        #   「采集模式」页的 _sync_hv_mode），先读一次盘 ——
+        #   否则 lbl_exit_calc 的"上次登记 …"在头 100 ms 内显示不出来。
+        self._refresh_reg_ts()
         self.update_exit_calc()
 
         # 光路与校准：三个动作 + 说明
@@ -3618,6 +3638,10 @@ class App:
             #   快照 → 渲染表 → 差异缓存，所以放这里最省心：任何事件改了事实，
             #   界面都会自己跟上，不用记着在哪个分支补一句刷新。见 _render_hv_region。
             self._render_hv_region()
+            # ★ P2（2026-10-21）：同一套机制推广到「单色仪与光路」区 +
+            #   扫描页光栅提示。这里修掉一个真漏刷：var_gr 没有 trace，
+            #   换光栅后扫描页提示以前不更新（只有改扫描参数时才顺带刷）。
+            self._render_optics_region()
             # ★ 兜底存活探测（2026-10-08）：接收线程若因意外异常结束，
             #   EOF 那条路就走不到，界面会一直以为还连着。每 120 ms 查一次很便宜。
             if (self.sock is not None and not self._sock_lost
@@ -3886,28 +3910,25 @@ class App:
         # ★ 2026-10-07：把单色仪真实波长同步回「单色仪与光路」页的输入框。
         #   那个框是可编辑字段，扫描不会自动改它 —— 以前扫完 700 nm 它还显示 500 nm，
         #   导致时间扫描页「用当前波长」拿到过期值。
-        wl_end = ev.get('wl_nm')
-        if wl_end:
-            try:
-                self.var_wl.set('%g' % float(wl_end))
-                self._log('单色仪当前波长 → %.2f nm（已同步到「单色仪与光路」页）'
-                          % wl_end, 'scan')
-            except (ValueError, tk.TclError, AttributeError):
-                pass
         # ★ 2026-10-13（fun：「两次扫描之间仪器是否先归到扫描设置的配置」自查）：
         #   「按波长自动换」的扫描结束后，转塔停在新片上，而本页光栅下拉还显示
         #   旧片号 ⇒ 下一次「不换光栅」扫描的"波段↔片号"匹配检查拿旧片号去比，
         #   该报警的可能不报（例：转塔实际在光栅 2、界面还写 1，扫 600~700 会
         #   误判"匹配"）。后端结束时会回读转塔实际位置，这里同步过来。
-        gr_end = ev.get('grating')
-        if gr_end in (1, 2):
-            try:
-                if str(self.var_gr.get()) != str(gr_end):
-                    self.var_gr.set('%d' % gr_end)
-                    self._log('单色仪转塔当前光栅 → %d（已同步到「单色仪与光路」页）'
-                              % gr_end, 'scan')
-            except (ValueError, tk.TclError, AttributeError):
-                pass
+        # ★ 2026-10-21（P2）：两处各自 set 收敛到 _sync_mono_fields（返回实际
+        #   变化了的字段，据此写日志；没变就安静）。
+        try:
+            _w = ev.get('wl_nm')
+            _chg = self._sync_mono_fields(wl=(_w if _w else None),
+                                          grating=ev.get('grating'))
+        except (ValueError, tk.TclError, AttributeError):
+            _chg = []
+        if 'wl' in _chg:
+            self._log('单色仪当前波长 → %.2f nm（已同步到「单色仪与光路」页）'
+                      % float(ev.get('wl_nm')), 'scan')
+        if 'grating' in _chg:
+            self._log('单色仪转塔当前光栅 → %d（已同步到「单色仪与光路」页）'
+                      % int(ev.get('grating')), 'scan')
         self.pbar['value'] = 0
         self.lbl_prog.config(text='')
         el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
@@ -4089,20 +4110,12 @@ class App:
           后端读回光栅/波长/滤光片/入缝/摆镜，GUI 只拿到那条人读日志行，
           「单色仪与光路」页的四个框不会被刷新。脚本/控制台发 mono:state 时，
           界面上的值就与仪器实际值脱节了（和 scan_done 同步 var_wl/var_gr 同一目的）。
+        ★ 2026-10-21（P2）：四处各自 set 收敛到 _sync_mono_fields。
         """
         try:
-            wl = ev.get('wl')
-            if wl is not None:
-                self.var_wl.set('%g' % float(wl))
-            gr = ev.get('grating')
-            if gr in (1, 2):
-                self.var_gr.set('%d' % gr)
-            fl = ev.get('filter')
-            if fl is not None:
-                self.var_fl.set('%g' % float(fl))
-            sl = ev.get('slit')
-            if sl is not None:
-                self.var_slit.set('%g' % float(sl))
+            wl, gr = ev.get('wl'), ev.get('grating')
+            fl, sl = ev.get('filter'), ev.get('slit')
+            self._sync_mono_fields(wl=wl, grating=gr, filter=fl, slit=sl)
             self._log('单色仪状态已同步到本页：光栅 %s ｜ %s nm ｜ 滤光片 %s ｜ 入缝 %s µm ｜ 摆镜 %s'
                       % (gr, wl, fl, sl, ev.get('flipper')), 'scan')
         except (TypeError, ValueError, tk.TclError, AttributeError):
@@ -4570,14 +4583,60 @@ class App:
             self.btn_mon.config(text='▶ 光路监测', bg=C_PRIMARY, activebackground=C_PRIMARY_DOWN)
             self.send('mon:stop')
 
+    def _sync_mono_fields(self, wl=None, grating=None, filter=None, slit=None):
+        """把「仪器实际值 / 预设值」同步进「单色仪与光路」页的输入框。
+
+        ★ 2026-10-21（P2）收口：以前有**四处各自 set**（_ev_mono 的后端回报、
+          scan_done 的收尾回写、reset_optics 的预设、页构建），格式还各写各的
+          （'%g' % float(x) / '%d' % x）—— 同一个动作四种写法，漏改一处就漂移。
+
+        ★ 为什么这些**不进 120 ms 渲染表**：它们是用户可编辑的输入框，
+          轮询覆盖会打断正在进行的输入（打一半被刷回旧值）。同步只发生在
+          "仪器实际值回报"或"用户点预设"这样的**明确时刻**。
+
+        参数给 None 的字段**不动**（后端老事件不带 grating 时不动界面下拉，
+        向后兼容 —— gui_smoke ⑫ 钉着这条）。返回实际变化了的字段名列表，
+        调用方据此写日志；没变化就安静返回。
+        """
+        changed = []
+
+        def _set(var, raw, fmt):
+            try:
+                new = fmt(raw)
+                cur = var.get()
+            except Exception:                   # noqa: BLE001  控件未建好/值非法
+                return False
+            if str(cur) == str(new):
+                return False                     # 没变 ⇒ 不写（免得无谓 trace）
+            var.set(new)
+            return True
+
+        if wl is not None and _set(self.var_wl, wl, lambda v: '%g' % float(v)):
+            changed.append('wl')
+        if slit is not None and _set(self.var_slit, slit, lambda v: '%g' % float(v)):
+            changed.append('slit')
+        if filter is not None and _set(self.var_fl, filter, lambda v: '%g' % float(v)):
+            changed.append('filter')
+        if grating is not None:
+            try:
+                g = int(grating)
+            except (TypeError, ValueError):
+                g = 0
+            if g in (1, 2) and _set(self.var_gr, g, lambda v: '%d' % v):
+                changed.append('grating')
+        if changed:
+            # var_gr 变了 ⇒ 扫描页的光栅匹配提示必须跟着变（该提示读 var_gr）
+            self._render_optics_region()
+        return changed
+
     def reset_optics(self):
         """恢复常用工作值。
 
         ★ 2026-09-27：光栅由 1 改为 **2** —— 常用波段（600~700 nm）在光栅 2
           （闪耀 850 nm）的高效区，用光栅 1（闪耀 300 nm）会白丢约一倍信号。
+        ★ 2026-10-21（P2）：改走 _sync_mono_fields 收口（原来是裸 set 四行）。
         """
-        self.var_wl.set('500'); self.var_slit.set('10')
-        self.var_gr.set('2'); self.var_fl.set('1')
+        self._sync_mono_fields(wl=500, slit=10, grating=2, filter=1)
 
     def update_exit_calc(self):
         """登记框旁的提示。★ 只显示"刻度 / 满量程"与登记时间，**不显示 µm 换算** ——
@@ -4586,28 +4645,12 @@ class App:
 
         2026-10-08 补：按 fun 给的现场规格（满量程 300 小格）做**刻度域校验**，
         填了超范围的值就红字提示"请核对旋钮读数"。判的始终是**刻度**，仍不换算。
+
+        ★ 2026-10-21（P2）：改为"触发一次渲染" —— 口径在 sp_uistate._render_exit_calc。
+          登记时间戳走 _mode_reg_ts 缓存（与「登记于 …」同一个盘上 updated 字段），
+          不再每次读盘；写盘后由 save_exit_slit 调 _refresh_reg_ts 刷新缓存。
         """
-        if sp_optics is None:
-            return
-        v = self.var_exit.get().strip()
-        try:
-            ts = (sp_optics.load().get('updated') or '')
-        except Exception:
-            ts = ''
-        try:
-            st, hint = sp_optics.exit_slot_validate(v)
-        except Exception:
-            st, hint = ('empty', '未登记') if not v else ('ok', v)
-        if st == 'empty':
-            self.lbl_exit_calc.config(text='未登记', fg=C_WARN)
-            return
-        if st == 'out':
-            self.lbl_exit_calc.config(text=hint, fg=C_ERR)
-            return
-        tail = ('（上次登记 %s）' % ts) if ts else ''
-        # ② reg：登记值正常态用登记类样式（深色），比说明文字更醒目、一看就是"人填的值"；
-        #   empty/out 两态仍由上层用 C_WARN / C_ERR 覆盖（那是"有问题"的状态，不是登记值本身）
-        self.lbl_exit_calc.config(text=hint + tail, fg=sem_fg('reg'))
+        self._render_optics_region()
 
     def save_exit_slit(self):
         """登记出口手动狭缝的值。
@@ -4631,6 +4674,10 @@ class App:
             self._log('  → 自检会核对这一项；之后的数据文件头也会带上它')
         else:
             self._log('已清空出口手动狭缝的登记值（自检会提示"未登记"）', 'issue')
+        # ★ 2026-10-21（P2）：写盘了 ⇒ 登记时间戳缓存作废，重读一次，
+        #   顺带让出口缝提示行（lbl_exit_calc）立刻显示新时间。
+        self._refresh_reg_ts()
+        self._render_optics_region()
 
     def do_optics(self):
         """把「单色仪与光路」页的光学参数下发到仪器。
