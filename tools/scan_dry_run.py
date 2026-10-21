@@ -377,6 +377,7 @@ ANCHORS = [
     ('41', 'sp_gui.py', '_on_cmd_end 覆盖 mon/once；do_hv 查 _instr_busy'),
     ('41i', 'sp_uistate.py', '界面高压判据与后端同源（显示口径收敛处）'),
     ('41l', 'sp_uistate.py', '光栅判据唯一来源 + 显示模块不碰 tkinter'),
+    ('41m', 'sp_uistate.py', '状态区渲染表：暗本底提示 + 底部行归约'),
     ('45', 'sp_gui.py', '事件分派表：每种后端事件都有 handler'),
     ('45', 'py32/sp_worker.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
     ('45', 'py32/spectro_daemon.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
@@ -4615,6 +4616,19 @@ def main():
           and 'self.var_gr.set(' not in _g41
           and 'self.var_slit.set(' not in _g41
           and 'self.var_fl.set(' not in _g41)
+
+    # --- 41m P3：进度清零收口 + 状态区渲染表接管 ---
+    # ★ 计数判据而非"不存在"：_prog_reset 方法本体里必然各有一行
+    #   （收口点自身），要判的是"不超过收口点"。
+    check('41m 进度清零收口 _prog_reset（不再 10 处各写一遍）',
+          'def _prog_reset' in _g41
+          and _g41.count("self.pbar['value'] = 0") <= 1
+          and _g41.count("self.lbl_prog.config(text='')") <= 1)
+    check('41m 状态区只读标签由渲染表写（sp_gui 无残留 configure）',
+          'lbl_bg_note.config(' not in _g41 and 'lbl_bottom_state.config(' not in _g41
+          and 'render_status_region' in _g41)
+    check('41m textvariable 用 set 不用 config(text=)（会打架）',
+          "w.set(text)" in _g41 and "name.startswith('var_')" in _g41)
 
     # --- 41j 看门狗：读不到 AUX2 不再当成 0 V 跳过归零 ---
     _dm41 = _src41['py32/spectro_daemon.py']

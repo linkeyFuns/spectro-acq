@@ -20,9 +20,10 @@
   触发方式沿用 `_apply_busy_ui` 已验证的那一套：`_drain` 里每 120 ms 兜底刷一次，
   状态变化处再立刻调一次 —— "忘了在某个事件里补一句刷新"不会再让界面停在旧值上。
 
-★ 现在收了两个区：
+★ 现在收了三个区：
     P1「高压 + 采集模式」8 控件（render_hv_mode_region）
     P2「单色仪与光路」+ 扫描页光栅提示（render_optics_region）
+    P3 状态区：暗本底基线提示 + 底部统一状态行（render_status_region）
 
   加新区域 = 加字段 + 加一个 `render_*()`，不要回到"各处直接 configure"的老路上去。
 
@@ -34,6 +35,15 @@
       **不进渲染表**。轮询覆盖会打断用户正在进行的输入（打一半被刷回旧值）。
       这些值由 `_sync_mono_fields()`（sp_gui）在"仪器实际值回报"的时刻收口同步 ——
       以前有 4 处各自 `set()`，格式还各写各的。
+
+★ P3 的边界（与 P1/P2 又不同，2026-10-21）：
+    · 进度条 `pbar` / `lbl_prog` **不进渲染表** —— 它是数值流（每点都变，
+      差异缓存省不下东西），且更新只有 `_ev_progress` 一处。真正的问题是
+      **14 处重复的清零代码**（`pbar['value']=0` + `lbl_prog.config(text='')`），
+      收口成 `App._prog_reset()` 一个方法即可，不用框架。
+    · 底部状态行、暗本底提示是"事实 → 文本/颜色"的纯映射 ⇒ 进渲染表。
+      底部行还涉及一个 **textvariable 控件**（var_bottom_mode，Label 用
+      textvariable 绑定、样式与文本不同）⇒ 调用方对它用 `.set()` 而非 `.config()`。
 """
 from sp_style import C_OK, C_WARN, C_BAD, C_SUB, C_TEXT, sem_fg, marked
 
@@ -55,12 +65,17 @@ class UiState(object):
                  'aux2', 'hv_meas', 'reg_ts',
                  # ---- P2「单色仪与光路」+ 扫描页光栅提示 ----
                  'gr_raw', 'scan_start', 'scan_stop', 'gr_switch',
-                 'wl_cal_state', 'wl_cal_err', 'exit_raw', 'exit_reg_ts')
+                 'wl_cal_state', 'wl_cal_err', 'exit_raw', 'exit_reg_ts',
+                 # ---- P3 状态区：暗本底提示 + 底部统一状态行 ----
+                 'bg_sub', 'bg_fixed', 'bg_scan',
+                 'scan_state_text', 'tscan_state_text', 'bottom_tab')
 
     def __init__(self, hv_mode='remote', trig_mode='B', hv_disk=None,
                  hv_field_raw='', aux2='', hv_meas=None, reg_ts='',
                  gr_raw='', scan_start=None, scan_stop=None, gr_switch=0.0,
-                 wl_cal_state=None, wl_cal_err='', exit_raw='', exit_reg_ts=''):
+                 wl_cal_state=None, wl_cal_err='', exit_raw='', exit_reg_ts='',
+                 bg_sub='none', bg_fixed=None, bg_scan=None,
+                 scan_state_text='', tscan_state_text='', bottom_tab='scan'):
         self.hv_mode = (hv_mode or 'remote').strip().lower()
         self.trig_mode = (trig_mode or 'B').strip().upper()
         self.hv_disk = hv_disk           # 盘上登记的实际高压（V，负值）；未登记 = None
@@ -77,6 +92,13 @@ class UiState(object):
         self.wl_cal_err = wl_cal_err or ''      # 读失败的原因（有它就不看 state）
         self.exit_raw = exit_raw or ''    # 出口缝登记框原文（刻度）
         self.exit_reg_ts = exit_reg_ts or ''    # 出口缝上次登记时间
+        # ---- P3 ----
+        self.bg_sub = bg_sub or 'none'    # 暗本底模式（none/fixed/scan）
+        self.bg_fixed = bg_fixed          # 定波长基线 dict（None = 还没有）
+        self.bg_scan = bg_scan            # 扫描基线 dict（None = 还没有）
+        self.scan_state_text = scan_state_text or ''   # 波长扫描状态流水（原样）
+        self.tscan_state_text = tscan_state_text or ''  # 时间扫描状态流水（原样）
+        self.bottom_tab = bottom_tab or 'scan'          # 底部状态行跟哪条流水
 
     @property
     def local(self):
@@ -383,6 +405,63 @@ def _render_exit_calc(st):
     tail = (u'（上次登记 %s）' % st.exit_reg_ts) if st.exit_reg_ts else ''
     # ② reg：登记值正常态用登记类样式（深色），比说明文字更醒目、一看就是"人填的值"
     return (hint + tail, sem_fg('reg'), None)
+
+
+# ==================== P3 渲染表：暗本底提示 + 底部统一状态行 ====================
+def render_status_region(st):
+    """状态区 → {控件名: (文本, 前景色, 可用态)}。
+
+    三个目标：
+      lbl_bg_note        「波长扫描」页暗本底模式旁的提示（基线有没有、测于何时）
+      lbl_bottom_state   底部统一状态行（跟当前页签对应的那条流水）
+      var_bottom_mode    底部状态行左边的模式名（**textvariable** ⇒ 调用方用 .set()）
+    """
+    return {
+        'lbl_bg_note': _render_bg_note(st),
+        'lbl_bottom_state': _render_bottom_state(st),
+        'var_bottom_mode': (_render_bottom_mode(st), None, None),
+    }
+
+
+def _render_bg_note(st):
+    """暗本底模式旁的提示：两类基线各自有没有、测于何时。
+
+    ★ 与后端同源的只有"口径"：这里只读本地基线文件做提示文字，真取值在后端做。
+    """
+    fb, sb = st.bg_fixed, st.bg_scan
+    if st.bg_sub == 'none':
+        return (u'不扣：cps_bg_sub 列写 0（原始计数率）', C_SUB, None)
+    if st.bg_sub == 'fixed':
+        if fb:
+            return (u'定波长基线 %.0f cps（CV %.1f%%，n=%d，登记于 %s）'
+                    % (fb.get('mean', 0), fb.get('cv', 0), fb.get('n', 0),
+                       fb.get('ts', '?')), C_SUB, None)
+        return (u'还没有定波长基线 → 请到校准页点「暗本底基线（30 点）」', C_WARN, None)
+    # bg_sub == 'scan'
+    if not sb:
+        return (u'还没有扫描基线 → 请点「暗本底扫描基线」；没有它会退回定波长基线',
+                C_WARN, None)
+    txt = (u'扫描基线 %d 点（%.0f~%.0f nm，登记于 %s）· 逐波长插值扣减'
+           % (sb['n'], sb['lo'], sb['hi'], sb['ts']))
+    if fb:
+        txt += u'　｜定波长 %.0f cps' % fb.get('mean', 0)
+    return (txt, C_SUB, None)
+
+
+def _render_bottom_state(st):
+    """底部统一状态行：跟当前页签对应的那条流水，没话说时给兜底默认值。
+
+    ★ 2026-10-07（fun 指出"两种模式互换时底部状态没同步"）：波长扫描与时间扫描
+      各有自己的状态行，切页时底部不能还留着上一页的字。
+    """
+    if st.bottom_tab == 'tscan':
+        return (st.tscan_state_text or u'未开始', None, None)
+    return (st.scan_state_text or u'未扫描', None, None)
+
+
+def _render_bottom_mode(st):
+    """底部状态行左边的模式名（跟着页签走）。"""
+    return u'时间扫描' if st.bottom_tab == 'tscan' else u'波长扫描'
 
 
 def _render_hv_warn(st):

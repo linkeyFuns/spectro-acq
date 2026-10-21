@@ -1554,6 +1554,54 @@ def main():
         print('   ✗ 第 10b 节执行异常：%s' % _e)
         _s10[0] = False
 
+    # ---- 10c) P3 状态区口径（render_status_region）----
+    print('\n10c) 状态区口径（sp_uistate.render_status_region）…')
+    try:
+        _rs = _us.render_status_region
+        _FB = {'mean': 1234.0, 'cv': 2.5, 'n': 30, 'ts': '2026-10-20 22:00'}
+        _SB = {'n': 151, 'lo': 400.0, 'hi': 700.0, 'ts': '2026-10-20 22:30'}
+        # ① 暗本底三态
+        _n = _rs(_us.UiState(bg_sub='none'))
+        chk10('不扣' in _n['lbl_bg_note'][0],
+              '暗本底 none → 说明写 0（原始计数率）')
+        _f = _rs(_us.UiState(bg_sub='fixed', bg_fixed=_FB))
+        chk10('1234' in _f['lbl_bg_note'][0] and 'CV 2.5%' in _f['lbl_bg_note'][0]
+              and '30' in _f['lbl_bg_note'][0],
+              '暗本底 fixed + 有基线 → 显示均值/CV/点数/登记时间')
+        _fe = _rs(_us.UiState(bg_sub='fixed', bg_fixed=None))
+        chk10('还没有定波长基线' in _fe['lbl_bg_note'][0]
+              and _fe['lbl_bg_note'][1] == _us.C_WARN,
+              '暗本底 fixed + 无基线 → 黄字引导去测')
+        _s = _rs(_us.UiState(bg_sub='scan', bg_scan=_SB, bg_fixed=_FB))
+        chk10('151' in _s['lbl_bg_note'][0] and '逐波长插值扣减' in _s['lbl_bg_note'][0]
+              and '1234' in _s['lbl_bg_note'][0],
+              '暗本底 scan + 有扫描基线 → 附定波长均值')
+        _se = _rs(_us.UiState(bg_sub='scan', bg_scan=None))
+        chk10('还没有扫描基线' in _se['lbl_bg_note'][0]
+              and _se['lbl_bg_note'][1] == _us.C_WARN,
+              '暗本底 scan + 无扫描基线 → 黄字（并说明会退回定波长）')
+        # ② 底部状态行：跟当前页签对应的流水 + 兜底默认值
+        _b1 = _rs(_us.UiState(scan_state_text='波长扫描完成', bottom_tab='scan'))
+        chk10(_b1['lbl_bottom_state'][0] == '波长扫描完成'
+              and _b1['var_bottom_mode'][0] == '波长扫描',
+              '底部行：波长扫描页 → 显示 scan 流水')
+        _b2 = _rs(_us.UiState(tscan_state_text='时间扫描中', bottom_tab='tscan'))
+        chk10(_b2['lbl_bottom_state'][0] == '时间扫描中'
+              and _b2['var_bottom_mode'][0] == '时间扫描',
+              '底部行：时间扫描页 → 显示 tscan 流水（切页不串台）')
+        _b3 = _rs(_us.UiState(scan_state_text='', bottom_tab='scan'))
+        chk10(_b3['lbl_bottom_state'][0] == '未扫描',
+              '底部行：波长扫描还没跑过 → 兜底"未扫描"')
+        _b4 = _rs(_us.UiState(tscan_state_text='', bottom_tab='tscan'))
+        chk10(_b4['lbl_bottom_state'][0] == '未开始',
+              '底部行：时间扫描还没跑过 → 兜底"未开始"')
+        # ③ 同页签下流水变化 ⇒ 渲染结果可比较（diff 缓存前提）
+        _b5 = _rs(_us.UiState(scan_state_text='扫到 500 nm', bottom_tab='scan'))
+        chk10(_b1 != _b5, '同页签流水变化 ⇒ 渲染结果不同（diff 能感知）')
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10c 节执行异常：%s' % _e)
+        _s10[0] = False
+
     ok = ok and scan_ok and _s10[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))

@@ -1,10 +1,35 @@
-1.19.1-rc10
+1.19.1-rc11
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.19.1-rc11（2026-10-21 · GUI 显示逻辑收敛 P3：状态区 + 进度清零收口）
+  · P3 范围（fun："P3"）：状态区两个元素进单向数据流，进度清零收口。
+  · 新渲染表 sp_uistate.render_status_region：
+      lbl_bg_note      暗本底模式提示（none/fixed/scan 三态 × 基线有无）
+      lbl_bottom_state 底部统一状态行（跟当前页签对应的流水 + 兜底默认值）
+      var_bottom_mode  底部模式名（textvariable ⇒ 用 .set() 写，不用 config）
+  · 进度清零收口 _prog_reset()：以前 10 处各写一遍 pbar['value']=0 +
+    lbl_prog.config(text='')，两种书写顺序混着。任务启动前的 3 处
+    （波长标定/暗本底基线/暗本底扫描）用 clear_text=False（只清条不清字，
+    启动后第一条 progress 事件马上覆盖文本）。
+  · 进度条本身**不进渲染表**：它是数值流（每点都变，diff 省不下东西），
+    更新只有 _ev_progress 一处；真问题是重复清零，收口方法即可。
+  · 读盘事实（两类暗本底基线）在变化点刷缓存（_bg_fixed/_bg_scan），
+    120 ms 渲染不碰文件。
+  · 自检（_chk_ok/_chk_bad）没有专门显示控件、结果只进日志 ⇒ 本次不动。
+  · 测试：gui_smoke 新增 10c 节（render_status_region 纯函数断言 10 条）；
+    scan_dry_run 新增 41m 组（清零收口计数判据 / 状态区渲染表接管 /
+    textvariable 必须 set）。
+  · 回归全绿：gui_smoke / scan_dry_run 47 组 + 全仓指纹 / check_gui_style /
+    build_dist --check-only / check_eol --fix。
+  · ⚠ 环境备注：首跑 scan_dry_run 指纹失败，原因是**现场有活跃的 daemon 会话**
+    （17:53 启动、端口 47653 有 ESTABLISHED 连接）在写 sham_probe.log、
+    其 GUI 客户端退出时删 gui_heartbeat.txt —— 与 rc9 记录的现象同一本质。
+    跑全仓指纹自测时别同时开着仪器会话（GUI 退出后重跑即全绿）。
+
 1.19.1-rc10（2026-10-21 · GUI 显示逻辑收敛 P2：光学件区 + 光栅判据搬家）
   · P2 范围（fun 选"推 p2"）：把「单色仪与光路」+ 扫描页光栅提示纳入
     单向数据流（事实快照 → render_* 纯映射 → 差异缓存，120 ms 轮询兜底）。

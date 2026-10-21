@@ -367,6 +367,10 @@ class App:
         self._wl_cal_state = None      # wl_cal.load() 的结果（读盘，只在变化点刷新）
         self._wl_cal_err = ''          # 读取失败的原因（有它就不看 state）
         self._optics_region_state = None   # 该区渲染结果的差异缓存
+        # P3 状态区的事实容器（显示由 render_status_region 决定）：
+        self._bg_fixed = None          # 定波长基线 dict（读盘，变化点刷新）
+        self._bg_scan = None           # 扫描基线 dict（读盘，变化点刷新）
+        self._status_region_state = None   # 该区渲染结果的差异缓存
         self._write_heartbeat()
         self._build_ui()
         self._spawn_worker()
@@ -885,6 +889,9 @@ class App:
                         'ent_hv_manual', 'btn_hv_manual')
     # P2：光学件区的三个只读标签（可编辑输入框的值不走渲染表，见 sp_uistate 头部）
     _OPTICS_REGION_ORDER = ('lbl_gr_note', 'lbl_wl_cal', 'lbl_exit_calc')
+    # P3：状态区。var_bottom_mode 是 **textvariable**（Label 用 textvariable
+    #   绑定、样式与文本不同）⇒ 写它用 .set()，不能 config(text=)（会打架）。
+    _STATUS_REGION_ORDER = ('lbl_bg_note', 'lbl_bottom_state', 'var_bottom_mode')
 
     def _ui_state(self):
         """汇集「高压 + 采集模式」区与「单色仪与光路」区的全部事实 → sp_uistate.UiState。
@@ -893,10 +900,11 @@ class App:
           加新显示元素 ⇒ 在这里加一个字段 + 在渲染表里加一行，
           不要再回到"各处直接 configure"的老路上去。
 
-        ★ P2 注意：这里**不读盘**（120 ms 一次不能读文件）。两个读盘的事实
-          （波长标定状态、登记时间戳）由各自的变化点刷新进缓存字段：
+        ★ P2 注意：这里**不读盘**（120 ms 一次不能读文件）。三个读盘的事实
+          （波长标定状态、登记时间戳、两类暗本底基线）由各自的变化点刷新进缓存字段：
             _wl_cal_state/_wl_cal_err ← _sync_wl_cal（构建时、optics 下发后）
             _mode_reg_ts            ← _refresh_reg_ts（模式登记、出口缝登记后）
+            _bg_fixed/_bg_scan      ← _refresh_bg_note（构建时、基线测完后）
           扫描参数经 _scan_params() 解析（纯计算，不碰盘）。
         """
         def _var(name, fallback):
@@ -925,6 +933,13 @@ class App:
             _p, _err = self._scan_params()
         except Exception:                           # noqa: BLE001
             _p, _err = None, True
+        # ---- P3：底部状态行跟哪条流水（当前页签）----
+        _tab = 'scan'
+        try:
+            _tab = ('tscan' if self.nb.select() == str(self.tab_tscan)
+                    else 'scan')
+        except Exception:                           # noqa: BLE001  控件未建好
+            _tab = 'scan'
         return sp_uistate.UiState(
             hv_mode=_var('var_hvmode', _h),
             trig_mode=_var('var_trig', _t),
@@ -940,7 +955,13 @@ class App:
             wl_cal_state=getattr(self, '_wl_cal_state', None),
             wl_cal_err=getattr(self, '_wl_cal_err', ''),
             exit_raw=_var('var_exit', ''),
-            exit_reg_ts=getattr(self, '_mode_reg_ts', ''))
+            exit_reg_ts=getattr(self, '_mode_reg_ts', ''),
+            bg_sub=_var('var_bg', 'none'),
+            bg_fixed=getattr(self, '_bg_fixed', None),
+            bg_scan=getattr(self, '_bg_scan', None),
+            scan_state_text=_var('var_scan_state', ''),
+            tscan_state_text=_var('var_tscan_state', ''),
+            bottom_tab=_tab)
 
     def _render_hv_region(self):
         """按 UiState 快照统一刷新「高压 + 采集模式」区（幂等，只在变化时写控件）。
@@ -1010,6 +1031,63 @@ class App:
                     w.config(state=stt)
             except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
                 pass
+
+    def _render_status_region(self):
+        """按 UiState 快照统一刷新状态区（暗本底提示 + 底部统一状态行，幂等）。
+
+        ★ 与另两个区同一套机制。两个读盘的事实（两类基线）由 _refresh_bg_note
+          在变化点刷进缓存，这里不碰文件。
+        ★ var_bottom_mode 是 textvariable ⇒ 用 .set() 写（config(text=) 会被
+          textvariable 盖回去，这正是历史上"设了 text 却没变"的那类坑）。
+        """
+        try:
+            want = sp_uistate.render_status_region(self._ui_state())
+        except Exception as e:                      # noqa: BLE001
+            try:
+                self._log(u'状态区渲染异常：%r' % (e,), 'err')
+            except Exception:                       # noqa: BLE001
+                pass
+            return
+        if want == self._status_region_state:
+            return                                  # 没变化 ⇒ 一个字节都不写
+        self._status_region_state = want
+        for name in self._STATUS_REGION_ORDER:
+            spec = want.get(name)
+            w = getattr(self, name, None)
+            if spec is None or w is None:
+                continue
+            text, fg, stt = spec
+            try:
+                if name.startswith('var_'):         # textvariable：set 而非 config
+                    if text is not None:
+                        w.set(text)
+                    continue
+                if text is not None:
+                    w.config(text=text)
+                if fg is not None:
+                    w.config(fg=fg)
+                if stt is not None:
+                    w.config(state=stt)
+            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
+                pass
+
+    def _prog_reset(self, clear_text=True):
+        """进度条归零（P3 收口，2026-10-21）。
+
+        ★ 以前有 10 处各写一遍 `pbar['value']=0` + `lbl_prog.config(text='')`，
+          两种书写顺序混着、缩进不一 —— 漏改一处就会出现"任务结束了进度条
+          还停在上次的位置"。收口成一个方法，加新的任务类型时也不用再抄一遍。
+
+        clear_text=False 用于**任务启动前**（波长标定 / 暗本底基线 / 暗本底扫描）：
+        那三处只清条不清字 —— 启动后第一条 progress 事件马上会写上新文本，
+        提前清成空反而让界面闪一下"无文本"。
+        """
+        try:
+            self.pbar['value'] = 0
+            if clear_text:
+                self.lbl_prog.config(text='')
+        except Exception:                           # noqa: BLE001  控件未建好（关窗中）
+            pass
 
     def _sync_hv_manual_ui(self):
         """按增压方式同步「面板实际高压」输入行的可用态与回显。
@@ -1246,32 +1324,18 @@ class App:
         """暗本底模式旁的提示：两类基线各自有没有、测于何时（★ 2026-10-07 重构）。
 
         直接读本地文件，不问后端 —— 只是提示文字，真取值在后端做（口径唯一）。
+
+        ★ 2026-10-21（P3）：这段原来自己 configure。现在只负责"把读到的**事实**
+          存进快照缓存，然后触发一次渲染" —— 口径在 sp_uistate._render_bg_note。
+          读盘只发生在这里（构建时、基线测完后），120 ms 轮询不碰文件。
+          `bg_sub` 参数保留仅为兼容旧调用签名；口径以快照里的 var_bg 为准。
         """
-        txt, fg = '', C_SUB
-        fb = self._read_fixed_baseline()
-        sb = self._read_scan_baseline()
-        if bg_sub == 'none':
-            txt = '不扣：cps_bg_sub 列写 0（原始计数率）'
-        elif bg_sub == 'fixed':
-            if fb:
-                txt = '定波长基线 %.0f cps（CV %.1f%%，n=%d，登记于 %s）' % (
-                    fb.get('mean', 0), fb.get('cv', 0), fb.get('n', 0), fb.get('ts', '?'))
-            else:
-                txt = '还没有定波长基线 → 请到校准页点「暗本底基线（30 点）」'
-                fg = C_WARN
-        else:
-            if sb:
-                txt = '扫描基线 %d 点（%.0f~%.0f nm，登记于 %s）· 逐波长插值扣减' % (
-                    sb['n'], sb['lo'], sb['hi'], sb['ts'])
-            else:
-                txt = '还没有扫描基线 → 请点「暗本底扫描基线」；没有它会退回定波长基线'
-                fg = C_WARN
-            if fb:
-                txt += '　｜定波长 %.0f cps' % fb.get('mean', 0)
         try:
-            self.lbl_bg_note.config(text=txt, fg=fg)
-        except Exception:                    # noqa: BLE001
+            self._bg_fixed = self._read_fixed_baseline()
+            self._bg_scan = self._read_scan_baseline()
+        except Exception:                           # noqa: BLE001
             pass
+        self._render_status_region()
 
     def _cur_bwth_est(self):
         """当前 BWTH（-1 视作默认档），用于估算"现场重采暗本底"要多久。"""
@@ -2896,19 +2960,11 @@ class App:
           波长扫描与时间扫描各有自己的状态行，画在各自页里。
           切到另一页时底部如果还留着上一页的字，就会误导——
           以为自己在看时间扫描，实际那行写的是波长扫描刚跑完的结果。
+        ★ 2026-10-21（P3）：改为"触发一次渲染" —— 页签归约与兜底默认值
+          的口径统一在 sp_uistate._render_bottom_state。trace（两条 state
+          变量）与 <<NotebookTabChanged>> 的调用点都保持不变，轮询另有一路兜底。
         """
-        try:
-            cur = self.nb.select()
-            txt = '未扫描'
-            if cur == str(self.tab_tscan):
-                self.var_bottom_mode.set('时间扫描')
-                txt = self.var_tscan_state.get() or '未开始'
-            else:
-                self.var_bottom_mode.set('波长扫描')
-                txt = self.var_scan_state.get() or '未扫描'
-            self.lbl_bottom_state.config(text=txt)
-        except Exception:                    # noqa: BLE001
-            pass
+        self._render_status_region()
 
     def _bottom_terminate(self):
         """底部的「终止」：对当前正在跑的那个任务生效。"""
@@ -3539,8 +3595,7 @@ class App:
         except Exception:                    # noqa: BLE001
             pass
         try:
-            self.lbl_prog.config(text='')
-            self.pbar['value'] = 0
+            self._prog_reset()
         except Exception:                    # noqa: BLE001
             pass
         # ③ 正在跑的任务：后端已经没了，界面不能继续装"在扫"
@@ -3642,6 +3697,9 @@ class App:
             #   扫描页光栅提示。这里修掉一个真漏刷：var_gr 没有 trace，
             #   换光栅后扫描页提示以前不更新（只有改扫描参数时才顺带刷）。
             self._render_optics_region()
+            # ★ P3（2026-10-21）：状态区（暗本底提示 + 底部统一状态行）。
+            #   底部行的页签归约（_sync_bottom_state）与 trace 都还在，这里是兜底。
+            self._render_status_region()
             # ★ 兜底存活探测（2026-10-08）：接收线程若因意外异常结束，
             #   EOF 那条路就走不到，界面会一直以为还连着。每 120 ms 查一次很便宜。
             if (self.sock is not None and not self._sock_lost
@@ -3929,8 +3987,7 @@ class App:
         if 'grating' in _chg:
             self._log('单色仪转塔当前光栅 → %d（已同步到「单色仪与光路」页）'
                       % int(ev.get('grating')), 'scan')
-        self.pbar['value'] = 0
-        self.lbl_prog.config(text='')
+        self._prog_reset()
         el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
         # ★ 2026-10-07：区分"跑完了"与"被中止了"—— 被中止时要说清还能续扫，
         #   否则用户以为数据完整。
@@ -3978,8 +4035,7 @@ class App:
         self.tscan_active = False
         self._tscan_busy(False)
         self.tscan_state.meta = dict(ev)
-        self.pbar['value'] = 0
-        self.lbl_prog.config(text='')
+        self._prog_reset()
         el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
         # ★ 中止 vs 终止（2026-10-07）：文案必须让用户一眼看出数据能不能用
         if ev.get('terminated'):
@@ -4029,8 +4085,7 @@ class App:
     def _ev_baseline(self, ev):
         """暗本底基线（固定波长）测完"""
         self.aux_task = None
-        self.lbl_prog.config(text='')
-        self.pbar['value'] = 0
+        self._prog_reset()
         self._log('暗本底基线：%.0f ± %.0f cps（CV %.1f%%，%d 点）'
                   % (ev['mean'], ev['std'], ev['cv'], ev['n']), 'ok')
         messagebox.showinfo('暗本底基线',
@@ -4043,8 +4098,7 @@ class App:
         """暗本底扫描基线（逐波长）测完"""
         # ★ 2026-10-07 逐波长暗本底基线（fun 提的设计）
         self.aux_task = None
-        self.lbl_prog.config(text='')
-        self.pbar['value'] = 0
+        self._prog_reset()
         if ev.get('terminated'):
             # ★ 2026-10-08：被「终止」时**没有写任何文件**（后端一个字节都没落盘），
             #   这里必须说清楚，否则用户以为基线更新了、继续拿旧基线扣减。
@@ -4072,8 +4126,7 @@ class App:
     def _ev_wlcal(self, ev):
         """波长标定结果"""
         self.aux_task = None
-        self.lbl_prog.config(text='')
-        self.pbar['value'] = 0
+        self._prog_reset()
         msg = ('标称 %.4f nm\n实测峰位 %.4f nm\n峰计数 %.0f cps（背景 %.0f）\n'
                '偏差 Δ = %+.4f nm\n\n修正：要测 %.2f nm 就设 %.2f nm\n\n数据 %s'
                % (ev['nominal'], ev['peak_nm'], ev['peak_cps'], ev['bg'],
@@ -4174,8 +4227,7 @@ class App:
             #   界面若不复位，就会一直以为"正在测暗本底"，而且挡住后续所有启动。
             name = self.aux_task
             self.aux_task = None
-            self.pbar['value'] = 0
-            self.lbl_prog.config(text='')
+            self._prog_reset()
             self.var_scan_state.set('后端已结束这条命令，但没有回报结果 → 界面已复位')
             self._log('★ 后端结束了「%s」却没有结果事件 → 界面已复位。'
                       '原因看后端最后那条红/橙提示（例如"需要 SR430 与单色仪都在线"）。'
@@ -4488,7 +4540,7 @@ class App:
         ok, hvm = self._ask_hv_manual('本次波长标定')
         if not ok:
             return
-        self.pbar['value'] = 0
+        self._prog_reset(clear_text=False)
         self.aux_task = '波长标定'
         cmd = 'wlcal:253.65,2.0,0.1'
         if hvm:
@@ -4511,7 +4563,7 @@ class App:
         _ok_hv, _hvman = self._ask_hv_manual('本次暗本底采集')
         if not _ok_hv:
             return
-        self.pbar['value'] = 0
+        self._prog_reset(clear_text=False)
         self.aux_task = '暗本底基线'
         self.send('darkbase:n=30,hv_manual=%g' % _hvman)
 
@@ -4551,7 +4603,7 @@ class App:
         _ok_hv, _hvman = self._ask_hv_manual('本次暗本底扫描')
         if not _ok_hv:
             return
-        self.pbar['value'] = 0
+        self._prog_reset(clear_text=False)
         # 曲线先清空，否则会和上一次扫描的谱混在一起（基线要能单独看）
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0
