@@ -378,6 +378,7 @@ ANCHORS = [
     ('41i', 'sp_uistate.py', '界面高压判据与后端同源（显示口径收敛处）'),
     ('41l', 'sp_uistate.py', '光栅判据唯一来源 + 显示模块不碰 tkinter'),
     ('41m', 'sp_uistate.py', '状态区渲染表：暗本底提示 + 底部行归约'),
+    ('41n', 'sp_uistate.py', 'P4 连接状态灯 + 导出回执灯渲染表'),
     ('45', 'sp_gui.py', '事件分派表：每种后端事件都有 handler'),
     ('45', 'py32/sp_worker.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
     ('45', 'py32/spectro_daemon.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
@@ -3703,15 +3704,19 @@ def main():
                   "self.qy('*IDN?', timeout=10)" in _src33h)
 
             # ---- 33f GUI：常驻服务消失必须被检测到并切换状态 ----
+            # ★ 2026-10-21（P4）：状态灯文案搬进了 sp_uistate.render_link_region，
+            #   所以"文案在不在"要查 sp_gui + sp_uistate 合体（同 41i 的修法）；
+            #   "收口函数在不在 / 灯控件在不在"仍查 sp_gui。
             _srcg33 = src('sp_gui.py')
+            _ui33 = _srcg33 + src('sp_uistate.py')
             check('33f GUI 有断连收口 _disconnected（清 socket + 状态灯转红 + 复位任务态）',
                   'def _disconnected(' in _srcg33 and '_sock_lost' in _srcg33
                   and '_set_link_state(False' in _srcg33)
             check('33f GUI 顶栏有"服务在不在"的指示灯（原来界面上根本没这个信息）',
-                  'lbl_link' in _srcg33 and u'服务 已断开' in _srcg33)
+                  'lbl_link' in _srcg33 and u'服务 已断开' in _ui33)
             check('33f★ 断连时不再只写一行日志（必须显式切换 SR430/单色仪/高压 状态）',
-                  u'高压 —（服务已断开，实际值未知）' in _srcg33
-                  and u'● SR430 未连接' in _srcg33)
+                  u'高压 —（服务已断开，实际值未知）' in _ui33
+                  and u'● SR430 未连接' in _ui33)
             check('33f GUI 兜底探测接收线程存活（_reader_th.is_alive()）',
                   '_reader_th' in _srcg33 and 'is_alive()' in _srcg33)
             # ★ 2026-10-20：_handle 拆成分派表后，锚点从 `t == 'cmd_end'`
@@ -4629,6 +4634,51 @@ def main():
           and 'render_status_region' in _g41)
     check('41m textvariable 用 set 不用 config(text=)（会打架）',
           "w.set(text)" in _g41 and "name.startswith('var_')" in _g41)
+
+    # --- 41n P4：连接/仪器状态灯 + 导出回执灯渲染表接管 ---
+    # ★ 2026-10-21 收尾轮。盘点剩余 configure 后只有"状态灯"值得收（其余是
+    #   按钮文案/数值流/初始化，命令式更直译）。判据全部是"sp_gui 里该控件的
+    #   configure 归零"—— 渲染表本体是通用循环 w.config(...)，不具名，不会误报。
+    check('41n 连接/仪器状态灯由渲染表写（sp_gui 无残留 configure）',
+          'lbl_link.config(' not in _g41 and 'lbl_sr430.config(' not in _g41
+          and 'lbl_sham.config(' not in _g41 and 'lbl_hv.config(' not in _g41
+          and 'lbl_sr_state.config(' not in _g41
+          and 'render_link_region' in _g41)
+    check('41n 断开时仪器灯作废的口径在渲染表（文案只有一份）',
+          u'● 未连接（服务已断开）' in _src41['sp_uistate.py']
+          and u'● SR430 未连接' in _src41['sp_uistate.py']
+          and u'高压 —（服务已断开，实际值未知）' in _src41['sp_uistate.py'])
+    check('41n link_on 三态（None=还没连过 ⇒ 启动阶段不动控件）',
+          'link_on is None' in _src41['sp_uistate.py']
+          and 'self._link_on = on' in _g41)
+    check('41n 导出回执灯由渲染表写（sp_gui 无残留 configure）',
+          'lbl_export.config(' not in _g41 and 'lbl_tscan_export.config(' not in _g41
+          and "ctx['lbl'].config(" not in _g41
+          and 'render_export_region' in _g41)
+    check('41n 导出回执收口 _export_flash（不再 3 处各自 configure）',
+          'def _export_flash' in _g41
+          and _g41.count('_exp_flash_scan = text') <= 1
+          and _g41.count('_exp_flash_tscan = text') <= 1)
+    for _m41 in ('def _set_link_state', 'def _ev_status', 'def _sr_mark_dirty'):
+        _i41s = _g41.index(_m41)
+        _i41e = _g41.index('\n    def ', _i41s + 10)
+        _bd41 = _g41[_i41s:_i41e]
+        check('41n %s 只存事实/触发渲染，不自己 configure' % _m41[4:],
+              '.config(' not in _bd41, _bd41[:120])
+    # _disconnected 里有 btn_mon 的**命令式复位**（监测灯归位，属按钮文案类，
+    #   合理）⇒ 只判"状态灯不再逐个 configure"（文案口径在渲染表断开分支）。
+    _i41s = _g41.index('def _disconnected')
+    _i41e = _g41.index('\n    def ', _i41s + 10)
+    _dc41 = _g41[_i41s:_i41e]
+    check('41n _disconnected 不再逐个 configure 状态灯（走渲染表断开分支）',
+          'lbl_sr430.config(' not in _dc41 and 'lbl_sham.config(' not in _dc41
+          and 'lbl_hv.config(' not in _dc41 and 'lbl_sr_state.config(' not in _dc41
+          and 'lbl_link.config(' not in _dc41)
+    check('41n _drain 兜底接入两区（忘了在事件里补刷新也不再停旧值）',
+          '_render_link_region()' in _dr41 and '_render_export_region()' in _dr41)
+    check('41n _ev_status 的 sham_err 只在未连时记录（连上就清）',
+          "self._stat_sham_err = '' if ev.get('sham')"
+          ' else (ev.get(\'sham_err\') or \'\')' in _g41)
 
     # --- 41j 看门狗：读不到 AUX2 不再当成 0 V 跳过归零 ---
     _dm41 = _src41['py32/spectro_daemon.py']

@@ -371,6 +371,20 @@ class App:
         self._bg_fixed = None          # 定波长基线 dict（读盘，变化点刷新）
         self._bg_scan = None           # 扫描基线 dict（读盘，变化点刷新）
         self._status_region_state = None   # 该区渲染结果的差异缓存
+        # P4 连接/仪器状态灯区（显示由 render_link_region 决定）：
+        self._link_on = None           # None=还没连过 / True=连着 / False=断开
+        self._link_note = ''           # 断开原因（展示在连接灯上）
+        self._stat_sr430 = False       # 后端状态推来的 SR430 连接态
+        self._stat_sham = False        # 单色仪连接态
+        self._stat_sham_err = ''       # 未连原因（timeout = USB 假死）
+        self._sr_synced = False        # SR430 面板已读取过并与仪器同步
+        self._link_region_state = None     # 该区渲染结果的差异缓存
+        # P4 导出回执灯区（显示由 render_export_region 决定）：
+        self._exp_scan = None          # 扫描页导出灯 None/'run'/'ok'/'insufficient'
+        self._exp_flash_scan = ''      # 最近一次导出回执（优先显示，被状态覆盖）
+        self._exp_tscan = None         # 时间扫描页导出灯（同上）
+        self._exp_flash_tscan = ''
+        self._export_region_state = None   # 该区渲染结果的差异缓存
         self._write_heartbeat()
         self._build_ui()
         self._spawn_worker()
@@ -892,9 +906,15 @@ class App:
     # P3：状态区。var_bottom_mode 是 **textvariable**（Label 用 textvariable
     #   绑定、样式与文本不同）⇒ 写它用 .set()，不能 config(text=)（会打架）。
     _STATUS_REGION_ORDER = ('lbl_bg_note', 'lbl_bottom_state', 'var_bottom_mode')
+    # P4：连接/仪器状态灯区（断开时仪器灯全部作废，见 render_link_region）。
+    #   _link_on=None（还没连过）时渲染表返回空表 ⇒ 一个控件都不写。
+    _LINK_REGION_ORDER = ('lbl_link', 'lbl_sr430', 'lbl_sham',
+                          'lbl_hv', 'lbl_sr_state')
+    # P4：两页导出回执灯（状态与瞬时回执叠在同一控件，回执优先）。
+    _EXPORT_REGION_ORDER = ('lbl_export', 'lbl_tscan_export')
 
     def _ui_state(self):
-        """汇集「高压 + 采集模式」区与「单色仪与光路」区的全部事实 → sp_uistate.UiState。
+        """汇集全部显示区的事实 → sp_uistate.UiState。
 
         ★ 事实**只在这里收集一次**；显示决策全在 sp_uistate.render_* 里。
           加新显示元素 ⇒ 在这里加一个字段 + 在渲染表里加一行，
@@ -906,6 +926,8 @@ class App:
             _mode_reg_ts            ← _refresh_reg_ts（模式登记、出口缝登记后）
             _bg_fixed/_bg_scan      ← _refresh_bg_note（构建时、基线测完后）
           扫描参数经 _scan_params() 解析（纯计算，不碰盘）。
+        ★ P4：连接/仪器状态与导出回执同样是**事件推来的事实**，存在实例字段里
+          （_link_on/_stat_*/_exp_*），这里原样搬进快照，不重新推断。
         """
         def _var(name, fallback):
             v = getattr(self, name, None)
@@ -961,7 +983,19 @@ class App:
             bg_scan=getattr(self, '_bg_scan', None),
             scan_state_text=_var('var_scan_state', ''),
             tscan_state_text=_var('var_tscan_state', ''),
-            bottom_tab=_tab)
+            bottom_tab=_tab,
+            link_on=getattr(self, '_link_on', None),
+            link_note=getattr(self, '_link_note', ''),
+            sr430_on=getattr(self, '_stat_sr430', False),
+            sham_on=getattr(self, '_stat_sham', False),
+            sham_err=getattr(self, '_stat_sham_err', ''),
+            hv_live=getattr(self, '_sr_hv', None),
+            sr_dirty=getattr(self, 'sr_dirty', False),
+            sr_synced=getattr(self, '_sr_synced', False),
+            exp_scan=getattr(self, '_exp_scan', None),
+            exp_flash_scan=getattr(self, '_exp_flash_scan', ''),
+            exp_tscan=getattr(self, '_exp_tscan', None),
+            exp_flash_tscan=getattr(self, '_exp_flash_tscan', ''))
 
     def _render_hv_region(self):
         """按 UiState 快照统一刷新「高压 + 采集模式」区（幂等，只在变化时写控件）。
@@ -1062,6 +1096,72 @@ class App:
                     if text is not None:
                         w.set(text)
                     continue
+                if text is not None:
+                    w.config(text=text)
+                if fg is not None:
+                    w.config(fg=fg)
+                if stt is not None:
+                    w.config(state=stt)
+            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
+                pass
+
+    def _render_link_region(self):
+        """按 UiState 快照统一刷新连接/仪器状态灯区（幂等，P4）。
+
+        ★ 与另三个区同一套机制。断开时五个灯的作废口径全在
+          sp_uistate.render_link_region —— 这里只负责差异写控件。
+        """
+        try:
+            want = sp_uistate.render_link_region(self._ui_state())
+        except Exception as e:                      # noqa: BLE001
+            try:
+                self._log(u'连接状态灯渲染异常：%r' % (e,), 'err')
+            except Exception:                       # noqa: BLE001
+                pass
+            return
+        if want == self._link_region_state:
+            return                                  # 没变化 ⇒ 一个字节都不写
+        self._link_region_state = want
+        for name in self._LINK_REGION_ORDER:
+            spec = want.get(name)
+            w = getattr(self, name, None)
+            if spec is None or w is None:
+                continue
+            text, fg, stt = spec
+            try:
+                if text is not None:
+                    w.config(text=text)
+                if fg is not None:
+                    w.config(fg=fg)
+                if stt is not None:
+                    w.config(state=stt)
+            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
+                pass
+
+    def _render_export_region(self):
+        """按 UiState 快照统一刷新两页导出回执灯（幂等，P4）。
+
+        ★ 与另几个区同一套机制。"点过导出"的回执存在 _exp_flash_* 里
+          （优先显示），被下一次扫描状态推进自然覆盖。
+        """
+        try:
+            want = sp_uistate.render_export_region(self._ui_state())
+        except Exception as e:                      # noqa: BLE001
+            try:
+                self._log(u'导出回执灯渲染异常：%r' % (e,), 'err')
+            except Exception:                       # noqa: BLE001
+                pass
+            return
+        if want == self._export_region_state:
+            return                                  # 没变化 ⇒ 一个字节都不写
+        self._export_region_state = want
+        for name in self._EXPORT_REGION_ORDER:
+            spec = want.get(name)
+            w = getattr(self, name, None)
+            if spec is None or w is None:
+                continue
+            text, fg, stt = spec
+            try:
                 if text is not None:
                     w.config(text=text)
                 if fg is not None:
@@ -1568,7 +1668,9 @@ class App:
         self.var_scan_state.set(
             '扫描中：%g→%g nm / %g nm / %d 点 / nrec=%d / BWTH=%d ｜ %s'
             % (p['start'], p['stop'], p['step'], p['n'], p['nrec'], p['bwth'], gtxt))
-        self.lbl_export.config(text='扫描中…', fg=sem_fg('note'))
+        self._exp_scan = 'run'
+        self._exp_flash_scan = ''
+        self._render_export_region()
         self._log('启动扫描：%s' % args, 'scan')
         if p['save_bins']:
             self._log('本次额外保存每点的 1024 个 bin（3D 矩阵，含时间轴表头）→ '
@@ -1931,7 +2033,9 @@ class App:
         if p['dur'] > 0:
             stop = (stop + ' 或 ' if stop else '') + '跑满 %g s' % p['dur']
         self.var_tscan_state.set('时间扫描中：波长 %s ｜ 停止条件 %s' % (p['wl'], stop))
-        self.lbl_tscan_export.config(text='时间扫描中…', fg=sem_fg('note'))
+        self._exp_tscan = 'run'
+        self._exp_flash_tscan = ''
+        self._render_export_region()
         self._log('启动时间扫描：%s' % args, 'scan')
         self.send('tscan:' + args)
 
@@ -2234,6 +2338,18 @@ class App:
             return False
         return True
 
+    def _export_flash(self, src, text):
+        """导出回执（★ 2026-10-21 P4）：只存事实 + 触发渲染。
+
+        ★ 原来 3 处各自 configure 同一个提示标签。回执是**瞬时事实**，与扫描
+          状态叠在同一个灯上：渲染表里回执优先显示，被下一次状态推进自然覆盖。
+        """
+        if src == 'tscan':
+            self._exp_flash_tscan = text
+        else:
+            self._exp_flash_scan = text
+        self._render_export_region()
+
     def do_export_svg(self, src='scan'):
         ctx = self._export_ctx(src)
         if not ctx['pts']:
@@ -2258,8 +2374,7 @@ class App:
             messagebox.showerror('导出失败', repr(e))
             return
         self._log('曲线图已导出：%s（矢量 SVG，可插进报告）' % path, 'ok')
-        if ctx['lbl'] is not None:
-            ctx['lbl'].config(text='已导出曲线图', fg=C_OK)
+        self._export_flash(src, u'已导出曲线图')
 
     def do_export_csv(self, src='scan'):
         ctx = self._export_ctx(src)
@@ -2283,8 +2398,7 @@ class App:
             messagebox.showerror('另存失败', repr(e))
             return
         self._log('数据已另存：%s（带 BOM，Excel 直接打开）' % path, 'ok')
-        if ctx['lbl'] is not None:
-            ctx['lbl'].config(text='已另存数据', fg=C_OK)
+        self._export_flash(src, u'已另存数据')
 
     def do_export_summary(self, src='scan'):
         ctx = self._export_ctx(src)
@@ -2309,8 +2423,7 @@ class App:
             messagebox.showerror('导出失败', repr(e))
             return
         self._log('摘要已导出：%s（可直接贴进实验记录本）' % path, 'ok')
-        if ctx['lbl'] is not None:
-            ctx['lbl'].config(text='已导出摘要', fg=C_OK)
+        self._export_flash(src, u'已导出摘要')
 
     def _tscan_summary_text(self, m):
         """时间扫描摘要：关注稳定性指标（均值 / CV / 漂移 / 斜率），不是峰位。"""
@@ -3252,15 +3365,15 @@ class App:
         self._log('已连接到常驻服务（仪器连接由服务保持）')
 
     def _set_link_state(self, on, note=''):
-        """常驻服务连接灯（★ 2026-10-08 新增）。"""
-        try:
-            if on:
-                self.lbl_link.config(text='● 服务 已连接', fg=C_OK)
-            else:
-                self.lbl_link.config(text='● 服务 已断开%s' % (('（%s）' % note) if note else ''),
-                                     fg=C_BAD)
-        except Exception:                    # noqa: BLE001
-            pass
+        """常驻服务连接灯（★ 2026-10-08 新增）。
+
+        ★ 2026-10-21（P4）：只存事实 + 触发渲染，不再自己 configure ——
+          口径（含断开时仪器灯全部作废）在 sp_uistate.render_link_region。
+          `on=None` 表示"还没连过"（启动阶段），渲染表返回空表不动任何控件。
+        """
+        self._link_on = on
+        self._link_note = note or ''
+        self._render_link_region()
 
     # ---------- 标签页②：SR430 配置面板 ----------
     def _build_sr430_panel(self, parent):
@@ -3403,11 +3516,9 @@ class App:
         self._reg_busy_btn(self.btn_sr_apply)
 
     def _sr_mark_dirty(self):
+        """SR430 面板有改动（★ 2026-10-21 P4：只置位 + 触发渲染，文案在渲染表）。"""
         self.sr_dirty = True
-        try:
-            self.lbl_sr_state.config(text='● 有改动（未应用）', fg=C_WARN)
-        except Exception:
-            pass
+        self._render_link_region()
 
     def do_sr430_read(self):
         self.send('sr430:read')
@@ -3530,10 +3641,8 @@ class App:
                            % (self.cursor_txt,
                               self.last_peak_idx or '?', self.last_peak_bin))
         self.sr_dirty = False
-        try:
-            self.lbl_sr_state.config(text='● 已与仪器同步', fg=C_OK)
-        except Exception:
-            pass
+        self._sr_synced = True        # 读过一轮 ⇒ 同步灯有资格显示"已与仪器同步"
+        self._render_link_region()
 
     def _reader(self):
         try:
@@ -3580,20 +3689,10 @@ class App:
         # ① 连接灯
         self._set_link_state(False, why or '服务已退出')
         # ② 仪器状态全部作废：不再显示服务最后推来的历史值（那是"上次连接时"的）
-        for _lbl, _txt in ((self.lbl_sr430, '● SR430 未连接'),
-                           (self.lbl_sham, '● 单色仪 未连接')):
-            try:
-                _lbl.config(text=_txt, fg=C_BAD)
-            except Exception:                # noqa: BLE001
-                pass
-        try:
-            self.lbl_hv.config(text='高压 —（服务已断开，实际值未知）', fg=C_BAD)
-        except Exception:                    # noqa: BLE001
-            pass
-        try:
-            self.lbl_sr_state.config(text='● 未连接（服务已断开）', fg=C_BAD)
-        except Exception:                    # noqa: BLE001
-            pass
+        #   ★ 2026-10-21（P4）：具体文案由 render_link_region 的断开分支统一出
+        #   （lbl_sr430/lbl_sham/lbl_hv/lbl_sr_state 四盏灯 + 连接灯）——
+        #     上面 _set_link_state(False) 已把 _link_on 置假并触发渲染，这里不再
+        #     逐个 configure（那正是"两边各判一套"的根源）。
         try:
             self._prog_reset()
         except Exception:                    # noqa: BLE001
@@ -3700,6 +3799,10 @@ class App:
             # ★ P3（2026-10-21）：状态区（暗本底提示 + 底部统一状态行）。
             #   底部行的页签归约（_sync_bottom_state）与 trace 都还在，这里是兜底。
             self._render_status_region()
+            # ★ P4（2026-10-21）：连接/仪器状态灯 + 两页导出回执灯。
+            #   断开时仪器灯作废、导出回执被状态推进覆盖，口径都在渲染表里。
+            self._render_link_region()
+            self._render_export_region()
             # ★ 兜底存活探测（2026-10-08）：接收线程若因意外异常结束，
             #   EOF 那条路就走不到，界面会一直以为还连着。每 120 ms 查一次很便宜。
             if (self.sock is not None and not self._sock_lost
@@ -4027,7 +4130,9 @@ class App:
         self.var_scan_state.set('扫描%s：%s 点，峰位 %.2f nm，用时 %s'
                                 % ('已中止' if ev.get('aborted') else '完成',
                                    ev.get('points'), ev.get('peak_nm') or 0, el))
-        self.lbl_export.config(text='可导出（曲线图 / 数据 / 摘要）', fg=C_OK)
+        self._exp_scan = 'ok'
+        self._exp_flash_scan = ''
+        self._render_export_region()
         self._curve_redraw('scan')
 
     def _ev_tscan_done(self, ev):
@@ -4053,7 +4158,9 @@ class App:
                       % (ab, ev.get('points')), 'issue')
             self.var_tscan_state.set('时间扫描结束%s：有效点不足 3 个，未生成数据文件'
                                      % ab)
-            self.lbl_tscan_export.config(text='数据不足，未生成文件', fg=C_WARN)
+            self._exp_tscan = 'insufficient'
+            self._exp_flash_tscan = ''
+            self._render_export_region()
         else:
             self.tscan_state.file = ev.get('file')
             self._log('时间扫描完成%s：有效 %s 点，用时 %s'
@@ -4069,7 +4176,9 @@ class App:
                 '时间扫描完成%s：%s 点 · 均值 %.0f cps · CV %.2f%% · 漂移 %+.2f%% · 用时 %s'
                 % (ab, ev.get('points'), ev.get('mean') or 0, ev.get('cv') or 0,
                    ev.get('drift_pct') or 0, el))
-            self.lbl_tscan_export.config(text='可导出（曲线图 / 数据 / 摘要）', fg=C_OK)
+            self._exp_tscan = 'ok'
+            self._exp_flash_tscan = ''
+            self._render_export_region()
         self._log('⚠ 时间轴为模式 B 内部触发，不可用于寿命/时间分辨结论', 'warn')
         self._log('═' * 46, 'scan')
         self._curve_redraw('tscan')
@@ -4138,16 +4247,17 @@ class App:
         messagebox.showinfo('波长标定结果', msg)
 
     def _ev_status(self, ev):
-        """连接/高压状态"""
-        self.lbl_sr430.config(text='● SR430 %s' % ('已连接' if ev['sr430'] else '未连接'),
-                              fg=C_OK if ev['sr430'] else C_BAD)
-        self.lbl_sham.config(text='● 单色仪 %s' % ('已连接' if ev['sham'] else '未连接'),
-                             fg=C_OK if ev['sham'] else C_BAD)
-        if not ev['sham'] and ev.get('sham_err') == 'timeout':
-            self.lbl_sham.config(text='● 单色仪 USB 假死（重插 USB）')
-        hv = ev.get('hv', 0)
-        self.lbl_hv.config(text='高压 %s' % ('已归零' if abs(hv) < 20 else '%.0f V' % hv),
-                           fg=C_TEXT2 if abs(hv) >= 20 else C_IDLE)
+        """连接/高压状态
+
+        ★ 2026-10-21（P4）：只把事实存进快照 + 触发渲染，不再自己拼文案
+          configure —— 口径（含单色仪 USB 假死单独一档、高压灯判据）
+          在 sp_uistate.render_link_region。
+        """
+        self._stat_sr430 = bool(ev.get('sr430'))
+        self._stat_sham = bool(ev.get('sham'))
+        self._stat_sham_err = '' if ev.get('sham') else (ev.get('sham_err') or '')
+        self._sr_hv = ev.get('hv', 0)
+        self._render_link_region()
         # 连上后自动读一次 SR430 配置，让面板直接显示真实值（只做一次）
         if ev['sr430'] and not self.sr_shown and not self.closing:
             self.root.after(300, lambda: self.send('sr430:read'))

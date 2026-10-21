@@ -1602,6 +1602,89 @@ def main():
         print('   ✗ 第 10c 节执行异常：%s' % _e)
         _s10[0] = False
 
+    # ---- 10d) P4 连接状态灯 + 导出回执灯口径 ----
+    print('\n10d) 连接状态灯/导出回执灯口径'
+          '（sp_uistate.render_link_region / render_export_region）…')
+    try:
+        _rl = _us.render_link_region
+        _re = _us.render_export_region
+        # ① 启动阶段（link_on=None）⇒ 空表，一个控件都不写（保持初始文案）
+        chk10(_rl(_us.UiState()) == {},
+              'link_on=None（还没连过）→ 渲染表为空，不动任何控件')
+        # ② 连接中的常态
+        _on = _rl(_us.UiState(link_on=True, sr430_on=True, sham_on=True,
+                              hv_live=-1000.0, sr_synced=True))
+        chk10(_on['lbl_link'][0] == '● 服务 已连接'
+              and _on['lbl_link'][1] == _us.C_OK,
+              '连接中 → 服务灯绿色"已连接"')
+        chk10(_on['lbl_sr430'][0] == '● SR430 已连接'
+              and _on['lbl_sham'][0] == '● 单色仪 已连接',
+              '连接中 → SR430/单色仪灯同步"已连接"')
+        chk10(_on['lbl_hv'][0] == '高压 -1000 V' and _on['lbl_hv'][1] == _us.C_TEXT2,
+              '高压灯：|hv|≥20 → 显示伏特数（次一级文字色）')
+        chk10(_on['lbl_sr_state'][0] == '● 已与仪器同步',
+              '读取过且无改动 → 同步灯"已与仪器同步"')
+        # ③ 高压灯两极：归零 / 还没推过
+        _z = _rl(_us.UiState(link_on=True, hv_live=-5.0))
+        chk10(_z['lbl_hv'][0] == '高压 已归零' and _z['lbl_hv'][1] == _us.C_IDLE,
+              '高压灯：|hv|<20 → "已归零"（未知/空闲色）')
+        _nv = _rl(_us.UiState(link_on=True, hv_live=None))
+        chk10(_nv['lbl_hv'] == (None, None, None),
+              '高压还没推过 ⇒ 不写控件（None spec，不是"高压 0 V"）')
+        # ④ 单色仪 USB 假死单独一档
+        _tw = _rl(_us.UiState(link_on=True, sham_on=False, sham_err='timeout'))
+        chk10(_tw['lbl_sham'][0] == '● 单色仪 USB 假死（重插 USB）'
+              and _tw['lbl_sham'][1] == _us.C_BAD,
+              '单色仪未连且原因 timeout → "USB 假死（重插 USB）"红字')
+        _tn = _rl(_us.UiState(link_on=True, sham_on=False, sham_err=''))
+        chk10(_tn['lbl_sham'][0] == '● 单色仪 未连接',
+              '单色仪未连但无 timeout 原因 → 普通"未连接"')
+        # ⑤ 断开：仪器灯全部作废（不擦掉会让人以为服务还在）
+        _off = _rl(_us.UiState(link_on=False, link_note='服务已退出',
+                               sr430_on=True, sham_on=True,
+                               hv_live=-1000.0, sr_synced=True))
+        chk10(_off['lbl_link'][0] == '● 服务 已断开（服务已退出）'
+              and _off['lbl_link'][1] == _us.C_BAD,
+              '断开 → 连接灯红字并带上原因')
+        chk10(_off['lbl_sr430'][0] == '● SR430 未连接'
+              and _off['lbl_sham'][0] == '● 单色仪 未连接'
+              and _off['lbl_sr_state'][0] == '● 未连接（服务已断开）'
+              and _off['lbl_hv'][0] == '高压 —（服务已断开，实际值未知）',
+              '断开 → 四盏仪器灯全部作废（不再显示上次连接时的历史值）')
+        # ⑥ SR430 同步灯三态
+        _dy = _rl(_us.UiState(link_on=True, sr_dirty=True, sr_synced=True))
+        chk10(_dy['lbl_sr_state'][0] == '● 有改动（未应用）'
+              and _dy['lbl_sr_state'][1] == _us.C_WARN,
+              '有改动未应用 → 同步灯黄字（优先于"已同步"）')
+        _nr = _rl(_us.UiState(link_on=True))
+        chk10(_nr['lbl_sr_state'][0] == '● 未读取',
+              '还没读取过 → 同步灯"未读取"')
+        # ⑦ 导出回执灯：状态三态 + 初始 None
+        _e0 = _re(_us.UiState())
+        chk10(_e0['lbl_export'] == (None, None, None)
+              and _e0['lbl_tscan_export'] == (None, None, None),
+              '两页都没跑过 ⇒ 不写控件（保持页面初始文案）')
+        _er = _re(_us.UiState(exp_scan='run', exp_tscan='ok'))
+        chk10(_er['lbl_export'][0] == '扫描中…'
+              and _er['lbl_tscan_export'][0] == '可导出（曲线图 / 数据 / 摘要）',
+              '扫描中/完成 ⇒ 导出灯分别显示"扫描中…"/"可导出…"')
+        _ei = _re(_us.UiState(exp_tscan='insufficient'))
+        chk10(_ei['lbl_tscan_export'][0] == '数据不足，未生成文件'
+              and _ei['lbl_tscan_export'][1] == _us.C_WARN,
+              '时间扫描有效点不足 ⇒ 黄字"数据不足，未生成文件"')
+        # ⑧ 瞬时回执优先，被状态推进覆盖
+        _ef = _re(_us.UiState(exp_scan='ok', exp_flash_scan='已导出曲线图'))
+        chk10(_ef['lbl_export'] == ('已导出曲线图', _us.C_OK, None),
+              '点过导出 ⇒ 回执优先显示（绿色）')
+        chk10(_re(_us.UiState(exp_scan='ok')) != _ef,
+              '回执被下一次状态推进覆盖 ⇒ diff 能感知')
+        # ⑨ 事实与显示分离：key() 仍是 P1 七元组（新区字段不进签名）
+        chk10(len(_us.UiState().key()) == 7,
+              'UiState.key() 仍是 P1 七元组（P4 字段不影响签名）')
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10d 节执行异常：%s' % _e)
+        _s10[0] = False
+
     ok = ok and scan_ok and _s10[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))

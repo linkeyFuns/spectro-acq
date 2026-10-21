@@ -20,10 +20,11 @@
   触发方式沿用 `_apply_busy_ui` 已验证的那一套：`_drain` 里每 120 ms 兜底刷一次，
   状态变化处再立刻调一次 —— "忘了在某个事件里补一句刷新"不会再让界面停在旧值上。
 
-★ 现在收了三个区：
+★ 现在收了五个区：
     P1「高压 + 采集模式」8 控件（render_hv_mode_region）
     P2「单色仪与光路」+ 扫描页光栅提示（render_optics_region）
     P3 状态区：暗本底基线提示 + 底部统一状态行（render_status_region）
+    P4 连接/仪器状态灯区（render_link_region）+ 两页导出回执灯（render_export_region）
 
   加新区域 = 加字段 + 加一个 `render_*()`，不要回到"各处直接 configure"的老路上去。
 
@@ -44,8 +45,22 @@
     · 底部状态行、暗本底提示是"事实 → 文本/颜色"的纯映射 ⇒ 进渲染表。
       底部行还涉及一个 **textvariable 控件**（var_bottom_mode，Label 用
       textvariable 绑定、样式与文本不同）⇒ 调用方对它用 `.set()` 而非 `.config()`。
+
+★ P4 的边界（2026-10-21，收尾轮）：
+    · 盘点剩余 69 处 configure 后，**只有"状态灯"这一类值得再收** ——
+      它们是只读标签、取值是有限枚举，正是渲染表的菜。两类：
+        连接/仪器状态灯（lbl_link/lbl_sr430/lbl_sham/lbl_hv/lbl_sr_state）
+        → `render_link_region`；断开时仪器灯全部作废（显示的是"上次连接时"
+          的历史值，不擦掉会让人以为服务还在，2026-10-08 _disconnected 的由来）。
+        两页导出回执灯（lbl_export/lbl_tscan_export）→ `render_export_region`；
+          状态与"点过导出"的瞬时回执叠在同一控件上，回执优先、被状态推进覆盖。
+    · **不收**的（盘点后确认命令式/流式，保持原样更直译）：
+        按钮文案（开始/暂停/继续/监测）、忙态表 _apply_busy_ui、一次性初始化样式、
+        实时数值流（lbl_cps/lbl_sub/pbar/lbl_prog）、参数派生流（lbl_scan_est/
+        lbl_step_time/lbl_tscan_est，trace 即时刷新，进渲染表反而多 120 ms 延迟）。
 """
-from sp_style import C_OK, C_WARN, C_BAD, C_SUB, C_TEXT, sem_fg, marked
+from sp_style import (C_OK, C_WARN, C_BAD, C_SUB, C_TEXT, C_IDLE, C_TEXT2,
+                      sem_fg, marked)
 
 try:                                    # noqa: SIM105  导入失败时降级（见 _wp_state）
     import sp_optics
@@ -68,14 +83,23 @@ class UiState(object):
                  'wl_cal_state', 'wl_cal_err', 'exit_raw', 'exit_reg_ts',
                  # ---- P3 状态区：暗本底提示 + 底部统一状态行 ----
                  'bg_sub', 'bg_fixed', 'bg_scan',
-                 'scan_state_text', 'tscan_state_text', 'bottom_tab')
+                 'scan_state_text', 'tscan_state_text', 'bottom_tab',
+                 # ---- P4 连接/仪器状态灯区 ----
+                 'link_on', 'link_note', 'sr430_on', 'sham_on', 'sham_err',
+                 'hv_live', 'sr_dirty', 'sr_synced',
+                 # ---- P4 两页导出回执灯 ----
+                 'exp_scan', 'exp_flash_scan', 'exp_tscan', 'exp_flash_tscan')
 
     def __init__(self, hv_mode='remote', trig_mode='B', hv_disk=None,
                  hv_field_raw='', aux2='', hv_meas=None, reg_ts='',
                  gr_raw='', scan_start=None, scan_stop=None, gr_switch=0.0,
                  wl_cal_state=None, wl_cal_err='', exit_raw='', exit_reg_ts='',
                  bg_sub='none', bg_fixed=None, bg_scan=None,
-                 scan_state_text='', tscan_state_text='', bottom_tab='scan'):
+                 scan_state_text='', tscan_state_text='', bottom_tab='scan',
+                 link_on=None, link_note='', sr430_on=False, sham_on=False,
+                 sham_err='', hv_live=None, sr_dirty=False, sr_synced=False,
+                 exp_scan=None, exp_flash_scan='',
+                 exp_tscan=None, exp_flash_tscan=''):
         self.hv_mode = (hv_mode or 'remote').strip().lower()
         self.trig_mode = (trig_mode or 'B').strip().upper()
         self.hv_disk = hv_disk           # 盘上登记的实际高压（V，负值）；未登记 = None
@@ -99,6 +123,23 @@ class UiState(object):
         self.scan_state_text = scan_state_text or ''   # 波长扫描状态流水（原样）
         self.tscan_state_text = tscan_state_text or ''  # 时间扫描状态流水（原样）
         self.bottom_tab = bottom_tab or 'scan'          # 底部状态行跟哪条流水
+        # ---- P4 连接/仪器状态灯 ----
+        # link_on：None = 还没连过（启动阶段，保持页面初始文案）；
+        #          False = 断开（仪器灯全部作废）；True = 连着。
+        self.link_on = link_on
+        self.link_note = link_note or ''    # 断开原因（展示在连接灯上）
+        self.sr430_on = bool(sr430_on)      # 后端状态推来的 SR430 连接态
+        self.sham_on = bool(sham_on)        # 单色仪连接态
+        self.sham_err = sham_err or ''      # 未连原因（timeout = USB 假死）
+        self.hv_live = hv_live              # 顶部高压灯的实时值（V）；None = 没推过
+        self.sr_dirty = bool(sr_dirty)      # SR430 面板有改动未应用
+        self.sr_synced = bool(sr_synced)    # 已读取过并与仪器同步（否则"未读取"）
+        # ---- P4 导出回执灯 ----
+        # 状态 None/'run'/'ok'/'insufficient'；flash = 最近一次导出的回执（优先显示）
+        self.exp_scan = exp_scan
+        self.exp_flash_scan = exp_flash_scan or ''
+        self.exp_tscan = exp_tscan
+        self.exp_flash_tscan = exp_flash_tscan or ''
 
     @property
     def local(self):
@@ -518,3 +559,105 @@ def _render_hv_manual(st):
                    u'⚠ 文本框 %.0f V 尚未确认 —— 点「确认默认值」才写盘；'
                    u'现在数据头用的仍是 %s'
                    % (fv, (u'%.0f V' % v) if v else u'（无）')), C_WARN, None)
+
+
+# ==================== P4 渲染表：连接/仪器状态灯 ====================
+def render_link_region(st):
+    """连接/仪器状态灯区 → {控件名: (文本, 前景色, 可用态)}。
+
+    五个只读标签：
+      lbl_link      常驻服务连接灯
+      lbl_sr430     SR430 连接灯
+      lbl_sham      单色仪连接灯（USB 假死单独一档）
+      lbl_hv        顶部高压灯（只报"现在多少 V"，与 P1 区的 AUX2/登记口径不同）
+      lbl_sr_state  「SR430 配置」页的同步灯
+
+    ★ 断开（link_on=False）时后四个**全部作废** —— 它们显示的是"上次连接时"
+      服务推来的历史值，不擦掉会让人以为服务还在（fun 现场反馈：
+      "程序开着的时候把仪器程序关掉，一直没检测到、状态也不变"）。
+    ★ link_on=None（还没连过）⇒ 返回空表，调用方一个控件都不写
+      （保持页面构建时的初始文案「● 服务 未连接」）。
+    """
+    if st.link_on is None:                 # 启动阶段：保持初始文案
+        return {}
+    if not st.link_on:
+        _note = (u'（%s）' % st.link_note) if st.link_note else u''
+        return {
+            'lbl_link': (u'● 服务 已断开%s' % _note, C_BAD, None),
+            'lbl_sr430': (u'● SR430 未连接', C_BAD, None),
+            'lbl_sham': (u'● 单色仪 未连接', C_BAD, None),
+            'lbl_hv': (u'高压 —（服务已断开，实际值未知）', C_BAD, None),
+            'lbl_sr_state': (u'● 未连接（服务已断开）', C_BAD, None),
+        }
+    return {
+        'lbl_link': (u'● 服务 已连接', C_OK, None),
+        'lbl_sr430': (u'● SR430 %s' % (u'已连接' if st.sr430_on else u'未连接'),
+                      C_OK if st.sr430_on else C_BAD, None),
+        'lbl_sham': _render_sham_lamp(st),
+        'lbl_hv': _render_hv_lamp(st),
+        'lbl_sr_state': _render_sr_state(st),
+    }
+
+
+def _render_sham_lamp(st):
+    """单色仪连接灯：USB 假死（timeout）单独一档，提示重插 USB。"""
+    if not st.sham_on and st.sham_err == 'timeout':
+        return (u'● 单色仪 USB 假死（重插 USB）', C_BAD, None)
+    return (u'● 单色仪 %s' % (u'已连接' if st.sham_on else u'未连接'),
+            C_OK if st.sham_on else C_BAD, None)
+
+
+def _render_hv_lamp(st):
+    """顶部高压灯：hv_live = 后端状态推来的高压（V，负值）；None = 还没推过。
+
+    ★ 与「高压 + 采集模式」区的分工：那边讲 AUX2/登记值口径与工作点判据，
+      这里只报"现在高压是多少"这一个事实，判据只有 |hv|<20 算已归零。
+    """
+    if st.hv_live is None:
+        return (None, None, None)          # 没推过 ⇒ 不写（保持「高压 —」）
+    try:
+        fv = float(st.hv_live)
+    except (TypeError, ValueError):
+        return (None, None, None)
+    if abs(fv) < 20:
+        return (u'高压 已归零', C_IDLE, None)
+    return (u'高压 %.0f V' % fv, C_TEXT2, None)
+
+
+def _render_sr_state(st):
+    """「SR430 配置」页同步灯：有改动未应用 / 已与仪器同步 / 还没读取过。"""
+    if st.sr_dirty:
+        return (u'● 有改动（未应用）', C_WARN, None)
+    if st.sr_synced:
+        return (u'● 已与仪器同步', C_OK, None)
+    return (u'● 未读取', C_IDLE, None)
+
+
+# ==================== P4 渲染表：两页导出回执灯 ====================
+def render_export_region(st):
+    """两页的导出回执灯 → {控件名: (文本, 前景色, 可用态)}。
+
+    ★ 这两个灯有两种事实叠在同一个控件上：
+        状态（扫描中 / 可导出 / 数据不足）—— 由扫描生命周期推进；
+        回执（已导出曲线图…）—— 用户点导出按钮的瞬时结果。
+      回执优先显示，被下一次状态推进自然覆盖 —— 语义就是"刚才导出过"。
+    """
+    return {
+        'lbl_export': _render_export_lamp(st.exp_scan, st.exp_flash_scan,
+                                          u'扫描中…'),
+        'lbl_tscan_export': _render_export_lamp(st.exp_tscan,
+                                                st.exp_flash_tscan,
+                                                u'时间扫描中…'),
+    }
+
+
+def _render_export_lamp(state, flash, run_txt):
+    if flash:
+        return (flash, C_OK, None)
+    if state == 'run':
+        return (run_txt, sem_fg('note'), None)
+    if state == 'insufficient':
+        return (u'数据不足，未生成文件', C_WARN, None)
+    if state == 'ok':
+        return (u'可导出（曲线图 / 数据 / 摘要）', C_OK, None)
+    return (None, None, None)              # 还没跑过 ⇒ 保持页面初始文案

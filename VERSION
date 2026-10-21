@@ -1,10 +1,37 @@
-1.19.1-rc11
+1.19.1-rc12
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.19.1-rc12（2026-10-21 · GUI 显示逻辑收敛 P4：连接状态灯 + 导出回执灯，收尾）
+  · P4 范围（fun："开始"）：盘点剩余 69 处 configure，按三类分流只收"状态灯"。
+  · 新渲染表 sp_uistate.render_link_region（5 盏只读灯）：
+      lbl_link      常驻服务连接灯（link_on 三态：None=还没连过 ⇒ 空表不动控件）
+      lbl_sr430     SR430 连接灯
+      lbl_sham      单色仪连接灯（sham_err=timeout ⇒ "USB 假死（重插 USB）"单独一档）
+      lbl_hv        顶部高压灯（只报"现在多少 V"；hv_live=None ⇒ 不写，不是"0 V"）
+      lbl_sr_state  「SR430 配置」页同步灯（有改动/已同步/未读取 三态）
+    断开（link_on=False）时四盏仪器灯**全部作废** —— 显示的是"上次连接时"的
+    历史值，不擦掉会让人以为服务还在（2026-10-08 _disconnected 的由来）。
+    文案整体搬进 sp_uistate，sp_gui 只存事实 + 触发渲染。
+  · 新渲染表 sp_uistate.render_export_region（2 盏导出回执灯）：
+      lbl_export / lbl_tscan_export。状态（run/ok/insufficient）与"点过导出"的
+      瞬时回执叠在同一控件上，回执优先、被下一次状态推进自然覆盖。
+  · 薄壳化（只存事实 + _render_*，不再自己 configure）：
+      _set_link_state / _ev_status / _sr_mark_dirty / _fill_sr430 / _disconnected
+      + 导出回执收口 _export_flash()（原 3 处各自 configure 同一个标签）。
+  · **不收**的（盘点后确认命令式/流式，保持原样更直译，共 57 处）：
+      按钮文案（开始/暂停/继续/监测）、忙态表 _apply_busy_ui、一次性初始化样式、
+      实时数值流（lbl_cps/lbl_sub/pbar/lbl_prog）、参数派生流（lbl_scan_est/
+      lbl_step_time/lbl_tscan_est —— trace 即时刷新，进渲染表反而多 120 ms 延迟）。
+  · 测试：gui_smoke 第 10d 节 20 条纯函数断言；scan_dry_run 新增 41n 组
+      （状态灯 configure 归零判据 + _drain 兜底接入 + link_on 三态），
+      33f 两条旧锚点改查 sp_gui+sp_uistate 合体（文案搬家，同 41i 修法）。
+      47 组全绿 + 全仓指纹通过；check_gui_style / build_dist --check-only /
+      check_eol --fix 全过。
+
 1.19.1-rc11（2026-10-21 · GUI 显示逻辑收敛 P3：状态区 + 进度清零收口）
   · P3 范围（fun："P3"）：状态区两个元素进单向数据流，进度清零收口。
   · 新渲染表 sp_uistate.render_status_region：
