@@ -309,6 +309,14 @@ class App:
         self._reader_th = None
         self._log_started = False       # 诊断日志是否已写过"会话开始"标头（见 _session_log）
         self.monitoring = False
+        # ★ 2026-10-21：监测"启动已发出、后端确认未到"—— 三态判据的中间态。
+        #   daemon 对**每条**命令都发 cmd_end（runner 的 finally）⇒ 光看 cmd_end
+        #   分不清"启动失败"还是"启动成功后的正常收尾"。以前靠 self.monitoring
+        #   猜，把成功后的 cmd_end 当失败 ⇒ 假复位，现场表现就是
+        #   **"监测开了关不了"**（后端线程还在跑、按钮却回到开始态、扫描还被挡）。
+        #   现在后端发明确的 {'t':'mon'} 状态事件（见 _ev_mon），本标志只在
+        #   "等确认"窗口里为真，用于兼容"老后端不发 mon 事件"的启动失败路径。
+        self._mon_pending = False
         self.samples = []
         self.peak = 0.0
         # ★ 2026-10-20：当前真实采集窗（秒）与档位。默认档 14 的窗口是 0.33554 s，
@@ -340,12 +348,27 @@ class App:
         self.tscan_state.range = (0.0, 60.0)           # 曲线 x 轴范围（秒）
         self.tscan_active = False       # 时间扫描进行中
         self.tscan_paused = False       # ★ 2026-10-07 时间扫描已暂停
+        # ---- 光路监测（2026-10-21 fun："监测=设定单色仪配置后输出读数值， ----
+        #   可以加上曲线图（视作时间无限的时间模式）"）----
+        self.mon_state = sp_curve.CurveState()        # 监测曲线状态（x = 时间 s）
+        self.mon_state.range = (0.0, 60.0)            # 初始看 60 s，超出自适应放宽
+        # 监测读数 (elapsed_s, cps, total_counts, peak_bin_counts)：
+        #   与曲线**同一份数据**（导出 CSV/摘要都从它生成，保证"看到的=导出的"）。
+        #   后端另有一份逐点原始记录 gui_monitor_*.csv（输出目录里），两者一致。
+        self.mon_rows = []
+        self._mon_wl = None          # 停止时后端回报的波长（摘要用；None=未知）
         # ★ 2026-10-07：自检逐项的成败，用来在 summary 处汇总成一行绿/红
         #   （明细是 dev 级默认隐藏，没有汇总会让"一键自检各项是灰的"）。
         self._chk_ok = []
         self._chk_bad = []
         # scan_state.meta / tscan_state.meta：最近一次 scan_done / tscan_done 的全部字段
         self.pre = {'on': False, 'left': 0, 'vals': []}   # 进光预检状态机
+        # ★ 2026-10-21：预检"已收到读数、但对应 cmd_end 还没结账"的次数。
+        #   daemon 对每条命令都发 cmd_end（runner 的 finally）⇒ 不能一见到
+        #   once 的 cmd_end 就复位预检：成功路径上第 N 次读数的 cmd_end 到达时，
+        #   第 N+1 次 once 早已发出（sample 处理时顺手发的），照样会误复位。
+        #   判据改成"这次 cmd_end 之前有没有收到过读数"（见 _on_cmd_end）。
+        self._pre_live = 0
         self.pre_last_bad = False       # 上次预检不合格 → 启动扫描前要确认一次
         # ★ 2026-10-09：辅助任务（暗本底基线 / 暗本底扫描 / 波长标定）的名字。
         #   它们同样独占仪器，但原先**没有任何"忙"标记**：暗本底扫描跑着还能点
@@ -384,6 +407,8 @@ class App:
         self._exp_flash_scan = ''      # 最近一次导出回执（优先显示，被状态覆盖）
         self._exp_tscan = None         # 时间扫描页导出灯（同上）
         self._exp_flash_tscan = ''
+        self._exp_mon = None           # 光路监测页导出灯（同上）
+        self._exp_flash_mon = ''
         self._export_region_state = None   # 该区渲染结果的差异缓存
         self._write_heartbeat()
         self._build_ui()
@@ -747,9 +772,10 @@ class App:
                                    fg=sem_fg('note'), font=sem_font('note'))
         self.lbl_export.pack(side='left', padx=(6, 0))
 
-    # ---------- 曲线框（扫描页 / 时间扫描页共用） ----------
+    # ---------- 曲线框（扫描页 / 时间扫描页 / 监测页共用） ----------
     def _build_curve(self, parent, src='scan', title=' 扫描曲线 ',
-                     tip='暂无数据 —— 点「开始扫描」后在此逐点绘制'):
+                     tip='暂无数据 —— 点「开始扫描」后在此逐点绘制',
+                     info0='最近点 —　峰值 —　进度 —　（曲线为扣暗本底后的计数率）'):
         """曲线框：画布**填满本页剩余空间**（最小 CURVE_MIN_H）。
 
         ★ 用 height=最小高 + expand=True，而不是固定高：固定高会把"扫描页自然高度"顶起来，
@@ -758,6 +784,8 @@ class App:
 
         ★ 2026-09-29：src 参数化 —— 时间扫描页复用同一套画布/绘制代码，
           只是 x 轴从"波长 nm"换成"时间 s"，不复制一份绘制逻辑。
+        ★ 2026-10-21：src='mon'（光路监测）—— 第三份曲线，x 仍是时间，
+          但用**专用画布**（监测是连续不断的，不与时间扫描共用，见 _curve_src）。
         """
         box = tk.LabelFrame(parent, text=title, bg=C_BG, font=F_EMPH_B)
         box.pack(fill='both', expand=True, pady=(0, 2))
@@ -771,7 +799,7 @@ class App:
         cv.bind('<Motion>', lambda e, s=src: self._curve_motion(e, s))
         cv.bind('<Leave>', lambda _e, s=src: self._curve_hover_off(s))
 
-        var_info = tk.StringVar(value='最近点 —　峰值 —　进度 —　（曲线为扣暗本底后的计数率）')
+        var_info = tk.StringVar(value=info0)
         # ① readout：这一行是**实测值**（最近点 / 峰值 / 已画点数）⇒ 等宽 + 主文字色，
         #   否则数字一跳整行左右晃（与顶部主读数同一处理）
         tk.Label(box, textvariable=var_info, bg=C_BG, fg=sem_fg('readout'),
@@ -782,6 +810,14 @@ class App:
             self.tscan_canvas = cv
             self.tscan_placeholder = ph
             self.var_tscan_curve_info = var_info
+        elif src == 'mon':
+            # ★ 2026-10-21：光路监测曲线（x = 时间）。**专用画布**，不与时间扫描
+            #   共用 —— 两者都是"计数率 vs 时间"，但监测是连续不断的（时间无限），
+            #   共用一个画布会出现"切页就看到另一边在画"的混乱。
+            self.mon_box = box
+            self.mon_canvas = cv
+            self.mon_placeholder = ph
+            self.var_mon_curve_info = var_info
         else:
             self.curve_box = box
             self.curve_canvas = cv
@@ -790,7 +826,11 @@ class App:
 
     def _curve_state(self, src='scan'):
         """返回该源的曲线状态对象（sp_curve.CurveState 实例）。"""
-        return self.tscan_state if src == 'tscan' else self.scan_state
+        if src == 'tscan':
+            return self.tscan_state
+        if src == 'mon':
+            return self.mon_state
+        return self.scan_state
 
     def _curve_src(self, src='scan'):
         """曲线数据源表：一页一份（画布 / 数据点 / x 轴范围 / 轴标签）。
@@ -807,6 +847,13 @@ class App:
                         xlabel='时间 (s)', xfmt='%.1f s',
                         ph='tscan_placeholder',
                         info=getattr(self, 'var_tscan_curve_info', None))
+        if src == 'mon':
+            return dict(src='mon', st=st,
+                        cv=getattr(self, 'mon_canvas', None),
+                        pts=st.pts, rng=st.range,
+                        xlabel='时间 (s)', xfmt='%.1f s',
+                        ph='mon_placeholder',
+                        info=getattr(self, 'var_mon_curve_info', None))
         return dict(src='scan', st=st,
                     cv=getattr(self, 'curve_canvas', None),
                     pts=st.pts, rng=st.range,
@@ -910,8 +957,8 @@ class App:
     #   _link_on=None（还没连过）时渲染表返回空表 ⇒ 一个控件都不写。
     _LINK_REGION_ORDER = ('lbl_link', 'lbl_sr430', 'lbl_sham',
                           'lbl_hv', 'lbl_sr_state')
-    # P4：两页导出回执灯（状态与瞬时回执叠在同一控件，回执优先）。
-    _EXPORT_REGION_ORDER = ('lbl_export', 'lbl_tscan_export')
+    # P4：三页导出回执灯（状态与瞬时回执叠在同一控件，回执优先）。
+    _EXPORT_REGION_ORDER = ('lbl_export', 'lbl_tscan_export', 'lbl_mon_export')
 
     def _ui_state(self):
         """汇集全部显示区的事实 → sp_uistate.UiState。
@@ -995,7 +1042,9 @@ class App:
             exp_scan=getattr(self, '_exp_scan', None),
             exp_flash_scan=getattr(self, '_exp_flash_scan', ''),
             exp_tscan=getattr(self, '_exp_tscan', None),
-            exp_flash_tscan=getattr(self, '_exp_flash_tscan', ''))
+            exp_flash_tscan=getattr(self, '_exp_flash_tscan', ''),
+            exp_mon=getattr(self, '_exp_mon', None),
+            exp_flash_mon=getattr(self, '_exp_flash_mon', ''))
 
     def _render_hv_region(self):
         """按 UiState 快照统一刷新「高压 + 采集模式」区（幂等，只在变化时写控件）。
@@ -1139,7 +1188,7 @@ class App:
                 pass
 
     def _render_export_region(self):
-        """按 UiState 快照统一刷新两页导出回执灯（幂等，P4）。
+        """按 UiState 快照统一刷新三页导出回执灯（幂等，P4）。
 
         ★ 与另几个区同一套机制。"点过导出"的回执存在 _exp_flash_* 里
           （优先显示），被下一次扫描状态推进自然覆盖。
@@ -2061,6 +2110,7 @@ class App:
             self._log('仪器正忙（%s）—— 等它结束再预检' % who, 'warn')
             return
         self.pre = {'on': True, 'left': PRECHECK_N, 'vals': []}
+        self._pre_live = 0
         self.var_scan_state.set('进光预检中：连采 %d 次…' % PRECHECK_N)
         self._log('进光预检：当前波长连采 %d 次（先确认已升压、光路已通）' % PRECHECK_N,
                   'scan')
@@ -2068,6 +2118,7 @@ class App:
 
     def _precheck_feed(self, cps):
         """收到一次 sample 就喂进来；采满 PRECHECK_N 次出结论。"""
+        self._pre_live += 1          # 这次读数等它的 cmd_end 来结账（见 _on_cmd_end）
         self.pre['vals'].append(cps)
         self.pre['left'] -= 1
         if self.pre['left'] > 0:
@@ -2316,7 +2367,8 @@ class App:
     def _export_ctx(self, src='scan'):
         """导出上下文：一次取齐"该用哪份数据 / 哪个文件 / 哪个提示标签"。
 
-        ★ 扫描页与时间扫描页共用导出代码，差别只在这张表里。
+        ★ 扫描页、时间扫描页、监测页共用导出代码，差别只在这张表里。
+        ★ src='mon'：没有落盘文件（数据在 mon_rows 里现生成），rows 单独给出。
         """
         st = self._curve_state(src)
         if src == 'tscan':
@@ -2324,12 +2376,24 @@ class App:
                         meta=st.meta, src='tscan',
                         lbl=getattr(self, 'lbl_tscan_export', None),
                         what='时间扫描数据')
+        if src == 'mon':
+            return dict(pts=st.pts, file=None, meta={}, src='mon',
+                        rows=self.mon_rows,
+                        lbl=getattr(self, 'lbl_mon_export', None),
+                        what='监测数据')
         return dict(pts=st.pts, file=st.file,
                     meta=st.meta, src='scan',
                     lbl=getattr(self, 'lbl_export', None),
                     what='扫描数据')
 
     def _need_data(self, src='scan'):
+        if src == 'mon':
+            # 监测没有"落盘文件"这个前提 —— 判据是"这次监测收到过读数"
+            if not self.mon_rows:
+                messagebox.showinfo('还没有数据',
+                                    '先跑一次光路监测，曲线上有点了再导出。')
+                return False
+            return True
         f = self._export_ctx(src)['file']
         if not f or not os.path.exists(f):
             messagebox.showinfo('还没有数据',
@@ -2346,6 +2410,8 @@ class App:
         """
         if src == 'tscan':
             self._exp_flash_tscan = text
+        elif src == 'mon':
+            self._exp_flash_mon = text
         else:
             self._exp_flash_scan = text
         self._render_export_region()
@@ -2355,12 +2421,16 @@ class App:
         if not ctx['pts']:
             messagebox.showinfo('还没有曲线',
                                 '先跑一次%s，曲线上有点了再导出。'
-                                % ('时间扫描' if src == 'tscan' else '扫描'))
+                                % ('时间扫描' if src == 'tscan'
+                                   else ('光路监测' if src == 'mon' else '扫描')))
             return
-        name = time.strftime('curve_%Y%m%d_%H%M%S.svg')
-        base = os.path.splitext(os.path.basename(ctx['file'] or ''))[0]
-        if base:
-            name = base + '_curve.svg'
+        if src == 'mon':
+            name = 'monitor_%s_curve.svg' % time.strftime('%Y%m%d_%H%M%S')
+        else:
+            name = time.strftime('curve_%Y%m%d_%H%M%S.svg')
+            base = os.path.splitext(os.path.basename(ctx['file'] or ''))[0]
+            if base:
+                name = base + '_curve.svg'
         path = filedialog.asksaveasfilename(
             title='导出曲线图（SVG）', defaultextension='.svg', initialfile=name,
             initialdir=CSV_DIR if os.path.isdir(CSV_DIR) else BASE,
@@ -2380,16 +2450,28 @@ class App:
         ctx = self._export_ctx(src)
         if not self._need_data(src):
             return
+        if src == 'mon':
+            # ★ 监测没有后端 CSV 可复制 —— 用 mon_rows **现场生成**（与曲线同一
+            #   份数据 ⇒ 看到的=导出的）。列名与后端 gui_monitor_*.csv 一致，
+            #   两份文件可以互相替代。后端那份逐点原始记录仍在输出目录里。
+            _lines = ['elapsed_s,cps,total_counts,peak_bin_counts']
+            for _el, _cps, _tot, _pb in ctx['rows']:
+                _lines.append('%.1f,%d,%d,%d' % (_el, _cps, _tot, _pb))
+            data = ('\n'.join(_lines) + '\n').encode('utf-8')
+            init_name = 'monitor_%s.csv' % time.strftime('%Y%m%d_%H%M%S')
+        else:
+            init_name = os.path.basename(ctx['file'])
         path = filedialog.asksaveasfilename(
             title='另存数据', defaultextension='.csv',
-            initialfile=os.path.basename(ctx['file']),
+            initialfile=init_name,
             initialdir=CSV_DIR if os.path.isdir(CSV_DIR) else BASE,
             filetypes=[('CSV', '*.csv'), ('全部', '*.*')])
         if not path:
             return
         try:
-            with open(ctx['file'], 'rb') as f:
-                data = f.read()
+            if src != 'mon':
+                with open(ctx['file'], 'rb') as f:
+                    data = f.read()
             if not data.startswith(b'\xef\xbb\xbf'):
                 data = b'\xef\xbb\xbf' + data   # 补 BOM，Excel 双击不乱码
             with open(path, 'wb') as f:
@@ -2402,28 +2484,114 @@ class App:
 
     def do_export_summary(self, src='scan'):
         ctx = self._export_ctx(src)
-        if not ctx['meta']:
-            messagebox.showinfo('还没有摘要',
-                                '先完整跑一次%s。' % ('时间扫描' if src == 'tscan' else '扫描'))
-            return
-        m = ctx['meta']
+        if src == 'mon':
+            if not ctx['rows']:
+                messagebox.showinfo('还没有摘要', '先跑一次光路监测。')
+                return
+            body = self._mon_summary_text(ctx['rows'])
+            init_name = 'monitor_%s_摘要.txt' % time.strftime('%Y%m%d_%H%M%S')
+        else:
+            if not ctx['meta']:
+                messagebox.showinfo('还没有摘要',
+                                    '先完整跑一次%s。'
+                                    % ('时间扫描' if src == 'tscan' else '扫描'))
+                return
+            body = (self._tscan_summary_text(ctx['meta']) if src == 'tscan'
+                    else self._summary_text(ctx['meta']))
+            init_name = (os.path.splitext(os.path.basename(ctx['file'] or 'scan'))[0]
+                         + '_摘要.txt')
         path = filedialog.asksaveasfilename(
             title='导出摘要', defaultextension='.txt',
-            initialfile=os.path.splitext(os.path.basename(ctx['file'] or 'scan'))[0]
-                        + '_摘要.txt',
+            initialfile=init_name,
             initialdir=CSV_DIR if os.path.isdir(CSV_DIR) else BASE,
             filetypes=[('文本', '*.txt'), ('全部', '*.*')])
         if not path:
             return
         try:
             with open(path, 'w', encoding='utf-8') as f:
-                f.write(self._tscan_summary_text(m) if src == 'tscan'
-                        else self._summary_text(m))
+                f.write(body)
         except OSError as e:
             messagebox.showerror('导出失败', repr(e))
             return
         self._log('摘要已导出：%s（可直接贴进实验记录本）' % path, 'ok')
         self._export_flash(src, u'已导出摘要')
+
+    def _mon_summary_text(self, rows):
+        """光路监测摘要（★ 2026-10-21）：口径与时间扫描摘要一致 —— 关注
+        稳定性（均值 / CV / 漂移 / 斜率），不报峰位。
+
+        rows: [(elapsed_s, cps, total_counts, peak_bin_counts), …]
+        统计算法（均值/CV/首末/斜率）与后端 tscan_done **同一套公式**，
+        两处数字可以直接对比。
+        """
+        ys = [r[1] for r in rows]
+        xs = [r[0] for r in rows]
+        nn = len(ys)
+        mean = sum(ys) / nn
+        std = (sum((y - mean) ** 2 for y in ys) / (nn - 1)) ** 0.5 if nn > 1 else 0.0
+        cv = (std / mean * 100.0) if abs(mean) > 1e-9 else 0.0
+        k = min(3, nn)
+        first = sum(ys[:k]) / k
+        last = sum(ys[-k:]) / k
+        drift = last - first
+        drift_pct = (drift / first * 100.0) if abs(first) > 1e-9 else 0.0
+        sx, sy = sum(xs), sum(ys)
+        sxx = sum(x * x for x in xs)
+        sxy = sum(x * y for x, y in zip(xs, ys))
+        den = nn * sxx - sx * sx
+        slope = ((nn * sxy - sx * sy) / den) if abs(den) > 1e-12 else 0.0
+        # 监测条件：模式/高压从盘上读（一次性，不在 120 ms 轮询里读文件）
+        try:
+            _tm, _hm = (sp_optics.acq_mode() if sp_optics is not None
+                        else ('B', 'remote'))
+        except Exception:                           # noqa: BLE001
+            _tm, _hm = 'B', 'remote'
+        if _hm == 'local':
+            try:
+                _hvm = sp_optics.get_hv_manual() if sp_optics is not None else None
+            except Exception:                       # noqa: BLE001
+                _hvm = None
+            hv_txt = (u'Local 手动增压，登记值 %.0f V' % _hvm) if _hvm \
+                else u'Local 手动增压，未登记实际高压（程序读不到，不可信）'
+        else:
+            hv_txt = u'Remote 程序控压（SR430 AUX2 → PMT 高压）'
+        lines = [
+            u'光路监测摘要',
+            u'生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'),
+            u'',
+            u'— 监测条件 —',
+            (u'波长    ：%.2f nm（监测期间单色仪不动）' % self._mon_wl)
+            if self._mon_wl else u'波长    ：未知（后端未回报，见输出目录里的原始记录）',
+            u'采集窗  ：BWTH=%d（窗 %.3f s，1024 × %.5f ms）'
+            % (self.cur_bwth, self.rec_window, self.rec_window * 1000.0 / NBINS),
+            u'触发    ：模式 %s（内部 AUX1）—— 时间轴无物理零点'
+            % (_tm if _tm in ('A', 'B') else 'B'),
+            u'高压    ：%s' % hv_txt,
+            u'',
+            u'— 稳定性结果 —',
+            u'有效点数：%d' % nn,
+            u'时间跨度：%.1f ~ %.1f s' % (xs[0], xs[-1]),
+            u'均值    ：%.0f cps' % mean,
+            u'标准差  ：%.0f cps（CV %.2f%%）' % (std, cv),
+            u'范围    ：%.0f ~ %.0f cps' % (min(ys), max(ys)),
+            u'首末    ：%.0f → %.0f cps（各取 3 点平均）' % (first, last),
+            u'漂移    ：%+.0f cps（%+.2f%%）' % (drift, drift_pct),
+            u'线性斜率：%+.3f cps/s' % slope,
+            u'',
+            u'— 口径说明 —',
+            u'· cps = 全部 1024 个 bin 之和 ÷ 活时间；**未扣暗本底**（原始计数率）。',
+            u'· 活时间 = 1024 × T_BIN；BWTH=%d 时窗口 %.3f s。'
+            % (self.cur_bwth, self.rec_window),
+            u'· 模式 B（内部 AUX1）⇒ 点与点之间没有物理时间零点，',
+            u'  只能看秒级以上的慢变化，不可用于寿命或时间分辨。',
+            u'· 强度只在进光固定的前提下可跨次比较（光纤必须夹持，不能手持）。',
+            u'· 本摘要由界面收到的读数现算生成，与曲线、导出的 CSV 完全一致；',
+            u'  后端另有一份逐点原始记录 gui_monitor_*.csv（在输出目录里）。',
+            u'',
+            u'— 数据 —',
+            u'%d 点，首点 %.1f s，末点 %.1f s' % (nn, xs[0], xs[-1]),
+        ]
+        return '\n'.join(lines) + '\n'
 
     def _tscan_summary_text(self, m):
         """时间扫描摘要：关注稳定性指标（均值 / CV / 漂移 / 斜率），不是峰位。"""
@@ -3231,6 +3399,29 @@ class App:
         tk.Label(cal, text='会设入缝 10 µm、出口摆镜位置 1（有电机声响属正常）；不碰 SR430。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(anchor='w', padx=8, pady=(4, 6))
 
+        # ---- 框架④：光路监测曲线（★ 2026-10-21 fun：监测=时间无限的时间扫描）----
+        #   为什么放在**本页**（而不是与时间扫描共用画布）：监测按钮就在这页，
+        #   "点下去 → 曲线当场画"不用切页；共画布会让两边互相覆盖。
+        self._build_curve(box, src='mon', title=' 光路监测曲线 ',
+                          tip='暂无数据 —— 点「▶ 光路监测」后在此逐点绘制',
+                          info0='最近点 —　峰值 —　进度 —　（曲线为原始计数率，未扣暗本底）')
+
+        # ---- 框架⑤：监测数据导出 ----
+        ef = tk.LabelFrame(box, text=' 监测数据导出 ', bg=C_BG, font=F_EMPH_B)
+        ef.pack(fill='x', pady=(4, 2))
+        re_ = tk.Frame(ef, bg=C_BG)
+        re_.pack(fill='x', padx=8, pady=5)
+        for text, cb in (('曲线图 (SVG)', lambda: self.do_export_svg('mon')),
+                         ('另存数据 (CSV)', lambda: self.do_export_csv('mon')),
+                         ('导出摘要 (TXT)', lambda: self.do_export_summary('mon')),
+                         ('打开输出目录', self.do_open_outdir)):
+            tk.Button(re_, text=text, command=cb, font=F_BTN, bg=C_CARD,
+                      activebackground=C_HOVER).pack(side='left', padx=(0, 6))
+        # ⑥ note 作底；有数据后由 render_export_region 覆盖成三态灯
+        self.lbl_mon_export = tk.Label(re_, text='监测停止后可导出', bg=C_BG,
+                                       fg=sem_fg('note'), font=sem_font('note'))
+        self.lbl_mon_export.pack(side='left', padx=(6, 0))
+
     # ---------- 右栏：日志 ----------
     def _build_log(self, parent):
         """分级着色 + 级别过滤 + 搜索 + 行数上限 + 导出。
@@ -3726,11 +3917,8 @@ class App:
             self._log('★ 进光预检期间与常驻服务失联：预检作废（可重新预检）。', 'err')
         if self.monitoring:
             self.monitoring = False
-            try:
-                self.btn_mon.config(text='▶ 光路监测', bg=C_PRIMARY,
-                                    activebackground=C_PRIMARY_DOWN)
-            except Exception:                # noqa: BLE001
-                pass
+            self._mon_pending = False
+            self._mon_ui(False)
             self._log('★ 光路监测期间与常驻服务失联：监测已停止，已采到的点仍在 '
                       'gui_monitor_*.csv 里。', 'err')
         if self.aux_task:
@@ -3847,6 +4035,7 @@ class App:
         'summary': '_ev_summary',
         'sr430cfg': '_ev_sr430cfg',
         'sample': '_ev_sample',
+        'mon': '_ev_mon',
         'tick': '_ev_tick',
         'scan_paused': '_ev_scan_paused',
         'scan_resumed': '_ev_scan_resumed',
@@ -3930,6 +4119,59 @@ class App:
         """SR430 配置回报 → 填「SR430 配置」页"""
         self._fill_sr430(ev)
 
+    def _ev_mon(self, ev):
+        """监测状态确认（★ 2026-10-21）：后端对 mon:start / mon:stop 的明确回报。
+
+        ★ 为什么必须有这个事件：daemon 的 runner 对**每条**命令都在 finally 发
+          cmd_end ⇒ GUI 光看 cmd_end 分不清"启动失败"还是"启动成功后的正常收尾"。
+          以前只能用 self.monitoring 猜，把 mon:start 成功后的 cmd_end 当失败
+          ⇒ 假复位（后端线程还在跑、界面回到开始态）—— 就是"监测开了关不了"。
+          现在以后端这个状态事件为准，cmd_end 只当"没等到确认"的兜底。
+
+        ★ 停止确认**不走幂等早退**：点「■ 停止监测」时 GUI 已先把 monitoring
+          置 False（按钮要立刻回应），后端的 on:False 到达时状态"没变"——
+          但波长、导出灯这些收场信息仍然要收，否则摘要里没有波长、灯永远停在
+          "监测中…"。
+        """
+        on = bool(ev.get('on'))
+        self._mon_pending = False
+        if on:
+            if not self.monitoring:
+                self.monitoring = True
+                self._mon_ui(True)
+                self._exp_mon = 'run'
+                self._exp_flash_mon = ''
+                self._render_export_region()
+            return
+        # ---- 停止确认 ----
+        if ev.get('wl') is not None:
+            self._mon_wl = ev.get('wl')      # 停止时刻的波长（摘要用）
+        if self.monitoring or self._exp_mon == 'run':
+            self.monitoring = False
+            self._mon_ui(False)
+            # 有数据才可导出；不足 3 点与时间扫描同口径
+            self._exp_mon = 'ok' if len(self.mon_rows) >= 3 else 'insufficient'
+            self._exp_flash_mon = ''
+            self._render_export_region()
+
+    def _mon_ui(self, on):
+        """监测按钮文案/配色 —— 启动态 ↔ 停止态，**三处共用**。
+
+        ★ 以前 toggle_monitor / _disconnected / _on_cmd_end 各自写一遍
+          btn_mon.config(text=…, bg=…)，改一处漏两处就会"按钮是开始态、
+          后端在监测"的分裂。现在口径只有这一处。
+        """
+        try:
+            if on:
+                self.btn_mon.config(text='■ 停止监测', bg=C_BAD,
+                                    activebackground=C_BAD_DOWN)
+            else:
+                self.btn_mon.config(text='▶ 光路监测', bg=C_PRIMARY,
+                                    activebackground=C_PRIMARY_DOWN)
+        except Exception:                    # noqa: BLE001  控件未建好
+            pass
+        self._apply_busy_ui()
+
     def _ev_sample(self, ev):
         """单次/连续采样（含暗本底扫描、时间扫描、进光预检、监测的子类型）"""
         cps = ev.get('cps', 0)
@@ -3971,6 +4213,17 @@ class App:
             self._precheck_feed(cps)
         self.peak = max(self.peak, cps)
         self.samples.append((el, cps))
+        if self.monitoring:
+            # ★ 2026-10-21：监测曲线（x = 时间，视作"时间无限的时间扫描"）。
+            #   mon_rows 与曲线是**同一份数据** —— 导出 CSV/摘要都从它生成，
+            #   保证"屏幕上看到的 = 导出得到的"（后端那份 gui_monitor_*.csv
+            #   是逐点原始记录，留在输出目录里备查）。
+            self.mon_rows.append((el, cps, ev.get('total', 0),
+                                  ev.get('peak_bin', 0)))
+            # x 轴自适应：超出当前范围就放宽（首段 60 s，之后 max(1.25×, +30 s)）
+            if el > self.mon_state.range[1]:
+                self.mon_state.range = (0.0, max(el * 1.25, el + 30.0))
+            self._curve_add(el, cps, src='mon')
         self.lbl_cps.config(text='%.0f cps' % cps,
                             fg=C_BAD if cps > 1e7 else (C_TEXT2))
         # ★ 2026-10-20：用后端带回的**真实档位**换算采集窗。
@@ -4343,26 +4596,40 @@ class App:
                       '原因看后端最后那条红/橙提示（例如"需要 SR430 与单色仪都在线"）。'
                       % name, 'warn')
             self._apply_busy_ui()
-        elif head in ('mon', 'once') and (self.monitoring or self.pre.get('on')):
-            # ★★ 2026-10-20：后端对**每条**命令都发 cmd_end（spectro_daemon 的 finally），
-            #   但上面只认 5 个 head。mon:start 失败时 self.monitoring 已置 True、
-            #   按钮已切成「■ 停止监测」，后端只回一条 issue + cmd_end ⇒ 界面永远
-            #   停在监测中并挡住一切启动；进光预检 pre['on']=True 更狠：之后每次点
-            #   「进光预检」都被 _instr_busy 挡回「仪器正忙（进光预检）」，功能等于废掉。
-            #   （_disconnected 已覆盖"断连"这条路，这里是"命令失败"那条漏网的路。）
-            _was = '光路监测' if self.monitoring else '进光预检'
-            self.monitoring = False
-            if self.pre.get('on'):
-                self.pre = {'on': False, 'left': 0, 'vals': []}
-            try:
-                self.btn_mon.config(text='▶ 光路监测', bg=C_PRIMARY,
-                                    activebackground=C_PRIMARY_DOWN)
-            except Exception:                # noqa: BLE001
-                pass
+        elif head == 'once' and self.pre.get('on'):
+            # ★ 2026-10-21：once 的 cmd_end **不一定意味着失败**。成功路径上，
+            #   第 N 次读数的 sample 事件会顺手发出第 N+1 次 once（_precheck_feed），
+            #   而 daemon 单线程串行 ⇒ sample 排在 cmd_end 前面 ⇒ 老判据
+            #   "pre['on'] 就复位"会在第 1 次读数后就把预检打断（只剩一次读数、
+            #   永远算不出 CV，还报一句"没有结果事件"）。
+            #   新判据：这次 cmd_end 之前**收到过读数**（_pre_live>0）就只是结账；
+            #   没收过 ⇒ 这次 once 真的失败了（读数失败不发 sample）才复位。
+            if self._pre_live > 0:
+                self._pre_live -= 1
+                return
+            self.pre = {'on': False, 'left': 0, 'vals': []}
+            self.var_scan_state.set('后端结束了「进光预检」却没有结果 → 界面已复位')
+            self._log('★ 后端结束了「进光预检」却没有结果事件 → 界面已复位。'
+                      '原因看后端最后那条红/橙提示（例如"读数失败"）。', 'warn')
             self._apply_busy_ui()
-            self._log('★ 后端结束了「%s」却没有结果事件 → 界面已复位。'
-                      '原因看后端最后那条红/橙提示（例如"需要 SR430 与单色仪都在线"）。'
-                      % _was, 'warn')
+        elif head == 'mon' and self._mon_pending:
+            # ★★ 2026-10-21（"监测开了关不了"的根因修法）：判据是
+            #   **还没收到启动确认**（_mon_pending），不再是 self.monitoring ——
+            #   mon:start 成功时 monitoring 也是 True，拿它当判据就会把
+            #   "成功后的 cmd_end"当失败 ⇒ 假复位：后端线程还在跑、按钮却回到
+            #   开始态，再点只会收到"监测已在运行"，扫描还被它挡着。
+            #   正常路径上后端起线程后**先发 {'t':'mon'} 再发 cmd_end**（同一
+            #   socket 顺序 emit），_ev_mon 会清掉 _mon_pending ⇒ 这里不触发。
+            #   只有"启动失败"（或老后端不发 mon 事件）才走到这里 ⇒ 复位兜底。
+            #   ★ `_mon_pending` 也必须一起清：它和 monitoring 是同一个不变式的
+            #     两半（"没在监测 ⇔ 没有待确认的启动"）。只清一半会留下
+            #     "monitoring=False 但 pending=True"的幽灵态 —— 下次点开始虽然
+            #     会重新置位，但这期间任何以 _mon_pending 为判据的逻辑都会读错。
+            self.monitoring = False
+            self._mon_pending = False
+            self._mon_ui(False)
+            self._log('★ 后端结束了「光路监测」启动却没有确认事件 → 界面已复位。'
+                      '原因看后端最后那条红/橙提示（例如"SR430 未连接"）。', 'warn')
 
     # ---------- 日志（分级 / 过滤 / 搜索 / 上限 / 导出）----------
     @staticmethod
@@ -4734,15 +5001,27 @@ class App:
                 return
             self.peak = 0.0
             self.samples = []
+            self.mon_rows = []
+            self._mon_wl = None
             self.last_elapsed = None        # 时间计数与采样间隔按"每次监测"重新计
             self.intervals = []
+            # 曲线也按"每次监测"重新计（停止时不清，供停止后导出；这里清是防止
+            # 两次监测的曲线混在一起）。x 轴回到初始 60 s。
+            self._curve_reset(0.0, 60.0, src='mon')
             self.monitoring = True
-            self.btn_mon.config(text='■ 停止监测', bg=C_BAD, activebackground=C_BAD_DOWN)
+            self._mon_pending = True        # 启动已发出，等后端 {'t':'mon'} 确认
+            self._mon_ui(True)
             self.send('mon:start')
+            self._exp_mon = 'run'
+            self._exp_flash_mon = ''
+            self._render_export_region()
             self._log('提示：想验证光路，用手电正对光纤纤芯照（不是照缝口），隔 5 秒连照 3 次')
         else:
+            # 先本地置停止态再发命令：后端确认（{'t':'mon','on':False}）到达时
+            # _ev_mon 发现状态没变，直接幂等返回，不会重复切按钮。
             self.monitoring = False
-            self.btn_mon.config(text='▶ 光路监测', bg=C_PRIMARY, activebackground=C_PRIMARY_DOWN)
+            self._mon_pending = False
+            self._mon_ui(False)
             self.send('mon:stop')
 
     def _sync_mono_fields(self, wl=None, grating=None, filter=None, slit=None):

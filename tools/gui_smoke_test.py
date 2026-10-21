@@ -1685,7 +1685,156 @@ def main():
         print('   ✗ 第 10d 节执行异常：%s' % _e)
         _s10[0] = False
 
-    ok = ok and scan_ok and _s10[0]
+    # ================= 10e) 光路监测全链路（★ 2026-10-21）=================
+    # 这一节钉的是 fun 现场反馈的 bug："光路监测开了关不了"。
+    # 根因：daemon 的 runner 对**每条**命令都在 finally 发 cmd_end，而 GUI 老判据
+    # 把 cmd_end 一律当"启动失败" ⇒ mon:start **成功后**的 cmd_end 把 monitoring
+    # 假复位（后端线程还在跑、按钮回开始态，再点只会收到"监测已在运行"）。
+    # 修法：后端发明确的状态事件 {'t':'mon'}，GUI 用 _mon_pending 三态区分
+    # "启动失败"与"启动成功后的 cmd_end"。
+    # ⇒ 下面 ① 就是这条根因的回归守卫：**确认事件到达后，cmd_end 不得复位**。
+    print('\n10e) 光路监测全链路（启动确认 / 曲线 / 停止收场 / 预检结账）…')
+    _s10e = [True]
+
+    def chk10e(good, what):
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _s10e[0] = _s10e[0] and bool(good)
+
+    try:
+        # 复位到"什么都没在跑"（前面各节会留 busy 态），并保证 send 不发真命令
+        app.sock = _StubSock()
+        app.scan_active = app.tscan_active = False
+        app.aux_task = None
+        app.pre = {'on': False, 'left': 0, 'vals': []}
+        app.monitoring = False
+        app._mon_pending = False
+        app._exp_mon = None
+
+        # ① 核心回归：mon:start 成功后的 cmd_end **不得**假复位
+        #    （顺序保证：同一 socket 顺序 emit ⇒ GUI 必先收到 mon 确认、后收到 cmd_end）
+        app.toggle_monitor()
+        chk10e(app.monitoring is True and app._mon_pending is True,
+               '点「▶ 光路监测」⇒ 本地立即进监测态 + 等后端确认')
+        app._handle({'t': 'mon', 'on': True, 'csv': 'gui_monitor_x.csv'})
+        app._ev_cmd_end({'cmd': 'mon:start'})
+        chk10e(app.monitoring is True and app._mon_pending is False,
+               '确认事件后收到 cmd_end ⇒ 仍是监测态（"开了关不了"的守卫）')
+        chk10e(app.btn_mon.cget('text') == '■ 停止监测',
+               '按钮切到停止态｜%s' % app.btn_mon.cget('text'))
+
+        # ② 读数进曲线：mon_rows 与曲线是同一份数据
+        app._handle({'t': 'sample', 'elapsed': 2.5, 'cps': 1000.0,
+                     'total': 3000, 'peak_bin': 5, 'peak_bin_idx': 9,
+                     'bwth': 14})
+        app._handle({'t': 'sample', 'elapsed': 5.0, 'cps': 1200.0,
+                     'total': 3600, 'peak_bin': 6, 'peak_bin_idx': 9,
+                     'bwth': 14})
+        chk10e(app.mon_state.pts == [(2.5, 1000.0), (5.0, 1200.0)],
+               '监测读数进 mon 曲线｜%s' % (app.mon_state.pts,))
+        chk10e(len(app.mon_rows) == 2
+               and app.mon_rows[0][1:] == (1000.0, 3000, 5),
+               'mon_rows 与曲线同源（elapsed/cps/total/peak_bin）')
+
+        # ③ x 轴自适应：超出 60 s 就放宽到 max(1.25×, +30 s)
+        app._handle({'t': 'sample', 'elapsed': 100.0, 'cps': 1100.0,
+                     'total': 3300, 'peak_bin': 5, 'peak_bin_idx': 9,
+                     'bwth': 14})
+        chk10e(app.mon_state.range == (0.0, 130.0),
+               'elapsed=100 ⇒ x 轴放宽到 (0, 130)｜%s' % (app.mon_state.range,))
+
+        # ④ 点停止：本地**立即**回开始态（按钮要立刻回应），曲线保留供导出
+        app.toggle_monitor()
+        chk10e(app.monitoring is False and app._mon_pending is False
+               and app.btn_mon.cget('text') == '▶ 光路监测',
+               '点「■ 停止监测」⇒ 本地立即回开始态')
+        chk10e(len(app.mon_state.pts) == 3,
+               '停止不清曲线（供停止后导出）｜%d 点' % len(app.mon_state.pts))
+
+        # ⑤ 后端停止确认：不走幂等早退 —— 波长/导出灯这些收场信息必须收
+        app._handle({'t': 'mon', 'on': False, 'rows': 3, 'peak': 1200.0,
+                     'wl': 546.07})
+        chk10e(app._mon_wl == 546.07, '停止确认带回波长（摘要用）｜%s' % app._mon_wl)
+        chk10e(app._exp_mon == 'ok',
+               '有效点 ≥3 ⇒ ok｜%s' % app._exp_mon)
+
+        # ⑤b insufficient 分支：再跑一次但只采 2 点就停（与时间扫描同口径）
+        app.toggle_monitor()
+        app._handle({'t': 'mon', 'on': True, 'csv': 'gui_monitor_z.csv'})
+        for _el, _c in [(1.0, 900.0), (2.0, 950.0)]:
+            app._handle({'t': 'sample', 'elapsed': _el, 'cps': _c,
+                         'total': int(_c * 3), 'peak_bin': 4, 'peak_bin_idx': 8,
+                         'bwth': 14})
+        app.toggle_monitor()
+        app._handle({'t': 'mon', 'on': False, 'rows': 2, 'peak': 950.0})
+        chk10e(app._exp_mon == 'insufficient' and len(app.mon_rows) == 2,
+               '有效点不足 3 ⇒ insufficient｜%s' % app._exp_mon)
+
+        # ⑥ 重新监测、采满 3 点再停 ⇒ 可导出
+        app.toggle_monitor()
+        app._handle({'t': 'mon', 'on': True, 'csv': 'gui_monitor_y.csv'})
+        for _i, (_el, _c) in enumerate([(1.0, 900.0), (2.0, 950.0), (3.0, 980.0)]):
+            app._handle({'t': 'sample', 'elapsed': _el, 'cps': _c,
+                         'total': int(_c * 3), 'peak_bin': 4, 'peak_bin_idx': 8,
+                         'bwth': 14})
+        app.toggle_monitor()
+        app._handle({'t': 'mon', 'on': False, 'rows': 3, 'peak': 980.0,
+                     'wl': 546.07})
+        chk10e(len(app.mon_rows) == 3 and app._exp_mon == 'ok',
+               '满 3 点停止 ⇒ ok｜rows=%d exp=%s'
+               % (len(app.mon_rows), app._exp_mon))
+
+        # ⑦ 导出上下文与摘要文本（口径与 tscan 摘要同公式）
+        _ctx = app._export_ctx('mon')
+        chk10e(_ctx['rows'] is app.mon_rows and _ctx['file'] is None,
+               'mon 导出：数据现生成（无落盘文件前提）')
+        _txt = app._mon_summary_text(app.mon_rows)
+        chk10e(u'光路监测摘要' in _txt and u'546.07' in _txt
+               and u'未扣暗本底' in _txt and u'CV' in _txt,
+               '摘要含波长/口径说明/CV｜%d 行' % len(_txt.splitlines()))
+
+        # ⑧ 曲线源表：mon 是独立一份（不与扫描/时间扫描共画布）
+        _S = app._curve_src('mon')
+        chk10e(_S['cv'] is not None and _S['xlabel'] == '时间 (s)'
+               and _S['st'] is app.mon_state,
+               'mon 曲线源表独立（x=时间，CanvasState 独立）')
+
+        # ⑨ 导出灯三态（sp_uistate 纯函数）
+        _rm = _us.render_export_region(_us.UiState(exp_mon='run'))
+        chk10e(_rm['lbl_mon_export'][0] == u'监测中…',
+               '监测中 ⇒ 灯显"监测中…"｜%s' % (_rm['lbl_mon_export'][0],))
+        _ri = _us.render_export_region(_us.UiState(exp_mon='insufficient'))
+        chk10e(_ri['lbl_mon_export'][0] == u'数据不足，未生成文件'
+               and _ri['lbl_mon_export'][1] == _us.C_WARN,
+               '数据不足 ⇒ 黄字')
+        _rn = _us.render_export_region(_us.UiState())
+        chk10e(_rn['lbl_mon_export'] == (None, None, None),
+               '没跑过 ⇒ 不写控件（保持页面初始文案）')
+
+        # ⑩ 预检修复（同一次改的存量 bug）：once 的 cmd_end 用 _pre_live 结账
+        app.pre = {'on': True, 'left': 5, 'vals': []}
+        app._pre_live = 0
+        app._handle({'t': 'sample', 'elapsed': 1.0, 'cps': 100.0,
+                     'total': 130, 'peak_bin': 3, 'peak_bin_idx': 5, 'bwth': 14})
+        app._ev_cmd_end({'cmd': 'once'})
+        chk10e(app.pre['on'] is True and app._pre_live == 0,
+               '第 1 次读数的 cmd_end 只结账，不打断预检（_pre_live）')
+        app._ev_cmd_end({'cmd': 'once'})
+        chk10e(app.pre['on'] is False,
+               '没有新读数却来的 cmd_end ⇒ 才判失败复位')
+
+        # ⑪ 兜底方向：后端**没发**确认（启动失败/老后端）⇒ cmd_end 必须能复位
+        app.toggle_monitor()
+        chk10e(app.monitoring is True and app._mon_pending is True,
+               '再次启动 ⇒ _mon_pending 置位')
+        app._ev_cmd_end({'cmd': 'mon:start'})
+        chk10e(app.monitoring is False and app._mon_pending is False
+               and app.btn_mon.cget('text') == '▶ 光路监测',
+               '没等到确认 ⇒ cmd_end 兜底复位（不卡在"监测中"）')
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10e 节执行异常：%r' % _e)
+        _s10e[0] = False
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

@@ -379,6 +379,9 @@ ANCHORS = [
     ('41l', 'sp_uistate.py', '光栅判据唯一来源 + 显示模块不碰 tkinter'),
     ('41m', 'sp_uistate.py', '状态区渲染表：暗本底提示 + 底部行归约'),
     ('41n', 'sp_uistate.py', 'P4 连接状态灯 + 导出回执灯渲染表'),
+    ('41o', 'sp_gui.py', '监测三态判据/_mon_ui 口径/mon 曲线与导出第三源'),
+    ('41o', 'py32/sp_worker.py', '后端 mon 状态事件（启动确认/停止带波长）'),
+    ('41o', 'sp_uistate.py', '监测导出灯 exp_mon 字段'),
     ('45', 'sp_gui.py', '事件分派表：每种后端事件都有 handler'),
     ('45', 'py32/sp_worker.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
     ('45', 'py32/spectro_daemon.py', '后端 emit 的事件类型集合（与 GUI 表对账）'),
@@ -4693,6 +4696,65 @@ def main():
           str(_src41['py32/sp_worker.py'].count('sp_optics.atomic_write_text')))
     check('41k 控制台的暗本底基线也走原子写',
           'sp_optics.atomic_write_text' in _src41['py32/spectro_console.py'])
+
+    # --- 41o 光路监测三态判据 + 曲线/导出第三源（2026-10-21 fun：开了关不了）---
+    # 根因回顾：daemon 的 runner 对**每条**命令都在 finally 发 cmd_end，GUI 老判据
+    #   把 mon:start **成功后**的 cmd_end 当"启动失败" ⇒ 假复位（后端线程还在跑、
+    #   按钮回开始态，再点只会收到"监测已在运行"）。修法三件套：
+    #     ① 后端发明确的状态事件 {'t':'mon'}（启动确认/失败都带 on 布尔）；
+    #     ② GUI 用 _mon_pending 三态区分"启动失败"与"成功后的 cmd_end"；
+    #     ③ 按钮文案口径收口 _mon_ui（原来三处各写一遍，改一处漏两处就分裂）。
+    #   这组锚点钉住三件套 + 本轮新增的第三份曲线与监测导出。
+    _evmon41 = _g41[_g41.index('def _ev_mon'):]
+    _evmon41 = _evmon41[:_evmon41.index('\n    def ')]
+    check('41o _ev_mon 已登记进事件分派表（后端状态事件有人接）',
+          "'mon': '_ev_mon'" in _g41)
+    check('41o 停止确认不走幂等早退（否则吞掉波长/导出灯收场）',
+          'if on == self.monitoring' not in _evmon41
+          and "ev.get('wl')" in _evmon41, _evmon41[:80])
+    check('41o 后端启动/失败/停止都发 mon 状态事件（>=4 处）',
+          _src41['py32/sp_worker.py'].count("{'t': 'mon', 'on':") >= 4,
+          str(_src41['py32/sp_worker.py'].count("{'t': 'mon', 'on':")))
+    check('41o 后端停止确认带回波长（摘要要写"在哪个波长上监测"）',
+          "'wl': _wl" in _src41['py32/sp_worker.py'])
+    check('41o _on_cmd_end 的 mon 判据是 _mon_pending（不是 monitoring）',
+          "head == 'mon' and self._mon_pending" in _ce41)
+    check('41o 兜底复位同时清 _mon_pending（不变式两半一起动）',
+          'self._mon_pending = False' in _ce41)
+    _monui41 = _g41[_g41.index('def _mon_ui'):]
+    _monui41 = _monui41[:_monui41.index('\n    def ')]
+    check('41o 按钮文案口径只有 _mon_ui 一处（多处共用，防分裂）',
+          _g41.count('self.btn_mon.config(text=') == 2
+          and _monui41.count('self.btn_mon.config(text=') == 2
+          and _g41.count('self._mon_ui(') >= 5,
+          'btn_mon.config=%d（其中 _mon_ui 内 %d） _mon_ui 调用=%d'
+          % (_g41.count('self.btn_mon.config(text='),
+             _monui41.count('self.btn_mon.config(text='),
+             _g41.count('self._mon_ui(')))
+    check('41o 预检 once 用 _pre_live 结账（cmd_end 不再误断预检）',
+          'self._pre_live += 1' in _g41
+          and 'if self._pre_live > 0:' in _ce41
+          and 'self._pre_live -= 1' in _ce41
+          and 'self._pre_live = 0' in _g41)
+    check('41o 监测读数同时进曲线与 mon_rows（同一份数据）',
+          'self.mon_rows.append((el, cps, ev.get(\'total\', 0),' in _g41
+          and "self._curve_add(el, cps, src='mon')" in _g41)
+    check('41o x 轴自适应（超出当前范围才放宽，不每点重画）',
+          'if el > self.mon_state.range[1]:' in _g41)
+    check('41o 监测曲线是独立第三源（专用画布/独立状态/x=时间）',
+          "elif src == 'mon':" in _g41
+          and 'return self.mon_state' in _g41
+          and _g41.count("xlabel='时间 (s)'") >= 2)
+    check('41o 监测导出：数据现生成（没有"落盘文件"这个前提）',
+          "return dict(pts=st.pts, file=None, meta={}, src='mon'," in _g41)
+    check('41o 监测导出链：SVG/CSV/摘要都有 mon 分支',
+          'monitor_%s_curve.svg' in _g41
+          and 'elapsed_s,cps,total_counts,peak_bin_counts' in _g41
+          and 'def _mon_summary_text' in _g41)
+    check('41o 监测导出灯进渲染表顺序（三页一盏，UiState 同增字段）',
+          "'lbl_mon_export'" in _g41
+          and 'exp_mon' in _src41['sp_uistate.py']
+          and 'exp_flash_mon' in _src41['sp_uistate.py'])
 
     # ---------- 用例 42：Local 实际高压"登记一次就够"（2026-10-20 fun 要求）----------
     # 背景：Local（面板手动增压）下程序既设不动也读不到高压，原来每个任务都要弹框

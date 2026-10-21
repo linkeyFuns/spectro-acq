@@ -1,10 +1,41 @@
-1.19.1-rc12
+1.19.1-rc13
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.19.1-rc13（2026-10-21 · 修光路监测"开了关不了" + 监测曲线图）
+  · 修 bug（fun 现场反馈）：光路监测"开了关不了"。根因——daemon 的 runner 对
+    **每条**命令都在 finally 发 cmd_end，而 GUI 老判据把 cmd_end 一律当"启动失败"
+    ⇒ mon:start **成功后**的 cmd_end 把 monitoring 假复位：后端线程还在跑、按钮
+    回开始态，再点只会收到"监测已在运行"（真机日志 19:30:30/31/32 三条铁证），
+    波长扫描还被它挡着。修法三件套：
+      ① 后端 mon_start/mon_stop 发明确状态事件 {'t':'mon','on':…}（启动确认/
+         失败/停止都带，停止还带回当时波长 —— 摘要要写"在哪个波长上监测"）；
+      ② GUI _ev_mon 接住它，_mon_pending 三态区分"启动失败"与"成功后的 cmd_end"
+         （同一 socket 顺序 emit ⇒ GUI 必先收到确认、后收到 cmd_end）；
+      ③ 按钮文案/配色收口 _mon_ui 一处（原来三处各写，改一处漏两处就分裂）。
+    兜底方向也修了：启动失败（后端没发确认）时 cmd_end 必须能复位，且
+    `_mon_pending` 与 monitoring 作为不变式的两半**一起**清（曾漏清 pending）。
+  · 同分支查出的存量 bug 一并修：进光预检的 once cmd_end 老判据会在第 1 次
+    读数后就打断预检（成功路径上第 N+1 次 once 早在第 N 次 cmd_end 前发出）
+    ⇒ 只剩一次读数、永远算不出 CV。改 _pre_live 结账制（sample +1、cmd_end −1，
+    为 0 才判失败）。
+  · 新功能（fun："可以加上曲线图，视作时间无限的时间模式"）：监测曲线。
+      第三份曲线（独立 CurveState + 专用画布，不与时间扫描共 —— 监测连续不断）；
+      x 轴 0→60 s 初始，超出放宽 max(1.25×, +30 s)；停止**不清**曲线（供导出）；
+      读数同时进 mon_rows 与曲线（同一份数据，导出=所见）；
+      导出三件套：曲线 SVG / 数据 CSV（elapsed_s,cps,total_counts,peak_bin_counts，
+      与后端 gui_monitor_*.csv 同列）/ 摘要 TXT（均值/CV/首末/斜率，公式与
+      tscan_done 同一套；口径说明强调未扣暗本底、模式 B 无物理时间零点）；
+      导出灯进 P4 渲染表（lbl_mon_export，监测中/可导出/数据不足三态）。
+  · 测试：gui_smoke 新增 10e 节 25 条（核心回归=确认后 cmd_end 不得复位；
+    自适应/收场/insufficient/导出/预检结账/兜底方向都钉）；scan_dry_run 新增
+    41o 组 13 条源码锚点 + ANCHORS 登记 3 条（用例 49 对账）。47 组全绿 +
+    全仓指纹通过；check_curve_text / check_eol / check_gui_style 全过；
+    build_dist 重打包（rc13）。
+
 1.19.1-rc12（2026-10-21 · GUI 显示逻辑收敛 P4：连接状态灯 + 导出回执灯，收尾）
   · P4 范围（fun："开始"）：盘点剩余 69 处 configure，按三类分流只收"状态灯"。
   · 新渲染表 sp_uistate.render_link_region（5 盏只读灯）：

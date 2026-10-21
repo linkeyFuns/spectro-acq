@@ -4237,9 +4237,11 @@ class Worker:
     def mon_start(self):
         if self.mon['on']:
             emit({'t': 'log', 'msg': '监测已在运行'})
+            emit({'t': 'mon', 'on': True})      # 幂等确认（GUI 在等它）
             return
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
+            emit({'t': 'mon', 'on': False})
             return
         os.makedirs(SNAP_DIR, exist_ok=True)
         self.mon['csv_path'] = unique_path(os.path.join(
@@ -4274,10 +4276,17 @@ class Worker:
         self.mon['th'].start()
         emit({'t': 'log', 'msg': '监测已启动（数据 → %s）'
               % os.path.basename(self.mon['csv_path'])})
+        # ★★ 2026-10-21：明确的状态事件 —— 只有日志不够：GUI 的 monitoring 标志
+        #   需要"启动已确认"这个事实，才能把 daemon 对每条命令都发的 cmd_end
+        #   （runner 的 finally）和"启动失败"区分开。少了它，mon:start 成功后
+        #   GUI 会被 cmd_end 假复位成"没在监测"，后端线程却继续跑 —— 现场表现
+        #   就是"监测开了关不了"（按钮是开始态、读数还在跳、扫描还被挡）。
+        emit({'t': 'mon', 'on': True, 'csv': self.mon['csv_path']})
         log_to_file('开启光路监测')
 
     def mon_stop(self):
         if not self.mon['on']:
+            emit({'t': 'mon', 'on': False})     # 幂等：后端本就没在监测
             return
         self.mon['on'] = False
         if self.mon['th']:
@@ -4290,8 +4299,21 @@ class Worker:
         if self.gpib_ok:
             with self.io_lock:
                 self.wr('PAUS')
+        # ★ 2026-10-21：把停止时刻的单色仪波长一并回报 —— 监测摘要里要写
+        #   "在哪个波长上监测"（程序不记录整个过程，停止时读一次即是当时值；
+        #   监测期间本来就没人动单色仪）。
+        _wl = None
+        if self.sham_ok:
+            try:
+                _w = ctypes.c_float(0)
+                if self.cif.ShamrockGetWavelength(0, ctypes.byref(_w)) == SHAMROCK_OK:
+                    _wl = _w.value
+            except Exception:
+                _wl = None
         emit({'t': 'log', 'msg': '监测已停止：%d 点，峰值 %.0f cps'
               % (self.mon['rows'], self.mon['peak'])})
+        emit({'t': 'mon', 'on': False, 'rows': self.mon['rows'],
+              'peak': self.mon['peak'], 'wl': _wl})
         log_to_file('停止监测 %d 点，峰值 %.0f cps' % (self.mon['rows'], self.mon['peak']))
 
     # ---------- 收尾 ----------

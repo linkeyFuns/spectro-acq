@@ -87,8 +87,9 @@ class UiState(object):
                  # ---- P4 连接/仪器状态灯区 ----
                  'link_on', 'link_note', 'sr430_on', 'sham_on', 'sham_err',
                  'hv_live', 'sr_dirty', 'sr_synced',
-                 # ---- P4 两页导出回执灯 ----
-                 'exp_scan', 'exp_flash_scan', 'exp_tscan', 'exp_flash_tscan')
+                 # ---- P4 三页导出回执灯 ----
+                 'exp_scan', 'exp_flash_scan', 'exp_tscan', 'exp_flash_tscan',
+                 'exp_mon', 'exp_flash_mon')
 
     def __init__(self, hv_mode='remote', trig_mode='B', hv_disk=None,
                  hv_field_raw='', aux2='', hv_meas=None, reg_ts='',
@@ -99,7 +100,8 @@ class UiState(object):
                  link_on=None, link_note='', sr430_on=False, sham_on=False,
                  sham_err='', hv_live=None, sr_dirty=False, sr_synced=False,
                  exp_scan=None, exp_flash_scan='',
-                 exp_tscan=None, exp_flash_tscan=''):
+                 exp_tscan=None, exp_flash_tscan='',
+                 exp_mon=None, exp_flash_mon=''):
         self.hv_mode = (hv_mode or 'remote').strip().lower()
         self.trig_mode = (trig_mode or 'B').strip().upper()
         self.hv_disk = hv_disk           # 盘上登记的实际高压（V，负值）；未登记 = None
@@ -140,6 +142,8 @@ class UiState(object):
         self.exp_flash_scan = exp_flash_scan or ''
         self.exp_tscan = exp_tscan
         self.exp_flash_tscan = exp_flash_tscan or ''
+        self.exp_mon = exp_mon            # 光路监测页导出灯（2026-10-21 新增）
+        self.exp_flash_mon = exp_flash_mon or ''
 
     @property
     def local(self):
@@ -633,12 +637,12 @@ def _render_sr_state(st):
     return (u'● 未读取', C_IDLE, None)
 
 
-# ==================== P4 渲染表：两页导出回执灯 ====================
+# ==================== P4 渲染表：三页导出回执灯 ====================
 def render_export_region(st):
-    """两页的导出回执灯 → {控件名: (文本, 前景色, 可用态)}。
+    """三页的导出回执灯 → {控件名: (文本, 前景色, 可用态)}。
 
-    ★ 这两个灯有两种事实叠在同一个控件上：
-        状态（扫描中 / 可导出 / 数据不足）—— 由扫描生命周期推进；
+    ★ 这三个灯有两种事实叠在同一个控件上：
+        状态（扫描中 / 可导出 / 数据不足）—— 由任务生命周期推进；
         回执（已导出曲线图…）—— 用户点导出按钮的瞬时结果。
       回执优先显示，被下一次状态推进自然覆盖 —— 语义就是"刚才导出过"。
     """
@@ -648,6 +652,8 @@ def render_export_region(st):
         'lbl_tscan_export': _render_export_lamp(st.exp_tscan,
                                                 st.exp_flash_tscan,
                                                 u'时间扫描中…'),
+        'lbl_mon_export': _render_export_lamp(st.exp_mon, st.exp_flash_mon,
+                                              u'监测中…'),
     }
 
 
