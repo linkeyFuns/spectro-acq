@@ -834,7 +834,10 @@ def write_build_info():
     commit = _git('rev-parse', 'HEAD') or '(无 git 记录)'
     short = commit[:10] if len(commit) >= 10 else commit
     dirty = _git('status', '--porcelain')
-    dirty_n = len([x for x in dirty.splitlines() if x.strip()]) if dirty else 0
+    # 只统计「已跟踪文件被改动」——未跟踪 ?? 不进包，和这份快照无关，
+    # 把它们算进来会让警告在无关残留上响，变成假警报。
+    dirty_n = len([x for x in dirty.splitlines()
+                   if x.strip() and not x.startswith('??')]) if dirty else 0
     now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
     # 清单：包内每个 .py 的 sha256（相对包根，正斜杠，便于跨平台比对）
