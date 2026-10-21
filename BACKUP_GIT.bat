@@ -1,11 +1,12 @@
 @echo off
+chcp 65001 >nul
 rem ===========================================================
 rem  Git mirror backup   (LOCAL ONLY - deliberately no cloud)
 rem
 rem  Why this exists: the repo has NO remote. One disk = one copy.
-rem  If the C: drive dies, 81 commits + 46 version tags go with it.
-rem  This copies the full history to D:\spectro-git-backup as a
-rem  bare mirror, so every version can still be checked out.
+rem  If the C: drive dies, every commit and every version tag goes with
+rem  it. This copies the full history to D:\spectro-git-backup as a
+rem  bare mirror, so any tagged version can still be checked out.
 rem
 rem  Safety: read-only against the dev tree. It never checks out,
 rem  never modifies a source file, never talks to the instrument.
@@ -24,7 +25,7 @@ set DST=D:\spectro-git-backup
 if not exist "%DST%" mkdir "%DST%"
 
 echo.
-echo [1/2] instrument end  (sp_gui.py / py32 / tools / docs / tests)
+echo [1/3] instrument end  (sp_gui.py / py32 / tools / docs / tests)
 if exist "%DST%\instrument.git" goto upd_inst
 git clone --mirror "%SRC%" "%DST%\instrument.git"
 goto done_inst
@@ -33,13 +34,18 @@ git -C "%DST%\instrument.git" remote update --prune
 :done_inst
 
 echo.
-echo [2/2] LabVIEW original program  (LAB_work)
+echo [2/3] LabVIEW original program  (LAB_work)
 if exist "%DST%\lab_work.git" goto upd_lab
 git clone --mirror "%SRC%\LAB_work" "%DST%\lab_work.git"
 goto done_lab
 :upd_lab
 git -C "%DST%\lab_work.git" remote update --prune
 :done_lab
+
+echo.
+echo [3/3] measured data that is NOT in git  (calibration / dark baseline /
+echo         field snapshots / operation log)  -- see tools\backup_runtime_data.py
+"%SRC%\py32\python.exe" "%SRC%\tools\backup_runtime_data.py"
 
 echo.
 echo -----------------------------------------------------------
@@ -54,10 +60,12 @@ echo   newest tag  :
 git -C "%DST%\instrument.git" describe --tags --abbrev=0
 echo -----------------------------------------------------------
 echo.
-echo NOTE 1: uncommitted edits are NOT in the backup.
+echo NOTE 1: uncommitted edits are NOT in the git mirror.
 echo         Run "git status" in the dev tree to see what is loose.
-echo NOTE 2: the build folder, the 32-bit interpreter and the
-echo         field-data snapshots are gitignored on purpose, so
-echo         they are NOT covered here. Keep those on the USB stick.
+echo NOTE 2: calibration / dark baseline / field snapshots are gitignored
+echo         on purpose (a "git checkout" must never roll back a measured
+echo         calibration over a newer one). Step [3/3] above covers them.
+echo NOTE 3: the build folder and the 32-bit interpreter are still only on
+echo         the USB stick - rebuild with  py32\python.exe tools\build_dist.py
 endlocal
 pause
