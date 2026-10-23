@@ -2669,6 +2669,19 @@ def main():
             wl_cal_state=_cal, bg_sub='none'))
         chk10l(u'MCS 忙碌' in _hr2['txt_health'][0],
                '链路异常原因（MCSS 忙碌）进体检报告')
+        # ⑧b2 参数自检全通 ≠ 链路全通 —— 报告里必须分开写，
+        #     否则读者会看到"全通"和"4 项异常"互相打架（2026-10-23 17:02 现场）
+        _hr3 = _us.render_health_region(_us.UiState(
+            health_check={'ok': True, 'n': 0},
+            health_chain={'ok': False, 'n': 4, 'why': u'触发未被接受'},
+            health_ts={'check': '2026-10-23 17:02:00',
+                       'chain': '2026-10-23 17:02:00'},
+            wl_cal_state=_cal, bg_sub='none'))
+        _t3 = _hr3['txt_health'][0]
+        chk10l(u'参数自检（只读）：全通' in _t3 and u'触发链路见【数据】' in _t3,
+               '报告区分"参数自检"与"触发链路"')
+        chk10l(u'后端自检' not in _t3,
+               '不再用容易误解的"后端自检"字样')
         app._health_active = 'chain'
         app._ev_summary({'ok': False, 'n': 1,
                          'why': u'MCS 忙碌/扫描中（解卡失败）'})

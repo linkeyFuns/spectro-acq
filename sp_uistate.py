@@ -1094,7 +1094,9 @@ def _format_report(st, items, rep):
              u'结论：%s' % _verdict]
     _hc = getattr(st, 'health_check', None)
     if _hc:
-        lines.append(u'后端自检：%s'
+        # 只读参数自检 ≠ 触发链路自检：不写清楚，读者会以为"全通"与下面的
+        # 【数据】异常互相矛盾（2026-10-23 17:02 现场报告即如此）
+        lines.append(u'参数自检（只读）：%s · 触发链路见【数据】'
                      % (u'全通' if _hc.get('ok')
                         else u'%d 项（明细见每项判定）' % int(_hc.get('n') or 0)))
     lines.append(u'')
