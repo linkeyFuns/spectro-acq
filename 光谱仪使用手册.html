@@ -83,20 +83,21 @@ li{margin:5px 0;}
 <li><a href="#_15">五、标准作业流程</a></li>
 <li><a href="#_16">六、关机流程</a></li>
 <li><a href="#hg">七、每次实验前：Hg 灯波长标定（必做）</a></li>
-<li><a href="#_17">七之一、波长扫描（采谱）：扫出一整条光谱曲线</a></li>
+<li><a href="#2026-10-23">七之二、汞灯特征峰快检：光路调试的"一号工具"（2026-10-23）</a></li>
+<li><a href="#_21">七之一、波长扫描（采谱）：扫出一整条光谱曲线</a></li>
 <li><a href="#2026-10-07">扫描的前置条件：只提醒，不拦（2026-10-07）</a></li>
-<li><a href="#_23">七之二、出口手动狭缝：每次测量前登记刻度，之后靠自检核对</a></li>
+<li><a href="#_27">七之二、出口手动狭缝：每次测量前登记刻度，之后靠自检核对</a></li>
 <li><a href="#sr430-aux">七之三、SR430 配置面板与 AUX 输出（改错会出事故）</a></li>
-<li><a href="#_26">七之四、单波长时间扫描：看光强随时间怎么变（稳定性 / 漂移）</a></li>
-<li><a href="#_32">八、数据管理</a></li>
-<li><a href="#_33">九、故障速查</a></li>
-<li><a href="#_34">十、启动方式与常驻服务</a></li>
-<li><a href="#_36">十一、控制台小程序与图形界面</a></li>
-<li><a href="#_38">十二、仪器"脾气"（实测行为，知道能少踩坑）</a></li>
-<li><a href="#_39">十三、脚本清单</a></li>
+<li><a href="#_30">七之四、单波长时间扫描：看光强随时间怎么变（稳定性 / 漂移）</a></li>
+<li><a href="#_36">八、数据管理</a></li>
+<li><a href="#_37">九、故障速查</a></li>
+<li><a href="#_38">十、启动方式与常驻服务</a></li>
+<li><a href="#_40">十一、控制台小程序与图形界面</a></li>
+<li><a href="#_42">十二、仪器"脾气"（实测行为，知道能少踩坑）</a></li>
+<li><a href="#_43">十三、脚本清单</a></li>
 </ul>
 </li>
-<li><a href="#_40">第二部分 · 硬件规格</a><ul>
+<li><a href="#_44">第二部分 · 硬件规格</a><ul>
 <li><a href="#a-1">A-1、系统概览</a></li>
 <li><a href="#a-2">A-2、单色仪（核心设备）</a></li>
 <li><a href="#a-3">A-3、光学通路与附件</a></li>
@@ -109,15 +110,16 @@ li{margin:5px 0;}
 <li><a href="#a-10">A-10、尚缺信息（需实物或厂商确认）</a></li>
 </ul>
 </li>
-<li><a href="#_44">第三部分 · 软件（控制台程序）怎么用</a><ul>
-<li><a href="#_45">一、程序是什么</a></li>
-<li><a href="#_46">二、三种启动方式</a></li>
-<li><a href="#_47">三、界面：按用途分三组</a></li>
+<li><a href="#_48">第三部分 · 软件（控制台程序）怎么用</a><ul>
+<li><a href="#_49">一、程序是什么</a></li>
+<li><a href="#_50">二、三种启动方式</a></li>
+<li><a href="#_51">三、界面：左侧阶段列（按现场流程）</a></li>
 <li><a href="#b">三b、接线方式：先登记，再采集</a></li>
-<li><a href="#_48">四、一键自检（改程序后 / 换机器后必跑）</a></li>
-<li><a href="#_49">五、数据落在哪</a></li>
-<li><a href="#_50">六、换机器 / 重装前：先把配置导出来</a></li>
-<li><a href="#_51">七、出图</a></li>
+<li><a href="#_52">四、一键自检（改程序后 / 换机器后必跑）</a></li>
+<li><a href="#b_1">四b、仪器链路自检（为什么一点计数都没有）</a></li>
+<li><a href="#_53">五、数据落在哪</a></li>
+<li><a href="#_54">六、换机器 / 重装前：先把配置导出来</a></li>
+<li><a href="#_55">七、出图</a></li>
 </ul>
 </li>
 </ul>
@@ -207,6 +209,18 @@ li{margin:5px 0;}
 <td>第一部分 <strong>§九 故障速查</strong></td>
 </tr>
 <tr>
+<td><strong>界面怎么用（左侧阶段列）</strong></td>
+<td><strong>第三部分 §三「界面：左侧阶段列」</strong></td>
+</tr>
+<tr>
+<td><strong>体检在哪、报告怎么看</strong></td>
+<td><strong>第三部分 §三 + 第一部分 §五 第 1 步</strong></td>
+</tr>
+<tr>
+<td><strong>手动增压怎么登记高压</strong></td>
+<td><strong>第三部分 §四「数据来源：在线可读 vs 人工登记」</strong></td>
+</tr>
+<tr>
 <td>查硬件参数、实测数据、来源标注</td>
 <td><strong>第二部分 · 硬件规格</strong>（带【实测】/【手册】/【工程】/【用户】来源标记）</td>
 </tr>
@@ -263,11 +277,13 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 别去动 <code>BWTH</code> 采集窗 —— 那是最长的两个旋钮之一（BWTH=18 窗口 5.37 s，每点 7.5 s）。</p>
 </blockquote>
 <h3 id="_5">扫描中途要停一下</h3>
+<p><strong>入口在窗口底部状态栏（进度条左边）</strong>，采集页上不再放这些按钮——仪器一次
+只能跑一个任务，底部一个入口对哪个任务都生效，切页也不看不见：</p>
 <table>
 <thead>
 <tr>
 <th>想干什么</th>
-<th>点哪个</th>
+<th>点哪个（底部）</th>
 <th>后果</th>
 </tr>
 </thead>
@@ -290,8 +306,9 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 </tbody>
 </table>
 <blockquote>
-<p>暂停期间界面照常心跳（每 0.5 秒），不会误判成"任务结束"。
-中止/终止在光栅切换、自动选档、主循环每个阶段都生效；底部状态栏也常驻这两个按钮。</p>
+<p>没任务在跑时这三个按钮是灰的（点了没反应的时代结束了）。
+暂停期间界面照常心跳（每 0.5 秒），不会误判成"任务结束"。
+中止/终止在光栅切换、自动选档、主循环每个阶段都生效。</p>
 </blockquote>
 <h3 id="_6">收工</h3>
 <pre><code>1  停止监测（只留一个实例 —— 两个会抢 GPIB，读数全 0）
@@ -1003,7 +1020,272 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 </code></pre>
 <p>判读：脚本给偏差 <strong>Δ = 实测峰位 − 标称值</strong>，之后要测波长 W 就设 <strong>(W − Δ)</strong>。
 标定前务必<strong>关掉室内荧光灯</strong>（荧光灯也有 253.7 nm 线，会冒充你的 Hg 灯）。</p>
-<h3 id="_17">七之一、波长扫描（采谱）：扫出一整条光谱曲线</h3>
+<h3 id="2026-10-23">七之二、汞灯特征峰快检：光路调试的"一号工具"（2026-10-23）</h3>
+<p><strong>一句话</strong>：扫几条 Hg 标准线，逐条报出峰位、宽度、强度、信噪比，直接告诉你
+光路正不正常 —— 不用先花 3.5 小时扫全谱才发现光路是歪的。</p>
+<p>界面入口：<strong>「单色仪与光路」页 → 「光路与校准」区 →「汞灯特征峰快检」</strong>。
+下面是<strong>单选组</strong>（不是下拉框）——四个选项各自排版一致、选中态统一，
+每行右侧直接写出该档要扫的<strong>全部</strong>谱线波长；选中后下方「当前档位」区
+还会逐条列出每条线的名称/来源/用途，并<strong>显示将要下发给仪器的命令原文</strong>。</p>
+<table>
+<thead>
+<tr>
+<th>线组</th>
+<th>波长</th>
+<th>耗时</th>
+<th>什么时候用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4 线 · UV→可见（默认）</td>
+<td>253.65 / 365.02 / 435.83 / 546.07</td>
+<td>~3 分钟</td>
+<td>常规检查：UV→可见全走一遍</td>
+</tr>
+<tr>
+<td>6 线 · 加密</td>
+<td>上面 4 条 + 313.16 / 404.66</td>
+<td>~4.5 分钟</td>
+<td>想看 UV 段更细</td>
+</tr>
+<tr>
+<td>8 线 · 含红光</td>
+<td>6 条 + 576.96 / 579.07</td>
+<td>~7 分钟</td>
+<td>要验红光双线（会跨 575 nm 分界，多一次换光栅约 60 s）</td>
+</tr>
+<tr>
+<td><strong>红外扩展 · Ar</strong></td>
+<td>763.51 / 794.82 / 811.53 / 840.82（<strong>Ar 线</strong>）</td>
+<td>~5 分钟</td>
+<td>验光栅 2 闪耀区 + PMT 长波响应（见下面"红外档"）</td>
+</tr>
+</tbody>
+</table>
+<p>每条线 ±0.8 nm、步长 0.05 nm（每条 33 点）。</p>
+<blockquote>
+<p><strong>「当前档位」区是干什么用的</strong>：它把"选了什么 → 会发什么命令"摊开给你看。
+参数有没有正确传到设备控制逻辑，看最后那行 <code>将下发：hgcheck:lines=…</code> 就知道，
+不用猜、不用等跑完才发现扫错了线组。</p>
+</blockquote>
+<h4 id="_17">报告上每个数是啥、该怎么读</h4>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>它在回答什么问题</th>
+<th>正常的样子</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>峰位 / 偏差</strong></td>
+<td>我设 546.07，仪器<strong>实际落</strong>在 546.07 吗</td>
+<td>偏差 ≤ 0.2 nm（=2 个步长）</td>
+</tr>
+<tr>
+<td><strong>FWHM</strong></td>
+<td>谱线多宽（缝宽 / 失焦 / 有没有分辨开）</td>
+<td>本机约 0.3~0.4 nm；&gt;1.2 nm 报"过宽"</td>
+</tr>
+<tr>
+<td><strong>等效光阑</strong></td>
+<td>FWHM 折算成"相当于多宽的一道缝"</td>
+<td>本机约 220~260 µm（见下面"为什么"）</td>
+</tr>
+<tr>
+<td><strong>净高 cps</strong></td>
+<td>峰比本底高多少（进光足不足）</td>
+<td>强线应有 10⁴~10⁶ cps</td>
+</tr>
+<tr>
+<td><strong>SNR</strong></td>
+<td>信号比本底亮几倍</td>
+<td>≥3；低了说明进光不足或杂散光太强</td>
+</tr>
+<tr>
+<td><strong>显著性</strong></td>
+<td>这个峰是不是真的（几倍 σ）</td>
+<td>≥3σ 才算"检出"</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p><strong>"等效光阑"不等于出口缝的物理宽度。</strong> 它是把"带宽 0.34 nm"翻译成
+"相当于多宽的一道缝"，方便你横向比较和盯住变化。只有当限光的<strong>确实是</strong>
+某个光阑/缝时它才等于那个东西的宽度 —— 失焦、像差、出口侧光纤芯径同样
+会把 FWHM 撑大。用法是<strong>盯住它变没变</strong>（比如调完出口缝旋钮再快检一次，
+看这个数动没动），而不是拿它当缝宽读数。</p>
+</blockquote>
+<h4 id="_18">三条和「波长标定」的关键区别（别混）</h4>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>波长标定（§七）</th>
+<th><strong>特征峰快检（本节）</strong></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>扫几条线</td>
+<td>1 条</td>
+<td>4 / 6 / 8 条</td>
+</tr>
+<tr>
+<td>出什么</td>
+<td>一个 Δ</td>
+<td>每条线一整套指标 + 一句总判定</td>
+</tr>
+<tr>
+<td>会不会改仪器行为</td>
+<td><strong>会</strong>（把 Δ 写回配置，之后设波长自动修正）</td>
+<td><strong>不会</strong>（纯体检，不动任何配置）</td>
+</tr>
+<tr>
+<td>前置条件不满足时</td>
+<td><strong>拒绝执行</strong>（拿不到真信号就没法标）</td>
+<td><strong>照跑</strong>，把不满足的项记进报告</td>
+</tr>
+</tbody>
+</table>
+<p>最后一条是刻意的设计：快检存在的意义就是告诉你"光路哪里不对"，
+把自己要检查的条件当成启动门槛是本末倒置。所以即使摆镜没打到 1、
+高压不到工作点，它也会跑完并<strong>在报告顶部点名</strong>——那时请按"这一项不可信"
+去读对应的数（比如高压不够 ⇒ 强度不可作定量，但"线在不在、位置对不对"照样能判）。</p>
+<h4 id="_19">结果去哪了</h4>
+<ul>
+<li>弹出结果的窗口可一键<strong>复制全文</strong>贴进实验记录本；</li>
+<li>数据 <code>hgcheck_n4_step0.05nm_*.csv</code>（每条线逐点原始读数）与
+  报告 <code>hgcheck_*_报告.txt</code> 一同落在 <code>现场验证_SR430快照\</code>。</li>
+</ul>
+<h4 id="2026-10-23_1">⛔ 强度饱和：比"没信号"更隐蔽的坑（2026-10-23 真机实测）</h4>
+<p>光太强时，峰顶会被链路死时间"削平"——计数率上不去了，峰变成一根平台。
+这时<strong>峰位、FWHM、强度三个数全部失真</strong>，而显著性照样很高（几百 σ），
+极易被误读成"这条线好得很"。</p>
+<p>2026-10-23 09:06 的实例：253.65 nm 在 BWTH=14 下，峰顶 253.55~253.80 五个点的
+每窗计数全部钉在 955k~965k（相差 1.3%），cps 2.87 M。四次重扫给出的"峰位"
+分别是 253.740 / 253.552 / 253.691 / 253.598，<strong>彼此差了 0.19 nm</strong>——
+远大于半步长 ±0.025 nm 的精度，这些位置全是削顶削出来的假数。</p>
+<p>判据有两条，任一命中即报"饱和"：</p>
+<table>
+<thead>
+<tr>
+<th>判据</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>平顶（形状）</strong></td>
+<td>≥4 个点都在峰高 90% 以上、彼此相差 &lt;3% ⇒ 是平的。真峰的顶该差约 10%</td>
+</tr>
+<tr>
+<td><strong>计数率阈值</strong></td>
+<td>峰 cps &gt; 2×10⁶</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>为什么两条都要：削平的高度取决于链路死时间，会随波长、高压、BWTH 变 ——
+固定阈值可能漏判，形状判据才是通用的。而噪声只会让 spread 变大，
+不会把真峰假装成平的。</p>
+</blockquote>
+<p><strong>看到饱和该怎么办</strong>（按代价从小到大）：</p>
+<ol>
+<li><strong>关小入口缝</strong>（10 µm → 更小）。最直接，不花钱；</li>
+<li><strong>在收光端加一片中性减光片（ND filter）</strong>。要保持缝宽不变时用它；</li>
+<li><strong>降 PMT 高压</strong>。注意这同时会压掉所有弱线，慎用；</li>
+<li>只测弱线时，可临时<strong>移开 253.65 所在的强线段</strong>单独扫。</li>
+</ol>
+<p>⚠️ 降光<strong>不是</strong>靠调小 BWTH —— BWTH 只改"每次采多久"，不改光子到达速率。
+（BWTH 是给"想快还是想准"用的：光越强，窗口可以越短。）</p>
+<p>报告里饱和行长这样，带 <code>*</code> 和 ⛔ 的两个数<strong>不要引用</strong>：</p>
+<pre><code>  标称nm      实测nm    偏差nm   FWHMnm  等效光阑µm     净高cps      SNR   显著性
+  253.65   253.740*      饱和   0.353*         223   2874187      695     981σ  ⛔ 强度饱和
+</code></pre>
+<h4 id="_20">高阶鬼峰（长波段必看）</h4>
+<p>单色仪没有阶次滤光片：短波强线会<strong>同时</strong>在 λ×2、λ×3 处被看见。
+本机实测（2026-10-22 汞灯全谱）：</p>
+<table>
+<thead>
+<tr>
+<th>伪装成</th>
+<th>其实是</th>
+<th>强度</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>507.4 nm</td>
+<td>253.65 × 2</td>
+<td>13 万 cps</td>
+</tr>
+<tr>
+<td>760.9 nm</td>
+<td>253.65 × 3</td>
+<td>59 万 cps</td>
+</tr>
+<tr>
+<td>730.0 nm</td>
+<td>365.02 × 2</td>
+<td>5.6 万 cps</td>
+</tr>
+<tr>
+<td>809.3 nm</td>
+<td>404.66 × 2</td>
+<td>13.6 万 cps</td>
+</tr>
+<tr>
+<td>871.7 nm</td>
+<td>435.83 × 2</td>
+<td>27 万 cps</td>
+</tr>
+</tbody>
+</table>
+<p>⇒ 在红光/近红外段看到一个"峰"，<strong>先查它是不是某条短波强线的高阶像</strong>
+（快检报告里会自动标注"疑似高阶鬼峰"），再当谱线用。要干净的长波谱，
+得在光路里加对应的长通滤光片。</p>
+<h4 id="870-nm">红外档（第四档）：为什么只能到 870 nm</h4>
+<p>「红外扩展·Ar」扫的 4 条线是<strong>氩线</strong>不是汞线。边界是硬件定的：</p>
+<table>
+<thead>
+<tr>
+<th>墙</th>
+<th>事实</th>
+<th>后果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>PMT 截止</strong></td>
+<td>探测器是 Hamamatsu R928，响应截止 ≈900 nm（单色仪机械到 1414 nm，但探测器到不了）</td>
+<td>红外参考线只能取到 ~870 nm</td>
+</tr>
+<tr>
+<td><strong>阶次重叠</strong></td>
+<td>Hg 红外强线 1013.98 与 253.65×4 = 1014.61 只差 <strong>0.63 nm</strong>，没阶次滤光片时根本分不清</td>
+<td>Hg 的红外线用不了，只能用 Ar 的</td>
+</tr>
+<tr>
+<td><strong>灯的属性</strong></td>
+<td>Ar 线只在<strong>汞氩混合灯</strong>里存在</td>
+<td>纯汞灯下这 4 条测不到属正常，<strong>不是光路故障</strong></td>
+</tr>
+</tbody>
+</table>
+<p>选线口径：与任一 Hg 强线的整数倍相距 ≥2.2 nm（鬼峰不串线），
+实测净高 ≥537 cps、≥12σ。</p>
+<p>用这一档的理由不是"多测几条"，而是它覆盖了前 3 档完全没验的维度 ——
+<strong>光栅 2 的闪耀区（850 nm）工作正不正常、PMT 长波响应有没有衰减</strong>。</p>
+<p>读这一档的结果要注意：</p>
+<ul>
+<li>红外段 PMT 只剩可见段 1~3% 的灵敏度 ⇒ <strong>强度只能与同灯同时段比</strong>，
+  不能拿 763 nm 的净高去和 546 nm 比；</li>
+<li>红外段鬼峰密集（见上表），另见的强峰先按阶次查再当谱线用。</li>
+</ul>
+<h3 id="_21">七之一、波长扫描（采谱）：扫出一整条光谱曲线</h3>
 <p><strong>和上一节的"波长标定"不是一回事</strong>，别混：</p>
 <table>
 <thead>
@@ -1041,7 +1323,7 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 </tr>
 </tbody>
 </table>
-<h4 id="_18">怎么扫</h4>
+<h4 id="_22">怎么扫</h4>
 <p><strong>方式一：双击 <code>RUN_SPECTRUM_SCAN.bat</code>（最简单）</strong></p>
 <p>会自动：检查前置条件 → 读已存暗本底基线 → 逐点扫描 → 扫完自动出图。</p>
 <blockquote>
@@ -1087,8 +1369,8 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 扫描期间服务端会逐点发心跳，不会因为"没动静"被误判结束，但 timeout 是最后一道保险。
 手动暂停期间也持续发心跳（每 0.5 秒），所以暂停几小时也不会断连。</p>
 </blockquote>
-<h4 id="2026-10-07_1">暂停 / 中止 / 终止：三个动作的区别（★ 2026-10-07）</h4>
-<p>界面扫描页有三个按钮，作用完全不同：</p>
+<h4 id="2026-10-072026-10-22">暂停 / 中止 / 终止：三个动作的区别（★ 2026-10-07；2026-10-22 收口到底部）</h4>
+<p>三个按钮都在<strong>窗口底部状态栏</strong>（进度条左边），对当前正在跑的任务生效：</p>
 <table>
 <thead>
 <tr>
@@ -1127,18 +1409,32 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 <ul>
 <li><strong>暂停</strong> = "我一会儿回来接着跑"（去拿样品、调光路、接光纤）</li>
 <li><strong>中止</strong> = "今天先到这儿"（数据有用，明天续扫接着来）</li>
-<li><strong>终止</strong> = "<strong>这次测的不代表我要的工况</strong>"（参数填错了、光路被碰了、样品状态变了）
-  —— 留着这份数据反而会误导后面的对比，所以作废它</li>
-</ul>
-<p>底部状态栏常驻「中止」「终止」两个入口，任何长任务都能直接按。</p>
-<ul>
+<li>
+<p><strong>终止</strong> = "<strong>这次测的不代表我要的工况</strong>"（参数填错了、光路被碰了、样品状态变了）
+  —— 留着这份数据反而会误导后面的对比，所以作废它</p>
+</li>
+<li>
+<p>三个按钮按任务状态自动亮/灰：只有波长扫描、时间扫描在跑时可用；空闲、
+  预检中、监测中、暗本底/标定等短任务期间是灰的（监测的停止在监测页）。</p>
+</li>
 <li>暂停在"设波长之前"生效，所以不会移动单色仪，也不会动 SR430 —— 仪器状态干净。</li>
 <li>时间扫描的暂停<strong>不计入时长</strong>（<code>dur</code> 从恢复处接着走）。</li>
 <li>中止/终止优先级高于暂停：暂停期间点它们会立即生效，不用先点继续。</li>
 <li><strong>终止与中止的实现差别</strong>：后端用<strong>两套独立计数器</strong>（<code>abort_seq</code> / <code>terminate_seq</code>），
   终止在"已采完、还没落盘"那一刻丢弃该点 —— 实测中止得 3 行、终止得 2 行。</li>
 <li>中止 / 终止在<strong>任何阶段</strong>都生效：光栅切换后、自动选档探针前、暗本底采集途中、
-  主循环每点之间，<strong>以及暂停期间</strong>（暂停中点它们立刻生效，不用先点「继续」）。
+  主循环每点之间，<strong>以及暂停期间</strong>（暂停中点它们立刻生效，不用先点「继续」）。</li>
+</ul>
+<h4 id="5-cv">进光预检：开扫前先确认"进光稳不稳"（连采 5 次算 CV）</h4>
+<p>扫描页「进光预检（连采 5 次）」按钮：在当前波长连采 5 次，算变异系数 CV。</p>
+<ul>
+<li><strong>为什么需要</strong>：手持光纤时 660 nm 峰在五次间差过 3.5 倍，而一次扫描要跑
+  几分钟——预检能在开跑前把"白跑一趟"挡掉。</li>
+<li><strong>怎么判</strong>：CV ≤ 阈值 ⇒ 通过（计数链路稳定，可以扫描）；CV 偏大 ⇒ 未通过，
+  常见原因光纤未夹持固定/手持，界面会给提示。上次未通过时点「开始扫描」
+  会先弹一句确认（强度数据不可跨扫描比较，峰位仍可用）。</li>
+<li>预检是<strong>独立短任务</strong>（约 6 秒自己结束），不是扫描的一部分：它不与扫描共用
+  状态，也不需要中止/终止入口。
   （光栅切换本身是 SDK 阻塞调用 56~62 秒，那 60 秒里按中止没法立刻断，
   但切换一结束就会立刻停下并明确告诉你"光栅已切换，但扫描不再启动"。）</li>
 <li>覆盖面：<strong>波长扫描 / 时间扫描 / 逐波长暗本底基线 / 定波长暗本底基线 / 波长标定</strong>。
@@ -1294,7 +1590,7 @@ darkbase:n=30,hv_manual=-1000
    出图与解析脚本会自动忽略这些注释行 —— 原来的数据列一个没变。</li>
 <li>如果扫描范围<strong>整个落在分界的一侧</strong>，就只在开始前选一次片，中途不切，不会多花时间。</li>
 </ol>
-<h4 id="2026-10-07_2">暗本底：两类基线，按场景选（★ 2026-10-07 重构）</h4>
+<h4 id="2026-10-07_1">暗本底：两类基线，按场景选（★ 2026-10-07 重构）</h4>
 <p><strong>为什么要分两类</strong>：暗计数<strong>本身随波长变</strong>（PMT 量子效率、滤光片透过率、
 光栅闪耀都随 λ 变）。拿"一个固定波长的暗值"去扣 400~700 整段，<strong>物理上是错的</strong>。</p>
 <table>
@@ -1419,7 +1715,7 @@ py32\python.exe -u py32\sp_client.py --timeout 1800 \
 用 ASCII 逐 bin 读数，光读数就 2.52 s/点）；提速后实测 2.48 s/点（301 点 12.4 分钟）；
 2026-10-07 又因自动选档封顶，把弱光场景的 7.5 s/点拉回 2.4 s/点。<strong>以本版为准</strong>。</p>
 </blockquote>
-<h4 id="_19">三种常用配方</h4>
+<h4 id="_23">三种常用配方</h4>
 <blockquote>
 <p><strong>耗时按现场实测成本算</strong>（每点 ≈ 0.35 s 定位 + 0.9 s 稳定
 + 0.70 s 固定等待 + 0.10 s 二进制读数 + <code>nrec</code> × (采集窗 + 0.05 s)，
@@ -1447,7 +1743,7 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 ⚠ 0.01 nm 远细于波长标定精度（0.1 nm 级）与机械重复精度 —— 它给的是更密的栅格、
 不是更高的分辨率，只该用于极窄谱线的加密采样。</p>
 </blockquote>
-<h4 id="2026-10-07_3">曲线显示（★ 2026-10-07 修）</h4>
+<h4 id="2026-10-07_2">曲线显示（★ 2026-10-07 修）</h4>
 <ul>
 <li><strong>暗本底扫描会同步画曲线</strong>（测基线时波形逐步长出来），启动时会先清空，
   避免和上一次的谱混在一起。基线"应该是平的"是判断遮光是否有效的主要依据，
@@ -1455,7 +1751,7 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 <li>刻度数量按画布<strong>实际宽度</strong>自动调整（窄画布少画几个），窄窗口也不会挤成一团。</li>
 <li>轴标题（"波长nm"）单独占底部一行，不与刻度数字重叠；边缘刻度向内绘制，不会被框切掉。</li>
 </ul>
-<h4 id="_20">出图</h4>
+<h4 id="_24">出图</h4>
 <pre><code class="language-bash">tools\plot_spectrum.py --latest                 # 自动找最新一次扫描
 tools\plot_spectrum.py &lt;csv&gt; --log              # 纵轴对数（弱信号段看得清）
 </code></pre>
@@ -1463,13 +1759,13 @@ tools\plot_spectrum.py &lt;csv&gt; --log              # 纵轴对数（弱信号
 （<strong>与 SR430 面板的 y=cnts 同口径</strong>，可人工对表复核）。
 纵轴对数选项的用处：200→800 nm 跨了光栅效率与 PMT 响应的巨大变化，
 线性轴下 UV 段常被压成一条平线，对数轴才能同时看清强弱两端。</p>
-<h4 id="_21">中断了怎么办</h4>
+<h4 id="_25">中断了怎么办</h4>
 <p>扫描<strong>逐点落盘</strong>，中断不丢数据。续扫：</p>
 <pre><code class="language-bash">py32\python.exe -u py32\sp_client.py --timeout 3600 &quot;scan:resume_from=&lt;上次那个 spectrum_*.csv 的完整路径&gt;&quot;
 </code></pre>
 <p>已完成的点自动跳过，只补缺的。<strong>中途按 Ctrl+C 或点「中止当前任务」都安全</strong> ——
 程序保证 AUX1 回到静止值 0 V（不会把 −5 V 留在触发线上）。</p>
-<h4 id="_22">⚠️ 关于触发模式（必读）</h4>
+<h4 id="_26">⚠️ 关于触发模式（必读）</h4>
 <p>波长扫描走<strong>内部 AUX1 触发（模式 B）</strong>，用的是 SR430 自己的 AUX1 输出造下降沿，
 <strong>不需要 HiPIMS 触发线</strong>。所以：</p>
 <ul>
@@ -1479,7 +1775,7 @@ tools\plot_spectrum.py &lt;csv&gt; --log              # 纵轴对数（弱信号
 <p>但这对波长扫描<strong>完全没问题</strong> —— 我们关心的是"每个波长处的稳态光强"，
 本来就是时间维积分掉的量。<strong>只是别拿扫描数据去做时间分辨/寿命结论</strong>，
 那种分析必须用外部 HiPIMS 触发（模式 A）。数据文件头已写明这一点。</p>
-<h3 id="_23">七之二、出口手动狭缝：每次测量前登记刻度，之后靠自检核对</h3>
+<h3 id="_27">七之二、出口手动狭缝：每次测量前登记刻度，之后靠自检核对</h3>
 <p><strong>它是什么</strong>：单色仪出口法兰与 PMT 外壳之间有一只<strong>手动</strong>狭缝（<strong>已由实物照片确认位置</strong>），
 驱动形式是<strong>自上方垂直顶入的螺杆式千分尺</strong>。它没有电机、没有编码器，
 <strong>Andor SDK 完全读不到它</strong>——程序不知道它的开度，只能人管。</p>
@@ -1647,7 +1943,7 @@ tools\plot_spectrum.py &lt;csv&gt; --log              # 纵轴对数（弱信号
   （上限 <strong>±9.05 V</strong>，由 PMT 供电上限 1250 V 反推；超过会直接拒绝，超过 200 V 会先弹确认）</li>
 <li>AUX1 即便通过命令行强行写入，后端也会拒绝并提示原因</li>
 </ul>
-<h4 id="_24">命令行也能读写（脚本/无人值守用）</h4>
+<h4 id="_28">命令行也能读写（脚本/无人值守用）</h4>
 <pre><code>py32\python.exe -u py32\sp_client.py sr430:read            # 打一份完整配置表
 py32\python.exe -u py32\sp_client.py &quot;sr430:set BWTH=16&quot;   # 单参数或多参数（逗号分隔）
 py32\python.exe -u py32\sp_client.py aux2:7.241            # AUX2 直设（→ 高压 −1000 V）
@@ -1655,14 +1951,14 @@ py32\python.exe -u py32\sp_client.py aux2:0                # 高压归零
 </code></pre>
 <p>写成 <code>sr430:set AUX1=0</code> 或 <code>sr430:set:AUX1=0</code> 都能识别；但 AUX1 会被拒绝。
 验收工具：<code>py32\python.exe -u py32\sr430_verify.py</code>（真机跑一遍读写+防呆，不改仪器状态）。</p>
-<h4 id="_25">哪些参数不能加</h4>
+<h4 id="_29">哪些参数不能加</h4>
 <p>实测（2026-09-22）以下查询在这台 SR430（ver111）<strong>无响应</strong>，
 程序已列入黑名单，不会发送：<code>GATE?</code> <code>CONF?</code> <code>DSPL?</code> <code>SCL?</code> <code>CRST?</code> <code>MSKD?</code> <code>NEWC?</code>
 <code>SSCN?</code>（查询形式）<code>AUXV?</code>（全部形式，含 <code>AUXV?1</code>/<code>AUXV?2</code>）。</p>
 <blockquote>
 <p>注：SR430 手册里的 <code>AUXV n,v</code> 语法<strong>这台不支持</strong>，实际用 <code>AUX1 &lt;v&gt;</code> / <code>AUX2 &lt;v&gt;</code> 简写 —— 程序用的就是后者。</p>
 </blockquote>
-<h3 id="_26">七之四、单波长时间扫描：看光强<strong>随时间</strong>怎么变（稳定性 / 漂移）</h3>
+<h3 id="_30">七之四、单波长时间扫描：看光强<strong>随时间</strong>怎么变（稳定性 / 漂移）</h3>
 <p><strong>和波长扫描（§七之一）不是一回事</strong>，别混：</p>
 <table>
 <thead>
@@ -1710,7 +2006,7 @@ py32\python.exe -u py32\sp_client.py aux2:0                # 高压归零
 </tr>
 </tbody>
 </table>
-<h4 id="_27">什么时候该用它，什么时候不该</h4>
+<h4 id="_31">什么时候该用它，什么时候不该</h4>
 <table>
 <thead>
 <tr>
@@ -1738,7 +2034,7 @@ py32\python.exe -u py32\sp_client.py aux2:0                # 高压归零
 <strong>点与点之间没有物理时间零点</strong>（每点的 bin0 都各自从自己的触发沿起算）。
 这条曲线能答"这半小时光强漂了百分之几"，不能答"脉冲后 50 ns 衰减到多少"。</p>
 </blockquote>
-<h4 id="_28">怎么扫</h4>
+<h4 id="_32">怎么扫</h4>
 <p><strong>方式一：GUI 第 5 页「时间扫描」</strong></p>
 <p>填波长（<code>cur</code> = 用当前波长不动，或点「取当前波长」直接抄光学页的值）→ 填点数或时长 → 「▶ 开始时间扫描」。</p>
 <blockquote>
@@ -1821,7 +2117,7 @@ py32\python.exe -u py32\sp_client.py aux2:0                # 高压归零
 <p>⚠️ <strong><code>n</code> 与 <code>dur</code> 不能都为 0</strong>（那样永远停不下来）→ 会被直接拒绝并说明原因。
 两个都给正数时<strong>谁先到听谁的</strong>。</p>
 </blockquote>
-<h4 id="_29">三种常用配方</h4>
+<h4 id="_33">三种常用配方</h4>
 <blockquote>
 <p>耗时按实测：波长不动 ⇒ <strong>每点 ≈ 1.16 s</strong>（BWTH=14 / nrec=1 / interval=0）。
 加 <code>interval</code> 时每点再加相应秒数。</p>
@@ -1836,7 +2132,7 @@ tscan:wl=660,dur=1800,tag=drift30min
 #    300 × (1.16 + 5) ≈ 31 分钟，只存 300 行
 tscan:wl=660,n=300,interval=5,tag=drift_sparse
 </code></pre>
-<h4 id="_30">结果怎么读</h4>
+<h4 id="_34">结果怎么读</h4>
 <table>
 <thead>
 <tr>
@@ -1871,7 +2167,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <blockquote>
 <p>首末各取 3 点求平均再比较，不是拿单点比 —— 单点噪声会把漂移算大。</p>
 </blockquote>
-<h4 id="_31">中断与异常</h4>
+<h4 id="_35">中断与异常</h4>
 <ul>
 <li><strong>点「暂停」</strong>（★ 2026-10-07 新增）：当前点采完即停，<strong>仪器不动、数据不丢</strong>，
   点「继续」原地接着跑；暂停时间<strong>不计入</strong> <code>dur</code>。</li>
@@ -1882,13 +2178,118 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
   "最常见原因是触发没被接受（AUX1→TRIGGER 那根线）" —— 不会把程序挂死。</li>
 <li><strong>与波长扫描互斥</strong>：两者都要独占 SR430，一个在跑时另一个不会启动。</li>
 </ul>
-<h3 id="_32">八、数据管理</h3>
+<h3 id="_36">八、数据管理</h3>
 <ul>
 <li>目录：<code>现场验证_SR430快照\</code>，文件名 <code>hv_sweep_YYYYMMDD_HHMM.csv</code> / <code>dark_*.csv</code> / <code>remote_cal_*.csv</code></li>
 <li>每行：<code>elapsed_s, cps, total_counts</code></li>
 <li>判读：<strong>看 cps 随条件的变化趋势</strong>，绝对值受当日暗本底影响</li>
 <li>建议每次实验同时存一份"当日暗本底"（不开光采 30 点）作为扣除基线</li>
 </ul>
+<h4 id="2026-10-22">文件命名规范与一键导出（★ 2026-10-22）</h4>
+<p><strong>命名格式</strong>：<code>&lt;类型&gt;_&lt;参数段&gt;[_条件段]_&lt;YYYYmmddHHMMSS&gt;[_备注].&lt;扩展名&gt;</code>
+——名字本身就说清"这是什么数据"，人扫一眼可读，程序也能解析。</p>
+<table>
+<thead>
+<tr>
+<th>类型</th>
+<th>参数段定式</th>
+<th>例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>spectrum（波长扫描）</td>
+<td><code>起-止nm_step步长nm</code></td>
+<td><code>spectrum_200-1000nm_step0.1nm_20261022093000.csv</code></td>
+</tr>
+<tr>
+<td>timescan（时间扫描）</td>
+<td><code>wl波长nm_n点x每次秒数s</code></td>
+<td><code>timescan_wl546nm_n500x0.5s_20261022110000.csv</code></td>
+</tr>
+<tr>
+<td>monitor（光路监测）</td>
+<td><code>wl波长nm</code></td>
+<td><code>monitor_wl546nm_20261022111500.csv</code></td>
+</tr>
+<tr>
+<td>darkbase（定波长暗本底）</td>
+<td><code>wl波长nm_n点x每次秒数s</code></td>
+<td><code>darkbase_wl546nm_n100x0.5s_20261022112000.csv</code></td>
+</tr>
+<tr>
+<td>darkscan（暗本底扫描）</td>
+<td><code>起-止nm_step步长nm</code></td>
+<td><code>darkscan_200-800nm_step10nm_20261022090000.csv</code></td>
+</tr>
+<tr>
+<td>wlcal（波长标定）</td>
+<td><code>wl中心nm_step步长nm</code></td>
+<td><code>wlcal_wl253.65nm_step0.1nm_20261022093000.csv</code></td>
+</tr>
+</tbody>
+</table>
+<p>条件段只写非默认值（<code>gr1</code>/<code>gr2</code>/<code>grAuto</code>、<code>bwth14</code>、<code>nrec3</code>、<code>trigA</code>）；
+完整实验条件（高压、狭缝、滤光片、暗本底模式等）以 <strong>CSV 文件头为唯一权威</strong>。
+2026-10-22 之前落的盘是老格式（<code>spectrum_20261021_230802_gui230750.csv</code>），
+<strong>不改名</strong>，新旧名字程序都能认。</p>
+<p><strong>备注段</strong>（可选）：扫描页参数区「备注」框，≤20 字符，只允许字母/数字/中文/
+点/连字符（多词用连字符，如 <code>样品A-第3次</code>）。它替代原来那串没有信息量的
+界面启动时刻，写实验语义用。填错会在点「开始扫描」时被拦下并说明原因。</p>
+<p><strong>夜里扫完（界面关着）</strong>：扫描结束时会顺手写一份 <code>&lt;前缀&gt;_done.json</code> 完成
+凭证（点数/峰位/结束波长等）。早上重开界面，「导出全套」会自动找到最近一次
+扫描的数据并重建曲线，补导三件——产物完整性不再依赖界面当晚开着。</p>
+<p><strong>一次扫描的完整产物</strong>（同一个文件名前缀，在目录里自然排成一组）：</p>
+<table>
+<thead>
+<tr>
+<th>文件</th>
+<th>生成方</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>&lt;前缀&gt;.csv</code></td>
+<td>后端逐点落盘</td>
+<td>主数据，9 列含 <code>cps_sigma</code></td>
+</tr>
+<tr>
+<td><code>&lt;前缀&gt;_曲线.svg</code></td>
+<td>GUI 导出</td>
+<td>曲线图，与屏幕同几何</td>
+</tr>
+<tr>
+<td><code>&lt;前缀&gt;_摘要.txt</code></td>
+<td>GUI 导出</td>
+<td>峰位/口径/统计摘要</td>
+</tr>
+<tr>
+<td><code>&lt;前缀&gt;_excel.csv</code></td>
+<td>GUI 导出</td>
+<td>Excel 副本（BOM，双击不乱码）</td>
+</tr>
+<tr>
+<td><code>&lt;前缀&gt;_bins.csv</code></td>
+<td>后端，仅勾选"存全 bin"时</td>
+<td>1024-bin 3D 矩阵</td>
+</tr>
+<tr>
+<td><code>&lt;前缀&gt;_光谱图.png/.pdf</code></td>
+<td><code>tools/plot_spectrum.py</code></td>
+<td>出版级出图</td>
+</tr>
+</tbody>
+</table>
+<p><strong>「导出全套」按钮</strong>（「导出数据」阶段）：先在页内选数据类型，再一次点击写齐
+上面中间三件——不弹对话框、不挑目录，直接落在主数据旁边。某件失败只记日志，
+已写出的保留，再点一次补（不会覆盖）。</p>
+<p><strong>「完成后自动导出」</strong>在「导出数据 → 偏好」区，默认开：正常扫完自动导；
+被中止/终止的扫描不导（数据不完整）。勾选状态存在 <code>gui_prefs.json</code>，重启保留。</p>
+<p>波长扫描 / 时间扫描 / 光路监测都在同一个导出页里选；三件与各自的主记录同
+stem。监测没有落盘主文件，三件用界面上的监测数据现场生成。</p>
+<p><strong>「补导出缺件」按钮</strong>（导出页）：扫一遍数据目录，给缺三件的主数据补上——
+夜里忘了导、以前攒的老数据，点一次全部补齐；已经有的件一律不动。</p>
 <h4 id="2026-10-07-2026-10-08">出口手动狭缝（★ 2026-10-07 更正，2026-10-08 落到代码）</h4>
 <p><strong>没有确定的"刻度 → 缝宽 µm"换算关系</strong>（只登记旋钮螺旋刻度原值）。
 完整口径与判别方法见 <strong>§七之二</strong>。要点：</p>
@@ -1900,7 +2301,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
   <strong>跨次比较必须同刻度。</strong></li>
 </ul>
 <hr />
-<h3 id="_33">九、故障速查</h3>
+<h3 id="_37">九、故障速查</h3>
 <table>
 <thead>
 <tr>
@@ -1980,10 +2381,20 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <td>面板只是设定回显</td>
 <td>一切以计数率为准（这条是实测教训）</td>
 </tr>
+<tr>
+<td><strong>仪器关了但状态还显示在线</strong></td>
+<td>2026-10-22 前：巡检在采集期间让路，没人发现掉线</td>
+<td>现已修复：读数连续失败约 5 秒内主动探活，真掉线 → 顶灯变红并提示查电源/GPIB 线；在线但读数失败 → 提示查触发/进光。平时巡检 20~40 秒内发现</td>
+</tr>
+<tr>
+<td><strong>高压显示"—（AUX2? 读数失败）"</strong></td>
+<td>AUX2? 读不到 ≠ 高压是 0</td>
+<td>按提示查 GPIB；若仪器刚被关过，走「连接 / 重连」重建</td>
+</tr>
 </tbody>
 </table>
 <hr />
-<h3 id="_34">十、启动方式与常驻服务</h3>
+<h3 id="_38">十、启动方式与常驻服务</h3>
 <p><strong>双击哪个文件，看这张表</strong>（都在工作区根目录）：</p>
 <table>
 <thead>
@@ -2020,7 +2431,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 - 打开界面<strong>立刻</strong>显示"已连接"，不用等初始化；
 - <strong>关掉界面，仪器仍然连着</strong>（下次打开秒连）；
 - 无客户端连接 8 秒后自动归零高压（安全默认）。</p>
-<h4 id="_35">⚠️ 怎么关掉常驻服务（重要）</h4>
+<h4 id="_39">⚠️ 怎么关掉常驻服务（重要）</h4>
 <p><strong>先记住一个区别</strong>：<strong>关界面窗口 ≠ 关服务</strong>。</p>
 <table>
 <thead>
@@ -2071,7 +2482,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <p>出错排查顺序：① 用 <code>RUN_SPECTRO_GUI_DEBUG.bat</code> 启动看报错 → ② 看 <code>日志\fatal_&lt;日期&gt;.log</code> → ③ 仪器卡住时跑 <code>fix_mono_usb_admin.bat</code>（管理员，软拔插）→ ④ 把报错截图发阿七。</p>
 </blockquote>
 <hr />
-<h3 id="_36">十一、控制台小程序与图形界面</h3>
+<h3 id="_40">十一、控制台小程序与图形界面</h3>
 <p><strong>双击工作区根目录的 <code>RUN_SPECTRO_CONSOLE.bat</code></strong> 即可打开「光谱仪控制台」，启动后自动连接两台仪器。</p>
 <p>菜单：</p>
 <table>
@@ -2136,7 +2547,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 </tbody>
 </table>
 <p><strong>设计要点</strong>：所有操作自动写入 <code>操作日志.md</code>（带时间戳）；程序自己独占 GPIB，不会出现并发抢总线；退出一定会把高压降到 0。</p>
-<h4 id="_37">图形界面版（另一个选择）</h4>
+<h4 id="_41">图形界面版（另一个选择）</h4>
 <p>双击 <strong><code>RUN_SPECTRO_GUI.bat</code></strong> 打开窗口版，功能与控制台一致，多了：状态灯、大字体实时计数率、峰值统计、进度条，以及 <strong>波长标定 / 暗本底基线 / 中止当前任务</strong> 三个按钮。</p>
 <p><strong>★ 常驻服务（重大改变）</strong>：程序现在由<strong>常驻后台服务</strong>持有仪器连接（<code>py32\spectro_daemon.py</code>，本地端口 47653）：
 - <strong>打开界面即刻显示"已连接"</strong>，不用再等 15~20 秒初始化
@@ -2155,7 +2566,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 程序每次探测都会写 <code>sham_probe.log</code>（含各阶段耗时），失败后把这份日志发我即可定位。</p>
 </blockquote>
 <hr />
-<h3 id="_38">十二、仪器"脾气"（实测行为，知道能少踩坑）</h3>
+<h3 id="_42">十二、仪器"脾气"（实测行为，知道能少踩坑）</h3>
 <ol>
 <li><strong>面板电压显示只是设定回显</strong>，不等于实际输出——判读永远以计数率为准</li>
 <li><strong>Remote 模式连续可调</strong>，零点附近有 1 V LSB 抖动（−2/−3 V 跳动，无害）</li>
@@ -2165,7 +2576,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <li>暗本底每天会飘（3700~6000 cps 都正常），比对时要看相对变化</li>
 </ol>
 <hr />
-<h3 id="_39">十三、脚本清单</h3>
+<h3 id="_43">十三、脚本清单</h3>
 <table>
 <thead>
 <tr>
@@ -2268,7 +2679,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <hr />
 <p><em>首发版本覆盖了当前已验证的全部操作。随着软件重构（P1）推进会再版。</em></p>
 <hr />
-<h2 id="_40">第二部分 · 硬件规格</h2>
+<h2 id="_44">第二部分 · 硬件规格</h2>
 <blockquote>
 <p>2026-09-20 · 数据来源标注：<strong>【实测】</strong>连机读取 / <strong>【工程】</strong>源码或工程文件 / <strong>【用户】</strong>用户提供 / <strong>【手册】</strong>厂商文档
 原始记录：<code>现场验证_仪器体检与基准_2026-09-20.txt</code>、<code>现场验证_SR430_GPIB实测_2026-09-20.txt</code>、<code>总检原始输出.txt</code></p>
@@ -2364,7 +2775,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 </tr>
 </tbody>
 </table>
-<h4 id="_41">光栅</h4>
+<h4 id="_45">光栅</h4>
 <table>
 <thead>
 <tr>
@@ -3103,7 +3514,7 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 </tr>
 </tbody>
 </table>
-<h4 id="_42">时间分辨指标</h4>
+<h4 id="_46">时间分辨指标</h4>
 <table>
 <thead>
 <tr>
@@ -3689,19 +4100,19 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 </tbody>
 </table>
 <hr />
-<h4 id="_43">结论</h4>
+<h4 id="_47">结论</h4>
 <p><strong>单色仪与 SR430 两条链路均已连机实测、规格完整</strong>：
 单色仪 = SR-500i-B1-R / 500 mm / SR-2357 / 2 片 1200 线光栅（300 + 850 nm）/ 1 片侧入电动狭缝 10 µm / 6 位滤光片轮 / 出口摆镜（侧出）；
 SR430 = SN 01108 / ver111 / <code>GPIB0::8::INSTR</code> / 工作参数已实测；
 PMT = Hamamatsu R928（SR-ASM-0047，No. 18001）；
 <strong>软件栈与四层驱动版本全部确认</strong>，唯一硬性约束是"FTDI 老驱动必须配合关闭内存完整性"。</p>
 <hr />
-<h2 id="_44">第三部分 · 软件（控制台程序）怎么用</h2>
+<h2 id="_48">第三部分 · 软件（控制台程序）怎么用</h2>
 <blockquote>
 <p>这一部分是<strong>操作视角</strong>：怎么启动、界面哪页干啥、怎么自检、数据落在哪。
 技术细节（架构、模块职责、目录结构、打包）见同目录的 <strong><code>程序说明.md</code></strong>。</p>
 </blockquote>
-<h3 id="_45">一、程序是什么</h3>
+<h3 id="_49">一、程序是什么</h3>
 <figure>
 <svg viewBox="0 0 680 426" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>界面跑在 64 位 Python，后端跑在自带的 32 位 Python，中间用本机 TCP 通信；两侧不能互相 import。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
 <rect x="40" y="20" width="600" height="118" rx="12" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
@@ -3738,7 +4149,7 @@ PMT = Hamamatsu R928（SR-ASM-0047，No. 18001）；
 <tr>
 <td>图形界面（GUI）</td>
 <td>64 位 Python 3.13</td>
-<td>你看到的窗口：5 个标签页、曲线、日志</td>
+<td>你看到的窗口：左侧 6 个阶段 + 11 个页签、曲线、日志</td>
 </tr>
 <tr>
 <td>后端（daemon + worker）</td>
@@ -3753,7 +4164,7 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 <blockquote>
 <p>⚠️ <strong>铁律：两侧不能互相 import 代码。</strong> 位数不同，import 过去必炸。</p>
 </blockquote>
-<h3 id="_46">二、三种启动方式</h3>
+<h3 id="_50">二、三种启动方式</h3>
 <table>
 <thead>
 <tr>
@@ -3793,64 +4204,90 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 <blockquote>
 <p>💡 日常最省事：<strong>只双击 <code>RUN_SPECTRO_GUI.bat</code></strong>，其余都不用管。</p>
 </blockquote>
-<h3 id="_47">三、界面：按用途分三组</h3>
+<h3 id="_51">三、界面：左侧阶段列（按现场流程）</h3>
 <figure>
-<svg viewBox="0 0 680 584" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>界面先选组（实验采集 / 仪器调试 / 数据与维护），再选页。实验采集组第一页是采集模式，用来登记接线方式。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
-<rect x="40" y="20" width="600" height="30" rx="8" fill="#185FA5" stroke="#185FA5" stroke-width="0.5"/>
-  <text x="56" y="35" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#FFFFFF" dominant-baseline="central">实验采集</text>
-  <text x="150" y="35" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#FFFFFF" dominant-baseline="central">产数据</text>
-  <rect x="52" y="56" width="576" height="44" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
-  <text x="70" y="78" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#0C447C" dominant-baseline="central">采集模式</text>
-  <text x="180" y="78" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">登记接线方式：触发 / 增压（决定数据能怎么用）</text>
-  <rect x="52" y="106" width="576" height="44" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
-  <text x="70" y="128" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#0C447C" dominant-baseline="central">波长扫描</text>
-  <text x="180" y="128" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">横轴 = 波长 nm，出一条光谱曲线</text>
-  <rect x="52" y="156" width="576" height="44" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
-  <text x="70" y="178" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#0C447C" dominant-baseline="central">时间扫描</text>
-  <text x="180" y="178" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">横轴 = 时间 s，看光强随时间的漂移</text>
-  <rect x="40" y="214" width="600" height="30" rx="8" fill="#534AB7" stroke="#534AB7" stroke-width="0.5"/>
-  <text x="56" y="229" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#FFFFFF" dominant-baseline="central">仪器调试</text>
-  <text x="150" y="229" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#FFFFFF" dominant-baseline="central">不产数据，只改仪器状态</text>
-  <rect x="52" y="250" width="576" height="44" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
-  <text x="70" y="272" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#3C3489" dominant-baseline="central">连接与高压</text>
-  <text x="180" y="272" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">连接仪器 / 例行检查 / PMT 高压</text>
-  <rect x="52" y="300" width="576" height="44" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
-  <text x="70" y="322" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#3C3489" dominant-baseline="central">单色仪与光路</text>
-  <text x="180" y="322" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">波长 狭缝 光栅 滤光片 + 光路监测 / 标定</text>
-  <rect x="52" y="350" width="576" height="44" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
-  <text x="70" y="372" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#3C3489" dominant-baseline="central">SR430 配置</text>
-  <text x="180" y="372" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">采集时序 / 触发 / 鉴别电平 / AUX 输出</text>
-  <rect x="40" y="408" width="600" height="30" rx="8" fill="#5F5E5A" stroke="#5F5E5A" stroke-width="0.5"/>
-  <text x="56" y="423" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#FFFFFF" dominant-baseline="central">数据与维护</text>
-  <text x="150" y="423" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#FFFFFF" dominant-baseline="central">装包 / 搬家 / 排障</text>
-  <rect x="52" y="444" width="576" height="44" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
-  <text x="70" y="466" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#2C2C2A" dominant-baseline="central">服务与配置</text>
-  <text x="180" y="466" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">常驻服务开关、配置导出 / 导入</text>
-  <rect x="52" y="494" width="576" height="44" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
-  <text x="70" y="516" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#2C2C2A" dominant-baseline="central">日志与诊断</text>
-  <text x="180" y="516" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" fill="#5F5E5A" dominant-baseline="central">打开日志与数据目录、看版本、清旧日志</text>
-  <text x="40" y="558" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#A32D2D">波长扫描与时间扫描不能同时跑：SR430 同一时刻只能被一个任务独占</text>
+<svg viewBox="0 0 680 366" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>左边一列是阶段，从上到下就是现场操作顺序：把仪器调好 → 登记接法 → 体检 → 采数据 → 导出 → 维护。点一个阶段，右边只显示这一步要用的页签。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="36" y="28" width="140" height="270" rx="10" fill="#F7F6F2" stroke="#E3E1DA" stroke-width="0.5"/>
+  <text x="44" y="22" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#5F5E5A">阶段列（按现场流程）</text>
+  <rect x="44" y="44" width="124" height="32" rx="8" fill="#185FA5" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="106" y="60" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">① 仪器模块</text>
+  <rect x="190" y="47" width="142" height="26" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="261" y="60" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#0C447C" text-anchor="middle" dominant-baseline="central">连接与高压</text>
+  <rect x="340" y="47" width="142" height="26" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="411" y="60" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#0C447C" text-anchor="middle" dominant-baseline="central">单色仪与光路</text>
+  <rect x="490" y="47" width="142" height="26" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="561" y="60" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#0C447C" text-anchor="middle" dominant-baseline="central">SR430 配置</text>
+  <rect x="44" y="88" width="124" height="32" rx="8" fill="#534AB7" stroke="#534AB7" stroke-width="0.5"/>
+  <text x="106" y="104" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">② 工作模式</text>
+  <rect x="190" y="91" width="142" height="26" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+  <text x="261" y="104" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#3C3489" text-anchor="middle" dominant-baseline="central">工作模式</text>
+  <rect x="44" y="132" width="124" height="32" rx="8" fill="#854F0B" stroke="#854F0B" stroke-width="0.5"/>
+  <text x="106" y="148" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">③ 体检</text>
+  <rect x="190" y="135" width="142" height="26" rx="8" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+  <text x="261" y="148" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#633806" text-anchor="middle" dominant-baseline="central">体检</text>
+  <rect x="44" y="176" width="124" height="32" rx="8" fill="#3B6D11" stroke="#3B6D11" stroke-width="0.5"/>
+  <text x="106" y="192" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">④ 采集任务</text>
+  <rect x="190" y="179" width="142" height="26" rx="8" fill="#EAF3DE" stroke="#3B6D11" stroke-width="0.5"/>
+  <text x="261" y="192" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#27500A" text-anchor="middle" dominant-baseline="central">波长扫描</text>
+  <rect x="340" y="179" width="142" height="26" rx="8" fill="#EAF3DE" stroke="#3B6D11" stroke-width="0.5"/>
+  <text x="411" y="192" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#27500A" text-anchor="middle" dominant-baseline="central">时间扫描</text>
+  <rect x="490" y="179" width="142" height="26" rx="8" fill="#EAF3DE" stroke="#3B6D11" stroke-width="0.5"/>
+  <text x="561" y="192" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#27500A" text-anchor="middle" dominant-baseline="central">光路监测</text>
+  <rect x="44" y="220" width="124" height="32" rx="8" fill="#185FA5" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="106" y="236" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">⑤ 导出数据</text>
+  <rect x="190" y="223" width="142" height="26" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="261" y="236" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#0C447C" text-anchor="middle" dominant-baseline="central">导出</text>
+  <rect x="44" y="264" width="124" height="32" rx="8" fill="#5F5E5A" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="106" y="280" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">⑥ 说明与维护</text>
+  <rect x="190" y="267" width="142" height="26" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="261" y="280" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#2C2C2A" text-anchor="middle" dominant-baseline="central">服务与配置</text>
+  <rect x="340" y="267" width="142" height="26" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="411" y="280" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#2C2C2A" text-anchor="middle" dominant-baseline="central">日志与诊断</text>
+  <text x="40" y="322" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#5F5E5A">切阶段只换页签：不丢参数、不打断正在跑的任务</text>
+  <text x="40" y="342" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#A32D2D">「波长扫描」与「时间扫描」不能同时跑：SR430 同一时刻只能被一个任务独占</text>
 </svg>
-<figcaption>界面：按用途分三组</figcaption>
+<figcaption>界面：左侧 6 阶段列 + 11 个页签</figcaption>
 </figure>
 
-<p>上方一行是<strong>组按钮</strong>，点哪个组，下面页签就换成那一组 —— 采谱的归采谱、调仪器的归调仪器，不用在 8 个页签里翻。</p>
+<p>左边一列是<strong>阶段</strong>，从上到下就是现场操作顺序：先把仪器调好 → 登记接法 → 体检 → 采数据 → 导出 → 维护。
+点一个阶段，右边页签只显示这一步要用的页；<strong>切阶段不丢参数、也不打断正在跑的任务</strong>。
+屏幕较矮时，参数区 / 单色仪页可以上下滚动；<strong>开始/停止按钮与曲线固定在可见位置</strong>。</p>
 <table>
 <thead>
 <tr>
-<th>组</th>
+<th>阶段</th>
 <th>页签</th>
 <th>干什么</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>① 实验采集</strong></td>
-<td>采集模式</td>
-<td>★ 登记<strong>接线方式</strong>：触发方式（模式 B 内部自触发 / 模式 A 外部 TTL）与增压方式（Remote 程序控压 / Local 手动）。见下节</td>
+<td><strong>① 仪器模块</strong></td>
+<td>连接与高压</td>
+<td>连接仪器、例行检查、PMT 高压（<strong>不产数据，只改仪器状态</strong>）</td>
 </tr>
 <tr>
 <td></td>
+<td>单色仪与光路</td>
+<td>波长/狭缝/光栅/滤光片 + 波长标定 / 光路快检</td>
+</tr>
+<tr>
+<td></td>
+<td>SR430 配置</td>
+<td>采集时序、触发与鉴别电平、AUX 输出（<strong>防呆核心，改错会出事故</strong>）</td>
+</tr>
+<tr>
+<td><strong>② 工作模式</strong></td>
+<td>工作模式</td>
+<td>★ 登记<strong>接线方式</strong>：触发方式（模式 B 内部自触发 / 模式 A 外部 TTL）与增压方式（Remote 程序控压 / Local 手动）。见下节</td>
+</tr>
+<tr>
+<td><strong>③ 体检</strong></td>
+<td>体检</td>
+<td>控制 / 数据 / 光路 / 校准 四维；一键体检 = 自检 + 链路，光路快检单独点；<strong>只出报告，不阻断采集</strong></td>
+</tr>
+<tr>
+<td><strong>④ 采集任务</strong></td>
 <td>波长扫描</td>
 <td>波长扫描（x 轴 = <strong>波长 nm</strong>），出一条光谱曲线</td>
 </tr>
@@ -3860,22 +4297,17 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 <td>波长不动，看光强随<strong>时间</strong>怎么变（x 轴 = <strong>时间 s</strong>）</td>
 </tr>
 <tr>
-<td><strong>② 仪器调试</strong></td>
-<td>连接与高压</td>
-<td>连接仪器、例行检查、PMT 高压（<strong>不产数据，只改仪器状态</strong>）</td>
-</tr>
-<tr>
 <td></td>
-<td>单色仪与光路</td>
-<td>波长/狭缝/光栅/滤光片 + 光路监测、波长标定、暗本底测量</td>
+<td>光路监测</td>
+<td>连续采样看稳定性；监测曲线与时间扫描互不覆盖</td>
 </tr>
 <tr>
-<td></td>
-<td>SR430 配置</td>
-<td>采集时序、触发与鉴别电平、AUX 输出（<strong>防呆核心，改错会出事故</strong>）</td>
+<td><strong>⑤ 导出数据</strong></td>
+<td>导出</td>
+<td>选数据类型 → 导出全套 / 单件另存 / 补导出缺件</td>
 </tr>
 <tr>
-<td><strong>③ 数据与维护</strong></td>
+<td><strong>⑥ 说明与维护</strong></td>
 <td>服务与配置</td>
 <td>常驻服务开关、配置导出/导入（换机器前先做这个）</td>
 </tr>
@@ -3888,6 +4320,10 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 </table>
 <blockquote>
 <p>⚠️ 「波长扫描」与「时间扫描」<strong>不能同时跑</strong> —— SR430 同一时刻只能被一个任务独占，程序会自动拦。</p>
+<p><strong>左侧的灯怎么看</strong>：● 绿 = 已就绪 / 有数据；○ 灰 = 未就绪 / 暂无数据；
+⚠ 橙 = 配置不完整（如 Local 未登记实际高压）；— 灰 = 没有"就绪"概念（维护）；
+红 = 明确断开或异常。灯只反映事实，<strong>不拦任何操作</strong>；点一个阶段后，列底部会写出
+该阶段的一句话状态。</p>
 </blockquote>
 <h3 id="b">三b、接线方式：先登记，再采集</h3>
 <p>同一套仪器能接成几种线，而<strong>接法决定这份数据能怎么用</strong>，所以必须先登记：</p>
@@ -3918,7 +4354,7 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 <tr>
 <td></td>
 <td>Local · 面板电位器手动</td>
-<td>程序<strong>读不到也设不动</strong>高压 ⇒ 数据头里的 HV 只是残留值、<strong>不可信</strong>；「升到 −1000 V / 高压归零」两个按钮会置灰（不给你按不动的假按钮）</td>
+<td>程序<strong>读不到也设不动</strong>高压 ⇒ 高压必须去「工作模式」页<strong>手工登记面板读数</strong>。登记了：数据头 HV 写「人工登记值（非在线读取）」，体检按登记值判工作点；没登记：数据头 HV 写「不可信」，体检报「未登记」。<strong>任何情况下都不拿 AUX2 的残留 0 V 冒充实际高压</strong>。「升到 −1000 V / 高压归零」两个按钮会置灰（不给你按不动的假按钮）</td>
 </tr>
 </tbody>
 </table>
@@ -3927,7 +4363,7 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 <blockquote>
 <p>⚠️ 触发输入耐压只有 <strong>15 V</strong> —— 外部触发信号接错（例如误接电源输出）会烧输入级。</p>
 </blockquote>
-<h3 id="_48">四、一键自检（改程序后 / 换机器后必跑）</h3>
+<h3 id="_52">四、一键自检（改程序后 / 换机器后必跑）</h3>
 <p>双击 <strong><code>SELFTEST.bat</code></strong>（发布包内）就行 —— 它把下面 <strong>6 项</strong>串起来跑，全绿才算没问题。
 要在工作区手动逐条跑，命令是：</p>
 <pre><code># ①②③⑤ 用**带 tkinter 的 64 位 Python** 跑（界面同一个解释器）
@@ -3985,7 +4421,70 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <p>✅ <strong>发布包已验证</strong>：把整个包搬到别的路径后跑里面的 <code>SELFTEST.bat</code>，六项全过、输出
 <code>[OK] ALL PASSED</code> —— 说明它<strong>不依赖原来那个工作区目录</strong>，拷到哪都能跑。</p>
 </blockquote>
-<h3 id="_49">五、数据落在哪</h3>
+<h3 id="b_1">四b、仪器链路自检（为什么一点计数都没有）</h3>
+<p>界面上的「触发链路自检」（旧入口在「连接与高压」页，也可从「体检 → 仅链路」进）会按顺序跑：
+① 高压 → ② 采集参数 → ③ AUX1 写读 → ④ 上膛触发（连试 3 次）→ ⑤ 计数。</p>
+<ul>
+<li><strong><code>MCSS? = 0</code> 才是空闲</strong>；<code>MCSS? = 1</code> 表示 SR430 还在"忙碌/扫描中"。自检会先发
+  <code>PAUS</code> + <code>AUX1 0</code> 解卡；仍解不开会直接停住，提示先跑 <code>UNSTICK_SR430.bat</code>
+  或给 SR430 断电重启 —— <strong>这时先别换 BNC 线</strong>。</li>
+<li><strong><code>ERRS? = 64</code> 是 bit6 Rate Error</strong>（触发在上一条记录还没采完时到达）。用 AUX
+  软触发时本来就可能偶发，<strong>单这一位不算链路故障</strong>；其他位才是 SR430 错误。</li>
+<li><strong><code>SCAN?</code> = 自上次 <code>CLRS</code> 起已累加条数</strong>。自检会先 <code>CLRS</code> 把基线打到 0，
+  日志写成「清零后 0 → 1」；旧版拿"进采集前 vs 结束后"相减，上一轮残留的 1
+  会把本次新采的 1 抵消掉，误报"触发没有到达"（2026-10-23 现场已修）。</li>
+<li>解卡且 <code>MCSS?=0</code> 后仍然 <code>SCAN?</code> 不增长，再按顺序查：① AUX1（后面板）→ TRIGGER
+  （前面板）那根 BNC 短线是否在位/插到底；② TRIGGER 是否只接一个源（T 形三通/
+  并接放电电源触发线会把电平顶歪）；③ 换线/换口。必要时用万用表量 AUX1 芯线
+  （黑笔外壳、红笔芯线）。</li>
+<li><strong>高压 0 V 时触发链路仍可自检</strong>，但计数没有意义；要测计数先把高压加到 −1000 V。
+  体检里高压只算【控制】维度的一项，不重复计进链路异常；此时链路结论写
+  「链路通（高压不在工作点，计数无意义）」。</li>
+<li><strong>增压方式 = Local（面板电位器手动）时，程序读不到高压</strong>：体检 / 链路自检 /
+  顶部高压灯一律以「工作模式」页登记的<strong>面板读数</strong>为准，并标「人工输入，非在线读取」；
+  未登记会明确提示（此时数据头里的 HV 不可信）。<strong>不会再拿 AUX2 的 0 V 冒充实际高压。</strong></li>
+</ul>
+<blockquote>
+<p>数据来源：哪些是联机读的、哪些必须人工填</p>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>联机可读</th>
+<th>人工登记</th>
+<th>读不到时</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PMT 高压</td>
+<td>Remote：AUX2</td>
+<td>Local：面板读数</td>
+<td>显示「未知 / 未登记」，不写 0 V</td>
+</tr>
+<tr>
+<td>出口缝</td>
+<td>—</td>
+<td>螺旋刻度原值</td>
+<td>体检提示未登记</td>
+</tr>
+<tr>
+<td>触发 / 增压方式</td>
+<td>—</td>
+<td>接线选择</td>
+<td>默认 B / Remote，非法值不启动</td>
+</tr>
+<tr>
+<td>SR430 参数、光栅/波长/滤光片/摆镜/入缝</td>
+<td>是</td>
+<td>—</td>
+<td>未判定</td>
+</tr>
+</tbody>
+</table>
+<p>一句话：<strong>先看 <code>MCSS</code>，再看 <code>ERRS</code> bit6，再看高压来源（Remote 在线 / Local 登记），最后才怀疑线。</strong></p>
+</blockquote>
+<h3 id="_53">五、数据落在哪</h3>
 <table>
 <thead>
 <tr>
@@ -4045,7 +4544,7 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <p>⚠️ 模式 B（内部触发）没有绝对零点 —— 这份数据可以比较<strong>相对</strong>时间，
 <strong>不能据此下寿命结论</strong>。默认关闭（300 点约 3 MB，比汇总 CSV 大两个量级）。</p>
 </blockquote>
-<h3 id="_50">六、换机器 / 重装前：先把配置导出来</h3>
+<h3 id="_54">六、换机器 / 重装前：先把配置导出来</h3>
 <p><strong>「统一管理」页 →「服务与配置」→「导出配置…」</strong></p>
 <p>它把三份<strong>实测产出的本地状态</strong>打包成<strong>一个 JSON 文件</strong>：</p>
 <table>
@@ -4083,7 +4582,7 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 ③列出包内子目录并打开文件夹。<strong>它自己不删任何东西</strong> ——
 <code>现场验证_SR430快照\</code> 里的测量结果要你自己决定留不留。
 NI-488.2 / FTDI 驱动 / 64 位 Python 是系统级的，<strong>不用卸</strong>。</p>
-<h3 id="_51">七、出图</h3>
+<h3 id="_55">七、出图</h3>
 <pre><code>&lt;隔离环境python&gt; tools\plot_spectrum.py --latest            # 画最近一条谱
 &lt;隔离环境python&gt; tools\plot_spectrum.py --latest --log       # 纵轴取对数（强弱差很大时用）
 </code></pre>

@@ -218,49 +218,52 @@ def _arch():
                '界面跑在 64 位 Python，后端跑在自带的 32 位 Python，中间用本机 TCP 通信；两侧不能互相 import。')
 
 
-# ================================================================ 图 6 界面分组
-# ★ 2026-10-08：原来画的是"5 个页签平铺"，界面改成**按用途分三组**后这张图就过时了 ——
-#   留着旧图比没图更糟（人会照着图去找一个已经不存在的页签）。所以整张重画。
+# ================================================================ 图 6 界面结构
+# ★ 2026-10-23：界面从"按用途分三组"改成**左侧 6 阶段列 + 11 个页签**
+#   （rc25–rc29 阶段化导航）⇒ 旧图画的是已经不存在的分组，整张重画。
+#   画法：左边一列阶段（按现场流程），右边一行行摆该阶段的页签。
 def _tabs():
     b = []
-    groups = [
-        ('实验采集', '产数据', C['blue'],
-         [('采集模式', '登记接线方式：触发 / 增压（决定数据能怎么用）'),
-          ('波长扫描', '横轴 = 波长 nm，出一条光谱曲线'),
-          ('时间扫描', '横轴 = 时间 s，看光强随时间的漂移')]),
-        ('仪器调试', '不产数据，只改仪器状态', C['purple'],
-         [('连接与高压', '连接仪器 / 例行检查 / PMT 高压'),
-          ('单色仪与光路', '波长 狭缝 光栅 滤光片 + 光路监测 / 标定'),
-          ('SR430 配置', '采集时序 / 触发 / 鉴别电平 / AUX 输出')]),
-        ('数据与维护', '装包 / 搬家 / 排障', C['gray'],
-         [('服务与配置', '常驻服务开关、配置导出 / 导入'),
-          ('日志与诊断', '打开日志与数据目录、看版本、清旧日志')]),
+    stages = [
+        ('① 仪器模块', 'blue', ['连接与高压', '单色仪与光路', 'SR430 配置']),
+        ('② 工作模式', 'purple', ['工作模式']),
+        ('③ 体检', 'amber', ['体检']),
+        ('④ 采集任务', 'green', ['波长扫描', '时间扫描', '光路监测']),
+        ('⑤ 导出数据', 'blue', ['导出']),
+        ('⑥ 说明与维护', 'gray', ['服务与配置', '日志与诊断']),
     ]
-    y = 20
-    for gname, ghint, col, pages in groups:
-        # 组标题条
-        b.append('<rect x="40" y="%d" width="600" height="30" rx="8" fill="%s" stroke="%s" stroke-width="0.5"/>'
-                 % (y, col[2], col[2]))
-        b.append('<text x="56" y="%d" font-family="%s" font-size="14" font-weight="500" fill="#FFFFFF" '
-                 'dominant-baseline="central">%s</text>' % (y + 15, FONT, gname))
-        b.append('<text x="150" y="%d" font-family="%s" font-size="12" fill="#FFFFFF" '
-                 'dominant-baseline="central">%s</text>' % (y + 15, FONT, ghint))
-        y += 30 + 6
-        for pname, pdesc in pages:
-            h = 44
-            b.append('<rect x="52" y="%d" width="576" height="%d" rx="8" fill="%s" stroke="%s" stroke-width="0.5"/>'
-                     % (y, h, col[0], col[2]))
-            b.append('<text x="70" y="%d" font-family="%s" font-size="13" font-weight="500" fill="%s" '
-                     'dominant-baseline="central">%s</text>' % (y + h // 2, FONT, col[3], pname))
-            b.append('<text x="180" y="%d" font-family="%s" font-size="12" fill="#5F5E5A" '
-                     'dominant-baseline="central">%s</text>' % (y + h // 2, FONT, pdesc))
-            y += h + 6
-        y += 8
-    b.append(_txt(40, y + 6, '波长扫描与时间扫描不能同时跑：SR430 同一时刻只能被一个任务独占',
+    y0 = 44
+    row = 44
+    chip_w, chip_h, gap = 142, 26, 8
+    x_chip = 190
+
+    b.append('<rect x="36" y="28" width="140" height="%d" rx="10" fill="#F7F6F2" '
+             'stroke="#E3E1DA" stroke-width="0.5"/>' % (row * len(stages) + 6))
+    b.append(_txt(44, 22, '阶段列（按现场流程）', 12, '#5F5E5A'))
+
+    for i, (sname, ckey, tabs) in enumerate(stages):
+        col = C[ckey]
+        y = y0 + i * row
+        b.append('<rect x="44" y="%d" width="124" height="32" rx="8" fill="%s" stroke="%s" '
+                 'stroke-width="0.5"/>' % (y, col[2], col[2]))
+        b.append('<text x="106" y="%d" font-family="%s" font-size="13" font-weight="500" fill="#FFFFFF" '
+                 'text-anchor="middle" dominant-baseline="central">%s</text>'
+                 % (y + 16, FONT, sname))
+        for j, tab in enumerate(tabs):
+            x = x_chip + j * (chip_w + gap)
+            b.append('<rect x="%d" y="%d" width="%d" height="%d" rx="8" fill="%s" stroke="%s" '
+                     'stroke-width="0.5"/>' % (x, y + 3, chip_w, chip_h, col[0], col[2]))
+            b.append('<text x="%d" y="%d" font-family="%s" font-size="12" font-weight="500" fill="%s" '
+                     'text-anchor="middle" dominant-baseline="central">%s</text>'
+                     % (x + chip_w // 2, y + 3 + chip_h // 2, FONT, col[3], tab))
+
+    yb = y0 + row * len(stages) + 14
+    b.append(_txt(40, yb, '切阶段只换页签：不丢参数、不打断正在跑的任务', 12, '#5F5E5A'))
+    b.append(_txt(40, yb + 20, '「波长扫描」与「时间扫描」不能同时跑：SR430 同一时刻只能被一个任务独占',
                   12, '#A32D2D'))
-    return svg('\n  '.join(b), y + 32, '界面：按用途分三组',
-               '界面先选组（实验采集 / 仪器调试 / 数据与维护），再选页。'
-               '实验采集组第一页是采集模式，用来登记接线方式。')
+    return svg('\n  '.join(b), yb + 44, '界面：左侧 6 阶段列 + 11 个页签',
+               '左边一列是阶段，从上到下就是现场操作顺序：把仪器调好 → 登记接法 → 体检 → '
+               '采数据 → 导出 → 维护。点一个阶段，右边只显示这一步要用的页签。')
 
 
 FIGURES = {
@@ -269,7 +272,7 @@ FIGURES = {
     'aux':   ('AUX1 / AUX2 接法：接错会烧 PMT', _aux),
     'scan':  ('该用哪种扫描', _scan),
     'arch':  ('软件架构：为什么是两个进程', _arch),
-    'tabs':  ('界面：按用途分三组', _tabs),
+    'tabs':  ('界面：左侧 6 阶段列 + 11 个页签', _tabs),
 }
 
 # 注入表：(分块, 锚点标题, 'head'|'tail', [(小标题 or None, 图 key)])
@@ -282,7 +285,7 @@ INJECT = [
     ('01_操作.md', '### 七之三、SR430 配置面板与 AUX 输出（改错会出事故）', 'head',
      [('★ AUX1 / AUX2 接法：接错会烧 PMT', 'aux')]),
     ('03_程序怎么用.md', '### 一、程序是什么', 'head', [(None, 'arch')]),
-    ('03_程序怎么用.md', '### 三、界面：按用途分三组', 'head', [(None, 'tabs')]),
+    ('03_程序怎么用.md', '### 三、界面：左侧阶段列（按现场流程）', 'head', [(None, 'tabs')]),
 ]
 
 
