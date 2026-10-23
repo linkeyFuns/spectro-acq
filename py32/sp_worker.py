@@ -1597,8 +1597,9 @@ class Worker:
                    'ok': '✅ 工作点',
                    'off_point': '⚠ 偏离工作点（−1000 V ±120）→ 计数率与其他次不可比'}[_st_hv]
         emit({'t': 'log', 'msg': '① PMT 高压 = %.0f V %s' % (hv, _sfx_hv)})
-        if not hv_ok:
-            bad += 1
+        # ★ 2026-10-23：高压不算"链路异常" —— 它是【控制】维度的独立体检项，
+        #   在这里再计一次会让报告把同一件事报成两处异常。这里只作为
+        #   计数结论的前提条件（没高压 ⇒ 0 计数没有意义）。
 
         # ---------- ② 采集参数 ----------
         std = [('OUTP?', '输出接口(必须 1 = GPIB)', 1), ('TRLV?', '触发电平', -0.2),
@@ -1746,6 +1747,9 @@ class Worker:
             elif tot > 0:
                 emit({'t': 'log', 'msg': '⑤ 计到 %d cnts（%.1f cps）✅ —— 计数链路通'
                       % (tot, cps)})
+            elif trig_ok and not hv_ok:
+                emit({'t': 'log', 'msg': '⑤ 本次 0 计数「不作为结论」 —— 高压未加'
+                                         '（先「升到 −1000 V」再看）'})
             elif trig_ok:
                 emit({'t': 'issue',
                       'msg': '⑤ 触发正常但一个计数都没有 ⇒ 问题在光路 / 探头一侧：'
@@ -1757,12 +1761,20 @@ class Worker:
                 emit({'t': 'log', 'msg': '⑤ 本次 0 计数「不作为结论」 —— '
                                          '触发都没到，先把 ④ 解决'})
 
-        _why = (u'全通' if bad == 0 else
-                (u'触发未被接受' if not trig_ok else
-                 (u'高压不在工作点' if not hv_ok else u'有异常')))
+        if bad:
+            _why = u'触发未被接受' if not trig_ok else u'有异常'
+        elif not hv_ok:
+            _why = u'链路通；高压未加（计数无意义，见【控制】高压）'
+        else:
+            _why = u'全通'
         emit({'t': 'summary', 'ok': bad == 0, 'n': bad, 'why': _why})
-        emit({'t': 'log', 'msg': '链路自检结论：%s'
-              % ('全通 ✅' if bad == 0 else '有 %d 项异常（见上）' % bad)})
+        if bad == 0 and hv_ok:
+            _concl = u'全通 ✅'
+        elif bad == 0:
+            _concl = u'链路通（高压未加，计数无意义）'
+        else:
+            _concl = u'有 %d 项异常（见上）' % bad
+        emit({'t': 'log', 'msg': '链路自检结论：%s' % _concl})
         if not trig_ok:
             emit({'t': 'log', 'msg': '提示：要确认 AUX1 口本身有没有输出，跑「AUX1 电平测试」'
                                      '（RUN_GRATING_FILTER_CHECK.bat 菜单 4），'

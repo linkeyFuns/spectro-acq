@@ -976,8 +976,9 @@ def _chain_item(st):
     _n = int(_c.get('n') or 0)
     _why = _c.get('why') or u''
     _note = u'明细来自链路自检文本日志（本期未结构化）'
-    if _why:
-        _note = u'原因：%s；%s' % (_why, _note)
+    if _why and _why != u'全通':
+        # 通过时 why 可能是"链路通；高压未加"这类说明 —— 别写成"原因"
+        _note = (u'说明：%s；%s' if _ok else u'原因：%s；%s') % (_why, _note)
     return CheckItem(
         'data.chain', 'data', u'触发链路自检', u'全通',
         (u'全通' if _ok else u'%d 项异常' % _n), _ok,

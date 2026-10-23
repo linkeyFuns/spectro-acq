@@ -1291,6 +1291,35 @@ def main():
                   u'清零后 0 → 1' in j11, j11[:200])
             check('12h ⑤ 不再报"自相矛盾"', u'自相矛盾' not in j11, j11[:200])
 
+            # 12i 高压未加：链路本身通 ⇒ 不计入链路异常（高压归【控制】维度，
+            #     否则体检报告会把"高压 0 V"报成两个异常）
+            f12 = FakeInstrument()
+            f12.aux2 = 0.0          # 高压 0 V
+
+            def _rc_ok3(**kw):
+                f12.scan_count += 1
+                return 1234.0, 1656000
+            w12, msgs12, s12 = run_chain(f12, _rc_ok3)
+            j12 = ' | '.join(msgs12)
+            check('12i 高压未加不计入链路异常（避免与【控制】高压重复）',
+                  s12.get('ok') is True and s12.get('n') == 0, str(s12))
+            check('12i 结论写明"链路通（高压未加）"',
+                  u'链路通' in j12 and u'高压未加' in j12, j12[-160:])
+
+            # 12j 高压未加 + 0 计数 → 不许归因光路 / PMT
+            f13 = FakeInstrument()
+            f13.aux2 = 0.0
+
+            def _rc_zero2(**kw):
+                f13.scan_count += 1
+                return 0.0, 0
+            w13, msgs13, s13 = run_chain(f13, _rc_zero2)
+            j13 = ' | '.join(msgs13)
+            check('12j 高压未加 + 0 计数 → 不归因光路，标注不作为结论',
+                  u'问题在光路' not in j13 and u'不作为结论' in j13, j13[-200:])
+            check('12j summary 仍判链路通（ok=True，n=0）',
+                  s13.get('ok') is True and s13.get('n') == 0, str(s13))
+
             # ---------------------------------------------------------------
             # [13] 验证工具的前置闸门：**没有计数就不许给结论**
             #      ★ 2026-09-27 现场：触发断了，G1/G2 都测到 0，工具仍打印出
