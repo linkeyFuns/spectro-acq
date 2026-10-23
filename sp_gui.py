@@ -387,6 +387,29 @@ def _hv_meta_text(m):
     return u'未记录（见 CSV 头 HV=…）'
 
 
+def _trig_meta_text(m):
+    """任务 meta → 触发方式显示口径（来源写清楚：内部自触发 / 外部 TTL）。
+
+    ★ 2026-10-23：摘要里原来写死「模式 B」—— 模式 A（外部 TTL）下会给出
+      相反的结论（模式 A 的 t=0 恰恰有物理意义）。判据取本次实际触发方式。
+    """
+    _t = (m.get('trig_mode') or '').strip().upper()
+    if _t == 'A':
+        return u'外部 TTL 边沿触发（模式 A，t=0 有物理意义）'
+    if _t == 'B':
+        return u'内部 AUX1 自触发（模式 B，t=0 无物理零点）'
+    return u'未记录（见 CSV 头 触发模式=…）'
+
+
+def _trig_axis_note(mode):
+    """触发方式 → 摘要里那句"时间轴能不能用"（模式 A / B 口径相反）。"""
+    if (mode or '').strip().upper() == 'A':
+        return [u'· 模式 A（外部 TTL 边沿触发）⇒ 每点的 t=0 来自外部触发源，',
+                u'  有物理意义；本结果可讨论时间分辨问题。']
+    return [u'· 模式 B（内部 AUX1 自触发）⇒ 每点各自从自己的触发沿起算，',
+            u'  时间轴无物理零点，不可用于寿命或时间分辨结论。']
+
+
 def hgcheck_cmd(lines, span=0.8, step=0.05, nrec=1, hv_manual=None):
     """拼 `hgcheck` 命令串（抽成纯函数是为了能单测，见 gui_smoke）。
 
@@ -2386,8 +2409,9 @@ class App:
           曲线绘制两者共用一份代码（_build_curve / _curve_redraw 的 src 参数）。
 
         ★ 时间轴口径必须写在界面上：
-          触发仍是模式 B（内部 AUX1），点与点之间没有物理时间零点，
-          所以只能看秒级以上的慢变化，不能拿去做寿命/时间分辨。
+          模式 B（内部 AUX1）下点与点之间没有物理时间零点，
+          所以只能看秒级以上的慢变化，不能拿去做寿命/时间分辨；
+          模式 A（外部 TTL）下 t=0 有物理意义。
         """
         box = tk.Frame(self.tab_tscan, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
@@ -3489,6 +3513,9 @@ class App:
                 else u'Local 手动增压，未登记实际高压（程序读不到，不可信）'
         else:
             hv_txt = u'Remote 程序控压（SR430 AUX2 → PMT 高压）'
+        # ★ 2026-10-23：时间轴那句按**实际触发方式**写 —— 模式 A 有物理零点，
+        #   写死模式 B 会给出相反结论。
+        _axis = _trig_axis_note(_tm)
         lines = [
             u'光路监测摘要',
             u'生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -3498,8 +3525,7 @@ class App:
             if self._mon_wl else u'波长    ：未知（后端未回报，见输出目录里的原始记录）',
             u'采集窗  ：BWTH=%d（窗 %.3f s，1024 × %.5f ms）'
             % (self.cur_bwth, self.rec_window, self.rec_window * 1000.0 / NBINS),
-            u'触发    ：模式 %s（内部 AUX1）—— 时间轴无物理零点'
-            % (_tm if _tm in ('A', 'B') else 'B'),
+            u'触发    ：%s' % _trig_meta_text({'trig_mode': _tm}),
             u'高压    ：%s' % hv_txt,
             u'',
             u'— 稳定性结果 —',
@@ -3518,8 +3544,7 @@ class App:
             u'· cps = 全部 1024 个 bin 之和 ÷ 活时间；「未扣暗本底」（原始计数率）。',
             u'· 活时间 = 1024 × T_BIN；BWTH=%d 时窗口 %.3f s。'
             % (self.cur_bwth, self.rec_window),
-            u'· 模式 B（内部 AUX1）⇒ 点与点之间没有物理时间零点，',
-            u'  只能看秒级以上的慢变化，不可用于寿命或时间分辨。',
+            *_axis,
             u'· 强度只在进光固定的前提下可跨次比较（光纤必须夹持，不能手持）。',
             u'· 本摘要由界面收到的读数现算生成，与曲线、导出的 CSV 完全一致；',
             u'  后端另有一份逐点原始记录 monitor_*.csv（在输出目录里）。',
@@ -3532,6 +3557,8 @@ class App:
     def _tscan_summary_text(self, m):
         """时间扫描摘要：关注稳定性指标（均值 / CV / 漂移 / 斜率），不是峰位。"""
         ab = '（已中止）' if m.get('aborted') else ''
+        # ★ 2026-10-23：时间轴口径按**本次实际触发方式**写（模式 A / B 相反）。
+        _axis = _trig_axis_note(m.get('trig_mode'))
         lines = [
             '单波长时间扫描摘要%s' % ab,
             '生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -3542,6 +3569,7 @@ class App:
             '用时    ：%s' % _fmt_dur(m.get('elapsed_s', 0) or 0),
             '暗本底  ：%.0f cps' % (m.get('bg') or 0),
             '高压    ：%s' % _hv_meta_text(m),
+            '触发    ：%s' % _trig_meta_text(m),
             '',
             '— 稳定性结果 —',
             '均值    ：%.0f cps' % (m.get('mean') or 0),
@@ -3555,8 +3583,7 @@ class App:
             '— 口径说明 —',
             '· cps = 全部 1024 个 bin 之和 ÷ 活时间；活时间 = 1024 × T_BIN。',
             '· 首末各取 3 点求平均再比较，避免单点噪声把漂移算大。',
-            '· 触发为内部 AUX1（模式 B）⇒ 「点与点之间没有物理时间零点」，',
-            '  本结果只能用于秒级以上的漂移/稳定性，不可用于寿命或时间分辨。',
+            *_axis,
             '· 强度只在进光固定的前提下可跨次比较（光纤必须夹持，不能手持）。',
             '',
             '— 数据文件 —',
@@ -3610,6 +3637,7 @@ class App:
             '',
             '— 采集条件 —',
             '高压    ：%s' % _hvline,
+            '触发    ：%s' % _trig_meta_text(m),
             '光栅    ：%s' % _grline,
             '%s' % _bgline,
             '备注    ：%s' % (m.get('note') or '（无）'),
@@ -3641,8 +3669,7 @@ class App:
         lines += [
             u'· 曲线与峰值均为「%s」的计数率。'
             % (u'扣暗本底后' if (bg_mode and bg_mode != 'none' and bg) else u'未扣本底'),
-            u'· 模式 B（内部 AUX1 自触发）⇒ 每点各自从自己的触发沿起算，'
-            u'时间轴无物理零点，不可用于寿命或时间分辨结论。',
+            *_trig_axis_note(m.get('trig_mode')),
             u'· 强度只在进光固定的前提下可跨次比较（光纤必须夹持，不能手持）。',
             u'· 单色仪无阶次滤光片：短波强线会在 λ×2、λ×3 处出现「高阶鬼峰」，'
             u'长波段的峰要先辨阶次再当谱线用。',
@@ -3804,12 +3831,12 @@ class App:
             · 触发方式：模式 B（AUX1 内部自触发）的 t=0 由程序制造，**没有物理意义**
               ⇒ 只能看相对漂移，**不能据此下寿命结论**；模式 A 才有真实零点。
             · 增压方式：Remote 时高压经 AUX2 设定且可读回；Local（面板电位器）时
-              程序既读不到也设不动 ⇒ 数据头里的 HV 只是残留值，不可信。
+              程序既读不到也设不动 ⇒ 数据头里的 HV 只能来自人工登记（未登记就不写 HV）。
           两项程序都读不到（一个是时序内部选择、一个是机械拨杆）⇒ 只能人工登记，
           并写进每次采集的数据文件头（后端 sp_worker._meta_line 自动带上）。
 
-        ⚠ 截至 2026-10-08：采集路径只实现了模式 B；模式 A 在这里**只登记**，
-          真正接外部触发采集尚未上机验证 —— 界面写清楚，免人误以为能用。
+        ⚠ 截至 2026-10-20：模式 A 已进采集路径（不再发 AUX1 门控脉冲，改等外部
+          边沿），但**尚未上机验证** —— 界面写清楚，免人误以为已验证可用。
         """
         box = tk.Frame(self.tab_mode, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
@@ -5303,7 +5330,15 @@ class App:
 
     def _ev_summary(self, ev):
         """自检汇总"""
-        if ev['ok']:
+        # ★ 2026-10-23：ok 是**三态**（True 通过 / False 异常 / None 未判定）。
+        #   链路自检在模式 A（外部 TTL）下等不到外部触发时判**未判定** ——
+        #   那是"没测到"，不是"测出坏"。bool(None)=False 会把它变成异常，
+        #   于是界面报"发现 N 项问题"，用户去查错方向。
+        _ok = ev.get('ok')
+        if _ok is None:
+            self._log('⚠ 自检未判定（%s）—— 不是"测出问题"，是"没测到"'
+                      % (ev.get('why') or '见上方说明'), 'issue')
+        elif _ok:
             self._log('✅ 自检全绿，可以开工', 'ok')
             # ★ 把正常项汇总成一行**绿字**：这样即使明细是dev 级（默认隐藏），
             #   也能一眼看到"哪些项通过了"，与链路自检的观感统一。
@@ -5327,11 +5362,12 @@ class App:
         _done = None
         if self._health_active == 'check':
             self._health_ts['check'] = _now
-            self._health_check = {'ok': bool(ev.get('ok')),
+            self._health_check = {'ok': _ok,
                                   'n': int(ev.get('n') or 0), 'ts': _now}
             _done = 'check'
         elif self._health_active == 'chain':
-            self._health_chain = {'ok': bool(ev.get('ok')),
+            # ★ 保留 None（未判定）—— bool() 会把它压成 False（异常）
+            self._health_chain = {'ok': _ok,
                                   'n': int(ev.get('n') or 0),
                                   'why': ev.get('why') or '', 'ts': _now}
             self._health_ts['chain'] = _now
@@ -5695,7 +5731,10 @@ class App:
             self._exp_tscan = 'ok'
             self._exp_flash_tscan = ''
             self._render_export_region()
-        self._log('⚠ 时间轴为模式 B 内部触发，不可用于寿命/时间分辨结论', 'warn')
+        # ★ 2026-10-23：这条提醒只在模式 B 下成立 —— 模式 A 的 t=0 有物理意义，
+        #   无条件说"不可用于寿命/时间分辨"就是给模式 A 扣帽子。
+        if (ev.get('trig_mode') or 'B').strip().upper() == 'B':
+            self._log('⚠ 时间轴为模式 B 内部触发，不可用于寿命/时间分辨结论', 'warn')
         self._log('═' * 46, 'scan')
         self._curve_redraw('tscan')
 

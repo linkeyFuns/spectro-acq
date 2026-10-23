@@ -474,7 +474,7 @@ echo [4/6] Curve text geometry (tick / label overlap)
 if errorlevel 1 set "FAIL=1"
 
 echo.
-echo [5/6] Backend dry run (50 cases, fake instrument)
+echo [5/6] Backend dry run (51 cases, fake instrument)
 "%~dp0py32\python.exe" -u "%~dp0tools\scan_dry_run.py"
 if errorlevel 1 set "FAIL=1"
 

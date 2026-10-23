@@ -347,7 +347,8 @@ def _mode_note_text(st):
     """「工作模式」页的选择后果说明（触发 / 增压各一条）。"""
     _tn = (u'模式 B 无物理零点 ⇒ 时间轴只能比较相对时间，不能据此下寿命结论'
            if st.trig_mode == 'B' else
-           u'⚠ 模式 A 采集路径尚未上机验证 —— 当前只登记，实际采集仍走模式 B')
+           u'⚠ 模式 A（外部 TTL 边沿）已进采集路径，但「尚未上机验证」—— '
+           u'首次上机前请人工核对触发沿与电平')
     _hn = (u'Remote 下高压经 AUX2 设定并可回读核对，数据头里的 HV 可信'
            if st.hv_mode == 'remote' else
            u'Local 下程序读不到真实高压 ⇒ 数据头里的 HV 不可信，高压按钮已置灰')
@@ -1035,17 +1036,29 @@ def _chain_item(st):
     if not getattr(st, 'health_chain', None):
         return None
     _c = st.health_chain
-    _ok = bool(_c.get('ok'))
+    # ★ 2026-10-23：ok 是**三态**（True 通过 / False 异常 / None 未判定）。
+    #   模式 A（外部 TTL）等不到外部触发时判"未判定" —— 那是"没测到"，
+    #   不是"测出坏"。bool(None)=False 会把它渲染成异常，用户去查错方向。
+    _raw = _c.get('ok')
+    _ok = None if _raw is None else bool(_raw)
     _n = int(_c.get('n') or 0)
     _why = _c.get('why') or u''
     _note = u'明细来自链路自检文本日志（本期未结构化）'
     if _why and _why != u'全通':
         # 通过时 why 可能是"链路通；高压未加"这类说明 —— 别写成"原因"
-        _note = (u'说明：%s；%s' if _ok else u'原因：%s；%s') % (_why, _note)
+        if _ok is None:
+            _note = u'说明：%s；%s' % (_why, _note)
+        else:
+            _note = (u'说明：%s；%s' if _ok else u'原因：%s；%s') % (_why, _note)
+    if _ok is None:
+        _actual, _sev = u'未判定', 'warn'
+    elif _ok:
+        _actual, _sev = u'全通', 'info'
+    else:
+        _actual, _sev = u'%d 项异常' % _n, 'warn'
     return CheckItem(
         'data.chain', 'data', u'触发链路自检', u'全通',
-        (u'全通' if _ok else u'%d 项异常' % _n), _ok,
-        'info' if _ok else 'warn', _note, 'chain').as_dict()
+        _actual, _ok, _sev, _note, 'chain').as_dict()
 
 
 def _hg_item(st):

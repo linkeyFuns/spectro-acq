@@ -101,6 +101,81 @@ def hv_effective(hv_mode, aux2, registered):
     return (-abs(a) * HV_SCALE, 'remote_aux2')
 
 
+# ============================================================
+#  数据来源文案（唯一来源）
+#
+#  为什么要集中在这里：同一个事实（高压是多少、从哪来）会在**四处**出现 ——
+#  数据头、界面摘要、体检报告、基线条件比对。以前各写各的，结果 Local 下
+#  会出现"AUX2 在线读回"与"人工登记"两种说法并存，体检说人工、数据头说在线。
+#  界面（64 位）与后端（32 位）都 import 本模块 ⇒ 一处改，两处生效。
+#
+#  纪律（fun 2026-10-23）：**来源必须写在界面上**；
+#  **同一事实只用一套口径**（数据头与体检不得互相矛盾）。
+# ============================================================
+HV_SOURCE_TEXT = {
+    'remote_aux2': u'AUX2 在线读回',
+    'remote_unreadable': u'未知（AUX2 读失败 —— "读不到"≠"没高压"）',
+    'local_registered': u'人工登记（Local 面板手动，非在线读取）',
+    'local_unregistered': u'未知（Local 未登记实际高压 —— 程序读不到）',
+}
+
+
+def hv_source_text(source):
+    """高压来源代码 → 人话。数据头 / 界面 / 体检共用这一句。"""
+    return HV_SOURCE_TEXT.get(source or '', u'未知')
+
+
+TRIG_SOURCE_TEXT = {
+    'A': u'外部 TTL 边沿触发（外部源，t=0 有物理意义）',
+    'B': u'内部 AUX1 自触发（t=0 无物理零点）',
+}
+
+
+def trig_source_text(mode):
+    """触发方式代码 → 人话。"""
+    return TRIG_SOURCE_TEXT.get((mode or '').strip().upper(), u'未知')
+
+
+# 触发方式对"时间轴"的判据（数据头 / 摘要 / 手册共用一句话）
+TRIG_TIME_AXIS_TEXT = {
+    'A': u'模式 A 外部 TTL 触发：t=0 来自外部源，有物理意义',
+    'B': u'模式 B 无物理零点（只能比较相对时间，不可作寿命结论）',
+}
+
+# CSV 头里的短标签（机器可解析，别写成人话）
+TRIG_CSV_TEXT = {
+    'A': '外部TTL(模式A)',
+    'B': '内部AUX1(模式B)',
+}
+
+
+def trig_csv_text(mode):
+    """触发方式代码 → CSV 头里的短标签。"""
+    return TRIG_CSV_TEXT.get((mode or '').strip().upper(), '未知')
+
+
+def trig_mode_label(mode):
+    """触发方式代码 → 登记项标签（纯查表，不读盘；未知值返回"未知"）。
+
+    ★ 与 trig_mode_text() 的区别：那个读盘取**当前登记值**，这个查**给定的值** ——
+      报告/数据头要写的是"本次用的那个"，不是"现在盘上登记的是哪个"。
+    """
+    _m = (mode or '').strip().upper()
+    for _k, _label in TRIG_MODES:
+        if _k == _m:
+            return _label
+    return u'未知'
+
+
+def hv_mode_label(mode):
+    """增压方式代码 → 登记项标签（纯查表，不读盘；未知值返回"未知"）。"""
+    _m = (mode or '').strip().lower()
+    for _k, _label in HV_MODES:
+        if _k == _m:
+            return _label
+    return u'未知'
+
+
 # 可读写参数。依据 2026-09-22 GPIB 实测：下列查询形式均有响应。
 # 实测无响应、不可加入的：GATE? CONF? DSPL? SCL? CRST? MSKD? NEWC? SSCN?(查询) AUXV?(全部形式)
 # 字段：(命令, 中文名, 类型, 最小, 最大, 说明)
@@ -134,7 +209,8 @@ FILE = os.path.join(BASE, '光学条件.json')
 #        模式 B = AUX1 内部自触发。t=0 由程序制造，**没有物理意义** ⇒
 #                 只能看相对时间（秒~小时级漂移/稳定性），**不能据此下寿命结论**。
 #        模式 A = 外部 TTL 边沿触发（如放电同步信号）。才有真实 t=0。
-#        ⚠ 截至 2026-10-08 代码只实现了模式 B；模式 A 仅登记，采集路径未上机验证。
+#        ⚠ 2026-10-20 起模式 A 已进采集路径（read_once/read_records 不发 AUX1
+#          门控脉冲，改等外部边沿），但**尚未上机验证** —— 首次上机前请当心。
 #
 #    · 增压方式
 #        remote = Remote 控压：程序经 AUX2 设定并可读回（HV = −AUX2 × 138.1）。
@@ -691,42 +767,9 @@ def hv_mode_text():
     return _mode_label(HV_MODES, h, HV_DEFAULT, 'Remote · 程序控压（AUX2）')
 
 
-def acq_mode_lines():
-    """给 CSV 注释头用的两行（接线方式）。
-
-    ★ 这两行是"这份数据能怎么用"的依据：模式 B 无物理零点，Remote/Local
-      决定头里的 HV 可不可信。少了它们，事后看文件无法判断。
-    """
-    t, h = acq_mode()
-    out = ['# 触发方式(人工登记): %s' % trig_mode_text(),
-           '# 增压方式(人工登记): %s' % hv_mode_text()]
-    if t == 'B':
-        out.append('# 时间轴口径: 模式 B 无物理零点，只能比较相对时间，不能据此下寿命结论')
-    if h == 'local':
-        _v = get_hv_manual()
-        if _v:
-            # ★ 2026-10-23：登记值就是"本次实际高压"，不能再笼统写"HV 不可信"
-            #   （数据头的 HV 写的就是这个登记值，两句话会互相打架）
-            out.append('# 高压口径: Local 手动增压，程序读不到实际高压；'
-                       '本文件头的 HV = 人工登记值 %.0f V（非在线读取）' % _v)
-        else:
-            out.append('# 高压口径: Local 手动增压，程序读不到实际高压，'
-                       '且未登记 → 本文件头里的 HV 不可信')
-    return out
-
-
-def csv_header_lines():
-    """给 CSV 注释头用的几行（记录人工条件，便于日后追溯）。
-
-    ★ 2026-10-07：把**登记时间**也带上，且说明"刻度无固定换算"。
-      这样每份数据都能回溯"当时旋钮刻度读到多少、什么时候读的"。
-    ★ 2026-10-08：再把**接线方式**（触发 / 增压）带上 —— 接法决定数据能怎么用。
-    """
-    d = load()
-    v = (d.get('exit_slit_manual') or '').strip()
-    lines = ['# 出口手动狭缝螺旋刻度(人工登记): %s' % (v if v else '未登记'),
-             '# 出口狭缝说明: 无固定换算关系，只登记刻度原值；跨次比较须同刻度']
-    if d.get('updated'):
-        lines.append('# 出口狭缝登记时间: %s' % d['updated'])
-    lines.extend(acq_mode_lines())
-    return lines
+# ★ 2026-10-23：删掉 acq_mode_lines() / csv_header_lines()。
+#   这两个函数**从没被任何地方调用** —— 真 CSV 头是后端
+#   `Worker._meta_line()` 写的（它把触发/增压/时间轴/高压来源/出口缝刻度
+#   一次性写进一行）。留着它们的后果是：用例测的是**没人用的那份**，
+#   真数据头改坏了用例照样绿 —— 测错了对象，保护不了数据。
+#   数据头的唯一权威 = Worker._meta_line（后端）+ 对应用例（tools/scan_dry_run.py）。

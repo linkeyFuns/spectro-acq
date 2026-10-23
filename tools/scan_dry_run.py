@@ -3950,14 +3950,39 @@ def main():
 
             _load34 = sp_optics.load
 
-            def _with34(trig, hv):
-                """临时替换 load 注入指定模式（**不落盘**），返回 (acq_mode, 头注释行)。"""
+            def _with34(trig, hv, reg=None):
+                """造一个按指定模式生效的 Worker，返回**真数据头**（_meta_line）。
+
+                ★ 2026-10-23：原来这里测的是 sp_optics.acq_mode_lines() ——
+                  那个函数**从没被调用过**（真 CSV 头由后端 Worker._meta_line 写），
+                  测它是"测错了对象"：真数据头改坏了，用例照样绿。
+                  现在直接测真数据头。
+                """
+                f = FakeInstrument()
+                w = make_worker(f, tmp)
+                w.mode_locked = True          # 任务内快照 ⇒ 不读盘
+                w.trig_mode = trig
+                w.hv_mode = hv
+                w.hv_manual = reg or 0.0
+                _old_load34 = sp_optics.load
+                _old_es34 = sp_optics.exit_slit_text
+                _old_reg34 = sp_optics.get_hv_manual
                 sp_optics.load = lambda: {'trig_mode': trig, 'hv_mode': hv,
-                                          'exit_slit_manual': '25', 'updated': ''}
+                                          'exit_slit_manual': '25', 'updated': '',
+                                          'hv_manual': ''}
+                sp_optics.exit_slit_text = lambda: '25'
+                # Local 未登记时不能去读**本机**的真实登记值 ⇒ 结果会跟着
+                # 开发机当时登记的状态跑（"假绿"）。这里钉死成"未登记"。
+                sp_optics.get_hv_manual = lambda: None
                 try:
-                    return sp_optics.acq_mode(), sp_optics.acq_mode_lines()
+                    # ⚠ make_worker 把 _meta_line 桩掉了（头会变短）⇒
+                    #   这里显式调**真实现**，测的才是真数据头。
+                    return (sp_optics.acq_mode(),
+                            sp_worker.Worker._meta_line(w, u'测试'))
                 finally:
-                    sp_optics.load = _load34
+                    sp_optics.load = _old_load34
+                    sp_optics.exit_slit_text = _old_es34
+                    sp_optics.get_hv_manual = _old_reg34
 
             check('34a 默认 = 模式 B（内部自触发）+ Remote（程序控压）',
                   sp_optics.TRIG_DEFAULT == 'B' and sp_optics.HV_DEFAULT == 'remote')
@@ -3968,17 +3993,17 @@ def main():
             finally:
                 sp_optics.load = _load34
             _m34, _l34 = _with34('B', 'remote')
-            check('34c 触发方式与增压方式都写进 CSV 头注释',
-                  any(u'触发方式' in x for x in _l34)
-                  and any(u'增压方式' in x for x in _l34))
+            check('34c 触发方式与增压方式都写进**真数据头**，且标明人工登记',
+                  u'触发=' in _l34 and u'增压=' in _l34
+                  and u'(人工登记)' in _l34, _l34)
             check('34d 模式 B 时**明确写**"不能据此下寿命结论"',
-                  any(u'寿命结论' in x for x in _l34))
+                  u'寿命结论' in _l34, _l34)
             _m34l, _l34l = _with34('B', 'local')
-            check('34e Local 时**明确写**"HV 不可信"',
-                  any(u'不可信' in x for x in _l34l))
+            check('34e Local 且未登记 → 数据头写明"HV 不可信"',
+                  u'不可信' in _l34l, _l34l)
             _m34a, _l34a = _with34('A', 'remote')
             check('34f 模式 A 时不写"无物理零点"（别把 B 的帽子扣到 A 头上）',
-                  not any(u'无物理零点' in x for x in _l34a))
+                  u'无物理零点' not in _l34a, _l34a)
             check('34g 接线方式进**条件比对**（换接法测的不是同一个物理量）',
                   any(k == 'trig_mode' for k, _n, _u in sp_worker.COND_FIELDS)
                   and any(k == 'hv_mode' for k, _n, _u in sp_worker.COND_FIELDS))
@@ -3986,7 +4011,7 @@ def main():
             # 源码守卫：后端元数据与 Local 提醒
             _w34 = src('py32/sp_worker.py')
             check('34h 数据头带上触发/增压（_meta_line 写进 parts）',
-                  u"'触发=%s 增压=%s'" in _w34)
+                  u"'触发=%s(人工登记) 增压=%s(人工登记)'" in _w34)
             check('34i Local 时说"读不到真实高压"（不再拿残留值报"未达工作点"）',
                   u'增压方式登记为' in _w34 and u'读不到真实高压' in _w34)
 
@@ -4400,23 +4425,33 @@ def main():
     _w38c, _fk38c, tx38c, ev38c = _run38(
         {'start': 400, 'stop': 402, 'step': 1, 'nrec': 1, 'bg_sub': 'none',
          'hv_manual': -999, 'tag': 'hv38c'})
+    # ★ 2026-10-23：整个数据头是**一行**（各段用两个空格分隔）⇒ 必须按段切，
+    #   否则同一行里的"触发=B(人工登记)"会被误算成"高压是人工登记的"。
+    _hvtok38c = [x for x in tx38c.replace('\n', '  ').split('  ') if x.startswith('HV=')]
     check('38c Remote+传了 hv_manual：忽略登记值，仍写 AUX2 实测值',
-          'AUX2=' in tx38c and '人工登记' not in tx38c,
-          repr([l for l in tx38c.splitlines() if 'HV=' in l][:1]))
+          bool(_hvtok38c) and any('AUX2=' in x for x in _hvtok38c)
+          and not any('人工登记' in x for x in _hvtok38c), repr(_hvtok38c[:1]))
     check('38c Remote：scan_done.hv_manual 为 0（登记值未生效）',
           not _done37(ev38c).get('hv_manual'))
 
     # --- 38d 基线条件比对用登记值 ---
     _set_hvmode38('local')
     w38d = make_worker(FakeInstrument(), tmp)
+    # ★ 2026-10-23：用**任务内快照**（mode_locked）钉死模式与登记值 ——
+    #   不用读盘，免得结果跟着开发机当时的登记状态跑（假绿）。
+    w38d.mode_locked = True
+    w38d.hv_mode = 'local'
+    w38d.trig_mode = 'B'
     w38d.hv_manual = -1100.0
     check('38d Local：_cond_now 的高压 = 登记值（不是 AUX2 残留值）',
           abs(w38d._cond_now().get('hv', 0) + 1100) < 1e-6,
           repr(w38d._cond_now().get('hv')))
     w38d.hv_manual = 0.0
-    check('38d Local 未登记：退回 AUX2 换算值（保持旧口径，不报错）',
-          abs(w38d._cond_now().get('hv', 0) + 1000) < 40,
-          repr(w38d._cond_now().get('hv')))
+    # ★ 2026-10-23：新口径 —— Local 未登记 ⇒ 高压**未知**，cond 里**不出现** hv 键。
+    #   旧口径是"退回 AUX2 换算值"，那在面板手动增压下是残留值 ⇒
+    #   基线核对会拿两个假数比，显示"条件一致"。
+    check('38d Local 未登记：_cond_now 不出现高压键（未知 ≠ 0 V，也 ≠ AUX2 残留值）',
+          'hv' not in w38d._cond_now(), repr(w38d._cond_now()))
 
     # --- 38e 长任务结束复位（不残留进下一个任务）---
     w38e = make_worker(FakeInstrument(), tmp)
@@ -5051,7 +5086,12 @@ def main():
     _ml42b = sp_worker.Worker._meta_line(_w42b, u'波长扫描（光谱）')
     check('42d Remote：生效高压不取登记值（eff=0，以 AUX2 实测为准）',
           _eff42b == 0.0, 'eff=%r' % (_eff42b,))
-    check('42d Remote：数据头不写"人工登记"', u'人工登记' not in _ml42b, _ml42b[:140])
+    # ★ 2026-10-23：数据头里的"人工登记"现在也会出现在**接线方式**那两行
+    #   （触发/增压方式本来就只能人工登记）⇒ 只看**高压值**那一个片段。
+    _hvtok42b = [x for x in _ml42b.split('  ') if x.startswith('HV=')]
+    check('42d Remote：数据头的高压值写 AUX2 实测（不写"人工登记"）',
+          bool(_hvtok42b) and any(u'AUX2=' in x for x in _hvtok42b)
+          and not any(u'人工登记' in x for x in _hvtok42b), _ml42b[:140])
 
     # 还原：模式回 remote、清掉登记（后续用例 / 沙箱指纹不吃残留）
     sp_optics.set_mode('B', 'remote')
@@ -5811,23 +5851,47 @@ def main():
           sp_optics.hv_effective('local', 0.0, '')
           == (None, 'local_unregistered'))
 
-    def _mode_lines52(reg):
+    def _meta52(reg):
+        """Local 模式下的**真数据头**（后端 Worker._meta_line 写的那一行）。
+
+        ★ 2026-10-23：原来测的是 sp_optics.acq_mode_lines() —— 那个函数
+          **从没被调用过**（真数据头是 Worker._meta_line 写的）⇒ 测错对象，
+          真数据头坏了用例照样绿。现在直接测真数据头。
+        """
+        f = FakeInstrument()
+        f.aux2 = 0.0                # 故意给个残留值：Local 下不该被用
+        w = make_worker(f, tmp)
+        w.mode_locked = True
+        w.hv_mode = 'local'
+        w.trig_mode = 'B'
+        w.hv_manual = float(reg) if reg else 0.0
         _ld = sp_optics.load
+        _es = sp_optics.exit_slit_text
+        _gm = sp_optics.get_hv_manual
         sp_optics.load = lambda: {'trig_mode': 'B', 'hv_mode': 'local',
                                   'exit_slit_manual': '25', 'updated': '',
-                                  'hv_manual': reg}
+                                  'hv_manual': ''}
+        sp_optics.exit_slit_text = lambda: '25'
+        # 钉死"未登记"：不许去读本机真实登记值，否则结果跟着开发机状态跑。
+        sp_optics.get_hv_manual = lambda: None
         try:
-            return sp_optics.acq_mode_lines()
+            # ⚠ make_worker 把 _meta_line 桩掉了 ⇒ 显式调真实现。
+            return sp_worker.Worker._meta_line(w, u'测试')
         finally:
             sp_optics.load = _ld
-    _l52a = _mode_lines52('-1005')
-    _l52b = _mode_lines52('')
-    check('52e Local 已登记 → CSV 头写明"HV = 人工登记值（非在线读取）"，'
+            sp_optics.exit_slit_text = _es
+            sp_optics.get_hv_manual = _gm
+    _l52a = _meta52('-1005')
+    _l52b = _meta52('')
+    check('52e Local 已登记 → 真数据头写明"HV = 人工登记值（非程序读取）"，'
           '不再笼统说"不可信"',
-          any(u'人工登记值' in x and u'非在线读取' in x for x in _l52a)
-          and not any(u'且未登记' in x for x in _l52a))
-    check('52f Local 未登记 → CSV 头明确写"不可信"',
-          any(u'且未登记' in x and u'不可信' in x for x in _l52b))
+          u'HV=-1005V(人工登记,Local手动增压)' in _l52a
+          and u'上列HV为操作者登记的本次实际值(非程序读取)' in _l52a
+          and u'不可信' not in _l52a, _l52a)
+    check('52f Local 未登记 → 真数据头**不写 HV 值**并说明"不可信"',
+          u'HV=' not in _l52b
+          and u'未写 HV 值(未知≠0 V)' in _l52b
+          and u'不可信' in _l52b, _l52b)
 
     _old_reg52 = sp_optics.get_hv_manual
     _old_log52 = sp_worker.log_to_file
@@ -5942,13 +6006,118 @@ def main():
         sp_optics.get_hv_manual = _old_reg52
         sp_optics.acq_mode_strict = _old_ams52
 
+    # ---------- 用例 53：模式 A（外部 TTL）的链路自检 + 数据头 ----------
+    # ★ 2026-10-23（fun）："不同模式要求不一样"。
+    #   模式 A（外部 TTL）下程序**不能**自己触发 ⇒ 链路自检等不到外部触发是
+    #   **未判定**（多半只是没人按触发），不是链路故障 —— 报成异常会让人去查
+    #   AUX1→TRIGGER 那根 BNC 短线（查错方向）。且 ③ 绝不能写 AUX1 ±5 V 门控
+    #   脉冲（会与外部 TTL 抢同一根线）。
+    print()
+    print('[53] 模式 A（外部 TTL）：链路自检判"未判定"而不是误报 + 数据头写对触发方式')
+
+    _old_ams53 = sp_optics.acq_mode_strict
+    _old_log53 = sp_worker.log_to_file
+    _old_es53 = sp_optics.exit_slit_text
+    _old_reg53 = sp_optics.get_hv_manual
+
+    def _chain53(trig, trig_ok):
+        """跑一次链路自检 → (事件列表, 假仪器)。"""
+        f = FakeInstrument()
+        f.aux2 = 7.24
+        w = make_worker(f, tmp)
+        w.hv_mode = 'remote'
+        w.trig_mode = trig
+        # 模式 A：程序不能自己触发 ⇒ read_once 返回 None = 没等到外部触发；
+        # 模式 B：自触发成功 ⇒ 返回 (cps, counts)，并让 SCAN? 增长（模拟 SSCN）。
+        def _rc(**kw):
+            f.scan_count += 1
+            return (1656000.0, 1656000)
+        w.read_once = _rc if trig_ok else (lambda **kw: None)
+        sp_optics.acq_mode_strict = lambda: (trig, 'remote', [])
+        sp_optics.get_hv_manual = lambda: None
+        sp_worker.log_to_file = lambda *a, **k: None
+        sp_optics.exit_slit_text = lambda: '25'
+        evs = []
+        _e = sp_worker.emit
+        sp_worker.emit = evs.append
+        try:
+            w.do_chain_check()
+        finally:
+            sp_worker.emit = _e
+        return evs, f
+
+    def _logs53(evs):
+        return ' | '.join(e.get('msg') or '' for e in evs if e.get('t') == 'log')
+
+    def _sum53(evs):
+        ss = [e for e in evs if e.get('t') == 'summary']
+        return ss[-1] if ss else {}
+
+    try:
+        _evA, _fA = _chain53('A', False)
+        _logA = _logs53(_evA)
+        _sumA = _sum53(_evA)
+        check('53a 模式 A 等不到外部触发 → summary 判**未判定**（ok=None），不是异常',
+              _sumA.get('ok') is None and u'未判定' in (_sumA.get('why') or ''),
+              str(_sumA))
+        check('53b 模式 A 未判定时**不报**模式 B 的"AUX1→TRIGGER BNC 短线"查线建议',
+              u'BNC 短线' not in _logA, _logA[:220])
+        check('53c 模式 A 未判定时给**外部触发**排查步骤（TRIGGER 输入 / TRSL / TRLV / 极性）',
+              u'TRIGGER 输入' in _logA and u'TRSL' in _logA
+              and u'TRLV' in _logA and u'极性' in _logA, _logA[:220])
+        _auxA = [c for c in _fA.wr_log if c.startswith('AUX1')]
+        check('53d 模式 A 下**不写 AUX1 门控脉冲**（±5 V 会与外部 TTL 抢线）',
+              all(c.split()[-1] in ('0', '0.0') for c in _auxA)
+              and not any(c.split()[-1] in ('5', '-5', '5.0', '-5.0') for c in _auxA),
+              repr(_auxA[:6]))
+
+        _evB, _fB = _chain53('B', True)
+        _auxB = [c for c in _fB.wr_log if c.startswith('AUX1')]
+        check('53e 对照：模式 B 下**照旧**写 AUX1 ±5 V 门控脉冲（53d 才不是假绿）',
+              any(c.split()[-1] in ('5', '-5', '5.0', '-5.0') for c in _auxB),
+              repr(_auxB[:8]))
+        check('53e 模式 B 触发成功 → summary 通过',
+              _sum53(_evB).get('ok') is True, str(_sum53(_evB)))
+    finally:
+        sp_optics.acq_mode_strict = _old_ams53
+        sp_worker.log_to_file = _old_log53
+        sp_optics.exit_slit_text = _old_es53
+        sp_optics.get_hv_manual = _old_reg53
+
+    # --- 53f 数据头：模式 A 写"外部 TTL"，且不背"无物理零点"的帽子 ---
+    def _meta53(trig):
+        f = FakeInstrument()
+        w = make_worker(f, tmp)
+        w.mode_locked = True
+        w.hv_mode = 'remote'
+        w.trig_mode = trig
+        w.hv_manual = 0.0
+        _ld = sp_optics.load
+        _es = sp_optics.exit_slit_text
+        sp_optics.load = lambda: {'trig_mode': trig, 'hv_mode': 'remote',
+                                  'exit_slit_manual': '25', 'updated': ''}
+        sp_optics.exit_slit_text = lambda: '25'
+        try:
+            return sp_worker.Worker._meta_line(w, u'测试')
+        finally:
+            sp_optics.load = _ld
+            sp_optics.exit_slit_text = _es
+    _mlA = _meta53('A')
+    check('53f 模式 A 数据头写"外部 TTL"且时间轴有物理意义',
+          u'触发=A(人工登记)' in _mlA and u'有物理意义' in _mlA
+          and u'无物理零点' not in _mlA, _mlA[:200])
+    check('53g 模式 A 的 CSV 短标签正确（机器可解析）',
+          sp_optics.trig_csv_text('A') == '外部TTL(模式A)'
+          and sp_optics.trig_csv_text('B') == '内部AUX1(模式B)',
+          sp_optics.trig_csv_text('A'))
+
     print()
     print('=' * 64)
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（50 组用例）')
+    print(' ✓ 全部通过（51 组用例）')
     print('=' * 64)
     return 0
 

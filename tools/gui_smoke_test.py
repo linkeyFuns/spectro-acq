@@ -2736,6 +2736,29 @@ def main():
         chk10l(u'MCS 忙碌' in app.txt_health.get('1.0', 'end'),
                'App 收下 summary.why 并显示在体检报告')
 
+        # ★ 2026-10-23：链路自检的 ok 是**三态**（True/False/None=未判定）。
+        #   模式 A（外部 TTL）等不到外部触发时判"未判定" —— 那是"没测到"，
+        #   不是"测出坏"。bool(None)=False 会把它变成"异常"，用户去查错方向。
+        _ci = _us._chain_item(_us.UiState(
+            health_chain={'ok': None, 'n': 0,
+                          'why': u'未判定：外部触发未到达（请给一次外部触发后重跑）'}))
+        chk10l(_ci is not None and _ci['ok'] is None
+               and u'未判定' in _ci['actual'],
+               '体检：链路自检未判定 → 显示"未判定"（不折叠成异常）｜%s' % (_ci,))
+        _ci2 = _us._chain_item(_us.UiState(
+            health_chain={'ok': False, 'n': 2, 'why': u'触发未被接受'}))
+        chk10l(_ci2['ok'] is False and u'异常' in _ci2['actual'],
+               '体检：链路自检真异常 → 仍显示"N 项异常"')
+        _old_hc = app._health_chain
+        try:
+            app._health_active = 'chain'
+            app._ev_summary({'ok': None, 'n': 0,
+                             'why': u'未判定：外部触发未到达'})
+            chk10l(app._health_chain.get('ok') is None,
+                   'App 保留 summary.ok=None（不 bool() 掉未判定）')
+        finally:
+            app._health_chain = _old_hc
+
         # ⑨ 体检不拦：扫描按钮状态前后不变
         _st0 = str(app.btn_scan.cget('state'))
         app._ev_summary({'ok': False, 'n': 3})
