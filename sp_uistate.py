@@ -93,7 +93,10 @@ class UiState(object):
                  'exp_mon', 'exp_flash_mon', 'export_src',
                  # ---- P3 阶段灯 ----
                  'data_avail', 'scan_active', 'tscan_active', 'mon_on',
-                 'active_stage')
+                 'active_stage',
+                 # ---- P4 体检 ----
+                 'health_items', 'health_ts', 'health_check', 'health_chain',
+                 'health_hg')
 
     def __init__(self, hv_mode='remote', trig_mode='B', hv_disk=None,
                  hv_field_raw='', aux2='', hv_meas=None, reg_ts='',
@@ -109,7 +112,9 @@ class UiState(object):
                  exp_tscan=None, exp_flash_tscan='',
                  exp_mon=None, exp_flash_mon='', export_src='scan',
                  data_avail=None, scan_active=False, tscan_active=False,
-                 mon_on=False, active_stage='instruments'):
+                 mon_on=False, active_stage='instruments',
+                 health_items=None, health_ts=None, health_check=None,
+                 health_chain=None, health_hg=None):
         self.hv_mode = (hv_mode or 'remote').strip().lower()
         self.trig_mode = (trig_mode or 'B').strip().upper()
         self.hv_disk = hv_disk           # 盘上登记的实际高压（V，负值）；未登记 = None
@@ -166,6 +171,12 @@ class UiState(object):
         self.tscan_active = bool(tscan_active)
         self.mon_on = bool(mon_on)
         self.active_stage = active_stage or 'instruments'
+        # ---- P4 体检 ----
+        self.health_items = list(health_items or [])
+        self.health_ts = dict(health_ts or {})
+        self.health_check = health_check
+        self.health_chain = health_chain
+        self.health_hg = health_hg
 
     @property
     def local(self):
@@ -835,9 +846,336 @@ def _stage_maintain(st):
     return ('none', u'常驻：服务与配置 / 日志与诊断')
 
 
+# ==================== P4 体检：统一检查项结构 ====================
+DIMENSIONS = ('control', 'data', 'optics', 'calibration')
+DIMENSION_LABEL = {
+    'control': u'控制',
+    'data': u'数据',
+    'optics': u'光路',
+    'calibration': u'校准',
+}
+
+# 后端 check 的 field 里这些名字归“光路”，其余归“控制”
+_OPTICS_FIELDS = (u'光栅', u'波长', u'滤光片', u'出口摆镜', u'入缝',
+                  u'出口缝')
+
+
+class CheckItem(object):
+    """单个检查项。字段名是渲染层/报告的取值契约，不要随手改。"""
+
+    __slots__ = ('id', 'dimension', 'name', 'expect', 'actual', 'ok',
+                 'severity', 'note', 'source')
+
+    def __init__(self, id, dimension, name, expect='', actual='', ok=None,
+                 severity='info', note='', source=''):
+        self.id = id
+        self.dimension = dimension
+        self.name = name
+        self.expect = expect
+        self.actual = actual
+        self.ok = ok                    # True / False / None（未判定）
+        self.severity = severity        # critical / warn / info
+        self.note = note
+        self.source = source            # check / chain / hgcheck / cal
+
+    def as_dict(self):
+        return dict((k, getattr(self, k)) for k in self.__slots__)
+
+
+def check_item(name, value, ok, source='check', note=''):
+    """后端 check 的一条 field → 统一 CheckItem（dict）。
+
+    ★ 期望值后端**没有发**（field 事件只有 name/value/ok）⇒ expect 留空，
+      报告里显示“—（后端未提供）”，不伪造期望值。
+    ★ 高压：后端把“已归零”也算 ok（安全口径）；体检要回答“能不能采”，
+      所以 0 V / 未达工作点 / 偏离 一律记异常（warn，不阻断）。
+    ★ BWTH=14 是扫描默认档，后端 value 里自带“属正常”说明 ⇒ 不记异常。
+    """
+    name = name or ''
+    value = value or ''
+    dim = ('optics' if name.startswith(_OPTICS_FIELDS) else 'control')
+    sev = 'warn' if ok is False else 'info'
+    note = note or ''
+    if name == u'高压' and u'工作点' not in value:
+        ok = False
+        sev = 'warn'
+        note = note or u'高压不在工作点（不阻断采集）'
+    if name == u'Bin 宽度档' and u'属正常' in value:
+        ok = True
+        sev = 'info'
+        note = note or u'扫描默认档，属正常'
+    return CheckItem('check:%s' % name, dim, name, u'', value, ok, sev,
+                     note, source).as_dict()
+
+
+def calibration_items(st):
+    """校准维度：波长标定表 + 暗本底基线（全部取自 UiState 缓存，不读盘）。"""
+    out = []
+    # ① 波长标定表
+    if st.wl_cal_err:
+        out.append(CheckItem(
+            'cal.wl_table', 'calibration', u'波长标定表', u'可读取',
+            u'读取失败：%s' % st.wl_cal_err, False, 'warn',
+            u'波长修正表不可信', 'cal').as_dict())
+    elif st.wl_cal_state is None:
+        out.append(CheckItem(
+            'cal.wl_table', 'calibration', u'波长标定表', u'可读取',
+            u'未读取', None, 'info', u'', 'cal').as_dict())
+    else:
+        _d = st.wl_cal_state
+        _en = bool(_d.get('enabled', True))
+        _upd = _d.get('updated') or u'?'
+        out.append(CheckItem(
+            'cal.wl_table', 'calibration', u'波长标定表', u'已启用',
+            u'%s（配置 %s）' % (u'已启用' if _en else u'未启用', _upd),
+            _en, 'info' if _en else 'warn',
+            u'' if _en else u'未启用 ⇒ 按标称值下发，不应用 Δ 修正',
+            'cal').as_dict())
+    # ② 暗本底基线（按当前选择检查）
+    if st.bg_sub == 'none':
+        out.append(CheckItem(
+            'cal.bg', 'calibration', u'暗本底基线', u'按需',
+            u'本次不扣暗本底', True, 'info',
+            u'cps_bg_sub 写 0；要用扣减请先去扫描页选基线', 'cal').as_dict())
+    elif st.bg_sub == 'fixed':
+        if st.bg_fixed:
+            _fb = st.bg_fixed
+            out.append(CheckItem(
+                'cal.bg', 'calibration', u'暗本底基线', u'存在',
+                u'定波长 %.0f cps · CV %.1f%% · n=%d · %s'
+                % (_fb.get('mean', 0), _fb.get('cv', 0), _fb.get('n', 0),
+                   _fb.get('ts', u'?')), True, 'info',
+                u'基线条件是否与本次一致需人工核对', 'cal').as_dict())
+        else:
+            out.append(CheckItem(
+                'cal.bg', 'calibration', u'暗本底基线', u'存在',
+                u'缺定波长基线', False, 'warn',
+                u'请到扫描页点「暗本底基线（30 点）」', 'cal').as_dict())
+    else:                                   # bg_sub == 'scan'
+        if st.bg_scan:
+            _sb = st.bg_scan
+            out.append(CheckItem(
+                'cal.bg', 'calibration', u'暗本底基线', u'存在',
+                u'扫描基线 %d 点（%.0f~%.0f nm）· 登记于 %s'
+                % (_sb.get('n', 0), _sb.get('lo', 0), _sb.get('hi', 0),
+                   _sb.get('ts', u'?')), True, 'info',
+                u'基线覆盖范围与本次扫描是否一致需人工核对', 'cal').as_dict())
+        else:
+            out.append(CheckItem(
+                'cal.bg', 'calibration', u'暗本底基线', u'存在',
+                u'缺扫描基线', False, 'warn',
+                u'请到扫描页点「暗本底扫描基线」', 'cal').as_dict())
+    return out
+
+
+def _chain_item(st):
+    if not getattr(st, 'health_chain', None):
+        return None
+    _c = st.health_chain
+    _ok = bool(_c.get('ok'))
+    _n = int(_c.get('n') or 0)
+    return CheckItem(
+        'data.chain', 'data', u'触发链路自检', u'全通',
+        (u'全通' if _ok else u'%d 项异常' % _n), _ok,
+        'info' if _ok else 'warn',
+        u'明细来自链路自检文本日志（本期未结构化）', 'chain').as_dict()
+
+
+def _hg_item(st):
+    if not getattr(st, 'health_hg', None):
+        return None
+    _h = st.health_hg
+    _lines = _h.get('lines') or []
+    _tot = len(_lines)
+    _det = sum(1 for m in _lines if m.get('peak_nm') is not None) if _tot else 0
+    _pre = _h.get('pre') or []
+    _detail = _h.get('detail') or []
+    _verdict = _h.get('verdict') or u'（无结论）'
+    _good = not _detail and not _pre
+    _actual = _verdict + ((u'（检出 %d/%d 线）' % (_det, _tot)) if _tot else u'')
+    _note = u''
+    if _pre:
+        _note = u'前置条件不满足，结果不可信：' + u'；'.join(str(x) for x in _pre[:2])
+    elif _detail:
+        _note = u'；'.join(str(x) for x in _detail[:2])
+    return CheckItem('optics.hgcheck', 'optics', u'光路快检', u'光路正常',
+                     _actual, _good, 'info' if _good else 'warn', _note,
+                     'hgcheck').as_dict()
+
+
+def _all_health_items(st):
+    items = list(getattr(st, 'health_items', None) or [])
+    items += calibration_items(st)
+    _c = _chain_item(st)
+    if _c:
+        items.append(_c)
+    _h = _hg_item(st)
+    if _h:
+        items.append(_h)
+    return items
+
+
+def build_health_report(items):
+    """items → 按维度分组的报告结构（纯函数，可单测）。"""
+    by = dict((d, []) for d in DIMENSIONS)
+    for it in items:
+        _d = it.get('dimension') or 'control'
+        by.setdefault(_d, []).append(it)
+    counts = {}
+    total_bad = total_unk = 0
+    for d in DIMENSIONS:
+        arr = by.get(d, [])
+        _bad = [x for x in arr if x.get('ok') is False]
+        _unk = [x for x in arr if x.get('ok') is None]
+        counts[d] = {'n': len(arr), 'bad': len(_bad), 'unknown': len(_unk),
+                     'ok': len(arr) - len(_bad) - len(_unk)}
+        total_bad += len(_bad)
+        total_unk += len(_unk)
+    if total_bad:
+        verdict = u'%d 项异常（不阻断采集，仅提示）' % total_bad
+    elif total_unk:
+        verdict = u'%d 项未判定（不阻断采集，仅提示）' % total_unk
+    elif items:
+        verdict = u'全通过'
+    else:
+        verdict = u'未运行'
+    return {'by_dim': by, 'counts': counts, 'verdict': verdict,
+            'bad': total_bad, 'unknown': total_unk}
+
+
+def _health_ran(st):
+    _ts = getattr(st, 'health_ts', None) or {}
+    return any(_ts.get(k) for k in ('check', 'chain', 'hgcheck'))
+
+
+def _dim_line(items, dim):
+    arr = [it for it in items if it.get('dimension') == dim]
+    _lab = DIMENSION_LABEL[dim]
+    if not arr:
+        return (u'%s：未运行' % _lab, C_IDLE)
+    _bad = [x for x in arr if x.get('ok') is False]
+    _unk = [x for x in arr if x.get('ok') is None]
+    if _bad:
+        return (u'%s：%d 项 · %d 项异常' % (_lab, len(arr), len(_bad)), C_WARN)
+    if _unk:
+        return (u'%s：%d 项 · %d 项未判定' % (_lab, len(arr), len(_unk)), C_WARN)
+    return (u'%s：%d 项 · 全通过' % (_lab, len(arr)), C_OK)
+
+
+def _health_overall(items, ran):
+    _bad = [x for x in items if x.get('ok') is False]
+    if _bad:
+        if not ran:
+            return (u'体检未运行；校准有 %d 项需注意（不阻断）' % len(_bad),
+                    C_WARN)
+        return (u'体检结论：%d 项异常（不阻断采集，仅提示）' % len(_bad), C_WARN)
+    _unk = [x for x in items if x.get('ok') is None]
+    if _unk:
+        if not ran:
+            return (u'体检未运行；校准有 %d 项未判定' % len(_unk), C_WARN)
+        return (u'体检结论：%d 项未判定（不阻断采集）' % len(_unk), C_WARN)
+    if ran:
+        return (u'体检结论：全通过', C_OK)
+    return (u'体检未运行（点上方「一键体检」）', C_IDLE)
+
+
+def _format_report(st, items, rep):
+    _ts = getattr(st, 'health_ts', None) or {}
+    _all = [v for v in _ts.values() if v]
+    _latest = max(_all) if _all else u'（未运行）'
+    _sum_txt, _ = _health_overall(items, _health_ran(st))
+    _verdict = _sum_txt
+    if _verdict.startswith(u'体检结论：'):
+        _verdict = _verdict[len(u'体检结论：'):]
+    lines = [u'体检报告  %s' % _latest,
+             u'结论：%s' % _verdict]
+    _hc = getattr(st, 'health_check', None)
+    if _hc:
+        lines.append(u'后端自检：%s'
+                     % (u'全通' if _hc.get('ok')
+                        else u'%d 项（明细见每项判定）' % int(_hc.get('n') or 0)))
+    lines.append(u'')
+    for dim in DIMENSIONS:
+        arr = rep['by_dim'].get(dim, [])
+        lab = DIMENSION_LABEL[dim]
+        if not arr:
+            lines.append(u'【%s】未运行' % lab)
+            lines.append(u'')
+            continue
+        c = rep['counts'][dim]
+        if c['bad']:
+            _st = u'%d 项异常' % c['bad']
+        elif c['unknown']:
+            _st = u'%d 项未判定' % c['unknown']
+        else:
+            _st = u'全通过'
+        lines.append(u'【%s】%d 项 · %s' % (lab, c['n'], _st))
+        for it in arr:
+            # ★ 等宽字体没有 ✅/⚠ 字形（会显示方块）⇒ 用 ASCII 记号
+            _mk = (u'[OK]' if it.get('ok') is True else
+                   (u'[!]' if it.get('ok') is False else u'[--]'))
+            _exp = it.get('expect') or u'—（后端未提供）'
+            _ln = u'  %s %-14s 实测 %s   期望 %s' % (
+                _mk, it.get('name') or u'', it.get('actual') or u'', _exp)
+            if it.get('note'):
+                _ln += u'   注：' + str(it['note'])
+            lines.append(_ln)
+        lines.append(u'')
+    if not any(it.get('source') == 'hgcheck' for it in items):
+        lines.append(u'注：光路快检未运行（可选，3~7 分钟；点上方「光路快检」）')
+    lines.append(u'体检只出报告，不阻断采集。')
+    return chr(10).join(lines)
+
+
+def render_health_region(st):
+    """体检页 → {控件名: (文本, 前景色, 可用态)}。
+
+    ★ 四维汇总 + 总判定 + 上次运行 + 只读报告文本（txt_health 由 GUI 特判写入）。
+    ★ 不改变任何控件的可用态 —— 体检不拦。
+    """
+    items = _all_health_items(st)
+    ran = _health_ran(st)
+    rep = build_health_report(items)
+    out = {}
+    for dim in DIMENSIONS:
+        _txt, _fg = _dim_line(items, dim)
+        out['lbl_hlt_%s' % dim] = (_txt, _fg, None)
+    _sum_txt, _sum_fg = _health_overall(items, ran)
+    out['lbl_hlt_sum'] = (_sum_txt, _sum_fg, None)
+    _ts = getattr(st, 'health_ts', None) or {}
+    _when = []
+    for k, lab in (('check', u'自检'), ('chain', u'链路'),
+                   ('hgcheck', u'快检')):
+        if _ts.get(k):
+            _when.append(u'%s %s' % (lab, str(_ts[k])[-8:]))
+    out['lbl_hlt_last'] = (u'上次：' + (u' · '.join(_when) if _when
+                                        else u'未运行'),
+                           sem_fg('note'), None)
+    out['txt_health'] = (_format_report(st, items, rep), None, None)
+    return out
+
+
+def _stage_health(st):
+    """体检阶段灯：有异常 → 橙（不阻断）；跑过且全通过 → 绿；没跑 → 灰。"""
+    items = _all_health_items(st)
+    ran = _health_ran(st)
+    _bad = [x for x in items if x.get('ok') is False]
+    if _bad:
+        if ran:
+            return ('warn', u'⚠ 体检 %d 项异常（不阻断）' % len(_bad))
+        return ('warn', u'⚠ 体检未运行；校准有 %d 项需注意' % len(_bad))
+    _unk = [x for x in items if x.get('ok') is None]
+    if ran and _unk:
+        return ('warn', u'⚠ 体检 %d 项未判定（不阻断）' % len(_unk))
+    if ran:
+        return ('ok', u'● 体检 全通过')
+    return ('idle', u'○ 体检 未运行')
+
+
 _STAGE_FN = (
     ('instruments', _stage_instruments),
     ('workmode', _stage_workmode),
+    ('health', _stage_health),
     ('acquire', _stage_acquire),
     ('export', _stage_export),
     ('maintain', _stage_maintain),

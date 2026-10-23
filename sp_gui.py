@@ -171,6 +171,8 @@ STAGES = (
       ('SR430 配置', 'tab_sr'))),
     ('workmode', u'工作模式', u'触发源 + 高压控制权 = 联合调整仪器配置',
      (('工作模式', 'tab_mode'),)),
+    ('health', u'体检', u'控制 / 数据 / 光路 / 校准（只提示，不拦）',
+     (('体检', 'tab_health'),)),
     ('acquire', u'采集任务', u'波长扫描 / 时间扫描 / 光路监测',
      (('波长扫描', 'tab_scan'), ('时间扫描', 'tab_tscan'),
       ('光路监测', 'tab_mon'))),
@@ -575,6 +577,15 @@ class App:
         self._data_avail = {'scan': False, 'tscan': False, 'mon': False}
         self._active_stage_key = 'instruments'
         self._stage_region_state = {}
+        # ★ P4 体检：检查项 / 各次时间 / 链路 & 快检结果 / 运行状态
+        self._chk_items = []
+        self._health_ts = {'check': '', 'chain': '', 'hgcheck': ''}
+        self._health_check = None
+        self._health_chain = None
+        self._health_hg = None
+        self._health_active = None
+        self._health_queue = []
+        self._health_region_state = {}
         self._write_heartbeat()
         self._refresh_data_avail()      # 只查一次完成凭证（120ms 路径不读盘）
         self._build_ui()
@@ -634,7 +645,7 @@ class App:
         for _attr in ('_hv_region_state', '_optics_region_state',
                       '_status_region_state', '_link_region_state',
                       '_export_region_state', '_task_ctrl_state',
-                      '_stage_region_state'):
+                      '_stage_region_state', '_health_region_state'):
             setattr(self, _attr, None)
         self._render_hv_region()
         self._render_optics_region()
@@ -642,6 +653,7 @@ class App:
         self._render_link_region()
         self._render_export_region()
         self._render_stage_region()
+        self._render_health_region()
         try:
             self._apply_task_controls()
         except Exception:                    # noqa: BLE001
@@ -719,6 +731,7 @@ class App:
         nb.pack(fill='both', expand=True)
         self.nb = nb
         self.tab_mode = tk.Frame(nb, bg=C_BG)     # 工作模式（接线方式登记）
+        self.tab_health = tk.Frame(nb, bg=C_BG)   # 体检（四维）
         self.tab_scan = tk.Frame(nb, bg=C_BG)
         self.tab_tscan = tk.Frame(nb, bg=C_BG)
         self.tab_mon = tk.Frame(nb, bg=C_BG)      # 采集阶段 · 光路监测
@@ -730,6 +743,7 @@ class App:
         self.tab_diag = tk.Frame(nb, bg=C_BG)     # 维护阶段 · 日志与诊断
 
         self._build_tab_mode()
+        self._build_tab_health()
         self._build_tab_scan()
         self._build_tab_tscan()
         self._build_tab_mon()
@@ -870,6 +884,61 @@ class App:
         b = tk.Button(parent, text=text, command=cmd, font=F_BTN, **kw)
         b.pack(side=side, padx=(0, 6))
         return b
+
+    # ---------- 阶段 · 体检（★ 2026-10-23 P4）----------
+    def _build_tab_health(self):
+        """体检：控制 / 数据 / 光路 / 校准 四维，只出报告不拦截。
+
+        ★ 光路快检单独点：它要扫 3~7 分钟、还会动光栅，不能混进"一键"里。
+        ★ 报告正文用只读 Text：可滚动、可复制到实验记录本；每项都带来源。
+        """
+        box = tk.Frame(self.tab_health, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
+
+        f_act = self._section(box, '体检')
+        r1 = self._row(f_act, pady=(6, 0))
+        self._btn(r1, '一键体检', self.do_health_all, primary=True)
+        self._btn(r1, '仅自检', self.do_check)
+        self._btn(r1, '仅链路', self.do_chain_check)
+        self._btn(r1, '光路快检（3~7 分钟）', self.do_hgcheck)
+        r2 = self._row(f_act, pady=(4, 0))
+        self.lbl_hlt_last = tk.Label(r2, text='上次：未运行', bg=C_BG,
+                                     fg=sem_fg('note'), font=sem_font('note'))
+        self.lbl_hlt_last.pack(side='left')
+        self._note(f_act, '一键体检 = 自检（控制/光路静态）+ 链路；'
+                          '光路快检需灯稳定，单独点，约 3~7 分钟。'
+                          '体检只出报告，不阻断采集。')
+
+        f_res = self._section(box, '体检结果')
+        f_res.pack_configure(fill='both', expand=True)
+        r_dims = self._row(f_res, pady=(6, 2))
+        r_dims.columnconfigure(0, weight=1)
+        r_dims.columnconfigure(1, weight=1)
+        self.lbl_hlt_control = tk.Label(r_dims, text='', bg=C_BG,
+                                        font=F_BODY, anchor='w')
+        self.lbl_hlt_data = tk.Label(r_dims, text='', bg=C_BG,
+                                     font=F_BODY, anchor='w')
+        self.lbl_hlt_optics = tk.Label(r_dims, text='', bg=C_BG,
+                                       font=F_BODY, anchor='w')
+        self.lbl_hlt_calibration = tk.Label(r_dims, text='', bg=C_BG,
+                                            font=F_BODY, anchor='w')
+        self.lbl_hlt_control.grid(row=0, column=0, sticky='w', pady=1)
+        self.lbl_hlt_data.grid(row=0, column=1, sticky='w', pady=1)
+        self.lbl_hlt_optics.grid(row=1, column=0, sticky='w', pady=1)
+        self.lbl_hlt_calibration.grid(row=1, column=1, sticky='w', pady=1)
+        self.lbl_hlt_sum = tk.Label(f_res, text='', bg=C_BG, font=F_BODY_B,
+                                    anchor='w')
+        self.lbl_hlt_sum.pack(fill='x', padx=SEC_PAD_X, pady=(2, 2))
+        tf = tk.Frame(f_res, bg=C_BG)
+        tf.pack(fill='both', expand=True, padx=SEC_PAD_X, pady=(2, SEC_PAD_Y))
+        self.txt_health = tk.Text(tf, height=10, wrap='word', font=F_MONO,
+                                  bg=C_CARD, fg=C_TEXT, bd=1, relief='solid',
+                                  state='disabled')
+        sb = ttk.Scrollbar(tf, command=self.txt_health.yview)
+        self.txt_health.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.txt_health.pack(side='left', fill='both', expand=True)
+        self._render_health_region()
 
     # ---------- 标签页④：波长扫描（★ 2026-10-07 原名「扫描模式」）----------
     def _build_tab_scan(self):
@@ -1277,8 +1346,13 @@ class App:
                             'lbl_export_hub')
     # P3：阶段灯（5 盏）+ 当前阶段的一句话明细
     _STAGE_REGION_ORDER = ('lbl_stg_instruments', 'lbl_stg_workmode',
-                           'lbl_stg_acquire', 'lbl_stg_export',
-                           'lbl_stg_maintain', 'lbl_stage_detail')
+                           'lbl_stg_health', 'lbl_stg_acquire',
+                           'lbl_stg_export', 'lbl_stg_maintain',
+                           'lbl_stage_detail')
+    # P4：体检四维汇总 + 总判定 + 上次运行 + 只读报告
+    _HEALTH_REGION_ORDER = ('lbl_hlt_control', 'lbl_hlt_data',
+                            'lbl_hlt_optics', 'lbl_hlt_calibration',
+                            'lbl_hlt_sum', 'lbl_hlt_last', 'txt_health')
 
     def _ui_state(self):
         """汇集全部显示区的事实 → sp_uistate.UiState。
@@ -1391,7 +1465,12 @@ class App:
             scan_active=bool(getattr(self, 'scan_active', False)),
             tscan_active=bool(getattr(self, 'tscan_active', False)),
             mon_on=bool(getattr(self, 'monitoring', False)),
-            active_stage=getattr(self, '_active_stage_key', 'instruments'))
+            active_stage=getattr(self, '_active_stage_key', 'instruments'),
+            health_items=list(getattr(self, '_chk_items', [])),
+            health_ts=dict(getattr(self, '_health_ts', {})),
+            health_check=getattr(self, '_health_check', None),
+            health_chain=getattr(self, '_health_chain', None),
+            health_hg=getattr(self, '_health_hg', None))
 
     def _render_hv_region(self):
         """按 UiState 快照统一刷新「高压 + 工作模式」区（幂等，只在变化时写控件）。
@@ -1598,6 +1677,45 @@ class App:
                 if stt is not None:
                     w.config(state=stt)
             except Exception:                       # noqa: BLE001  控件已销毁
+                pass
+
+    def _render_health_region(self):
+        """体检页渲染（四维汇总 + 总判定 + 上次运行 + 只读报告，幂等）。
+
+        ★ txt_health 是唯一的"多行文本"控件：整块替换，不逐行 configure。
+        """
+        try:
+            want = sp_uistate.render_health_region(self._ui_state())
+        except Exception as e:                      # noqa: BLE001
+            try:
+                self._log(u'体检区渲染异常：%r' % (e,), 'err')
+            except Exception:                       # noqa: BLE001
+                pass
+            return
+        if want == self._health_region_state:
+            return
+        self._health_region_state = want
+        for name in self._HEALTH_REGION_ORDER:
+            spec = want.get(name)
+            w = getattr(self, name, None)
+            if spec is None or w is None:
+                continue
+            text, fg, stt = spec
+            try:
+                if name.startswith('txt_'):
+                    if text is not None:
+                        w.configure(state='normal')
+                        w.delete('1.0', 'end')
+                        w.insert('1.0', text)
+                        w.configure(state='disabled')
+                    continue
+                if text is not None:
+                    w.config(text=text)
+                if fg is not None:
+                    w.config(fg=fg)
+                if stt is not None:
+                    w.config(state=stt)
+            except Exception:                       # noqa: BLE001
                 pass
 
     def _prog_reset(self, clear_text=True):
@@ -5146,6 +5264,13 @@ class App:
             self._chk_bad.append(name)
         else:
             self._chk_ok.append(name)
+        if self._health_active == 'check':
+            try:
+                self._chk_items.append(sp_uistate.check_item(name, val, ok))
+                if len(self._chk_items) > 200:
+                    self._chk_items = self._chk_items[-200:]
+            except Exception:                   # noqa: BLE001
+                pass
 
     def _ev_summary(self, ev):
         """自检汇总"""
@@ -5168,6 +5293,25 @@ class App:
                 self._log('✗ 未通过 %d 项：%s'
                           % (len(self._chk_bad), '、'.join(self._chk_bad)), 'issue')
         self._chk_ok, self._chk_bad = [], []
+        # ★ P4：体检命令的汇总（check / chain 都走这里；用 _health_active 区分）
+        _now = time.strftime('%Y-%m-%d %H:%M:%S')
+        _done = None
+        if self._health_active == 'check':
+            self._health_ts['check'] = _now
+            self._health_check = {'ok': bool(ev.get('ok')),
+                                  'n': int(ev.get('n') or 0), 'ts': _now}
+            _done = 'check'
+        elif self._health_active == 'chain':
+            self._health_chain = {'ok': bool(ev.get('ok')),
+                                  'n': int(ev.get('n') or 0), 'ts': _now}
+            self._health_ts['chain'] = _now
+            _done = 'chain'
+        if _done:
+            self._health_active = None
+        if self._health_active is None and self._health_queue:
+            self._health_next()            # 一键体检：接着跑链路自检
+        self._render_health_region()
+        self._render_stage_region()
 
     def _ev_sr430cfg(self, ev):
         """SR430 配置回报 → 填「SR430 配置」页"""
@@ -5595,6 +5739,19 @@ class App:
             self._log(u'快检数据：%s' % ev['file'], 'scan')
         if ev.get('report'):
             self._log(u'快检报告：%s（与数据同目录）' % ev['report'], 'scan')
+        # ★ P4：把结果收进体检页（光路维度）—— 只存事件带来的事实，不重算
+        try:
+            _now = time.strftime('%Y-%m-%d %H:%M:%S')
+            self._health_hg = dict(
+                (k, ev.get(k)) for k in ('verdict', 'detail', 'pre', 'lines',
+                                         'bwth', 'span', 'step', 'nrec',
+                                         'file', 'report'))
+            self._health_hg['ts'] = _now
+            self._health_ts['hgcheck'] = _now
+        except Exception:                       # noqa: BLE001
+            pass
+        self._render_health_region()
+        self._render_stage_region()
         self._show_hgcheck(ev)
 
     def _show_hgcheck(self, ev):
@@ -5784,6 +5941,20 @@ class App:
         ⚠️ 只在"还没等到完成事件"时才复位 —— 正常结束时 scan_done 先到，
            这里看到的 scan_active 已经是 False，不会重复动。
         """
+        # ★ P4：体检命令如果没等到 summary（前置条件不满足直接 return），
+        #   别让 _health_active 永远挂着；清掉并接着跑队列里的下一条。
+        _head0 = (cmd or '').split(':', 1)[0].strip().lower()
+        if self._health_active and _head0 == self._health_active:
+            _k = self._health_active
+            self._health_active = None
+            self._health_ts[_k] = ''
+            self._log(u'★ 体检命令「%s」结束但没有汇总事件 → 本次未完成'
+                      u'（原因看日志里的红/橙提示）' % _k, 'warn')
+            if self._health_queue:
+                self._health_next()
+            else:
+                self._render_health_region()
+            self._render_stage_region()
         head = (cmd.split(':', 1)[0] or '').strip().lower()
         if head == 'scan' and self.scan_active:
             self.scan_active = False
@@ -6034,7 +6205,43 @@ class App:
         self.send('connect')
 
     def do_check(self):
-        self.send('check')
+        self._health_start('check')
+
+    def do_health_all(self):
+        """一键体检：自检（控制/光路静态）+ 触发链路自检（数据），串行发。"""
+        self._health_start(['check', 'chain'])
+
+    def _health_start(self, kinds):
+        """开始一组体检命令（串行）。只重置本次涉及的维度，不擦别的结果。"""
+        if isinstance(kinds, str):
+            kinds = [kinds]
+        self._health_queue = list(kinds)
+        self._health_active = None
+        if 'check' in kinds:
+            self._chk_items = []
+            self._chk_ok, self._chk_bad = [], []
+            self._health_ts['check'] = ''
+            self._health_check = None
+        if 'chain' in kinds:
+            self._health_chain = None
+            self._health_ts['chain'] = ''
+        self._health_next()
+
+    def _health_next(self):
+        while self._health_queue:
+            _k = self._health_queue.pop(0)
+            if _k == 'check':
+                self._health_active = 'check'
+                self.send('check')
+                return
+            if _k == 'chain':
+                self._health_active = 'chain'
+                self._log('触发链路自检：读高压与触发参数，再采一次样看 SCAN? 是否增长',
+                          'scan')
+                self.send('chain')
+                return
+        self._health_active = None
+        self._render_health_region()
 
     def do_setup(self):
         """全套标准配置（SR430 + 单色仪狭缝/摆镜）—— 会动电机。"""
@@ -6050,8 +6257,7 @@ class App:
 
     def do_chain_check(self):
         """触发/计数链路自检：判断"为什么一点计数都没有"。"""
-        self._log('触发链路自检：读高压与触发参数，再采一次样看 SCAN? 是否增长', 'scan')
-        self.send('chain')
+        self._health_start('chain')
 
     def do_hv(self, v):
         """高压按钮的唯一入口（★ 2026-10-20 加门禁）。

@@ -2543,8 +2543,137 @@ def main():
         print('   ✗ 第 10k 节执行异常：%r' % _e)
         _s10k[0] = False
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] \
-        and _s10h[0] and _s10i[0] and _s10j[0] and _s10k[0]
+    # ---- 10l) P4 体检口径（check_item / 四维 / 报告 / 阶段灯）----
+    print()
+    print('10l) 体检口径（check_item / 四维 / 报告 / 阶段灯）…')
+    _s10l = [True]
+
+    def chk10l(good, what):
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _s10l[0] = _s10l[0] and bool(good)
+
+    try:
+        _ci = _us.check_item
+        # ① 维度归属 / 高压与 BWTH 的判定口径
+        chk10l(_ci(u'光栅', u'1', True)['dimension'] == 'optics',
+               '光栅归"光路"维度')
+        chk10l(_ci(u'鉴别器阈值', u'-0.002', True)['dimension'] == 'control',
+               'SR430 参数归"控制"维度')
+        _hv0 = _ci(u'高压', u'0 V [已归零]', True)
+        chk10l(_hv0['ok'] is False and _hv0['severity'] == 'warn',
+               '高压 0 V（后端判安全）⇒ 体检记异常但不阻断')
+        _bw = _ci(u'Bin 宽度档', u'14 ← 扫描默认用 14（提速配置）属正常', False)
+        chk10l(_bw['ok'] is True and u'默认档' in _bw['note'],
+               'BWTH=14（后端注明属正常）⇒ 不记异常')
+        # ② 校准维度：启用 / 未启用 / 缺基线
+        _cal = {'enabled': True, 'updated': '2026-10-19',
+                'grating1': [[253.65, -0.003]], 'grating2': [[576.96, 0.091]]}
+        _c1 = _us.calibration_items(_us.UiState(wl_cal_state=_cal,
+                                                 bg_sub='none'))
+        chk10l(len(_c1) == 2 and all(x['ok'] is True for x in _c1),
+               '校准：标定已启用 + 不扣本底 ⇒ 2 项全通过')
+        _c2 = _us.calibration_items(_us.UiState(
+            wl_cal_state={'enabled': False, 'updated': 'x'},
+            bg_sub='fixed', bg_fixed=None))
+        chk10l(len(_c2) == 2 and all(x['ok'] is False for x in _c2),
+               '校准：标定未启用 + 缺定波长基线 ⇒ 2 项异常')
+        # ③ 报告计数
+        _items = [_ci(u'鉴别器阈值', u'-0.002', True),
+                  _ci(u'触发电平', u'-0.1', False)] + _c1
+        _rep = _us.build_health_report(_items)
+        chk10l(_rep['counts']['control']['n'] == 2
+               and _rep['counts']['control']['bad'] == 1
+               and _rep['counts']['calibration']['n'] == 2,
+               '报告按维度分组计数（控制 2 / 异常 1，校准 2）')
+        # ④ 四维汇总 + 总判定 + 报告文本
+        _hr = _us.render_health_region(_us.UiState(
+            health_items=[_ci(u'触发电平', u'-0.1', False)],
+            health_ts={'check': '2026-10-23 15:00:00'},
+            wl_cal_state=_cal, bg_sub='none'))
+        chk10l(u'异常' in _hr['lbl_hlt_control'][0]
+               and _hr['lbl_hlt_control'][1] == _us.C_WARN,
+               '控制有异常 ⇒ 汇总橙字')
+        chk10l(u'1 项异常' in _hr['lbl_hlt_sum'][0]
+               and _hr['lbl_hlt_sum'][1] == _us.C_WARN,
+               '总判定写"1 项异常（不阻断）"')
+        chk10l(u'触发电平' in _hr['txt_health'][0]
+               and u'不阻断' in _hr['txt_health'][0],
+               '报告文本含逐项明细与"不阻断"声明')
+        # ⑤ 未判定 ≠ 通过
+        _hu = _us.render_health_region(_us.UiState(bg_sub='none'))
+        chk10l(u'未判定' in _hu['lbl_hlt_calibration'][0]
+               and _hu['lbl_hlt_calibration'][1] == _us.C_WARN,
+               '标定未读取 ⇒ 校准"未判定"橙字（不冒充通过）')
+        # ⑥ 阶段灯：未跑灰 / 全通过绿 / 有异常橙
+        _g0 = _us.render_stage_region(_us.UiState(wl_cal_state=_cal,
+                                                  bg_sub='none'))
+        chk10l(_g0['lbl_stg_health'] == ('○', _us.C_IDLE, None),
+               '体检没跑过 ⇒ 阶段灯 ○ 灰')
+        _g1 = _us.render_stage_region(_us.UiState(
+            health_items=[_ci(u'鉴别器阈值', u'-0.002', True)],
+            health_ts={'check': '2026-10-23 15:00:00'},
+            wl_cal_state=_cal, bg_sub='none'))
+        chk10l(_g1['lbl_stg_health'] == ('●', _us.C_OK, None),
+               '体检跑过且全通过 ⇒ 阶段灯 ● 绿')
+        _g2 = _us.render_stage_region(_us.UiState(
+            health_chain={'ok': False, 'n': 2},
+            health_ts={'chain': '2026-10-23 15:01:00'},
+            wl_cal_state=_cal, bg_sub='none'))
+        chk10l(_g2['lbl_stg_health'] == ('⚠', _us.C_WARN, None),
+               '链路自检有异常 ⇒ 阶段灯 ⚠ 橙（不阻断）')
+        # ⑦ 一键体检队列：check → chain 串行
+        _old_send = app.send
+        _sent = []
+        app.send = _sent.append
+        try:
+            app._health_start(['check', 'chain'])
+            chk10l(_sent == ['check'], '一键体检先发自检')
+            app._ev_field({'name': u'鉴别器阈值', 'value': u'-0.002',
+                           'ok': True})
+            app._ev_summary({'ok': True, 'n': 0})
+            chk10l(_sent == ['check', 'chain'], '自检汇总后自动接着发链路')
+            app._ev_summary({'ok': True, 'n': 0})
+            chk10l(app._health_chain is not None
+                   and app._health_chain['ok'] is True
+                   and app._health_active is None,
+                   '链路汇总收下、体检队列结束')
+            # 链路异常时，App 的阶段灯也要立刻变橙（不只是纯函数）
+            app._health_chain = {'ok': False, 'n': 2}
+            app._health_ts['chain'] = '2026-10-23 15:02:00'
+            app._render_stage_region()
+            chk10l(app._stage_region_state.get('lbl_stg_health')
+                   == ('⚠', _us.C_WARN, None),
+                   'App 阶段灯：链路异常 ⇒ 体检灯 ⚠ 橙')
+            app._health_chain = {'ok': True, 'n': 0}
+            app._render_stage_region()
+        finally:
+            app.send = _old_send
+        # ⑧ hgcheck 结果进光路维度
+        _old_show = app._show_hgcheck
+        app._show_hgcheck = lambda ev: None
+        try:
+            app._ev_hgcheck({'verdict': u'光路正常：8 条 Hg 特征线全部检出',
+                             'detail': [], 'pre': [],
+                             'lines': [{'peak_nm': 253.65}] * 8,
+                             'file': 'x.csv', 'report': 'y.txt'})
+        finally:
+            app._show_hgcheck = _old_show
+        _t = app.txt_health.get('1.0', 'end')
+        chk10l(u'光路快检' in _t and u'8/8' in _t,
+               '快检结果进体检报告（含检出线数）')
+        # ⑨ 体检不拦：扫描按钮状态前后不变
+        _st0 = str(app.btn_scan.cget('state'))
+        app._ev_summary({'ok': False, 'n': 3})
+        _st1 = str(app.btn_scan.cget('state'))
+        chk10l(_st0 == _st1,
+               '体检结果不改变采集按钮可用态（不拦截）')
+        app._render_health_region()
+        app._render_stage_region()
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10l 节执行异常：%r' % _e)
+        _s10l[0] = False
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10j[0] and _s10k[0] and _s10l[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1
