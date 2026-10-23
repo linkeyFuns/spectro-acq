@@ -1655,17 +1655,38 @@ class Worker:
             return
 
         # ---------- ④ 上膛 → 触发 ----------
+        # ★ 2026-10-23 现场二修：`SCAN?` = 「自上次 CLRS 起已累加条数」，
+        #   而 read_once 第一步就是 CLRS（归零）。拿"进 read_once 前 vs 结束后"
+        #   相减，上一次残留的 1 会和本次新采的 1 抵消 —— 触发明明成功
+        #   （17:00 采到 79 cnts、17:02 采到 83 cnts），却报"触发没有到达"。
+        #   改为先自己 CLRS 把基线打到 0（回读确认），再看结束后是否 ≥1。
         emit({'t': 'log', 'msg': '④ 上膛 → 触发：连试 3 次，每次最多等 %.1f s'
               % (self.rec_window + 1.9)})
         for k in range(1, 4):
+            if k > 1:
+                # 上一次尝试可能把 MCS 留在忙态；忙态下 CLRS/SSCN 不生效
+                _ik, _mk0, _mk1, _ = self._chain_idle()
+                if not _ik:
+                    emit({'t': 'issue',
+                          'msg': u'   第 %d 次尝试前解卡失败（MCSS?=%s）→ 不再重试'
+                                 % (k, _mk1 or '?')})
+                    break
+            self.wr('CLRS')
+            time.sleep(0.15)
             sc0 = self.fv('SCAN?')
+            if sc0 is None or int(round(sc0)) != 0:
+                emit({'t': 'issue',
+                      'msg': u'   第 %d 次：CLRS 后 SCAN? = %s（清不到 0）→ '
+                             u'MCS 不在可采集态，先解卡再重跑' % (k, sc0)})
+                bad += 1
+                break
             t0 = time.time()
             res = self.read_once(extra_wait=1.0)
             dt = time.time() - t0
             sc1 = self.fv('SCAN?')
-            inc = int(sc1 or 0) - int(sc0 or 0)
-            emit({'t': 'log', 'msg': '   第 %d 次：SCAN? %s → %s（%+d）  耗时 %.1f s'
-                  % (k, sc0, sc1, inc, dt)})
+            inc = int(sc1 or 0) - 0
+            emit({'t': 'log', 'msg': '   第 %d 次：SCAN? 清零后 0 → %s（%+d）  耗时 %.1f s'
+                  % (k, sc1, inc, dt)})
             if inc > 0:
                 trig_ok = True
                 break
@@ -1679,6 +1700,15 @@ class Worker:
                          '会把电平顶歪）；③ 换一根短线或换一个 BNC 口再试'})
             bad += 1
         _mcss_end = (self.qy('MCSS?') or '?').strip()
+        if _mcss_end not in ('', '0', '0.0'):
+            # 记录刚收尾时 MCSS? 可能还停在 1；先自愈一次再判，
+            # 别把可恢复的瞬态报成"触发结果不可信"
+            self.wr('PAUS')
+            time.sleep(0.15)
+            _mcss_end2 = (self.qy('MCSS?') or '?').strip()
+            emit({'t': 'log', 'msg': u'④ 结束后 MCSS?=%s → 已发 PAUS 复位，回读 %s'
+                  % (_mcss_end, _mcss_end2)})
+            _mcss_end = _mcss_end2
         _errs_raw = (self.qy('ERRS?') or '?').strip()
         _bits, _unexp = decode_errs(_errs_raw)
         _st_txt = (u'   状态位：MCSS? = %s（0=空闲）｜ ERRS? = %s'

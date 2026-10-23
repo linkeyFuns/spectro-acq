@@ -176,6 +176,10 @@ class FakeInstrument:
             self.aux1 = float(c.split()[1])
         elif c.startswith('BWTH'):
             self.bwth = int(c.split()[1])
+        elif c == 'CLRS':
+            # SCAN? = 自上次 CLRS 起已累加条数（真机语义）——
+            # 桩必须跟着归零，否则"残留计数抵消新计数"的 bug 测不出来
+            self.scan_count = 0
         elif c == 'SSCN':
             self.scan_count += 1
         elif c == 'PAUS':
@@ -1268,6 +1272,24 @@ def main():
             j10 = ' | '.join(msgs10)
             check('12g MCSS=1 但 PAUS 能解卡 → 日志说明已复位并继续',
                   u'已发 PAUS' in j10 and u'MCS 空闲' in j10, j10[:180])
+
+            # 12h 上一轮残留 SCAN?=1 → 本次真采到 1 条，不得误报"触发没有到达"
+            #     ★ 2026-10-23 17:02 现场：SCAN? 1.0 → 1.0 被判失败，
+            #       实际 ⑤ 读到了 83 cnts（真采到了）
+            f11 = FakeInstrument()
+            f11.scan_count = 1          # 上一轮留下的"已累加 1 条"
+
+            def _rc_one(**kw):
+                f11.scan_count += 1     # 本次又采到 1 条
+                return 1234.0, 1656000
+            w11, msgs11, s11 = run_chain(f11, _rc_one)
+            j11 = ' | '.join(msgs11)
+            check('12h 残留 SCAN?=1 不再被误判为"触发没有到达"',
+                  u'触发已被接受' in j11 and u'没有到达 SR430' not in j11,
+                  j11[:200])
+            check('12h 日志写明"清零后 0 → 1"（判据可复核）',
+                  u'清零后 0 → 1' in j11, j11[:200])
+            check('12h ⑤ 不再报"自相矛盾"', u'自相矛盾' not in j11, j11[:200])
 
             # ---------------------------------------------------------------
             # [13] 验证工具的前置闸门：**没有计数就不许给结论**
