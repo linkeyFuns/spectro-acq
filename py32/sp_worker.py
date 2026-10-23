@@ -376,6 +376,30 @@ def long_task(fn):
     return wrapper
 
 
+# ---- SR430 错误状态字节（手册 p.94 ERROR STATUS BYTE）----
+ERR_BITS = {0: 'Plot Error', 1: 'Print Error', 2: 'Memory Error',
+            3: 'Disk Error', 4: 'Unused', 5: 'Clock Unlock',
+            6: 'Rate Error(触发过快)', 7: 'Overflow'}
+
+
+def decode_errs(v):
+    """ERRS? → (置位名列表, 非 bit6 的异常名列表)。
+
+    bit6 = Rate Error：触发到来时上一条记录还在采集/累加。用 AUX 软触发时
+    本来就可能偶发（建立过程会产生额外阈值穿越）⇒ 单 bit6 不算链路故障；
+    其他位才是真的 SR430 错误。
+    """
+    try:
+        i = int(float(str(v).strip()))
+    except (TypeError, ValueError):
+        return [], []
+    if i < 0:
+        return [], []
+    bits = [ERR_BITS[b] for b in range(8) if (i >> b) & 1]
+    unexp = [ERR_BITS[b] for b in range(8) if b != 6 and (i >> b) & 1]
+    return bits, unexp
+
+
 class Worker:
     def __init__(self):
         self.gpib_ok = False
@@ -1493,6 +1517,27 @@ class Worker:
         except Exception as e:                       # noqa: BLE001
             emit({'t': 'issue', 'msg': '读单色仪状态失败：%r' % e})
 
+    def _chain_idle(self):
+        """PAUS + AUX1 0 解卡 → (是否空闲, 之前 MCSS, 之后 MCSS, *STB)。
+
+        ★ 只用于诊断（链路自检），不进扫描热路径 —— 每点都 PAUS 会多 0.25 s。
+        ★ 手册规定 CLRS / 参数修改只能在 CLEAR 态；MCS 忙碌时 read_once 的 CLRS
+          不生效 ⇒ 必须先 PAUS，否则会把“忙”误判成“触发线断”。
+        """
+        def _is0(x):
+            try:
+                return float(str(x).strip()) == 0.0
+            except (TypeError, ValueError):
+                return False
+        before = (self.qy('MCSS?') or '').strip()
+        self.wr('PAUS')
+        time.sleep(0.15)
+        self.wr('AUX1 %g' % AUX1_REST)
+        time.sleep(0.10)
+        after = (self.qy('MCSS?') or '').strip()
+        stb = (self.qy('*STB?') or '').strip()
+        return _is0(after), before, after, stb
+
     @long_task
     def do_chain_check(self):
         """触发 / 计数链路自检 —— 回答"为什么一点计数都没有"。
@@ -1519,7 +1564,27 @@ class Worker:
 
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': '① SR430 未连接 —— 先「连接 / 重连」'})
+            emit({'t': 'summary', 'ok': False, 'n': 1,
+                  'why': u'SR430 未连接'})
             return
+
+        # ---------- ⓪ 先解卡：MCS 必须在 CLEAR 态 ----------
+        # 2026-10-23 现场：MCSS?=1（忙碌/扫描中）时 CLRS 不生效，④ 的 SCAN? 不增长、
+        # ⑤ 却读到上一条记录的 79 cnts；旧自检把这误判成“BNC 短线断”。
+        _idle, _mcss0, _mcss1, _stb = self._chain_idle()
+        if _mcss0 not in ('', '0', '0.0'):
+            emit({'t': 'log', 'msg': u'检测到 MCS 忙碌/扫描中（MCSS?=%s）'
+                                     u'→ 已发 PAUS + AUX1 0 解卡' % _mcss0})
+        if not _idle:
+            emit({'t': 'issue',
+                  'msg': u'解卡后 MCSS?=%s 仍忙碌 → 触发测试暂停。'
+                         u'先跑 UNSTICK_SR430.bat 或给 SR430 断电重启，再重跑链路自检。'
+                         % (_mcss1 or '?')})
+            emit({'t': 'summary', 'ok': False, 'n': 1,
+                  'why': u'MCS 忙碌/扫描中（解卡失败）'})
+            return
+        emit({'t': 'log', 'msg': u'MCS 空闲（MCSS?=0，*STB?=%s）'
+                                 % (_stb or '?')})
 
         # ---------- ① PMT 高压 ----------
         a = self.fv('AUX2?')
@@ -1575,6 +1640,20 @@ class Worker:
             emit({'t': 'issue', 'msg': '   ⇒ AUX1 写了读不回：SR430 的 AUX1 输出或 GPIB 写有问题'})
             bad += 1
 
+        # ★ 2026-10-23：③ 的 AUX1 ±5 V 跳变本身就可能触发一条记录/让 MCS 忙。
+        #   ④ 之前再解一次，否则会把“③ 自己造成的忙”误判成线断。
+        _idle2, _mcss2a, _mcss2b, _stb2 = self._chain_idle()
+        if _mcss2a not in ('', '0', '0.0'):
+            emit({'t': 'log', 'msg': u'AUX1 电平测试后 MCS 曾忙碌（MCSS?=%s）'
+                                     u'→ 已复位' % _mcss2a})
+        if not _idle2:
+            emit({'t': 'issue',
+                  'msg': u'AUX1 测试后 MCSS?=%s 仍忙碌 → 先解卡再测触发'
+                         % (_mcss2b or '?')})
+            emit({'t': 'summary', 'ok': False, 'n': bad + 1,
+                  'why': u'MCS 忙碌（AUX1 测试后）'})
+            return
+
         # ---------- ④ 上膛 → 触发 ----------
         emit({'t': 'log', 'msg': '④ 上膛 → 触发：连试 3 次，每次最多等 %.1f s'
               % (self.rec_window + 1.9)})
@@ -1599,8 +1678,28 @@ class Worker:
                          '② TRIGGER 上是否「只接这一个源」（T 形三通 / 并接了放电电源触发线'
                          '会把电平顶歪）；③ 换一根短线或换一个 BNC 口再试'})
             bad += 1
-        emit({'t': 'log', 'msg': '   状态位：MCSS? = %s（0 = 空闲正常）｜ ERRS? = %s'
-              % ((self.qy('MCSS?') or '?').strip(), (self.qy('ERRS?') or '?').strip())})
+        _mcss_end = (self.qy('MCSS?') or '?').strip()
+        _errs_raw = (self.qy('ERRS?') or '?').strip()
+        _bits, _unexp = decode_errs(_errs_raw)
+        _st_txt = (u'   状态位：MCSS? = %s（0=空闲）｜ ERRS? = %s'
+                   % (_mcss_end, _errs_raw))
+        if _bits:
+            _st_txt += u'（置位：%s）' % u'、'.join(_bits)
+        emit({'t': 'log', 'msg': _st_txt})
+        if _mcss_end not in ('', '0', '0.0'):
+            emit({'t': 'issue',
+                  'msg': u'④ 结束后 MCS 仍忙碌（MCSS?=%s）→ 本次触发结果不可信；'
+                         u'先 UNSTICK_SR430.bat 解卡再重跑' % _mcss_end})
+            bad += 1
+        if _unexp:
+            emit({'t': 'issue',
+                  'msg': u'ERRS? 含非 Rate Error 位：%s —— 先查 SR430 错误状态，'
+                         u'再怀疑触发线' % u'、'.join(_unexp)})
+            bad += 1
+        elif u'Rate Error(触发过快)' in _bits:
+            emit({'t': 'log',
+                  'msg': u'ERRS bit6 = Rate Error：触发在上一记录未采完时到达；'
+                         u'AUX 软触发下可预期，不算链路故障'})
 
         # ---------- ⑤ 计数 ----------
         if res is not None:
@@ -1609,8 +1708,10 @@ class Worker:
                 # 现实中不该出现：没有触发 ⇒ 一次 CLRS 后内存里应该是 0。
                 # 出现说明读到的可能是上一轮残留（判据/清零有问题），**不能当结论用**。
                 emit({'t': 'issue',
-                      'msg': '⑤ 自相矛盾：SCAN? 没增长却读到 %d cnts —— 大概率是上一轮残留数据，'
-                             '先别据此下结论（可按 ④ 的清单查触发，再重跑一次自检）' % tot})
+                      'msg': '⑤ 自相矛盾：SCAN? 没增长却读到 %d cnts'
+                             '（MCSS?=%s，ERRS?=%s）—— 大概率是上一轮残留数据/'
+                             'MCS 忙碌状态下的旧记录，先解卡再重跑；别据此下结论'
+                             % (tot, _mcss_end, _errs_raw)})
                 bad += 1
             elif tot > 0:
                 emit({'t': 'log', 'msg': '⑤ 计到 %d cnts（%.1f cps）✅ —— 计数链路通'
@@ -1626,7 +1727,10 @@ class Worker:
                 emit({'t': 'log', 'msg': '⑤ 本次 0 计数「不作为结论」 —— '
                                          '触发都没到，先把 ④ 解决'})
 
-        emit({'t': 'summary', 'ok': bad == 0, 'n': bad})
+        _why = (u'全通' if bad == 0 else
+                (u'触发未被接受' if not trig_ok else
+                 (u'高压不在工作点' if not hv_ok else u'有异常')))
+        emit({'t': 'summary', 'ok': bad == 0, 'n': bad, 'why': _why})
         emit({'t': 'log', 'msg': '链路自检结论：%s'
               % ('全通 ✅' if bad == 0 else '有 %d 项异常（见上）' % bad)})
         if not trig_ok:

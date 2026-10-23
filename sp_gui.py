@@ -5303,7 +5303,8 @@ class App:
             _done = 'check'
         elif self._health_active == 'chain':
             self._health_chain = {'ok': bool(ev.get('ok')),
-                                  'n': int(ev.get('n') or 0), 'ts': _now}
+                                  'n': int(ev.get('n') or 0),
+                                  'why': ev.get('why') or '', 'ts': _now}
             self._health_ts['chain'] = _now
             _done = 'chain'
         if _done:

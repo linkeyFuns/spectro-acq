@@ -2661,6 +2661,20 @@ def main():
         _t = app.txt_health.get('1.0', 'end')
         chk10l(u'光路快检' in _t and u'8/8' in _t,
                '快检结果进体检报告（含检出线数）')
+        # ⑧b 链路异常原因（后端 summary.why）进报告
+        _hr2 = _us.render_health_region(_us.UiState(
+            health_chain={'ok': False, 'n': 1,
+                          'why': u'MCS 忙碌/扫描中（解卡失败）'},
+            health_ts={'chain': '2026-10-23 16:20:00'},
+            wl_cal_state=_cal, bg_sub='none'))
+        chk10l(u'MCS 忙碌' in _hr2['txt_health'][0],
+               '链路异常原因（MCSS 忙碌）进体检报告')
+        app._health_active = 'chain'
+        app._ev_summary({'ok': False, 'n': 1,
+                         'why': u'MCS 忙碌/扫描中（解卡失败）'})
+        chk10l(u'MCS 忙碌' in app.txt_health.get('1.0', 'end'),
+               'App 收下 summary.why 并显示在体检报告')
+
         # ⑨ 体检不拦：扫描按钮状态前后不变
         _st0 = str(app.btn_scan.cget('state'))
         app._ev_summary({'ok': False, 'n': 3})

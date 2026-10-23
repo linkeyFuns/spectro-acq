@@ -150,6 +150,9 @@ class FakeInstrument:
         self.scan_count = 0
         self.nbins = scan_len
         self.no_trigger = False    # 置 True 模拟"触发没被接受"
+        # ★ 2026-10-23：链路自检先解卡 —— 假仪器要能模拟"忙碌/PAUS 解卡"
+        self.mcss = '0'             # 当前 MCSS?
+        self.mcss_after_paus = '0'  # 发 PAUS 之后应变成的值
         # ★ 2026-09-26：提速后 do_scan 会下发 BWTH 并回读校验，
         #   假仪器必须记住档位，否则校验失败会让扫描直接中止。
         self.bwth = sp_worker.DEFAULT_BWTH
@@ -175,6 +178,8 @@ class FakeInstrument:
             self.bwth = int(c.split()[1])
         elif c == 'SSCN':
             self.scan_count += 1
+        elif c == 'PAUS':
+            self.mcss = self.mcss_after_paus
         return True
 
     def fv(self, c):
@@ -199,6 +204,8 @@ class FakeInstrument:
             #   真机上两者必然一致（set_bwth 会回读校验），所以按真值返回。
             #   （用例 29 要比对"基线 BWTH vs 当前 BWTH"，桩若不自洽就测不出来）
             return '%d' % self.bwth
+        if c.startswith('MCSS?'):
+            return self.mcss
         return '0'
 
     def _read_bina(self):
@@ -1241,6 +1248,26 @@ def main():
             check('12e AUX1 测试输出多档电平（≥3 次写）', len(a1) >= 3, str(a1[:6]))
             check('12e AUX1 测试收尾回静止值 0 V', bool(a1) and a1[-1] == 'AUX1 0',
                   '最后: %s' % (a1[-1:] or None))
+
+            # 12f MCSS=1 且 PAUS 解不开 → 明确停住，不把"忙"误判成"线断"
+            f9 = FakeInstrument()
+            f9.mcss = '1'
+            f9.mcss_after_paus = '1'
+            w9, msgs9, s9 = run_chain(f9)
+            j9 = ' | '.join(msgs9)
+            check('12f MCS 忙碌且解卡失败 → 报"仍忙碌"，不推"BNC 线断"',
+                  u'仍忙碌' in j9 and 'BNC' not in j9
+                  and (s9.get('why') or '').startswith(u'MCS 忙碌'))
+            check('12f 解卡失败时不再尝试触发（没有 SSCN）',
+                  'SSCN' not in f9.wr_log, str(f9.wr_log[:6]))
+            # 12g MCSS=1 但 PAUS 能解卡 → 先复位再继续
+            f10 = FakeInstrument()
+            f10.mcss = '1'          # mcss_after_paus 默认 '0'
+            w10, msgs10, s10 = run_chain(
+                f10, lambda **kw: (1234.0, 1656000))
+            j10 = ' | '.join(msgs10)
+            check('12g MCSS=1 但 PAUS 能解卡 → 日志说明已复位并继续',
+                  u'已发 PAUS' in j10 and u'MCS 空闲' in j10, j10[:180])
 
             # ---------------------------------------------------------------
             # [13] 验证工具的前置闸门：**没有计数就不许给结论**
@@ -5695,12 +5722,27 @@ def main():
           not _root_diff, '；'.join(_root_diff[:8]) or '')
 
     print()
+    print('[51] 链路自检解卡与 ERRS 解码（2026-10-23 现场：MCSS=1 被误判成线断）')
+    _sw = src('py32/sp_worker.py')
+    check('51a ERRS?=0 → 无置位',
+          sp_worker.decode_errs('0') == ([], []))
+    check('51b ERRS?=64 → 仅 bit6 Rate Error（软触发可预期）',
+          sp_worker.decode_errs('64') == (['Rate Error(触发过快)'], []))
+    check('51c ERRS?=65 → Plot Error 属意外位',
+          sp_worker.decode_errs('65')[1] == ['Plot Error'])
+    check('51d ERRS? 读不到（?）不误报',
+          sp_worker.decode_errs('?') == ([], []))
+    check('51e 链路自检先 PAUS 解卡再测触发（源码守卫）',
+          'def _chain_idle' in _sw and "self.wr('PAUS')" in _sw
+          and '_chain_idle()' in _sw and 'MCSS?' in _sw)
+
+    print()
     print('=' * 64)
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（48 组用例）')
+    print(' ✓ 全部通过（49 组用例）')
     print('=' * 64)
     return 0
 
