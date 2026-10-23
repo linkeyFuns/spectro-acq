@@ -1046,6 +1046,12 @@ class App:
         self.lbl_hlt_data.grid(row=0, column=1, sticky='w', pady=1)
         self.lbl_hlt_optics.grid(row=1, column=0, sticky='w', pady=1)
         self.lbl_hlt_calibration.grid(row=1, column=1, sticky='w', pady=1)
+        # ★ 2026-10-24（T2）：层进度（L1 单元 / L2 集成 / L3 系统 / L4 验收）——
+        #   它是**流程轴**：一眼看出测到哪一层、哪层没跑或没过；
+        #   上面按维度（控制/数据/光路/校准）的四格回答"哪一类有问题"，两者互补。
+        self.lbl_hlt_layers = tk.Label(f_res, text='', bg=C_BG, font=F_BODY,
+                                       anchor='w')
+        self.lbl_hlt_layers.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0))
         self.lbl_hlt_sum = tk.Label(f_res, text='', bg=C_BG, font=F_BODY_B,
                                     anchor='w')
         self.lbl_hlt_sum.pack(fill='x', padx=SEC_PAD_X, pady=(2, 2))
@@ -1472,7 +1478,8 @@ class App:
     # P4：测试四维汇总 + 总判定 + 上次运行 + 只读报告
     _HEALTH_REGION_ORDER = ('lbl_hlt_control', 'lbl_hlt_data',
                             'lbl_hlt_optics', 'lbl_hlt_calibration',
-                            'lbl_hlt_sum', 'lbl_hlt_last', 'txt_health')
+                            'lbl_hlt_layers', 'lbl_hlt_sum', 'lbl_hlt_last',
+                            'txt_health')
 
     def _ui_state(self):
         """汇集全部显示区的事实 → sp_uistate.UiState。

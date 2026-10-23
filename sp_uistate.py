@@ -914,14 +914,34 @@ _OPTICS_FIELDS = (u'光栅', u'波长', u'滤光片', u'出口摆镜', u'入缝'
                   u'出口缝')
 
 
+# ---- 测试四层（★ 2026-10-24 T2）----
+# 借鉴软件测试的单元/集成/系统/验收，但按本系统适配：
+#   这里的"层"同时也是**耗时与代价**的梯度（秒级 → 十秒级 → 3~7 分钟 → 秒级），
+#   所以一键只跑前两层，越往下越"接管全局"、越需要单独点。
+LAYERS = (('unit', u'单元'), ('integration', u'集成'),
+          ('system', u'系统'), ('acceptance', u'验收'))
+# 来源 → 层（一对一；新增来源时在这里登记，别在各构造处散写）
+LAYER_BY_SOURCE = {'check': 'unit', 'chain': 'integration',
+                   'hgcheck': 'system', 'cal': 'unit',
+                   'accept': 'acceptance'}
+# 层 → 该层的"跑没跑过"时间戳键（health_ts 里的键；验收层 T4 接入）
+TS_KEY_OF_LAYER = {'unit': 'check', 'integration': 'chain',
+                   'system': 'hgcheck', 'acceptance': 'accept'}
+
+
 class CheckItem(object):
-    """单个检查项。字段名是渲染层/报告的取值契约，不要随手改。"""
+    """单个检查项。字段名是渲染层/报告的取值契约，不要随手改。
+
+    ★ 2026-10-24（测试分层 T2）：新增 `layer`（测到多深），与 `dimension`
+      （测什么）**正交** —— 层管流程与入口（单元/集成/系统/验收），
+      维度管报告切面（控制/数据/光路/校准）。两个都要，不是互相替代。
+    """
 
     __slots__ = ('id', 'dimension', 'name', 'expect', 'actual', 'ok',
-                 'severity', 'note', 'source')
+                 'severity', 'note', 'source', 'layer')
 
     def __init__(self, id, dimension, name, expect='', actual='', ok=None,
-                 severity='info', note='', source=''):
+                 severity='info', note='', source='', layer=None):
         self.id = id
         self.dimension = dimension
         self.name = name
@@ -931,6 +951,8 @@ class CheckItem(object):
         self.severity = severity        # critical / warn / info
         self.note = note
         self.source = source            # check / chain / hgcheck / cal
+        # 没显式给就按来源推 —— 来源与层的对应是**一对一**的，不该各处重复写
+        self.layer = layer or LAYER_BY_SOURCE.get(source, 'unit')
 
     def as_dict(self):
         return dict((k, getattr(self, k)) for k in self.__slots__)
@@ -1164,6 +1186,44 @@ def _dim_line(items, dim):
     return (u'%s：%d 项 · 全通过' % (_lab, len(arr)), C_OK)
 
 
+def _layer_progress(items, ts=None):
+    """四层进度 → (文本, 前景色)：L1 单元 ✅ / L2 集成 ⚠ / L3 系统 — / L4 验收 —
+
+    ★ 2026-10-24（测试分层 T2）：层是**流程轴**，一眼看出"测到哪一层了"，
+      与按维度分组的明细互补（维度回答"哪一类有问题"，层回答"哪一深度没跑/没过"）。
+    ★★ "—" 的判据是**这一层跑没跑过**（按该层的运行时间戳），不是"有没有条目"：
+      标定项（source='cal'）本来就归单元层，若按"有没有条目"判，会出现
+      "单元测试根本没跑、L1 却显示 ⚠" —— 那是把缓存事实冒充成测试结果。
+      标定状态照旧在维度四格与报告里显示，这里只是不算它。
+    ★ 符号口径与阶段灯一致：全通过 ✅ / 有异常 ⚠ / 有未判定 ? / 没跑过 —。
+    """
+    ts = ts or {}
+    _parts = []
+    _fg = C_IDLE
+    for _i, (key, lab) in enumerate(LAYERS):
+        if not ts.get(TS_KEY_OF_LAYER.get(key)):
+            _parts.append(u'L%d %s —' % (_i + 1, lab))
+            continue
+        arr = [x for x in items if (x.get('layer') or 'unit') == key]
+        if not arr:
+            _parts.append(u'L%d %s —' % (_i + 1, lab))
+            continue
+        _bad = [x for x in arr if x.get('ok') is False]
+        _unk = [x for x in arr if x.get('ok') is None]
+        if _bad:
+            _sym, _c = u'⚠', C_WARN
+        elif _unk:
+            _sym, _c = u'?', C_WARN
+        else:
+            _sym, _c = u'✅', C_OK
+        if _c is C_WARN:
+            _fg = C_WARN
+        elif _fg is C_IDLE and _c is C_OK:
+            _fg = C_OK
+        _parts.append(u'L%d %s %s' % (_i + 1, lab, _sym))
+    return (u'层进度：' + u'  /  '.join(_parts), _fg)
+
+
 def _health_overall(items, ran):
     _bad = [x for x in items if x.get('ok') is False]
     if _bad:
@@ -1248,9 +1308,12 @@ def render_health_region(st):
     _sum_txt, _sum_fg = _health_overall(items, ran)
     out['lbl_hlt_sum'] = (_sum_txt, _sum_fg, None)
     _ts = getattr(st, 'health_ts', None) or {}
+    # ★ 2026-10-24（T2）：层进度（流程轴）—— 与上面按维度的明细互补
+    _lay_txt, _lay_fg = _layer_progress(items, _ts)
+    out['lbl_hlt_layers'] = (_lay_txt, _lay_fg, None)
     _when = []
-    for k, lab in (('check', u'自检'), ('chain', u'链路'),
-                   ('hgcheck', u'快检')):
+    for k, lab in (('check', u'单元'), ('chain', u'集成'),
+                   ('hgcheck', u'系统')):
         if _ts.get(k):
             _when.append(u'%s %s' % (lab, str(_ts[k])[-8:]))
     out['lbl_hlt_last'] = (u'上次：' + (u' · '.join(_when) if _when

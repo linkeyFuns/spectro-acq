@@ -2847,6 +2847,36 @@ def main():
         _st1 = str(app.btn_scan.cget('state'))
         chk10l(_st0 == _st1,
                '测试结果不改变采集按钮可用态（不拦截）')
+
+        # ⑩ ★ 2026-10-24（测试分层 T2）：层（流程轴）与维度（报告切面）两轴并存
+        #   ⚠ 这两条是防止"加了层就把维度顶掉"或反过来 —— 两个轴都要在。
+        chk10l(_us.CheckItem('a', 'control', 'n', source='check').layer == 'unit'
+               and _us.CheckItem('b', 'data', 'n',
+                                 source='chain').layer == 'integration'
+               and _us.CheckItem('c', 'optics', 'n',
+                                 source='hgcheck').layer == 'system',
+               '来源→层：check=单元 / chain=集成 / hgcheck=系统（一对一登记）')
+        chk10l(_us.CheckItem('a', 'control', 'n',
+                             source='check').dimension == 'control',
+               '层字段**不顶掉**维度字段（两轴并存，不是替换）')
+        _l0 = _us.render_health_region(_us.UiState())['lbl_hlt_layers'][0]
+        chk10l(u'L1 单元 —' in _l0 and u'L4 验收 —' in _l0,
+               '没跑过 ⇒ 四层都写"—"（不冒充通过）｜%s' % _l0)
+        _unit_ok = [{'id': 'check:高压', 'dimension': 'control', 'name': '高压',
+                     'expect': '', 'actual': '-1000 V', 'ok': True,
+                     'severity': 'info', 'note': '', 'source': 'check'}]
+        _l1 = _us.render_health_region(_us.UiState(
+            health_items=_unit_ok,
+            health_chain={'ok': False, 'n': 2, 'why': u'触发未被接受'},
+            health_ts={'check': '2026-10-24 00:00:00',
+                       'chain': '2026-10-24 00:00:00'},
+            wl_cal_state=_cal, bg_sub='none'))
+        chk10l(u'L1 单元 ✅' in _l1['lbl_hlt_layers'][0]
+               and u'L2 集成 ⚠' in _l1['lbl_hlt_layers'][0],
+               '单元通过 + 集成异常 ⇒ 层进度分别 ✅ / ⚠｜%s'
+               % (_l1['lbl_hlt_layers'][0],))
+        chk10l(_l1['lbl_hlt_control'][0] or _l1['lbl_hlt_data'][0],
+               '加了层进度后，按**维度**的四格明细仍然在（没被顶掉）')
         app._render_health_region()
         app._render_stage_region()
     except Exception as _e:                            # noqa: BLE001
