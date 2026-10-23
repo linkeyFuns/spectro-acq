@@ -52,8 +52,10 @@
         连接/仪器状态灯（lbl_link/lbl_sr430/lbl_sham/lbl_hv/lbl_sr_state）
         → `render_link_region`；断开时仪器灯全部作废（显示的是"上次连接时"
           的历史值，不擦掉会让人以为服务还在，2026-10-08 _disconnected 的由来）。
-        两页导出回执灯（lbl_export/lbl_tscan_export）→ `render_export_region`；
-          状态与"点过导出"的瞬时回执叠在同一控件上，回执优先、被状态推进覆盖。
+        导出回执灯 → `render_export_region`；状态与"点过导出"的瞬时回执叠在同一控件上，
+          回执优先、被状态推进覆盖。★ 2026-10-23（UI/UX S6）：三页各自的灯
+          （lbl_export/lbl_tscan_export/lbl_mon_export）随导出收拢已删，
+          只剩导出页一盏 lbl_export_hub（按选中类型取对应那条事实）。
     · **不收**的（盘点后确认命令式/流式，保持原样更直译）：
         按钮文案（开始/暂停/继续/监测）、忙态表 _apply_busy_ui、一次性初始化样式、
         实时数值流（lbl_cps/lbl_sub/pbar/lbl_prog）、参数派生流（lbl_scan_est/
@@ -344,15 +346,20 @@ def _workmode_line(st):
 
 
 def _mode_note_text(st):
-    """「工作模式」页的选择后果说明（触发 / 增压各一条）。"""
+    """「工作模式」页的选择后果说明 —— 只留**别处没有**的那条。
+
+    ★ 2026-10-23（UI/UX S7）去重：原来这里两行（触发 + 增压），增压那条与
+      「连接与高压」页的 `lbl_hv_mode` 是**同一事实两种说法**（都是"Local 下程序
+      读不到高压 ⇒ 数据头 HV 不可信"），且 `lbl_hv_mode` 说得更全（含登记值/未登记
+      两种分支）。⇒ 本页不再复述，改成一句交叉引用。
+    ⚠ 交叉引用不是删信息：增压后果仍在 `lbl_hv_mode`（同阶段上一页，且带具体登记值）。
+    """
     _tn = (u'模式 B 无物理零点 ⇒ 时间轴只能比较相对时间，不能据此下寿命结论'
            if st.trig_mode == 'B' else
            u'⚠ 模式 A（外部 TTL 边沿）已进采集路径，但「尚未上机验证」—— '
            u'首次上机前请人工核对触发沿与电平')
-    _hn = (u'Remote 下高压经 AUX2 设定并可回读核对，数据头里的 HV 可信'
-           if st.hv_mode == 'remote' else
-           u'Local 下程序读不到真实高压 ⇒ 数据头里的 HV 不可信，高压按钮已置灰')
-    return u'· %s\n· %s' % (_tn, _hn)
+    return (u'· %s\n· 增压方式的后果见「连接与高压」页的高压区（含登记值判据）。'
+            % _tn)
 
 
 # ==================== 渲染表 ====================
@@ -725,12 +732,17 @@ def _render_sr_state(st):
 
 # ==================== P4 渲染表：三页导出回执灯 ====================
 def render_export_region(st):
-    """三页的导出回执灯 → {控件名: (文本, 前景色, 可用态)}。
+    """导出回执灯 → {控件名: (文本, 前景色, 可用态)}。
 
-    ★ 这三个灯有两种事实叠在同一个控件上：
+    ★ 回执灯有两种事实叠在同一个控件上：
         状态（扫描中 / 可导出 / 数据不足）—— 由任务生命周期推进；
         回执（已导出曲线图…）—— 用户点导出按钮的瞬时结果。
       回执优先显示，被下一次状态推进自然覆盖 —— 语义就是"刚才导出过"。
+
+    ★★ 2026-10-23（UI/UX S6）：原来这里有 `lbl_export` / `lbl_tscan_export` /
+      `lbl_mon_export` 三个键，对应扫描页/时间扫描页/监测页各自的回执灯；
+      导出收拢到独立「导出」页后那三个控件已不存在，只剩导出页一盏 `lbl_export_hub`
+      （按选中的数据类型取对应那条事实）。三个死键已删，断言同步改到 hub 上。
     """
     _src = {'scan': (st.exp_scan, st.exp_flash_scan, u'扫描中…'),
             'tscan': (st.exp_tscan, st.exp_flash_tscan, u'时间扫描中…'),
@@ -747,16 +759,8 @@ def render_export_region(st):
         'mon': u'光路监测：无主文件；三件由本次监测数据生成，跟后端记录同 stem',
     }
     return {
-        'lbl_export': _render_export_lamp(st.exp_scan, st.exp_flash_scan,
-                                          u'扫描中…'),
-        'lbl_tscan_export': _render_export_lamp(st.exp_tscan,
-                                                st.exp_flash_tscan,
-                                                u'时间扫描中…'),
-        'lbl_mon_export': _render_export_lamp(st.exp_mon, st.exp_flash_mon,
-                                              u'监测中…'),
         # ★ 2026-10-23 P5：导出页一盏合并回执灯（按选中的数据类型取对应事实）。
-        #   三个页面灯仍保留在表里：页面控件已移除，调用方 getattr 取不到就跳过；
-        #   纯函数用例也仍按三个键断言。
+        #   一个事实一个出口：三页各自的灯随导出收拢已删，本表只留这一盏。
         'lbl_export_hub': _render_export_lamp(_hub_state, _sel[1], _sel[2]),
         'lbl_export_type_note': (_type_note.get(st.export_src,
                                                 _type_note['scan']),

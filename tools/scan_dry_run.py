@@ -4947,6 +4947,12 @@ def main():
           'lbl_export.config(' not in _g41 and 'lbl_tscan_export.config(' not in _g41
           and "ctx['lbl'].config(" not in _g41
           and 'render_export_region' in _g41)
+    # ★ 2026-10-23（UI/UX S6）：三页各自的回执灯控件随导出收拢已删 ⇒
+    #   渲染表与 _EXPORT_REGION_ORDER 里不该再出现这三个名字（死键清零）。
+    check('41n 导出回执表无死键（只剩导出页一盏 hub）',
+          "'lbl_export'" not in _g41 and "'lbl_tscan_export'" not in _g41
+          and "'lbl_mon_export'" not in _g41
+          and "'lbl_export_hub'" in _g41)
     check('41n 导出回执收口 _export_flash（不再 3 处各自 configure）',
           'def _export_flash' in _g41
           and _g41.count('_exp_flash_scan = text') <= 1
@@ -5040,8 +5046,10 @@ def main():
           u'_曲线.svg' in _g41 and 'self._mon_csv' in _g41
           and 'elapsed_s,cps,total_counts,peak_bin_counts' in _g41
           and 'def _mon_summary_text' in _g41)
-    check('41o 监测导出灯进渲染表顺序（三页一盏，UiState 同增字段）',
-          "'lbl_mon_export'" in _g41
+    # ★ 2026-10-23（UI/UX S6）：监测页那盏灯已删，监测事实改由导出页 hub 灯按
+    #   export_src='mon' 取用 ⇒ 断言对象从 lbl_mon_export 换成 lbl_export_hub。
+    check('41o 监测导出灯进渲染表（合并到导出页 hub，UiState 同增字段）',
+          "'lbl_export_hub'" in _g41
           and 'exp_mon' in _src41['sp_uistate.py']
           and 'exp_flash_mon' in _src41['sp_uistate.py'])
 

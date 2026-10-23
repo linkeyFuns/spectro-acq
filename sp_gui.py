@@ -1382,9 +1382,9 @@ class App:
     _LINK_REGION_ORDER = ('lbl_link', 'lbl_sr430', 'lbl_sham',
                           'lbl_hv', 'lbl_sr_state')
     # P4：三页导出回执灯（状态与瞬时回执叠在同一控件，回执优先）。
-    _EXPORT_REGION_ORDER = ('lbl_export', 'lbl_tscan_export',
-                            'lbl_mon_export', 'lbl_export_type_note',
-                            'lbl_export_hub')
+    # ★ 2026-10-23（UI/UX S6）：删掉 lbl_export / lbl_tscan_export / lbl_mon_export ——
+    #   导出收拢到独立页后这三个控件不存在了，留在表里只是死键（调用方 getattr 取不到就跳过）。
+    _EXPORT_REGION_ORDER = ('lbl_export_type_note', 'lbl_export_hub')
     # P3：阶段灯（5 盏）+ 当前阶段的一句话明细
     _STAGE_REGION_ORDER = ('lbl_stg_instruments', 'lbl_stg_workmode',
                            'lbl_stg_health', 'lbl_stg_acquire',
@@ -3038,19 +3038,18 @@ class App:
         st = self._curve_state(src)
         if src == 'scan' and not (st.file and os.path.exists(st.file)):
             self._restore_scan_ctx()
+        # ★ 2026-10-23（UI/UX S6）：三个 `lbl=...` 是随三页回执灯一起删掉的死参数
+        #   （全库无人读 ctx['lbl']），一起清掉，免得后人以为还能点亮某个灯。
         if src == 'tscan':
             return dict(pts=st.pts, file=st.file,
                         meta=st.meta, src='tscan',
-                        lbl=getattr(self, 'lbl_tscan_export', None),
                         what='时间扫描数据')
         if src == 'mon':
             return dict(pts=st.pts, file=None, meta={}, src='mon',
                         rows=self.mon_rows,
-                        lbl=getattr(self, 'lbl_mon_export', None),
                         what='监测数据')
         return dict(pts=st.pts, file=st.file,
                     meta=st.meta, src='scan',
-                    lbl=getattr(self, 'lbl_export', None),
                     what='扫描数据')
 
     def _need_data(self, src='scan'):

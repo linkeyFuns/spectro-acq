@@ -1983,23 +1983,26 @@ def main():
         chk10(_nr['lbl_sr_state'][0] == '● 未读取',
               '还没读取过 → 同步灯"未读取"')
         # ⑦ 导出回执灯：状态三态 + 初始 None
+        # ★ 2026-10-23（UI/UX S6）：三页各自的灯已删，同一批事实改按 hub 灯断言
+        #   （hub 按 export_src 选源 ⇒ 每种类型要显式指定 export_src，覆盖不减）
         _e0 = _re(_us.UiState())
-        chk10(_e0['lbl_export'] == (None, None, None)
-              and _e0['lbl_tscan_export'] == (None, None, None),
-              '两页都没跑过 ⇒ 不写控件（保持页面初始文案）')
-        _er = _re(_us.UiState(exp_scan='run', exp_tscan='ok'))
-        chk10(_er['lbl_export'][0] == '扫描中…'
-              and _er['lbl_tscan_export'][0] == '可导出（曲线图 / 数据 / 摘要）',
+        chk10(_e0['lbl_export_hub'] == (None, None, None),
+              '还没跑过 ⇒ 不写控件（保持页面初始文案）')
+        _er1 = _re(_us.UiState(export_src='scan', exp_scan='run'))
+        _er2 = _re(_us.UiState(export_src='tscan', exp_tscan='ok'))
+        chk10(_er1['lbl_export_hub'][0] == '扫描中…'
+              and _er2['lbl_export_hub'][0] == '可导出（曲线图 / 数据 / 摘要）',
               '扫描中/完成 ⇒ 导出灯分别显示"扫描中…"/"可导出…"')
-        _ei = _re(_us.UiState(exp_tscan='insufficient'))
-        chk10(_ei['lbl_tscan_export'][0] == '数据不足，未生成文件'
-              and _ei['lbl_tscan_export'][1] == _us.C_WARN,
+        _ei = _re(_us.UiState(export_src='tscan', exp_tscan='insufficient'))
+        chk10(_ei['lbl_export_hub'][0] == '数据不足，未生成文件'
+              and _ei['lbl_export_hub'][1] == _us.C_WARN,
               '时间扫描有效点不足 ⇒ 黄字"数据不足，未生成文件"')
         # ⑧ 瞬时回执优先，被状态推进覆盖
-        _ef = _re(_us.UiState(exp_scan='ok', exp_flash_scan='已导出曲线图'))
-        chk10(_ef['lbl_export'] == ('已导出曲线图', _us.C_OK, None),
+        _ef = _re(_us.UiState(export_src='scan', exp_scan='ok',
+                              exp_flash_scan='已导出曲线图'))
+        chk10(_ef['lbl_export_hub'] == ('已导出曲线图', _us.C_OK, None),
               '点过导出 ⇒ 回执优先显示（绿色）')
-        chk10(_re(_us.UiState(exp_scan='ok')) != _ef,
+        chk10(_re(_us.UiState(export_src='scan', exp_scan='ok')) != _ef,
               '回执被下一次状态推进覆盖 ⇒ diff 能感知')
         # ⑧b ★ 2026-10-23 P5：导出页一盏合并灯 = 选中类型的那条事实
         _h1 = _re(_us.UiState(export_src='tscan', exp_tscan='ok'))
@@ -2136,15 +2139,18 @@ def main():
                'mon 曲线源表独立（x=时间，CanvasState 独立）')
 
         # ⑨ 导出灯三态（sp_uistate 纯函数）
-        _rm = _us.render_export_region(_us.UiState(exp_mon='run'))
-        chk10e(_rm['lbl_mon_export'][0] == u'监测中…',
-               '监测中 ⇒ 灯显"监测中…"｜%s' % (_rm['lbl_mon_export'][0],))
-        _ri = _us.render_export_region(_us.UiState(exp_mon='insufficient'))
-        chk10e(_ri['lbl_mon_export'][0] == u'数据不足，未生成文件'
-               and _ri['lbl_mon_export'][1] == _us.C_WARN,
+        # ★ 2026-10-23（UI/UX S6）：监测页那盏灯已删 ⇒ 改按 hub 灯断言（export_src='mon'）
+        _rm = _us.render_export_region(
+            _us.UiState(export_src='mon', exp_mon='run'))
+        chk10e(_rm['lbl_export_hub'][0] == u'监测中…',
+               '监测中 ⇒ 灯显"监测中…"｜%s' % (_rm['lbl_export_hub'][0],))
+        _ri = _us.render_export_region(
+            _us.UiState(export_src='mon', exp_mon='insufficient'))
+        chk10e(_ri['lbl_export_hub'][0] == u'数据不足，未生成文件'
+               and _ri['lbl_export_hub'][1] == _us.C_WARN,
                '数据不足 ⇒ 黄字')
-        _rn = _us.render_export_region(_us.UiState())
-        chk10e(_rn['lbl_mon_export'] == (None, None, None),
+        _rn = _us.render_export_region(_us.UiState(export_src='mon'))
+        chk10e(_rn['lbl_export_hub'] == (None, None, None),
                '没跑过 ⇒ 不写控件（保持页面初始文案）')
 
         # ⑩ 预检修复（同一次改的存量 bug）：once 的 cmd_end 用 _pre_live 结账
