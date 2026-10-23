@@ -3916,8 +3916,9 @@ def main():
             check('34j 导航按**现场阶段**排序（仪器模块 → 工作模式 → 采集任务 → 说明与维护）',
                   'STAGES = (' in _g34
                   and all(n in _g34 for n in (u'仪器模块', u'工作模式', u'采集任务',
-                                              u'说明与维护'))
-                  and '_switch_stage' in _g34 and 'STAGE_RAIL_W' in _g34)
+                                              u'说明与维护', u'光路监测'))
+                  and '_switch_stage' in _g34 and 'STAGE_RAIL_W' in _g34
+                  and 'tab_mon' in _g34)
             check('34k 有「工作模式」页；Local 时高压按钮置灰（不给按不动的假按钮）',
                   # ★ 2026-10-20：置灰不再直接 configure（会被"仪器忙"刷新刷回去），
                   #   改成 gate 判据 + _reg_busy_btn 叠加 ⇒ 断言跟着换成新机制。

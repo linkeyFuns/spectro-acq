@@ -227,7 +227,11 @@ def main():
         if f is not None:
             limits[id(f)] = w - _pad
             print('   %-12s 可用宽 %d px' % (attr, w - _pad))
-    print('   窗口整体可用宽 %d px' % usable)
+    # 滚动页的内层宽度再扣滚动条 + 页内 padx（比 content_area 更窄）
+    for _k, _inner in getattr(app, '_scroll_inners', {}).items():
+        limits[id(_inner)] = (_content_w - 2 * pp - sp_gui.SCROLLBAR_RESERVE)
+    print('   窗口整体可用宽 %d px；滚动页内层可用宽 %d px'
+          % (usable, _content_w - 2 * pp - sp_gui.SCROLLBAR_RESERVE))
     over = []
     rows = []
     find_overfull_rows(root, usable, limits, over, None, rows)
@@ -333,6 +337,15 @@ def main():
         (getattr(app, 'tscan_canvas', None) is not None
          and getattr(app, 'tscan_canvas') is not getattr(app, 'curve_canvas'),
          '时间扫描有独立画布（不是复用扫描页那个）'),
+        # ★ 2026-10-23 P2：光路监测从「单色仪与光路」拆成独立页
+        (getattr(app, 'mon_box', None) is not None
+         and str(app.mon_box).startswith(str(app.tab_mon)),
+         '光路监测曲线画在「光路监测」独立页内（P2 拆页）'),
+        (getattr(app, 'mon_canvas', None) is not None
+         and getattr(app, 'mon_canvas') not in (
+             getattr(app, 'curve_canvas', None),
+             getattr(app, 'tscan_canvas', None)),
+         '监测有独立第三画布（不与扫描 / 时间扫描共用）'),
     ]
 
     def _has_labelframe(w):
@@ -389,11 +402,30 @@ def main():
                     _tall.append((_t, _w.winfo_reqheight(), _w.winfo_height()))
         if _tall:
             for _t, _rq, _al in _tall:
-                print('   ⚠ 「%s」自然高 %d > 页区 %d px（页底会被裁）'
-                      % (_t, _rq, _al))
-            print('   ⚠ 已知超高页 %d 个（P1 前就存在，P1.5 统一处理）' % len(_tall))
+                print('   ✗ 「%s」自然高 %d > 页区 %d px（页底会被裁，'
+                      '且没有滚动容器）' % (_t, _rq, _al))
+            print('   ✗ 超高页 %d 个：必须压高度或套 _scroll_region' % len(_tall))
+            layout_ok = False
         else:
-            print('   ✅ 每页自然高度都在 Notebook 页区内')
+            print('   ✅ 每页自然高度都在 Notebook 页区内（超高页已套滚动容器）')
+        # ★ P1.5：超高页必须真的有可用滚动条，否则"放得下"只是假象
+        _scroll_ok = True
+        for _k in ('scan', 'opt'):
+            _inner = getattr(app, '_scroll_inners', {}).get(_k)
+            if _inner is None:
+                print('   ✗ 「%s」应有滚动容器但没有' % _k)
+                _scroll_ok = False
+                continue
+            _cv = _inner.master
+            _need = _inner.winfo_reqheight() > _cv.winfo_height() + 1
+            _active = _cv.yview()[1] < 1.0
+            print('   %s 「%s」滚动容器：内容 %d / 视口 %d（%s）'
+                  % ('✅' if (_active or not _need) else '✗', _k,
+                     _inner.winfo_reqheight(), _cv.winfo_height(),
+                     u'需要滚动且已生效' if (_need and _active) else
+                     (u'内容可滚动' if _active else u'无需滚动')))
+            _scroll_ok = _scroll_ok and (_active or not _need)
+        struct_ok = struct_ok and _scroll_ok
         app._switch_stage(0)
         root.update()
         app._stage_rows[_ACQ]['name'].event_generate('<Button-1>', when='now')
@@ -1035,6 +1067,22 @@ def main():
         and app.var_bottom_mode.get() == '时间扫描',
         '★ 切到时间扫描页 → 底部换成时间扫描状态（实际「%s」/ %s）'
         % (app.lbl_bottom_state.cget('text'), app.var_bottom_mode.get()))
+    # ★ 2026-10-23 P2：监测独立页后，底部不能还写「波长扫描」
+    app.nb.select(app.tab_mon)
+    app._sync_bottom_state()
+    chk(app.var_bottom_mode.get() == '光路监测'
+        and u'监测' in app.lbl_bottom_state.cget('text'),
+        '★ 切到光路监测页 → 底部换成监测状态（实际「%s」/ %s）'
+        % (app.lbl_bottom_state.cget('text'), app.var_bottom_mode.get()))
+    app.nb.select(app.tab_scan)
+    _EXP = [i for i, s in enumerate(sp_gui.STAGES) if s[0] == 'export'][0]
+    app._switch_stage(_EXP)
+    app._sync_bottom_state()
+    chk(app.var_bottom_mode.get() == ''
+        and app.lbl_bottom_state.cget('text') == '',
+        '★ 切到导出阶段 → 底部不显示"波长扫描"状态（实际「%s」/ %r）'
+        % (app.lbl_bottom_state.cget('text'), app.var_bottom_mode.get()))
+    app._switch_stage(_ACQ)
     app.nb.select(app.tab_scan)
 
     # ⑬ ★ 基线按钮跟着用它的模块走（fun 要求）
@@ -1044,6 +1092,20 @@ def main():
     cal_btns = _all_texts(app.tab_opt)
     chk(not any('本波段基线' in t for t in cal_btns),
         '★ 校准页已不再放逐波长基线按钮（已归位到扫描页）')
+
+    # ⑬b ★ 2026-10-23 P5：手动导出入口只在「导出数据」阶段
+    _exp_btns = _all_texts(app.tab_export)
+    chk(any('导出全套' in t for t in _exp_btns)
+        and any('补导出缺件' in t for t in _exp_btns)
+        and any('另存数据 (CSV)' in t for t in _exp_btns),
+        '★ 导出页有全套 / 单件 / 补导出入口：%s'
+        % [t for t in _exp_btns if '导出' in t or '另存' in t])
+    for _nm, _tab in ((u'波长扫描', app.tab_scan), (u'时间扫描', app.tab_tscan),
+                      (u'光路监测', app.tab_mon)):
+        _tx = _all_texts(_tab)
+        chk(not any(t in ('导出全套', '另存数据 (CSV)', '导出摘要 (TXT)')
+                    for t in _tx),
+            '★ P5：「%s」页已无手动导出按钮（收拢到导出页）' % _nm)
 
     # ⑭ ★ 高压提醒（fun 指出自检会"全绿但没高压"）
     app._refresh_hv_warn(0)
@@ -1697,6 +1759,10 @@ def main():
         _b4 = _rs(_us.UiState(tscan_state_text='', bottom_tab='tscan'))
         chk10(_b4['lbl_bottom_state'][0] == '未开始',
               '底部行：时间扫描还没跑过 → 兜底"未开始"')
+        _b6 = _rs(_us.UiState(bottom_tab='none', scan_state_text='扫到 500 nm'))
+        chk10(_b6['lbl_bottom_state'][0] == ''
+              and _b6['var_bottom_mode'][0] == '',
+              '底部行：非采集页（仪器/工作模式/导出/维护）→ 不显示波长扫描状态')
         # ③ 同页签下流水变化 ⇒ 渲染结果可比较（diff 缓存前提）
         _b5 = _rs(_us.UiState(scan_state_text='扫到 500 nm', bottom_tab='scan'))
         chk10(_b1 != _b5, '同页签流水变化 ⇒ 渲染结果不同（diff 能感知）')
@@ -1790,6 +1856,16 @@ def main():
               '点过导出 ⇒ 回执优先显示（绿色）')
         chk10(_re(_us.UiState(exp_scan='ok')) != _ef,
               '回执被下一次状态推进覆盖 ⇒ diff 能感知')
+        # ⑧b ★ 2026-10-23 P5：导出页一盏合并灯 = 选中类型的那条事实
+        _h1 = _re(_us.UiState(export_src='tscan', exp_tscan='ok'))
+        chk10(_h1['lbl_export_hub'][0] == '可导出（曲线图 / 数据 / 摘要）',
+              '导出页选中时间扫描 ⇒ 合并灯取 exp_tscan')
+        _h2 = _re(_us.UiState(export_src='mon', exp_mon='run'))
+        chk10(_h2['lbl_export_hub'][0] == '监测中…',
+              '导出页选中光路监测 ⇒ 合并灯取 exp_mon')
+        _h3 = _re(_us.UiState(export_src='bogus', exp_scan='ok'))
+        chk10(_h3['lbl_export_hub'][0].startswith('可导出'),
+              '非法类型（bogus）⇒ 合并灯回落 scan（不抛错）')
         # ⑨ 事实与显示分离：key() 仍是 P1 七元组（新区字段不进签名）
         chk10(len(_us.UiState().key()) == 7,
               'UiState.key() 仍是 P1 七元组（P4 字段不影响签名）')

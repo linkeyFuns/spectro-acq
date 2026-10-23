@@ -171,14 +171,19 @@ STAGES = (
       ('SR430 配置', 'tab_sr'))),
     ('workmode', u'工作模式', u'触发源 + 高压控制权 = 联合调整仪器配置',
      (('工作模式', 'tab_mode'),)),
-    ('acquire', u'采集任务', u'波长扫描 / 时间扫描',
-     (('波长扫描', 'tab_scan'), ('时间扫描', 'tab_tscan'))),
+    ('acquire', u'采集任务', u'波长扫描 / 时间扫描 / 光路监测',
+     (('波长扫描', 'tab_scan'), ('时间扫描', 'tab_tscan'),
+      ('光路监测', 'tab_mon'))),
+    ('export', u'导出数据', u'按数据类型导出曲线图 / 数据 / 摘要',
+     (('导出', 'tab_export'),)),
     ('maintain', u'说明与维护', u'服务与配置 / 日志与诊断',
      (('服务与配置', 'tab_svc'), ('日志与诊断', 'tab_diag'))),
 )
 # 阶段列固定宽：pack_propagate(False) 钉死，内部标签不能把它撑宽 ——
 # 1366 屏只有 1256 px 可用，列宽每多 10 px 都是从曲线/参数行里抢的。
 STAGE_RAIL_W = 160
+# 竖向滚动条占的宽度：内容区 636 px 里再扣它（只在页面需要滚动时出现）
+SCROLLBAR_RESERVE = 18
 
 # ---- 窗口与分栏尺寸（R2 左右分栏）----
 # 工控机是 1366×768 ⇒ 窗口取 1280×678；开发机更高时最高 880。
@@ -551,6 +556,8 @@ class App:
         self._exp_mon = None           # 光路监测页导出灯（同上）
         self._exp_flash_mon = ''
         self._export_region_state = None   # 该区渲染结果的差异缓存
+        # ★ P1.5：需要竖向滚动的页 → {页键: 内层 Frame}
+        self._scroll_inners = {}
         self._write_heartbeat()
         self._build_ui()
         self._spawn_worker()
@@ -673,18 +680,22 @@ class App:
         nb = ttk.Notebook(parent, height=500)
         nb.pack(fill='both', expand=True)
         self.nb = nb
-        self.tab_mode = tk.Frame(nb, bg=C_BG)     # ② 工作模式（接线方式登记）
+        self.tab_mode = tk.Frame(nb, bg=C_BG)     # 工作模式（接线方式登记）
         self.tab_scan = tk.Frame(nb, bg=C_BG)
         self.tab_tscan = tk.Frame(nb, bg=C_BG)
-        self.tab_conn = tk.Frame(nb, bg=C_BG)     # ① 连接与高压
+        self.tab_mon = tk.Frame(nb, bg=C_BG)      # 采集阶段 · 光路监测
+        self.tab_export = tk.Frame(nb, bg=C_BG)   # 导出阶段 · 数据导出
+        self.tab_conn = tk.Frame(nb, bg=C_BG)     # 仪器阶段 · 连接与高压
         self.tab_opt = tk.Frame(nb, bg=C_BG)
         self.tab_sr = tk.Frame(nb, bg=C_BG)
-        self.tab_svc = tk.Frame(nb, bg=C_BG)      # ⑥ 服务与配置
-        self.tab_diag = tk.Frame(nb, bg=C_BG)     # ⑥ 日志与诊断
+        self.tab_svc = tk.Frame(nb, bg=C_BG)      # 维护阶段 · 服务与配置
+        self.tab_diag = tk.Frame(nb, bg=C_BG)     # 维护阶段 · 日志与诊断
 
         self._build_tab_mode()
         self._build_tab_scan()
         self._build_tab_tscan()
+        self._build_tab_mon()
+        self._build_tab_export()
         self._build_tab_conn()
         self._build_tab_optics()
         self._build_sr430_panel(self.tab_sr)
@@ -725,6 +736,54 @@ class App:
         self.nb.select(0)
         self._sync_bottom_state()
 
+    # ---------- 可竖向滚动的页内容（★ 2026-10-23 P1.5）----------
+    def _scroll_region(self, parent):
+        """把页内容放进可竖向滚动的容器，返回内层 Frame（内容父容器）。
+
+        ★ Canvas 的请求高设 1：页面的**自然高**由其他固定块（动作行/曲线）决定，
+          不会再把 Notebook 顶高；剩余空间给 Canvas，内容超出就滚动。
+        ★ 滚动条**按需显示**：内容装得下时自动收起，不白占 17 px 宽。
+        ★ 鼠标滚轮只在指针进入本区域时接管；Text（hgcheck 明细）自己滚，不抢。
+        """
+        outer = tk.Frame(parent, bg=C_BG)
+        outer.pack(fill='both', expand=True)
+        cv = tk.Canvas(outer, bg=C_BG, highlightthickness=0, bd=0, height=1)
+        sb = ttk.Scrollbar(outer, orient='vertical', command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side='left', fill='both', expand=True)
+        inner = tk.Frame(cv, bg=C_BG)
+        win = cv.create_window((0, 0), window=inner, anchor='nw')
+
+        def _sync(_e=None):
+            try:
+                cv.configure(scrollregion=cv.bbox('all'))
+                need = inner.winfo_reqheight() > cv.winfo_height() + 1
+                if need:
+                    if not sb.winfo_ismapped():
+                        sb.pack(side='right', fill='y', before=cv)
+                elif sb.winfo_ismapped():
+                    sb.pack_forget()
+            except Exception:                # noqa: BLE001
+                pass
+
+        def _on_cv(_e):
+            try:
+                cv.itemconfigure(win, width=max(1, _e.width))
+            except Exception:                # noqa: BLE001
+                pass
+            _sync()
+
+        def _wheel(e):
+            if isinstance(e.widget, tk.Text):
+                return                      # 明细框自己滚
+            cv.yview_scroll(int(-1 * (e.delta / 120.0)), 'units')
+
+        inner.bind('<Configure>', _sync)
+        cv.bind('<Configure>', _on_cv)
+        cv.bind('<Enter>', lambda _e: cv.bind_all('<MouseWheel>', _wheel))
+        cv.bind('<Leave>', lambda _e: cv.unbind_all('<MouseWheel>'))
+        return inner
+
     # ---------- 标签页④：波长扫描（★ 2026-10-07 原名「扫描模式」）----------
     def _build_tab_scan(self):
         """扫描参数 + 实时曲线 + 数据导出。
@@ -736,8 +795,16 @@ class App:
         box = tk.Frame(self.tab_scan, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
+        # ★ P1.5：参数区可滚动；**动作行 / 估算 / 状态 + 曲线固定可见** ——
+        #   678 下参数比页区高 150 px，若整页滚动，"开始扫描"和曲线都会掉到
+        #   屏幕外；固定底部、只滚参数，是"控件可达 + 主操作不丢"的最小代价。
+        top = self._scroll_region(box)
+        self._scroll_inners['scan'] = top
+        fixed = tk.Frame(box, bg=C_BG)
+        fixed.pack(fill='x', pady=(0, 2))
+
         # ---- 框架①：扫描参数（★ 2026-09-27 简化：只要「范围 + 步长」两个输入）----
-        pf = tk.LabelFrame(box, text=' 扫描参数 ', bg=C_BG, font=F_EMPH_B)
+        pf = tk.LabelFrame(top, text=' 扫描参数 ', bg=C_BG, font=F_EMPH_B)
         pf.pack(fill='x', pady=(0, 5))
 
         self.var_start = tk.StringVar(value='600')
@@ -902,7 +969,7 @@ class App:
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
                  side='left', padx=(8, 0))
 
-        r3 = tk.Frame(pf, bg=C_BG)
+        r3 = tk.Frame(fixed, bg=C_BG)
         r3.pack(fill='x', padx=8, pady=(5, 0))
         self.btn_scan = tk.Button(r3, text='▶ 开始扫描', command=self.do_scan_start,
                                   width=14, font=F_BTN_PRIMARY, bg=C_PRIMARY, fg=C_CARD,
@@ -932,7 +999,7 @@ class App:
         #   实测按钮行 = 5 个按钮 + 估算文字 = 844 px > 左栏可用 796 px
         #   ⇒ 工控机上估算行的尾巴会被容器右边缘切掉。按钮行单独 644 px 放得下，
         #   估算行单独约 200 px 也放得下 ⇒ 拆两行，各行都不超限。
-        r3b = tk.Frame(pf, bg=C_BG)
+        r3b = tk.Frame(fixed, bg=C_BG)
         r3b.pack(fill='x', padx=8, pady=(3, 0))
         # ⑤ derived：点数 / 估算耗时 / 等效扫速都是**算出来的**，不是仪器给的
         #   ⇒ 走派生样式 + 「→ 」前缀（颜色会失真，前缀不会）
@@ -941,7 +1008,7 @@ class App:
         self.lbl_scan_est.pack(anchor='w')
 
 
-        r4 = tk.Frame(pf, bg=C_BG)
+        r4 = tk.Frame(fixed, bg=C_BG)
         r4.pack(fill='x', padx=8, pady=(3, 6))
         self.var_scan_state = tk.StringVar(
             value='未扫描。先「进光预检」确认进光稳（光纤必须固定，不能手持），再开始扫描。')
@@ -950,61 +1017,33 @@ class App:
                  font=sem_font('note'), justify='left').pack(anchor='w')
 
         # ---- 框架②：扫描曲线（占满剩余空间）----
-        self._build_curve(box)
+        self._build_curve(box, expand=False)
 
-        # ---- 框架③：数据导出 ----
-        ef = tk.LabelFrame(box, text=' 数据导出 ', bg=C_BG, font=F_EMPH_B)
+        # ---- 导出入口已收拢到「导出数据」阶段（★ 2026-10-23 P5）----
+        #   采集页只保留「完成后自动导出」这一个**采集选项**；手动导出
+        #   （曲线 / CSV / 摘要 / 补导出）全部去阶段「导出数据」。
+        #   为什么：三页各有一套导出按钮，既重复又各占 130+ px（678 下把曲线挤没）。
+        ef = tk.Frame(box, bg=C_BG)
         ef.pack(fill='x', pady=(4, 2))
-        re_ = tk.Frame(ef, bg=C_BG)
-        re_.pack(fill='x', padx=8, pady=5)
-        for text, cb in (('曲线图 (SVG)', self.do_export_svg),
-                         ('另存数据 (CSV)', self.do_export_csv),
-                         ('导出摘要 (TXT)', self.do_export_summary),
-                         ('打开输出目录', self.do_open_outdir)):
-            tk.Button(re_, text=text, command=cb, font=F_BTN, bg=C_CARD,
-                      activebackground=C_HOVER).pack(side='left', padx=(0, 6))
-        # ⑥ note 作底；有数据后由事件覆盖成 C_OK / C_WARN（三态状态行，日志色系）
-        self.lbl_export = tk.Label(re_, text='扫描完成后可导出', bg=C_BG,
-                                   fg=sem_fg('note'), font=sem_font('note'))
-        self.lbl_export.pack(side='left', padx=(6, 0))
-        # ★ 2026-10-22（方案 6.1 / 6.2）：「导出全套」+「完成后自动导出」单独一行。
-        #   为什么不并进上一行：上一行 4 个按钮 + 回执灯已约 645 px，再并两个
-        #   控件约 +220 px ⇒ 超出左栏可用 796 px，工控机上尾巴被切（与估算行
-        #   2026-10-13 拆行同款处理）。
-        #   自动导出勾选放**导出区**而非扫描参数区：它管的就是"导出"，与
-        #   「导出全套」挨着语义成组；参数区已经两行快满了。
-        re2 = tk.Frame(ef, bg=C_BG)
-        re2.pack(fill='x', padx=8, pady=(0, 5))
-        # ★ 字号档与同一行的复选框保持一致（gui_smoke 第 8 节查"同容器同档"）——
-        #   主次关系用颜色表达（C_PRIMARY 底），不用字号。
-        tk.Button(re2, text=u'导出全套',
-                  command=lambda: self.do_export_bundle('scan'),
-                  font=F_BTN, bg=C_PRIMARY, fg=C_ON_PRIMARY,
-                  activebackground=C_PRIMARY_DOWN).pack(side='left', padx=(0, 8))
         # 可编辑控件 ⇒ 命令式，值**不进渲染表**（UiState 铁律，P4 边界）。
         # 勾选状态持久化在 BASE/gui_prefs.json（默认开），见 prefs_load/save。
         self.var_auto_export = tk.BooleanVar(
             value=bool(prefs_load().get('auto_export', True)))
-        tk.Checkbutton(re2, text=u'完成后自动导出（曲线/摘要/Excel 三件）',
+        tk.Checkbutton(ef, text=u'完成后自动导出（曲线/摘要/Excel 三件）',
                        variable=self.var_auto_export,
                        command=self._auto_export_changed,
                        bg=C_BG, fg=C_TEXT, activebackground=C_BG,
-                       selectcolor=C_CARD, font=F_BTN).pack(side='left')
-        # ★ 2026-10-22 P3：批量补导出第三行 —— 扫数据目录给缺件的主数据补
-        #   三件（overnight 忘导 / 老数据补图用）。与「导出全套」的差别：
-        #   一个管"这一套"，一个管"这个目录里所有缺的"；已有件一律不碰。
-        re3 = tk.Frame(ef, bg=C_BG)
-        re3.pack(fill='x', padx=8, pady=(0, 5))
-        tk.Button(re3, text=u'补导出缺件', command=self.do_backfill_exports,
-                  font=F_BTN, bg=C_CARD,
-                  activebackground=C_HOVER).pack(side='left', padx=(0, 8))
-        tk.Label(re3, text=u'给目录里缺曲线/摘要/Excel 的主数据补上（已有不覆盖）',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
+                       selectcolor=C_CARD, font=F_BTN).pack(
+            side='left', padx=(8, 8))
+        tk.Label(ef, text=u'手动导出请到「导出数据」阶段',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='left')
 
     # ---------- 曲线框（扫描页 / 时间扫描页 / 监测页共用） ----------
     def _build_curve(self, parent, src='scan', title=' 扫描曲线 ',
                      tip='暂无数据 —— 点「开始扫描」后在此逐点绘制',
-                     info0='最近点 —　峰值 —　进度 —　（曲线为扣暗本底后的计数率）'):
+                     info0='最近点 —　峰值 —　进度 —　（曲线为扣暗本底后的计数率）',
+                     expand=True):
         """曲线框：画布**填满本页剩余空间**（最小 CURVE_MIN_H）。
 
         ★ 用 height=最小高 + expand=True，而不是固定高：固定高会把"扫描页自然高度"顶起来，
@@ -1017,7 +1056,7 @@ class App:
           但用**专用画布**（监测是连续不断的，不与时间扫描共用，见 _curve_src）。
         """
         box = tk.LabelFrame(parent, text=title, bg=C_BG, font=F_EMPH_B)
-        box.pack(fill='both', expand=True, pady=(0, 2))
+        box.pack(fill='both', expand=expand, pady=(0, 2))
         cv = tk.Canvas(box, height=CURVE_MIN_H, bg=C_CARD, bd=1, relief='solid',
                        highlightthickness=0)
         cv.pack(fill='both', expand=True, padx=6, pady=(4, 2))
@@ -1187,7 +1226,8 @@ class App:
     _LINK_REGION_ORDER = ('lbl_link', 'lbl_sr430', 'lbl_sham',
                           'lbl_hv', 'lbl_sr_state')
     # P4：三页导出回执灯（状态与瞬时回执叠在同一控件，回执优先）。
-    _EXPORT_REGION_ORDER = ('lbl_export', 'lbl_tscan_export', 'lbl_mon_export')
+    _EXPORT_REGION_ORDER = ('lbl_export', 'lbl_tscan_export',
+                            'lbl_mon_export', 'lbl_export_hub')
 
     def _ui_state(self):
         """汇集全部显示区的事实 → sp_uistate.UiState。
@@ -1234,10 +1274,29 @@ class App:
         # ---- P3：底部状态行跟哪条流水（当前页签）----
         _tab = 'scan'
         try:
-            _tab = ('tscan' if self.nb.select() == str(self.tab_tscan)
-                    else 'scan')
+            _sel = self.nb.select()
+            if _sel == str(self.tab_tscan):
+                _tab = 'tscan'
+            elif _sel == str(getattr(self, 'tab_mon', None)):
+                _tab = 'mon'
+            elif _sel == str(self.tab_scan):
+                _tab = 'scan'
+            else:
+                # 非采集页（仪器/工作模式/导出/维护）→ 底部不摆"波长扫描"
+                _tab = 'none'
         except Exception:                           # noqa: BLE001  控件未建好
             _tab = 'scan'
+        # ★ 2026-10-23 P2：光路监测有独立页 ⇒ 底部状态行也要跟它，
+        #   否则切到监测页底部还写着「波长扫描」（张冠李戴）。
+        try:
+            if getattr(self, 'monitoring', False):
+                _mon_txt = u'监测中…'
+            elif self.mon_rows:
+                _mon_txt = u'监测已停止（%d 点）' % len(self.mon_rows)
+            else:
+                _mon_txt = u'未监测'
+        except Exception:                           # noqa: BLE001
+            _mon_txt = ''
         return sp_uistate.UiState(
             hv_mode=_var('var_hvmode', _h),
             trig_mode=_var('var_trig', _t),
@@ -1259,6 +1318,7 @@ class App:
             bg_scan=getattr(self, '_bg_scan', None),
             scan_state_text=_var('var_scan_state', ''),
             tscan_state_text=_var('var_tscan_state', ''),
+            mon_state_text=_mon_txt,
             bottom_tab=_tab,
             link_on=getattr(self, '_link_on', None),
             link_note=getattr(self, '_link_note', ''),
@@ -1274,7 +1334,8 @@ class App:
             exp_tscan=getattr(self, '_exp_tscan', None),
             exp_flash_tscan=getattr(self, '_exp_flash_tscan', ''),
             exp_mon=getattr(self, '_exp_mon', None),
-            exp_flash_mon=getattr(self, '_exp_flash_mon', ''))
+            exp_flash_mon=getattr(self, '_exp_flash_mon', ''),
+            export_src=_var('var_export_src', 'scan'))
 
     def _render_hv_region(self):
         """按 UiState 快照统一刷新「高压 + 工作模式」区（幂等，只在变化时写控件）。
@@ -2197,31 +2258,11 @@ class App:
         self._build_curve(box, src='tscan', title=' 时间扫描曲线 ',
                           tip='暂无数据 —— 点「开始时间扫描」后在此逐点绘制')
 
-        # ---- 框架③：数据导出 ----
-        ef = tk.LabelFrame(box, text=' 数据导出 ', bg=C_BG, font=F_EMPH_B)
-        ef.pack(fill='x', pady=(4, 2))
-        re_ = tk.Frame(ef, bg=C_BG)
-        re_.pack(fill='x', padx=8, pady=5)
-        for text, cb in (('曲线图 (SVG)', lambda: self.do_export_svg('tscan')),
-                         ('另存数据 (CSV)', lambda: self.do_export_csv('tscan')),
-                         ('导出摘要 (TXT)', lambda: self.do_export_summary('tscan')),
-                         ('打开输出目录', self.do_open_outdir)):
-            tk.Button(re_, text=text, command=cb, font=F_BTN, bg=C_CARD,
-                      activebackground=C_HOVER).pack(side='left', padx=(0, 6))
-        # ⑥ note 作底；有数据后由事件覆盖成 C_OK / C_WARN（三态状态行，日志色系）
-        self.lbl_tscan_export = tk.Label(re_, text='时间扫描完成后可导出', bg=C_BG,
-                                         fg=sem_fg('note'), font=sem_font('note'))
-        self.lbl_tscan_export.pack(side='left', padx=(6, 0))
-        # ★ 2026-10-22 P3：时间扫描页接入「导出全套」——与扫描页同一套
-        #   do_export_bundle（src='tscan'，stem 取 daemon 落盘路径，三件
-        #   与主 CSV 同 stem）。**不加**"自动导出"勾选：时间扫描是人在
-        #   旁边等结果的短任务，导不导自己点（方案 P3 范围，防过度工程）。
-        re2 = tk.Frame(ef, bg=C_BG)
-        re2.pack(fill='x', padx=8, pady=(0, 5))
-        tk.Button(re2, text=u'导出全套',
-                  command=lambda: self.do_export_bundle('tscan'),
-                  font=F_BTN, bg=C_PRIMARY, fg=C_ON_PRIMARY,
-                  activebackground=C_PRIMARY_DOWN).pack(side='left')
+        # ---- 导出入口已收拢到「导出数据」阶段（★ 2026-10-23 P5）----
+        tk.Label(box, text=u'手动导出请到「导出数据」阶段',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+            anchor='w', padx=8, pady=(4, 0))
+
         self._tscan_refresh_estimate()
 
     # ================= 时间扫描：参数与启动 =================
@@ -4023,12 +4064,14 @@ class App:
     # ---------- 标签页③：单色仪与光路（原「单色仪配置」+「仪器校准」合并） ----------
     def _build_tab_optics(self):
         """三个框架：① 光学参数（要写进仪器的值）② 出口狭缝（手动登记）
-        ③ 光路与校准（光路监测 / 波长标定 / 暗本底）。
+        ③ 光路与校准（波长标定 / 恢复标准值 / 汞灯特征峰快检）。
 
-        为什么把「配置」和「校准」并在一页：两者服务的**是同一条光路** ——
-        调完波长/狭缝顺手就能做光路监测，不必来回切页（R2b 合并依据，实测 85+177 px 放得下）。
+        ★ 2026-10-23 P2：光路监测已拆到「采集任务 → 光路监测」独立页 ——
+          它是采集任务，不是仪器配置；留在本页会与本页的配置项互相挤高度。
         """
-        box = tk.Frame(self.tab_opt, bg=C_BG)
+        body = self._scroll_region(self.tab_opt)
+        self._scroll_inners['opt'] = body
+        box = tk.Frame(body, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
         opt = tk.LabelFrame(box, text=' 单色仪光学参数 ', bg=C_BG, font=F_EMPH_B)
@@ -4132,16 +4175,6 @@ class App:
         #   各挤了 3~4 个控件，再并进去 1366×768 上尾巴会被切。
         cal = tk.LabelFrame(box, text=' 光路与校准 ', bg=C_BG, font=F_EMPH_B)
         cal.pack(fill='x', pady=(0, 4))
-        r_mon = tk.Frame(cal, bg=C_BG)
-        r_mon.pack(fill='x', padx=8, pady=(4, 0))
-        self.btn_mon = tk.Button(r_mon, text='▶ 光路监测', command=self.toggle_monitor,
-                                 width=14, font=F_BTN_PRIMARY, bg=C_PRIMARY, fg=C_CARD,
-                                 activebackground=C_PRIMARY_DOWN)
-        self.btn_mon.pack(side='left', padx=(0, 8))
-        # own='mon'：监测自己跑着时要保持可点（否则"停止监测"被自己灰掉，成死锁）
-        self._reg_busy_btn(self.btn_mon, own='mon')
-        tk.Label(r_mon, text='连续采样看稳定性，再点一次停止。',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
         r_cal = tk.Frame(cal, bg=C_BG)
         r_cal.pack(fill='x', padx=8, pady=(4, 0))
         self.btn_wlcal = tk.Button(r_cal, text='波长标定（Hg 253.65）',
@@ -4215,9 +4248,12 @@ class App:
         )
         self._hg_preset_by_key = dict((p['key'], p) for p in self._HG_PRESETS)
         self._hg_var = tk.StringVar(value='hg4')
-        f_opts = tk.LabelFrame(r_hg, text=u' 参考线组 ', bg=C_BG,
+        # ★ 2026-10-23 P1.5：这两个框架原来挂在 r_hg（横排行）里 ——
+        #   行内空间已被 label/button 占满 ⇒ 它们被挤成窄块、错位。
+        #   挂到 cal（竖排）才能占满整行。
+        f_opts = tk.LabelFrame(cal, text=u' 参考线组 ', bg=C_BG,
                                 font=F_EMPH_B)
-        f_opts.pack(fill='x', pady=(4, 0))
+        f_opts.pack(fill='x', padx=8, pady=(4, 0))
         for _i, _p in enumerate(self._HG_PRESETS):
             _rb = tk.Radiobutton(
                 f_opts, text=_p['label'], value=_p['key'],
@@ -4229,11 +4265,11 @@ class App:
             _rb._hg_key = _p['key']            # noqa: SLF001 （给测试/事件用）
             tk.Label(f_opts, text=self._hg_preset_summary(_p),
                      bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
-                     anchor='w').grid(row=_i, column=1, sticky='w',
-                                      padx=(0, 6))
+                     anchor='w', justify='left', wraplength=380).grid(
+                row=_i, column=1, sticky='w', padx=(0, 6))
         # ---- 当前档位明细（逐条列出名称与配置 + 即将下发的指令）----
-        f_det = tk.LabelFrame(r_hg, text=u' 当前档位 ', bg=C_BG, font=F_EMPH_B)
-        f_det.pack(fill='x', pady=(4, 0))
+        f_det = tk.LabelFrame(cal, text=u' 当前档位 ', bg=C_BG, font=F_EMPH_B)
+        f_det.pack(fill='x', padx=8, pady=(4, 0))
         self.txt_hg_detail = tk.Text(
             f_det, height=6, wrap='none',
             font=sem_font('readout'), fg=sem_fg('readout'),
@@ -4246,38 +4282,124 @@ class App:
         tk.Label(cal, text='会设入缝 10 µm、出口摆镜位置 1（有电机声响属正常）；不碰 SR430。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(anchor='w', padx=8, pady=(4, 6))
 
-        # ---- 框架④：光路监测曲线（★ 2026-10-21 fun：监测=时间无限的时间扫描）----
-        #   为什么放在**本页**（而不是与时间扫描共用画布）：监测按钮就在这页，
-        #   "点下去 → 曲线当场画"不用切页；共画布会让两边互相覆盖。
+    # ---------- 阶段③ · 光路监测（★ 2026-10-23 P2 从「单色仪与光路」拆出）----------
+    def _build_tab_mon(self):
+        """光路监测：连续采样 + 专用曲线 + 监测导出。
+
+        ★ 为什么独立一页：监测是"设定单色仪后连续读值"的**采集任务**，
+          不是仪器配置；留在「单色仪与光路」里既挤（本页自然高 1050 px）
+          又让"看曲线"与"调光路"混在一起。
+        ★ 曲线用**专用画布**（src='mon'），不与时间扫描共用 —— 监测连续不断，
+          共用会出现"切页就看到另一边在画"。
+        """
+        box = tk.Frame(self.tab_mon, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
+
+        r_mon = tk.Frame(box, bg=C_BG)
+        r_mon.pack(fill='x', pady=(0, 4))
+        self.btn_mon = tk.Button(r_mon, text='▶ 光路监测', command=self.toggle_monitor,
+                                 width=14, font=F_BTN_PRIMARY, bg=C_PRIMARY, fg=C_CARD,
+                                 activebackground=C_PRIMARY_DOWN)
+        self.btn_mon.pack(side='left', padx=(0, 8))
+        # own='mon'：监测自己跑着时要保持可点（否则"停止监测"被自己灰掉，成死锁）
+        self._reg_busy_btn(self.btn_mon, own='mon')
+        tk.Label(r_mon, text='连续采样看稳定性，再点一次停止。',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
+        tk.Label(r_mon, text=u'导出请到「导出数据」阶段',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='right')
+
         self._build_curve(box, src='mon', title=' 光路监测曲线 ',
                           tip='暂无数据 —— 点「▶ 光路监测」后在此逐点绘制',
                           info0='最近点 —　峰值 —　进度 —　（曲线为原始计数率，未扣暗本底）')
 
-        # ---- 框架⑤：监测数据导出 ----
-        ef = tk.LabelFrame(box, text=' 监测数据导出 ', bg=C_BG, font=F_EMPH_B)
-        ef.pack(fill='x', pady=(4, 2))
-        re_ = tk.Frame(ef, bg=C_BG)
-        re_.pack(fill='x', padx=8, pady=5)
-        for text, cb in (('曲线图 (SVG)', lambda: self.do_export_svg('mon')),
-                         ('另存数据 (CSV)', lambda: self.do_export_csv('mon')),
-                         ('导出摘要 (TXT)', lambda: self.do_export_summary('mon')),
-                         ('打开输出目录', self.do_open_outdir)):
-            tk.Button(re_, text=text, command=cb, font=F_BTN, bg=C_CARD,
-                      activebackground=C_HOVER).pack(side='left', padx=(0, 6))
-        # ⑥ note 作底；有数据后由 render_export_region 覆盖成三态灯
-        self.lbl_mon_export = tk.Label(re_, text='监测停止后可导出', bg=C_BG,
-                                       fg=sem_fg('note'), font=sem_font('note'))
-        self.lbl_mon_export.pack(side='left', padx=(6, 0))
-        # ★ 2026-10-22 P3：监测页接入「导出全套」（src='mon'：监测没有
-        #   落盘主文件，三件用 mon_rows 现场生成；stem 跟后端回报的
-        #   _mon_csv，与后端原始记录同 stem 成组）。停止即导由人自己点 ——
-        #   监测是连续过程，"什么时候算一段"只有操作者知道。
-        re2 = tk.Frame(ef, bg=C_BG)
-        re2.pack(fill='x', padx=8, pady=(0, 5))
-        tk.Button(re2, text=u'导出全套',
-                  command=lambda: self.do_export_bundle('mon'),
+    # ---------- 阶段 · 导出数据（★ 2026-10-23 P5 收拢三页导出入口）----------
+    def _build_tab_export(self):
+        """导出页：选数据类型 → 导出全套 / 单件另存 → 回执。
+
+        ★ 为什么要收拢：扫描 / 时间扫描 / 光路监测三页原来各有一整套导出
+          按钮（各 130+ px），重复且把页面顶高（678 下曲线被挤没）。
+        ★ 这里**不新增后端命令**：全部走现有 do_export_bundle / do_export_*，
+          数据源仍是 _export_ctx 的三分支（scan / tscan / mon）。
+        ★ 不提供"口径"单选：CSV 同时含 cps 与 cps_bg_sub，曲线用扣本底后；
+          加一个切换控件只会让人以为能改文件内容 —— 说清楚事实即可。
+        """
+        box = tk.Frame(self.tab_export, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
+
+        f_type = tk.LabelFrame(box, text=' 数据类型 ', bg=C_BG, font=F_EMPH_B)
+        f_type.pack(fill='x', pady=(0, 6))
+        self.var_export_src = tk.StringVar(value='scan')
+        r_t = tk.Frame(f_type, bg=C_BG)
+        r_t.pack(fill='x', padx=8, pady=(4, 2))
+        for val, txt in (('scan', u'波长扫描'), ('tscan', u'时间扫描'),
+                         ('mon', u'光路监测')):
+            tk.Radiobutton(r_t, text=txt, value=val,
+                           variable=self.var_export_src,
+                           command=self._on_export_src,
+                           bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                           selectcolor=C_CARD, font=F_BTN).pack(
+                side='left', padx=(0, 14))
+        self.lbl_export_hub = tk.Label(
+            f_type, text=u'暂无导出记录（跑完任务后可导出）',
+            bg=C_BG, fg=sem_fg('note'), font=sem_font('note'))
+        self.lbl_export_hub.pack(anchor='w', padx=8, pady=(0, 6))
+
+        f_act = tk.LabelFrame(box, text=' 导出 ', bg=C_BG, font=F_EMPH_B)
+        f_act.pack(fill='x', pady=(0, 6))
+        r_a = tk.Frame(f_act, bg=C_BG)
+        r_a.pack(fill='x', padx=8, pady=(5, 3))
+        tk.Button(r_a, text=u'导出全套（曲线 / 摘要 / Excel）',
+                  command=self.do_export_bundle_sel,
                   font=F_BTN, bg=C_PRIMARY, fg=C_ON_PRIMARY,
-                  activebackground=C_PRIMARY_DOWN).pack(side='left')
+                  activebackground=C_PRIMARY_DOWN).pack(side='left', padx=(0, 8))
+        for text, cb in ((u'曲线图 (SVG)',
+                          lambda: self.do_export_svg(self._export_src())),
+                         (u'另存数据 (CSV)',
+                          lambda: self.do_export_csv(self._export_src())),
+                         (u'导出摘要 (TXT)',
+                          lambda: self.do_export_summary(self._export_src()))):
+            tk.Button(r_a, text=text, command=cb, font=F_BTN, bg=C_CARD,
+                      activebackground=C_HOVER).pack(side='left', padx=(0, 6))
+        r_b = tk.Frame(f_act, bg=C_BG)
+        r_b.pack(fill='x', padx=8, pady=(0, 5))
+        tk.Button(r_b, text=u'补导出缺件', command=self.do_backfill_exports,
+                  font=F_BTN, bg=C_CARD, activebackground=C_HOVER).pack(
+            side='left', padx=(0, 8))
+        tk.Button(r_b, text=u'打开输出目录', command=self.do_open_outdir,
+                  font=F_BTN, bg=C_CARD, activebackground=C_HOVER).pack(
+            side='left', padx=(0, 8))
+        tk.Label(r_b, text=u'补导出：给目录里缺曲线/摘要/Excel 的主数据补上（已有不覆盖）',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
+
+        # ⑥ note：把"文件里到底有什么"说清楚（不摆无法兑现的口径切换）
+        for _txt in (
+                u'导出全套 = 曲线 SVG + 摘要 TXT + Excel 副本 CSV，'
+                u'落在主数据同目录、同 stem，不弹对话框。',
+                u'CSV 同时包含 cps（原始）与 cps_bg_sub（扣暗本底后）两列；'
+                u'曲线使用扣本底后的值。',
+                u'光路监测要先在「采集任务 → 光路监测」跑一段；'
+                u'监测没有主文件时，三件跟后端回报的记录同 stem。'):
+            tk.Label(box, text=_txt, bg=C_BG, fg=sem_fg('note'),
+                     font=sem_font('note'), justify='left', anchor='w').pack(
+                fill='x', padx=2, pady=(0, 2))
+        self._render_export_region()
+
+    def _export_src(self):
+        """当前选中的导出数据类型（只认三个合法值；异常回落 scan）。"""
+        try:
+            v = (self.var_export_src.get() or '').strip()
+        except Exception:                    # noqa: BLE001
+            v = ''
+        return v if v in ('scan', 'tscan', 'mon') else 'scan'
+
+    def _on_export_src(self):
+        """类型单选变化 → 刷新回执照（只做显示，不动后端/不读文件）。"""
+        self._render_export_region()
+
+    def do_export_bundle_sel(self):
+        """导出页的「导出全套」：按当前选中的类型走现有 do_export_bundle。"""
+        self.do_export_bundle(self._export_src())
 
     # ---------- 右栏：日志 ----------
     def _build_log(self, parent):

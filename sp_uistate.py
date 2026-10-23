@@ -83,26 +83,28 @@ class UiState(object):
                  'wl_cal_state', 'wl_cal_err', 'exit_raw', 'exit_reg_ts',
                  # ---- P3 状态区：暗本底提示 + 底部统一状态行 ----
                  'bg_sub', 'bg_fixed', 'bg_scan',
-                 'scan_state_text', 'tscan_state_text', 'bottom_tab',
+                 'scan_state_text', 'tscan_state_text', 'mon_state_text',
+                 'bottom_tab',
                  # ---- P4 连接/仪器状态灯区 ----
                  'link_on', 'link_note', 'sr430_on', 'sham_on', 'sham_err',
                  'hv_live', 'hv_known', 'sr_dirty', 'sr_synced',
                  # ---- P4 三页导出回执灯 ----
                  'exp_scan', 'exp_flash_scan', 'exp_tscan', 'exp_flash_tscan',
-                 'exp_mon', 'exp_flash_mon')
+                 'exp_mon', 'exp_flash_mon', 'export_src')
 
     def __init__(self, hv_mode='remote', trig_mode='B', hv_disk=None,
                  hv_field_raw='', aux2='', hv_meas=None, reg_ts='',
                  gr_raw='', scan_start=None, scan_stop=None, gr_switch=0.0,
                  wl_cal_state=None, wl_cal_err='', exit_raw='', exit_reg_ts='',
                  bg_sub='none', bg_fixed=None, bg_scan=None,
-                 scan_state_text='', tscan_state_text='', bottom_tab='scan',
+                 scan_state_text='', tscan_state_text='', mon_state_text='',
+                 bottom_tab='scan',
                  link_on=None, link_note='', sr430_on=False, sham_on=False,
                  sham_err='', hv_live=None, hv_known=False,
                  sr_dirty=False, sr_synced=False,
                  exp_scan=None, exp_flash_scan='',
                  exp_tscan=None, exp_flash_tscan='',
-                 exp_mon=None, exp_flash_mon=''):
+                 exp_mon=None, exp_flash_mon='', export_src='scan'):
         self.hv_mode = (hv_mode or 'remote').strip().lower()
         self.trig_mode = (trig_mode or 'B').strip().upper()
         self.hv_disk = hv_disk           # 盘上登记的实际高压（V，负值）；未登记 = None
@@ -125,6 +127,7 @@ class UiState(object):
         self.bg_scan = bg_scan            # 扫描基线 dict（None = 还没有）
         self.scan_state_text = scan_state_text or ''   # 波长扫描状态流水（原样）
         self.tscan_state_text = tscan_state_text or ''  # 时间扫描状态流水（原样）
+        self.mon_state_text = mon_state_text or ''      # 光路监测状态（P2 独立页）
         self.bottom_tab = bottom_tab or 'scan'          # 底部状态行跟哪条流水
         # ---- P4 连接/仪器状态灯 ----
         # link_on：None = 还没连过（启动阶段，保持页面初始文案）；
@@ -149,6 +152,9 @@ class UiState(object):
         self.exp_flash_tscan = exp_flash_tscan or ''
         self.exp_mon = exp_mon            # 光路监测页导出灯（2026-10-21 新增）
         self.exp_flash_mon = exp_flash_mon or ''
+        # 导出页选中的数据类型（只用于显示对应回执；非法值回落 scan）
+        self.export_src = (export_src if export_src in ('scan', 'tscan', 'mon')
+                           else 'scan')
 
     @property
     def local(self):
@@ -512,12 +518,18 @@ def _render_bottom_state(st):
     """
     if st.bottom_tab == 'tscan':
         return (st.tscan_state_text or u'未开始', None, None)
+    if st.bottom_tab == 'mon':
+        return (st.mon_state_text or u'未监测', None, None)
+    if st.bottom_tab == 'none':
+        # 非采集页：底部状态行留空，不拿"波长扫描"张冠李戴
+        return (u'', None, None)
     return (st.scan_state_text or u'未扫描', None, None)
 
 
 def _render_bottom_mode(st):
     """底部状态行左边的模式名（跟着页签走）。"""
-    return u'时间扫描' if st.bottom_tab == 'tscan' else u'波长扫描'
+    return {'tscan': u'时间扫描', 'mon': u'光路监测',
+            'none': u''}.get(st.bottom_tab, u'波长扫描')
 
 
 def _render_hv_warn(st):
@@ -661,6 +673,10 @@ def render_export_region(st):
         回执（已导出曲线图…）—— 用户点导出按钮的瞬时结果。
       回执优先显示，被下一次状态推进自然覆盖 —— 语义就是"刚才导出过"。
     """
+    _src = {'scan': (st.exp_scan, st.exp_flash_scan, u'扫描中…'),
+            'tscan': (st.exp_tscan, st.exp_flash_tscan, u'时间扫描中…'),
+            'mon': (st.exp_mon, st.exp_flash_mon, u'监测中…')}
+    _sel = _src.get(st.export_src, _src['scan'])
     return {
         'lbl_export': _render_export_lamp(st.exp_scan, st.exp_flash_scan,
                                           u'扫描中…'),
@@ -669,6 +685,10 @@ def render_export_region(st):
                                                 u'时间扫描中…'),
         'lbl_mon_export': _render_export_lamp(st.exp_mon, st.exp_flash_mon,
                                               u'监测中…'),
+        # ★ 2026-10-23 P5：导出页一盏合并回执灯（按选中的数据类型取对应事实）。
+        #   三个页面灯仍保留在表里：页面控件已移除，调用方 getattr 取不到就跳过；
+        #   纯函数用例也仍按三个键断言。
+        'lbl_export_hub': _render_export_lamp(_sel[0], _sel[1], _sel[2]),
     }
 
 
