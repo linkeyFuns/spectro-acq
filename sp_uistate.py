@@ -98,7 +98,7 @@ class UiState(object):
                  'active_stage',
                  # ---- P4 测试 ----
                  'health_items', 'health_ts', 'health_check', 'health_chain',
-                 'health_hg')
+                 'health_hg', 'health_accept')
 
     def __init__(self, hv_mode='remote', trig_mode='B', hv_disk=None,
                  hv_field_raw='', aux2='', hv_meas=None, reg_ts='',
@@ -116,7 +116,7 @@ class UiState(object):
                  data_avail=None, scan_active=False, tscan_active=False,
                  mon_on=False, active_stage='instruments',
                  health_items=None, health_ts=None, health_check=None,
-                 health_chain=None, health_hg=None):
+                 health_chain=None, health_hg=None, health_accept=None):
         self.hv_mode = (hv_mode or 'remote').strip().lower()
         self.trig_mode = (trig_mode or 'B').strip().upper()
         self.hv_disk = hv_disk           # 盘上登记的实际高压（V，负值）；未登记 = None
@@ -179,6 +179,10 @@ class UiState(object):
         self.health_check = health_check
         self.health_chain = health_chain
         self.health_hg = health_hg
+        # ★ 2026-10-24（T4）：L4 验收测试结果 —— {'verdict','items','ts'}。
+        #   items 由**后端**判好随事件带来（判据在 worker 里已有实现，见
+        #   Worker.do_accept）；这里只透传，不重算（重算必有两套口径）。
+        self.health_accept = health_accept
 
     @property
     def local(self):
@@ -1127,6 +1131,26 @@ def _hg_item(st):
                      'hgcheck').as_dict()
 
 
+def _accept_items(st):
+    """L4 验收测试的检查项（★ 2026-10-24 T4）。
+
+    ★ 项是**后端判好**随事件带来的（Worker.do_accept）—— 判据（基线条件
+      比对 / 标定表 / 光栅分界 / 饱和阈）在 worker 里都已有实现，界面重写
+      一遍必然两套口径。这里只补默认字段后透传。
+    """
+    _a = getattr(st, 'health_accept', None)
+    if not _a:
+        return []
+    out = []
+    for it in (_a.get('items') or []):
+        d = dict(it)
+        d.setdefault('layer', 'acceptance')
+        d.setdefault('source', 'accept')
+        d.setdefault('dimension', 'control')
+        out.append(d)
+    return out
+
+
 def _all_health_items(st):
     items = list(getattr(st, 'health_items', None) or [])
     items += calibration_items(st)
@@ -1136,6 +1160,7 @@ def _all_health_items(st):
     _h = _hg_item(st)
     if _h:
         items.append(_h)
+    items += _accept_items(st)
     return items
 
 
@@ -1169,7 +1194,7 @@ def build_health_report(items):
 
 def _health_ran(st):
     _ts = getattr(st, 'health_ts', None) or {}
-    return any(_ts.get(k) for k in ('check', 'chain', 'hgcheck'))
+    return any(_ts.get(k) for k in ('check', 'chain', 'hgcheck', 'accept'))
 
 
 def _dim_line(items, dim):
@@ -1313,7 +1338,7 @@ def render_health_region(st):
     out['lbl_hlt_layers'] = (_lay_txt, _lay_fg, None)
     _when = []
     for k, lab in (('check', u'单元'), ('chain', u'集成'),
-                   ('hgcheck', u'系统')):
+                   ('hgcheck', u'系统'), ('accept', u'验收')):
         if _ts.get(k):
             _when.append(u'%s %s' % (lab, str(_ts[k])[-8:]))
     out['lbl_hlt_last'] = (u'上次：' + (u' · '.join(_when) if _when

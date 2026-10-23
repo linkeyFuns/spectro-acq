@@ -125,7 +125,7 @@ KINDS = ('spectrum', 'timescan', 'monitor', 'darkbase', 'darkscan', 'wlcal',
          'hgcheck')
 
 #: 派生件后缀白名单（新增一律登记，禁自造；glob 排除也用它）
-#: ★ 2026-10-23 加 `_报告`：汞灯快检的体检报告（快检的主数据是 .csv，
+#: ★ 2026-10-23 加 `_报告`：汞灯快检的测试报告（快检的主数据是 .csv，
 #:   报告是给人看的派生件）。不登记的话 is_derived 认不出它，扫目录时
 #:   会被当成"主数据"混进来。
 DERIVED_SUFFIXES = ('_bins', '_done', '_excel', u'_曲线', u'_摘要', u'_光谱图',

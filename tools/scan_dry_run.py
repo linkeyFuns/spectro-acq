@@ -1292,7 +1292,7 @@ def main():
             check('12h ⑤ 不再报"自相矛盾"', u'自相矛盾' not in j11, j11[:200])
 
             # 12i 高压未加：链路本身通 ⇒ 不计入链路异常（高压归【控制】维度，
-            #     否则体检报告会把"高压 0 V"报成两个异常）
+            #     否则测试报告会把"高压 0 V"报成两个异常）
             f12 = FakeInstrument()
             f12.aux2 = 0.0          # 高压 0 V
 
@@ -3087,13 +3087,15 @@ def main():
             _cmds26 = sp_worker.describe_commands()
             # ★ 2026-10-20：25 = 原 24 条 + `mode`（采集模式确认/写入）
             # ★ 2026-10-23：26 = + `hgcheck`（汞灯特征峰快检）
+            # ★ 2026-10-24：27 = + `accept`（L4 验收测试，开工前核对）
             #   这个数字**故意写死**：加命令就要改这里 —— 它钉的是"新命令有没有
             #   真的登记进 COMMANDS"，忘登记的话后端收不到、界面按钮点了没反应。
-            check('26a 命令可枚举（%d 条，含新增 help / mode / hgcheck）'
+            check('26a 命令可枚举（%d 条，含新增 help / mode / hgcheck / accept）'
                   % len(_cmds26),
-                  len(_cmds26) == 26 and any(n == 'help' for n, _f in _cmds26)
+                  len(_cmds26) == 27 and any(n == 'help' for n, _f in _cmds26)
                   and any(n == 'mode' for n, _f in _cmds26)
-                  and any(n == 'hgcheck' for n, _f in _cmds26),
+                  and any(n == 'hgcheck' for n, _f in _cmds26)
+                  and any(n == 'accept' for n, _f in _cmds26),
                   str(len(_cmds26)))
             check('26b 名字不重复（匹配取首个命中，重名会让后面的永远不生效）',
                   len(set(n for n, _f in _cmds26)) == len(_cmds26),
@@ -5534,8 +5536,18 @@ def main():
           and 'fwhm_nm = sp_peaks.fwhm_nm' in _wc48
           and 'rld_nm_per_mm = sp_peaks.rld_nm_per_mm' in _wc48, '')
     # ⑧ 阈值唯一来源：判定口径不许在别处再写一份 3σ
-    check('48q 判定阈值集中在 sp_peaks.TH（三处阈值只有一个来源）',
-          "'signif': 3.0" in _sp48 and 'sp_peaks.TH' not in _wk48, '')
+    #   ★ 2026-10-24（T4）：验收测试要在 worker 里判"饱和/太弱/线宽"，
+    #     于是 worker 开始**引用** sp_peaks.TH —— 这正是想要的方向
+    #     （引用唯一来源），老的"worker 里不许出现 TH"断言随之收紧为：
+    #     只许引用、不许另立门户（不出现本地阈值变量，也不出现字面量副本）。
+    check('48q 判定阈值集中在 sp_peaks.TH（worker 只引用、不再写一份）',
+          "'signif': 3.0" in _sp48
+          and "sp_peaks.TH['cps_sat']" in _wk48
+          and "sp_peaks.TH['cps_weak']" in _wk48
+          and "sp_peaks.TH['fwhm_typical']" in _wk48
+          and 'CPS_SAT' not in _wk48 and 'CPS_WEAK' not in _wk48
+          and '2.0e6' not in _wk48,
+          '')
 
     # ---- 48r~48t：饱和（★ 2026-10-23 真机回放后补，见当日日志）----
     # 真机实测：253.65 nm 在 BWTH=14 下峰顶 5 个点的每窗计数钉在 955k~965k
@@ -5801,6 +5813,154 @@ def main():
           all(_c and _f and _w and len(_w) >= 6 for _c, _f, _w in ANCHORS),
           '%d 条登记' % len(ANCHORS))
 
+    # ---------- 用例 54：L4 验收测试（开工前核对，★ 2026-10-24）----------
+    # 四层测试的第四层：单元/集成/系统回答"仪器好不好"，验收回答"这套设置
+    # 能不能达到这次的目的"。判据全部复用 worker 已有实现（cond_diff /
+    # _cond_now / wl_cal / sp_peaks.TH / GRATING_CROSS_NM）——这里验的是
+    # "该报的报、该过的过、结论一句话说清"，不是重算一遍判据。
+    print()
+    print('[54] L4 验收测试（开工前核对：波段/步长/强度/基线/模式/标定）')
+
+    def _accept_run(cfg, baseline=None, task_running=False):
+        """跑一次 do_accept，把发出的事件收回来（emit 打到 stdout，这里换桩）。"""
+        # 先清掉 tmp 里可能残留的基线文件（前面的用例写过）——
+        # 不清的话「缺基线」场景会读到别人的文件，测的就不是自己想测的。
+        for _bf in (u'暗本底基线.json', u'暗本底扫描基线.csv'):
+            try:
+                os.remove(os.path.join(tmp, _bf))
+            except OSError:
+                pass
+        f = FakeInstrument()
+        w = make_worker(f, tmp)
+        w.task_running = task_running
+        if baseline is not None:
+            _kind, _d = baseline
+            if _kind == 'fixed':
+                with io.open(os.path.join(tmp, u'暗本底基线.json'), 'w',
+                             encoding='utf-8') as _fh:
+                    _fh.write(json.dumps(_d, ensure_ascii=False))
+        _evs = []
+        _old = sp_worker.emit
+        sp_worker.emit = lambda obj: _evs.append(obj)
+        try:
+            w.do_accept(cfg)
+        finally:
+            sp_worker.emit = _old
+        _acc = [e for e in _evs if e.get('t') == 'accept']
+        return (_acc[0] if _acc else None), _evs
+
+    _GOOD = {'lo': 600, 'hi': 700, 'step': 0.1, 'nrec': 1, 'bwth': -1,
+             'bg': 'none', 'gr_switch': 0, 'last_cps': 80000}
+    _acc54, _ev54 = _accept_run(_GOOD)
+    check('54a 正常配置 ⇒ 有 accept 事件', _acc54 is not None,
+          'events=%s' % [e.get('t') for e in _ev54])
+    check('54a 结论一句话：可以开工',
+          _acc54 and _acc54['verdict'].startswith(u'可以开工')
+          and _acc54['n_bad'] == 0, repr(_acc54 and _acc54['verdict']))
+    _ids54 = [x['id'] for x in (_acc54 or {}).get('items', [])]
+    check('54a 七个核对项一个不少（detector 也走无条件输出，不做静默通过）',
+          _ids54 == ['accept.range', 'accept.detector', 'accept.step',
+                     'accept.level', 'accept.bg', 'accept.mode', 'accept.cal'],
+          repr(_ids54))
+    check('54a 每项都带层/来源/维度（渲染表按这三个字段归组）',
+          all(x.get('layer') == 'acceptance' and x.get('source') == 'accept'
+              and x.get('dimension') in ('control', 'data', 'optics',
+                                         'calibration')
+              for x in (_acc54 or {}).get('items', [])),
+          repr([(x['id'], x.get('layer'), x.get('dimension'))
+                for x in (_acc54 or {}).get('items', [])][:3]))
+
+    # 54b 跨光栅分界（400~800 跨 575）且没开自动换栅
+    _b54, _ = _accept_run(dict(_GOOD, lo=400, hi=800, step=2, gr_switch=0,
+                               last_cps=None))
+    _it_b = dict((x['id'], x) for x in (_b54 or {}).get('items', []))
+    check('54b 跨分界 ⇒ accept.range 判异常',
+          _it_b.get('accept.range', {}).get('ok') is False
+          and u'575' in (_it_b.get('accept.range', {}).get('actual') or u''),
+          repr(_it_b.get('accept.range', {}).get('actual')))
+    check('54b 结论改成"先改 N 项"并点名',
+          _b54 and _b54['verdict'].startswith(u'先改')
+          and u'扫描波段 vs 光栅' in _b54['verdict'],
+          repr(_b54 and _b54['verdict']))
+    check('54b 没读数 ⇒ 强度项未判定（不是"测出坏"）',
+          _it_b.get('accept.level', {}).get('ok') is None
+          and _b54['n_unk'] >= 1,
+          repr(_it_b.get('accept.level', {}).get('actual')))
+
+    # 54c 步长粗于线宽
+    _c54, _ = _accept_run(dict(_GOOD, step=2, fwhm_ref=0.34))
+    _it_c = dict((x['id'], x) for x in (_c54 or {}).get('items', []))
+    check('54c 步长 2 nm > 线宽 0.34 nm ⇒ 判异常并说清"每峰几点"',
+          _it_c.get('accept.step', {}).get('ok') is False
+          and u'每峰 0.17 点' in (_it_c.get('accept.step', {}).get('actual') or u''),
+          repr(_it_c.get('accept.step', {}).get('actual')))
+    check('54c 步长 0.1 nm ⇒ 通过（每峰 3.4 点）',
+          _it_c.get('accept.range', {}).get('ok') is True, '')
+
+    # 54d 饱和 + PMT 截止
+    _d54, _ = _accept_run(dict(_GOOD, hi=950, last_cps=3.0e6))
+    _it_d = dict((x['id'], x) for x in (_d54 or {}).get('items', []))
+    check('54d cps 超饱和阈 ⇒ 强度项异常（削顶/非线性，降光再扫）',
+          _it_d.get('accept.level', {}).get('ok') is False
+          and u'超过饱和阈' in (_it_d.get('accept.level', {}).get('actual')
+                                  or u'')
+          and u'降光' in (_it_d.get('accept.level', {}).get('note') or u''),
+          repr(_it_d.get('accept.level', {}).get('actual')))
+    check('54d 终止 950 nm 超过 PMT 截止 900 ⇒ 单列一项',
+          _it_d.get('accept.detector', {}).get('ok') is False
+          and u'900' in (_it_d.get('accept.detector', {}).get('actual') or u''),
+          repr(_it_d.get('accept.detector', {}).get('actual')))
+
+    # 54e 暗本底：缺文件 / 不同条件 / 旧版无条件
+    _e54, _ = _accept_run(dict(_GOOD, bg='scan'))
+    _it_e = dict((x['id'], x) for x in (_e54 or {}).get('items', []))
+    check('54e 缺扫描基线 ⇒ 报"缺扫描基线"',
+          _it_e.get('accept.bg', {}).get('ok') is False
+          and u'缺扫描基线' in (_it_e.get('accept.bg', {}).get('actual') or u''),
+          repr(_it_e.get('accept.bg', {}).get('actual')))
+    _e54b, _ = _accept_run(dict(_GOOD, bg='fixed'),
+                           baseline=('fixed', {'mean': 120.0, 'cv': 2.0, 'n': 30,
+                                               'ts': '2026-10-20 10:00:00',
+                                               'cond': {'hv': -500.0}}))
+    _it_e2 = dict((x['id'], x) for x in (_e54b or {}).get('items', []))
+    check('54e 基线高压 −500 vs 当前 −1000 ⇒ 报差异（口径同扫描启动时）',
+          _it_e2.get('accept.bg', {}).get('ok') is False
+          and u'高压' in (_it_e2.get('accept.bg', {}).get('actual') or u''),
+          repr(_it_e2.get('accept.bg', {}).get('actual')))
+    _e54c, _ = _accept_run(dict(_GOOD, bg='fixed'),
+                           baseline=('fixed', {'mean': 120.0, 'cv': 2.0, 'n': 30,
+                                               'ts': '2026-10-20 10:00:00'}))
+    _it_e3 = dict((x['id'], x) for x in (_e54c or {}).get('items', []))
+    check('54e 旧版基线没记条件 ⇒ "无法核对"（未判定，不是放行）',
+          _it_e3.get('accept.bg', {}).get('ok') is None
+          and u'无法核对' in (_it_e3.get('accept.bg', {}).get('note') or u''),
+          repr(_it_e3.get('accept.bg', {}).get('actual')))
+
+    # 54f 有任务在跑 ⇒ 拒绝（它要读 BWTH?/光栅，会插进别人的命令流）
+    _f54, _evf54 = _accept_run(_GOOD, task_running=True)
+    check('54f 任务运行中 ⇒ 拒绝且不出 accept 事件',
+          _f54 is None and any(e.get('t') == 'issue' for e in _evf54),
+          repr([e.get('t') for e in _evf54]))
+
+    # 54g 标定表未启用 ⇒ 单独一项（峰位误差无约束）
+    #   ⚠ 用例 44 结尾把 WLCAL_FILE 还原成了真路径 ⇒ 这里必须自己再指一次 tmp，
+    #     否则 save() 会写**真的** 波长标定.json（2026-10-24 踩过：atomic_write
+    #     的 os.replace 撞上占用中的真文件直接 PermissionError）。
+    _wlc54 = _wlc_sbx.WLCAL_FILE
+    _wlc_sbx.WLCAL_FILE = os.path.join(tmp, u'wlcal54.json')
+    _wlc_sbx.save({'enabled': False, 'updated': '2026-10-01 09:00:00'})
+    _g54, _ = _accept_run(_GOOD)
+    _it_g = dict((x['id'], x) for x in (_g54 or {}).get('items', []))
+    check('54g 标定未启用 ⇒ 判异常并说明后果',
+          _it_g.get('accept.cal', {}).get('ok') is False
+          and u'未启用' in (_it_g.get('accept.cal', {}).get('actual') or u''),
+          repr(_it_g.get('accept.cal', {}).get('actual')))
+    _wlc_sbx.save({'enabled': True, 'updated': '2026-10-23 10:00:00'})
+    _wlc_sbx.WLCAL_FILE = _wlc54
+
+    print()
+    print('=' * 64)
+
     # ★★ 2026-10-10：**全部用例跑完之后**才撤销沙箱并取 after 指纹。
     #   以前 finally 里就撤了，而用例 36/37/38 在其后 ⇒ 它们直接读写真实文件，
     #   而 ★ 断言取的 after 值早于那次写入 ⇒ 全绿放行（这次踩到的正是这个坑）。
@@ -5854,7 +6014,7 @@ def main():
     # ---------------------------------------------------------------
     # [52] 高压取数口径（2026-10-23 fun）：
     #      Remote = AUX2 在线读回；Local = 面板读数的人工登记。
-    #      Local 下 AUX2 与实际高压无关 —— 自检 / 体检 / 顶部灯都不能拿它判。
+    #      Local 下 AUX2 与实际高压无关 —— 单元测试 / 测试 / 顶部灯都不能拿它判。
     #      ⚠ 这一段在沙箱撤销之后跑：do_check 的日志写入与出口缝读取必须打桩，
     #        否则会碰真实 日志/ 与 光学条件.json（自测纪律）。
     # ---------------------------------------------------------------
@@ -6134,13 +6294,16 @@ def main():
           and sp_optics.trig_csv_text('B') == '内部AUX1(模式B)',
           sp_optics.trig_csv_text('A'))
 
-    print()
-    print('=' * 64)
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（51 组用例）')
+    # 组数从源码自数（`print('[N] '` 形式的组标题，去掉 3b/19f 这类子组）——
+    # 以前硬编码"51 组"，加了 52/53/54 也没人回来改，数字早就漂了。
+    # 新增用例组只要沿用 `print('[N] 标题')` 的写法，这里自动跟上。
+    _src = io.open(__file__, encoding='utf-8').read()
+    _n_grp = len(set(re.findall(r"print\('\[(\d+)\] ", _src)))
+    print(' ✓ 全部通过（%d 组用例）' % _n_grp)
     print('=' * 64)
     return 0
 

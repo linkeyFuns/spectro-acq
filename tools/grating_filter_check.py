@@ -31,7 +31,7 @@
     py32\\python.exe tools\\grating_filter_check.py --mode=filter --uv=300 --vis=600 --n=2
 
 两个模式都**先做前置计数检查**：连采若干次都测不到计数就直接停手，并自动跑
-「触发链路自检」告诉你断在哪 —— 而不是切完光栅给你一份"两个 0 的对比"。
+「集成测试」告诉你断在哪 —— 而不是切完光栅给你一份"两个 0 的对比"。
 确实要强行跑，加 `--force`（结果自己负责）。
 
 ⚠️ 前提：常驻服务在跑；PMT 高压已在工作点（−1000 V）；光源稳定、光纤已固定。
@@ -111,8 +111,8 @@ def measure(c, n):
 
 
 def run_chain(c):
-    """跑后端「触发/计数链路自检」并把结论原样打出来（定位"为什么没有计数"）。"""
-    print('   正在跑「触发链路自检」（不动单色仪、不改配置）…')
+    """跑后端「集成测试（触发/计数链路）」并把结论原样打出来（定位"为什么没有计数"）。"""
+    print('   正在跑「集成测试」（不动单色仪、不改配置）…')
     for ev in c.cmd('chain', hard_timeout=400.0):
         t = ev.get('t')
         if t in ('log', 'issue') and ev.get('msg'):
@@ -186,7 +186,7 @@ def mode_grating(c, a):
         if not vals or max(vals) < SIG_FLOOR:
             print('   ✗ 这片光栅**没有计数**（%s）—— 该条件无数据，不参与对比'
                   % ('采不到数据' if not vals else 'cps 全 0'))
-            print('     链路可能中途掉了 → 先跑「触发链路自检」')
+            print('     链路可能中途掉了 → 先跑「集成测试」')
             print()
             continue
         m, sd, cv, lo, hi = stats(vals)

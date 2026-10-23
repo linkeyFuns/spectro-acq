@@ -225,6 +225,8 @@ STD_FLIPPER = 1
 GRATING_LABEL = sp_optics.GRATING_LABEL
 GRATING_SWITCH_S = sp_optics.GRATING_SWITCH_S
 GRATING_CROSS_NM = sp_optics.GRATING_CROSS_NM
+# PMT（R928）响应截止 ≈900 nm —— 验收测试判"这段扫了也测不到"（2026-10-24）
+PMT_RESP_MAX_NM = sp_optics.PMT_RESP_MAX_NM
 
 # ---- AUX1 触发同步输出电平（AUX1 已接 trigger in，2026-09-23 用户确认静止值 0 V）----
 # ★ 规格核对（2026-09-27，对照 SR430 手册触发输入硬性要求，逐项满足）：
@@ -1402,7 +1404,7 @@ class Worker:
                 else:
                     # ★ 旧判据用 '工作点' in tag —— "未达工作点"也含这三个字，
                     #   500 V 会被误判为通过。这里按 state 精确判。
-                    _ok_f = (_st in ('ok', 'off'))   # off=已归零（安全口径，体检再提醒）
+                    _ok_f = (_st in ('ok', 'off'))   # off=已归零（安全口径，测试再提醒）
                     emit({'t': 'field', 'name': '高压',
                           'value': u'%.0f V [%s]（AUX2 在线）' % (hv, tag),
                           'ok': _ok_f, 'state': _st})
@@ -1673,7 +1675,7 @@ class Worker:
                 else u'（AUX2 在线）'
             emit({'t': 'log', 'msg': '%s PMT 高压 = %.0f V%s %s'
                                      % (u'①', hv, _src_hv, _sfx_hv)})
-        # ★ 2026-10-23：高压不算"链路异常" —— 它是【控制】维度的独立体检项，
+        # ★ 2026-10-23：高压不算"链路异常" —— 它是【控制】维度的独立测试项，
         #   在这里再计一次会让报告把同一件事报成两处异常。这里只作为
         #   计数结论的前提条件（没高压 ⇒ 0 计数没有意义）。
 
@@ -2971,7 +2973,7 @@ class Worker:
     def _hv_snapshot(self):
         """生效高压的**唯一取数口径** → (高压 V or None, 来源, AUX2 原始读数 or None)。
 
-        ★ 2026-10-23（fun）：自检 / 体检 / 数据头 / 基线核对都得按模式取数。
+        ★ 2026-10-23（fun）：单元测试 / 集成测试 / 数据头 / 基线核对都得按模式取数。
           Local（面板电位器手动）下 AUX2 与实际高压无关 —— 旧代码照读 AUX2，
           把面板 −1000 V 报成"−0 V 未加高压"；反过来残留值也可能被当成真的。
           Remote 下才读 AUX2；Local 下只认人工登记值，未登记就是 None（未知）。
@@ -3030,7 +3032,7 @@ class Worker:
         parts = [title, time.strftime('%Y-%m-%d %H:%M:%S')]
         # ---- 高压：按增压方式取数（唯一口径 _hv_snapshot）----
         # ★ 2026-10-23：旧实现在"没有登记值"时直接读 AUX2 ⇒ Local（面板手动）
-        #   下把**残留值**写成了真高压（HV=-0V(AUX2=0.000)），数据头与体检
+        #   下把**残留值**写成了真高压（HV=-0V(AUX2=0.000)），数据头与测试
         #   互相矛盾、基线核对拿假数比假数。现在读不到就**不写 HV=**：
         #   "未知"必须看得出是未知，不能写 0 V（那会被读成"没加高压"）。
         _hv_now, _hv_src, _aux2_raw = self._hv_snapshot()
@@ -3496,7 +3498,7 @@ class Worker:
         if _hv_eff is None:
             # ★ 2026-10-23：高压**未知**（Local 未登记 / AUX2 读失败）——
             #   旧代码把它写成"高压=0 V"，那是把"读不到"说成"确实没加高压"，
-            #   而且这条 pre 会原样进体检报告 ⇒ 体检报出一个假的异常。
+            #   而且这条 pre 会原样进测试报告 ⇒ 测试报出一个假的异常。
             pre.append(u'高压=未知（Local 未登记实际高压 / AUX2 读失败）—— '
                        u'强度不可作定量，但"线在不在/位置对不对"仍可判')
         elif abs(_hv_eff) < sp_optics.HV_LOW_V:
@@ -3774,6 +3776,276 @@ class Worker:
         out.append(u'· 单色仪无阶次滤光片：短波强线会在 λ×2、λ×3 处出现高阶鬼峰，'
                    u'长波段的峰要先辨阶次再当谱线用。')
         return u'\n'.join(out) + u'\n'
+
+    # ---------- L4 验收测试（★ 2026-10-24 测试分层）----------
+    # 与四层测试的关系：单元/集成/系统回答"仪器好不好"，**验收回答"这套设置
+    # 能不能达到这次的目的"** —— 在按下「开始扫描」之前把"白跑一趟"的根因
+    # （跨光栅分界、步长太粗、基线不同条件、模式没登记）提前说出来。
+    #
+    # ★ 为什么放在后端而不是界面算：判据几乎全在 worker 里已有现成实现
+    #   （cond_diff / check_baseline_cond 的口径、_cond_now、wl_cal.load、
+    #   sp_peaks.TH、GRATING_CROSS_NM）—— 在界面重写一遍必然两套口径。
+    # ★ 只读、不长任务：不动仪器、不发采样命令，只在开头挡"有任务在跑"
+    #   （那时候读 BWTH?/光栅会插进别人的命令流）。
+    ACCEPT_DEFAULTS = {
+        'lo': None, 'hi': None,       # 本次扫描范围（nm；没填 = 该项未判定）
+        'step': None,                 # 步长 nm
+        'nrec': 1,                    # 每点累加记录数（只进报告，不单独判）
+        'bwth': -1,                   # 采集窗口档位（只进报告）
+        'bg': 'none',                 # 本次用哪类暗本底：scan / fixed / none
+        'gr_switch': 0.0,             # 「按波长自动换光栅」分界（0 = 不自动换）
+        'last_cps': None,             # 界面最近一次读数（cps；没有 = 未判定）
+        'fwhm_ref': None,             # 典型线宽 nm（上次系统测试实测中值；没有按标称）
+    }
+
+    def do_accept(self, cfg=None):
+        """L4 验收测试：开工前核对"这套设置能不能达到这次的目的"。
+
+        输出 `{'t':'accept', verdict, items[], n_bad, n_unk}` —— items 与
+        测试页其余维度同一份 CheckItem 形状（dimension/layer/source 都在），
+        界面只排版不重算。
+        """
+        if self.task_running or self.mon.get('on'):
+            emit({'t': 'issue',
+                  'msg': u'有任务正在运行 → 等它结束再验收（它要读 BWTH?/光栅，'
+                         u'会插进别人的命令流）'})
+            return
+        c = dict(self.ACCEPT_DEFAULTS)
+        for k, v in (cfg or {}).items():
+            if k in c and v is not None and v != '':
+                c[k] = v
+        items = []
+
+        def _item(id_, dim, name, expect, actual, ok, sev, note):
+            items.append({'id': id_, 'dimension': dim, 'name': name,
+                          'expect': expect, 'actual': actual, 'ok': ok,
+                          'severity': sev, 'note': note,
+                          'source': 'accept', 'layer': 'acceptance'})
+
+        def _num(v):
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return None
+
+        lo, hi = _num(c['lo']), _num(c['hi'])
+        step = _num(c['step'])
+        cps = _num(c['last_cps'])
+        fw = _num(c['fwhm_ref'])
+        gr_sw = _num(c['gr_switch']) or 0.0
+        # ---- ① 扫描波段 vs 光栅 ----
+        if lo is None or hi is None or lo >= hi:
+            _item('accept.range', 'optics', u'扫描波段 vs 光栅', u'起止合法',
+                  u'起止波长没填好（%r ~ %r）' % (c['lo'], c['hi']), None, 'warn',
+                  u'先把「起始 / 终止 nm」填成数字再验收')
+        else:
+            _cross = lo < GRATING_CROSS_NM < hi
+            _gr_now = None
+            if self.sham_ok:
+                try:
+                    _g = ctypes.c_int(0)
+                    self.cif.ShamrockGetGrating(0, ctypes.byref(_g))
+                    _gr_now = _g.value
+                except Exception:                     # noqa: BLE001
+                    _gr_now = None
+            if _cross:
+                if gr_sw > 0:
+                    _item('accept.range', 'optics', u'扫描波段 vs 光栅',
+                          u'不跨分界',
+                          u'%.1f~%.1f nm 跨 %.0f nm 分界（已开自动换栅）'
+                          % (lo, hi, GRATING_CROSS_NM), False, 'warn',
+                          u'会自动换光栅一次（+%.0f s）并在分界插 1 个重叠点；'
+                          u'两段效率口径不同 ⇒ 跨分界不能当一条连续谱'
+                          % GRATING_SWITCH_S)
+                else:
+                    _item('accept.range', 'optics', u'扫描波段 vs 光栅',
+                          u'不跨分界',
+                          u'%.1f~%.1f nm 跨 %.0f nm 分界（当前光栅 %s）'
+                          % (lo, hi, GRATING_CROSS_NM,
+                             (_gr_now if _gr_now else u'?')), False, 'warn',
+                          u'固定一片光栅覆盖不了整段：%s ⇒ 要么开「按波长自动换」，'
+                          u'要么分两段各扫一次'
+                          % (u'当前是光栅 %d' % _gr_now if _gr_now
+                             else u'光栅未知'))
+            else:
+                _item('accept.range', 'optics', u'扫描波段 vs 光栅',
+                      u'不跨分界',
+                      u'%.1f~%.1f nm 不跨 %.0f nm 分界' % (lo, hi,
+                                                        GRATING_CROSS_NM),
+                      True, 'info', u'')
+        # ---- ② 波段 vs PMT 响应 ----
+        if hi is None:
+            _item('accept.detector', 'optics', u'波段 vs PMT 响应',
+                  u'≤ %.0f nm' % PMT_RESP_MAX_NM,
+                  u'终止波长没填', None, 'warn',
+                  u'填了「终止 nm」才能判这段探测器测不测得到')
+        elif hi > PMT_RESP_MAX_NM:
+            _item('accept.detector', 'optics', u'波段 vs PMT 响应',
+                  u'≤ %.0f nm' % PMT_RESP_MAX_NM,
+                  u'终止 %.1f nm 超过 PMT 响应截止 %.0f nm'
+                  % (hi, PMT_RESP_MAX_NM), False, 'warn',
+                  u'R928 在 %.0f nm 以上灵敏度只剩可见段的 1~3%%：这段的数据'
+                  u'只能与「同灯同时段」比，不能与紫外/可见段比；'
+                  u'要定量请把终止波长收到 %.0f nm 以内'
+                  % (PMT_RESP_MAX_NM, PMT_RESP_MAX_NM))
+        else:
+            _item('accept.detector', 'optics', u'波段 vs PMT 响应',
+                  u'≤ %.0f nm' % PMT_RESP_MAX_NM,
+                  u'终止 %.1f nm 在 R928 响应范围内（≤%.0f nm）'
+                  % (hi, PMT_RESP_MAX_NM), True, 'info', u'')
+        # ---- ③ 步长 vs 谱线宽度 ----
+        if step is None or step <= 0:
+            _item('accept.step', 'optics', u'步长 vs 谱线宽度', u'正数',
+                  u'步长没填好（%r）' % (c['step'],), None, 'warn',
+                  u'步长决定峰位精度（按半步长给不确定度）')
+        else:
+            _fw_src = u'上次系统测试实测' if fw is not None else u'按标称'
+            _fw = fw if fw is not None else sp_peaks.TH['fwhm_typical']
+            _npt = _fw / step
+            if _npt < 1.0:
+                _item('accept.step', 'optics', u'步长 vs 谱线宽度',
+                      u'每峰 ≥ 2 点',
+                      u'步长 %.3g nm，典型线宽 %.2f nm（%s）⇒ 每峰 %.2f 点'
+                      % (step, _fw, _fw_src, _npt), False, 'warn',
+                      u'整条峰可能被步长跨过去（漏峰），峰高也必然偏低；'
+                      u'找线/标定用 ≤0.1 nm，粗扫找峰位也别超过线宽本身')
+            elif _npt < 3.0:
+                _item('accept.step', 'optics', u'步长 vs 谱线宽度',
+                      u'每峰 ≥ 3 点（定量）',
+                      u'步长 %.3g nm，典型线宽 %.2f nm（%s）⇒ 每峰 %.1f 点'
+                      % (step, _fw, _fw_src, _npt), True, 'info',
+                      u'够找到峰、看相对强弱；要报峰位/FWHM 请把步长收到 '
+                      u'≤%.2f nm（每峰 ≥3 点）' % (_fw / 3.0))
+            else:
+                _item('accept.step', 'optics', u'步长 vs 谱线宽度',
+                      u'每峰 ≥ 3 点（定量）',
+                      u'步长 %.3g nm，典型线宽 %.2f nm（%s）⇒ 每峰 %.1f 点'
+                      % (step, _fw, _fw_src, _npt), True, 'info', u'')
+        # ---- ④ 强度 vs 饱和 / 太弱 ----
+        if cps is None:
+            _item('accept.level', 'data', u'强度 vs 线性区', u'有读数',
+                  u'还没有读数', None, 'warn',
+                  u'点一次「单次读数」或先跑「进光预检」，否则判不了会不会饱和')
+        elif cps > sp_peaks.TH['cps_sat']:
+            _item('accept.level', 'data', u'强度 vs 线性区',
+                  u'≤ %.0e cps' % sp_peaks.TH['cps_sat'],
+                  u'%.3g cps 超过饱和阈 %.0e' % (cps, sp_peaks.TH['cps_sat']),
+                  False, 'warn',
+                  u'已进入计数堆积/非线性：峰高被削顶、定量不可信 ⇒ '
+                  u'先降光（关小入缝 / 加 ND / 降高压）再扫')
+        elif cps < sp_peaks.TH['cps_weak']:
+            _item('accept.level', 'data', u'强度 vs 线性区',
+                  u'≥ %.0f cps' % sp_peaks.TH['cps_weak'],
+                  u'%.0f cps 偏弱' % cps, False, 'warn',
+                  u'泊松 σ 占比过大（σ≈√cps/√窗）：弱峰会被噪声埋掉 ⇒ '
+                  u'加大 nrec / BWTH，或检查光路与高压')
+        else:
+            _item('accept.level', 'data', u'强度 vs 线性区',
+                  u'%.0f ~ %.0e cps' % (sp_peaks.TH['cps_weak'],
+                                        sp_peaks.TH['cps_sat']),
+                  u'%.0f cps 在线性区' % cps, True, 'info', u'')
+        # ---- ⑤ 暗本底同条件（判据复用 cond_diff，口径与扫描启动时一致）----
+        _bg = str(c['bg'] or 'none').strip().lower()
+        if _bg not in ('scan', 'fixed'):
+            _item('accept.bg', 'calibration', u'暗本底同条件', u'按需',
+                  u'本次不扣暗本底', True, 'info',
+                  u'cps_bg_sub 记 0；之后想扣，先去采集页选基线')
+        else:
+            _which = u'扫描' if _bg == 'scan' else u'定波长'
+            _b = None
+            try:
+                _b = self.load_baseline(_bg)
+            except Exception as _e:                    # noqa: BLE001
+                _item('accept.bg', 'calibration', u'暗本底同条件', u'可读取',
+                      u'读取失败：%r' % (_e,), None, 'warn',
+                      u'基线文件读不了，无从核对')
+            if _b is None and not any(x['id'] == 'accept.bg' for x in items):
+                _item('accept.bg', 'calibration', u'暗本底同条件', u'存在',
+                      u'缺%s基线' % _which, False, 'warn',
+                      u'到「连接与高压」页的暗本底测量区补测一份')
+            elif _b is not None:
+                _cond = _b.get('cond') or {}
+                if not _cond and _b.get('hv') is not None:
+                    _cond = {'hv': _b['hv']}   # 旧 fixed 基线单独存过 hv
+                if not _cond:
+                    _item('accept.bg', 'calibration', u'暗本底同条件',
+                          u'记录过条件',
+                          u'这份%s基线没记录测量条件（旧版本生成）' % _which,
+                          None, 'warn',
+                          u'无法核对 ≠ 条件一致：建议在当前条件下重测一次，'
+                          u'之后程序就能自动核对')
+                else:
+                    _diffs = self.cond_diff(_cond)
+                    if _diffs:
+                        _item('accept.bg', 'calibration', u'暗本底同条件',
+                              u'条件一致',
+                              u'与当前不同：%s' % u'、'.join(
+                                  u'%s %s→%s' % d for d in _diffs),
+                              False, 'warn',
+                              u'基线是另一套条件下测的 ⇒ 两套数据不可相减，'
+                              u'扣了会比不扣更错；换条件后请重测基线')
+                    else:
+                        _item('accept.bg', 'calibration', u'暗本底同条件',
+                              u'条件一致',
+                              u'%d 项条件一致（高压/缝/栅/滤/摆镜/出口缝/BWTH）'
+                              % len(_cond), True, 'info', u'')
+        # ---- ⑥ 采集模式登记 ----
+        try:
+            _t, _h, _bad = sp_optics.acq_mode_strict()
+        except Exception as _e:                        # noqa: BLE001
+            _t, _h, _bad = (sp_optics.TRIG_DEFAULT, sp_optics.HV_DEFAULT,
+                            [u'模式读取失败：%r' % (_e,)])
+        if _bad:
+            _item('accept.mode', 'control', u'采集模式登记', u'已登记',
+                  u'、'.join(str(x) for x in _bad), False, 'warn',
+                  u'没登记 ⇒ 数据头里的触发方式 / HV 不可信，'
+                  u'事后无法判断这份数据是怎么采的')
+        else:
+            _item('accept.mode', 'control', u'采集模式登记', u'已登记',
+                  u'触发 %s · 增压 %s' % (sp_optics.trig_mode_label(_t),
+                                          sp_optics.hv_mode_label(_h)),
+                  True, 'info', u'')
+        # ---- ⑦ 波长标定 ----
+        try:
+            _cal = wl_cal.load() or {}
+        except Exception as _e:                        # noqa: BLE001
+            _cal = {}
+            _item('accept.cal', 'calibration', u'波长标定表', u'可读取',
+                  u'读取失败：%r' % (_e,), None, 'warn', u'标定表不可信')
+        if not any(x['id'] == 'accept.cal' for x in items):
+            _en = bool(_cal.get('enabled', True))
+            _upd = _cal.get('updated') or u'?'
+            if _en:
+                _item('accept.cal', 'calibration', u'波长标定表', u'已启用',
+                      u'已启用（更新于 %s）' % _upd, True, 'info', u'')
+            else:
+                _item('accept.cal', 'calibration', u'波长标定表', u'已启用',
+                      u'未启用（配置更新于 %s）' % _upd, False, 'warn',
+                      u'峰位按标称值报告，误差无约束；'
+                      u'要报峰位请先启用标定表')
+        # ---- 结论 ----
+        _bad_l = [x for x in items if x.get('ok') is False]
+        _unk_l = [x for x in items if x.get('ok') is None]
+        if _bad_l:
+            _verdict = u'先改 %d 项再开工：%s' % (
+                len(_bad_l), u'、'.join(x['name'] for x in _bad_l))
+        elif _unk_l:
+            _verdict = u'有 %d 项无法核对，结论不完整：%s' % (
+                len(_unk_l), u'、'.join(x['name'] for x in _unk_l))
+        else:
+            _verdict = u'可以开工（%d 项全部通过）' % len(items)
+        emit({'t': 'log', 'msg': u'═' * 46})
+        emit({'t': 'log', 'msg': u'验收测试（开工前核对）：%s' % _verdict,
+              'tag': 'ok' if not _bad_l else 'issue'})
+        for x in items:
+            _mark = {True: u'✓', False: u'✗', None: u'?'}[x['ok']]
+            emit({'t': 'log', 'msg': u'  %s %s：%s%s' % (
+                _mark, x['name'], x['actual'],
+                (u' —— ' + x['note']) if x['note'] else u'')})
+        emit({'t': 'accept', 'verdict': _verdict, 'items': items,
+              'n_bad': len(_bad_l), 'n_unk': len(_unk_l),
+              'ts': time.strftime('%Y-%m-%d %H:%M:%S')})
+        log_to_file(u'验收测试：%s' % _verdict)
 
     # ---------- 波长扫描（光谱采谱） ----------
     # 与 do_wlcal 的关系：do_wlcal 是"在已知谱线附近小范围扫，只为求偏差 Δ"；
@@ -5678,6 +5950,41 @@ def _c_hgcheck(w, arg):
             else:
                 c[k] = float(c[k])
     w.do_hgcheck(c)
+
+
+# ---------------------------- L4 验收测试 ------------------------------
+@command('accept', 'prefix')
+def _c_accept(w, arg):
+    """L4 验收测试（★ 2026-10-24）：开工前核对"这套设置能不能达到这次的目的"。
+
+        accept:lo=600,hi=700,step=0.1,nrec=1,bwth=-1,bg=scan,gr_switch=575
+        accept:lo=600,hi=700,step=2,last_cps=80000,fwhm_ref=0.34
+
+    全部走 k=v（参数多，位置参数容易记错顺序）：
+      lo/hi/step   本次打算扫的范围与步长（界面当前输入框的值）
+      nrec/bwth    只进报告，不单独判
+      bg           本次打算用哪类暗本底：scan / fixed / none
+      gr_switch    「按波长自动换光栅」分界（0 = 不自动换）
+      last_cps     界面最近一次读数（判饱和/太弱）；不给 = 该项未判定
+      fwhm_ref     典型线宽（上次系统测试实测中值）；不给 = 按标称 0.35 nm
+
+    只读、不动仪器；有任务在跑时拒绝（它要读 BWTH?/光栅）。
+    """
+    pd_ = parse_kv(arg)
+    c = {}
+    for k, v in (pd_ or {}).items():
+        if k in ('bg',):
+            c[k] = str(v)
+            continue
+        try:
+            c[k] = float(v)
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': u'accept 参数 %s=%r 无法识别，已忽略'
+                                       % (k, v)})
+    for k in ('nrec', 'bwth'):
+        if k in c:
+            c[k] = int(c[k])
+    w.do_accept(c)
 
 
 # ------------------------------- 扫描 ----------------------------------

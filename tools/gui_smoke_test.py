@@ -2493,6 +2493,42 @@ def main():
         print('   ✗ 第 10i 节执行异常：%r' % _e)
         _s10i[0] = False
 
+    # ---- 10i2：accept 命令串（★ 2026-10-24 L4 验收测试）----
+    #     钉三件事：① 界面当前值原样下发（验收的意义就是"按现在这套设置判"）；
+    #     ② 没填的项**不发键**（后端据此判"未判定"，不猜数）；
+    #     ③ 可选参数只在有值时出现。
+    print('\n10i2) accept 命令串：当前设置原样下发 + 缺项不发键')
+    _s10i2 = [True]
+
+    def chk10i2(cond, msg):
+        print('   %s %s' % ('✅' if cond else '❌', msg))
+        if not cond:
+            _s10i2[0] = False
+    try:
+        _ca = sp_gui.accept_cmd(600, 700, 0.1, nrec=1, bwth=-1, bg='scan')
+        chk10i2(_ca == 'accept:lo=600,hi=700,step=0.1,nrec=1,bwth=-1,bg=scan',
+                '必发项一个不少：%s' % _ca)
+        chk10i2('last_cps' not in _ca and 'fwhm_ref' not in _ca
+                and 'gr_switch' not in _ca,
+                '没给的可选项一律不发键（后端据此判"未判定"）')
+        _cb = sp_gui.accept_cmd(400, 800, 2, nrec=3, bwth=14, bg='fixed',
+                               gr_switch=575, last_cps=81234.0,
+                               fwhm_ref=0.34)
+        chk10i2('gr_switch=575' in _cb and 'last_cps=81234' in _cb
+                and 'fwhm_ref=0.34' in _cb and 'nrec=3' in _cb
+                and 'bwth=14' in _cb,
+                '有值的可选项都拼上：%s' % _cb)
+        _cc = sp_gui.accept_cmd(None, None, None, bg='none')
+        chk10i2(_cc == 'accept:nrec=1,bwth=-1,bg=none',
+                '起止/步长都没填 ⇒ 只发必发项，让后端判"没填好"：%s' % _cc)
+        # gr_switch=0（不自动换栅）与 None 同口径：不发
+        chk10i2('gr_switch' not in sp_gui.accept_cmd(600, 700, 0.1,
+                                                     gr_switch=0.0),
+                'gr_switch=0 视为"不自动换"，不发键')
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10i2 节执行异常：%r' % _e)
+        _s10i2[0] = False
+
     # ---- 10j：hgcheck 红外扩展档（★ 2026-10-23 fun：增线到红外区）----
     #     预置第四档是 Ar I 线（763.511/794.818/811.531/840.821），不是 Hg 线。
     #     这里钉死三件事：① 档位存在且 group='ar'；② 命令串仍是分号；
@@ -2916,13 +2952,65 @@ def main():
                % (_l1['lbl_hlt_layers'][0],))
         chk10l(_l1['lbl_hlt_control'][0] or _l1['lbl_hlt_data'][0],
                '加了层进度后，按**维度**的四格明细仍然在（没被顶掉）')
+
+        # ⑪ ★ 2026-10-24（T4）：L4 验收层接进来
+        chk10l(_us.CheckItem('a', 'control', 'n',
+                             source='accept').layer == 'acceptance',
+               '来源→层：accept=验收（四层齐全）')
+        _old_acc = app._health_accept
+        _old_acc_ts = app._health_ts.get('accept')
+        _old_hg = app._health_hg
+        try:
+            app._ev_accept({
+                'verdict': u'先改 2 项再开工：扫描波段 vs 光栅、步长 vs 谱线宽度',
+                'items': [{'id': 'accept.range', 'dimension': 'optics',
+                           'name': u'扫描波段 vs 光栅', 'expect': u'',
+                           'actual': u'400~800 nm 跨 575 nm 分界',
+                           'ok': False, 'severity': 'warn', 'note': u'',
+                           'source': 'accept', 'layer': 'acceptance'}],
+                'n_bad': 1, 'n_unk': 0, 'ts': '2026-10-24 10:00:00'})
+            _l4 = _us.render_health_region(app._ui_state())
+            chk10l(u'L4 验收 ⚠' in _l4['lbl_hlt_layers'][0],
+                   '验收有异常 ⇒ 层进度 L4 记 ⚠｜%s' % _l4['lbl_hlt_layers'][0])
+            chk10l(app._health_ts.get('accept') == '2026-10-24 10:00:00',
+                   '验收跑过 ⇒ 记时间戳（层进度据此判"跑没跑过"，不按有没有条目）')
+            chk10l(any(u'验收' in t for t in _all_texts(app.tab_health)),
+                   '测试页有验收测试入口：%s'
+                   % [t for t in _all_texts(app.tab_health) if u'验收' in t][:2])
+            # 后端没带 layer/source 时也要能归组（透传补默认字段）
+            _l4b = _us.render_health_region(_us.UiState(
+                health_accept={'verdict': u'可以开工', 'ts': '2026-10-24 10:00:00',
+                               'items': [{'id': 'accept.mode',
+                                          'dimension': 'control',
+                                          'name': u'采集模式登记',
+                                          'expect': u'', 'actual': u'已登记',
+                                          'ok': True, 'severity': 'info',
+                                          'note': u''}]},
+                health_ts={'accept': '2026-10-24 10:00:00'}))
+            chk10l(u'L4 验收 ✅' in _l4b['lbl_hlt_layers'][0],
+                   '后端只给事实不给 layer ⇒ 渲染层补默认值后仍归到 L4｜%s'
+                   % _l4b['lbl_hlt_layers'][0])
+            # FWHM 参考值：中位数（拿不到就不给，不猜）
+            app._health_hg = {'lines': [{'fwhm_nm': 0.31}, {'fwhm_nm': 0.35},
+                                        {'fwhm_nm': 0.37}]}
+            chk10l(app._hg_fwhm_ref() == 0.35, 'FWHM 中位数（奇数个取中间）')
+            app._health_hg = {'lines': [{'fwhm_nm': 0.31}, {'fwhm_nm': 0.37}]}
+            chk10l(abs(app._hg_fwhm_ref() - 0.34) < 1e-9,
+                   'FWHM 中位数（偶数个取均值；浮点比用容差）')
+            app._health_hg = {'lines': []}
+            chk10l(app._hg_fwhm_ref() is None,
+                   '没跑过系统测试 ⇒ None（后端按标称判，不猜数）')
+        finally:
+            app._health_accept = _old_acc
+            app._health_hg = _old_hg
+            app._health_ts['accept'] = _old_acc_ts or ''
         app._render_health_region()
         app._render_stage_region()
     except Exception as _e:                            # noqa: BLE001
         print('   ✗ 第 10l 节执行异常：%r' % _e)
         _s10l[0] = False
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10j[0] and _s10k[0] and _s10l[0]
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10j[0] and _s10k[0] and _s10l[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

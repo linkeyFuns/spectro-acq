@@ -427,6 +427,30 @@ def hgcheck_cmd(lines, span=0.8, step=0.05, nrec=1, hv_manual=None):
     return _c
 
 
+def accept_cmd(lo=None, hi=None, step=None, nrec=1, bwth=-1, bg='none',
+               gr_switch=0.0, last_cps=None, fwhm_ref=None):
+    """拼 `accept` 命令串（L4 验收测试，开工前核对；纯函数，可单测）。
+
+    ★ 发的是**界面当前输入框的值**，不是开扫时真正会用的值 —— 验收的意义
+      就在于"按现在这套设置，提前说能不能达到这次的目的"。
+    ★ 没填好的项**不发这个键**（后端据此判"未判定"），不在这里替它猜一个数。
+    """
+    _p = []
+    for _k, _v in (('lo', lo), ('hi', hi), ('step', step)):
+        if _v is not None:
+            _p.append('%s=%g' % (_k, _v))
+    _p.append('nrec=%d' % int(nrec or 1))
+    _p.append('bwth=%d' % int(bwth if bwth is not None else -1))
+    _p.append('bg=%s' % (bg or 'none'))
+    if gr_switch and gr_switch > 0:
+        _p.append('gr_switch=%g' % gr_switch)
+    if last_cps is not None:
+        _p.append('last_cps=%g' % last_cps)
+    if fwhm_ref:
+        _p.append('fwhm_ref=%g' % fwhm_ref)
+    return 'accept:' + ','.join(_p)
+
+
 def hgcheck_preset_detail(p, sp_peaks_mod=None):
     """某个参考线组的**逐条清单 + 即将下发的指令**（纯函数，可单测）。
 
@@ -629,10 +653,14 @@ class App:
         self._stage_region_state = {}
         # ★ P4 测试：检查项 / 各次时间 / 链路 & 快检结果 / 运行状态
         self._chk_items = []
-        self._health_ts = {'check': '', 'chain': '', 'hgcheck': ''}
+        self._health_ts = {'check': '', 'chain': '', 'hgcheck': '',
+                           'accept': ''}
         self._health_check = None
         self._health_chain = None
         self._health_hg = None
+        # ★ 2026-10-24（T4）：L4 验收测试结果（后端判好随事件带来）
+        self._health_accept = None
+        self._last_cps = None         # 最近一次读数（验收测试判饱和/太弱用）
         self._health_active = None
         self._health_queue = []
         self._health_region_state = {}
@@ -1033,11 +1061,28 @@ class App:
                           '系统测试要真扫一遍（3~7 分钟、会动光栅、需灯稳定）⇒ 单独点；'
                           '验收测试回答"这次能不能开工"。测试只出报告，不阻断采集。')
 
+        # ---- L4 验收测试（★ 2026-10-24）：这次能不能开工 ----
+        #   放在系统测试后面、结果区前面：它是"开扫前最后一道核对"，
+        #   按顺序读就是 先验仪器（L1/L2）→ 再验设置（L4）→ 真跑（L3）。
+        acc = self._section(box, u'验收测试 · 这次能不能开工')
+        r_acc = self._row(acc, pady=(6, 2))
+        tk.Label(r_acc, text=u'按当前输入框的设置核对：够不够达到这次的目的',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
+        self.btn_accept = self._btn(r_acc, u'▶ 验收测试', self.do_accept,
+                                    primary=True, side='right')
+        self._reg_busy_btn(self.btn_accept)
+        self._note(acc, u'核对六件事：扫描波段会不会跨光栅分界 / 步长比谱线宽度细不细 / '
+                         u'强度会不会饱和或太弱 / 暗本底是不是同一条件测的 / '
+                         u'采集模式登没登记 / 波长标定有没有效。')
+        self._note(acc, u'只读、不动仪器（秒级）。给一句结论："可以开工"或'
+                         u'"先改这 N 项" —— 仍然不拦开始按钮，但结论要明确。')
+
         # ---- 汞灯特征峰快检（★ 2026-10-23）----
         # 四档预设：线越多越慢（跨 575 nm 分界还要换一次光栅，+60 s）。
         # 默认 4 线 ≈ 3 分钟 —— "快检"要真的快，全谱扫 3.5 小时不能每次都跑。
-        # ---- 光路快检（汞灯特征峰）----
-        #   与"校准"分开：校准是写配置，快检是拿标准灯验整条光路。
+        # ★ 2026-10-24（测试分层 T3）：本区从「单色仪与光路」页归位「测试」阶段
+        #   （= 系统测试）—— 拿标准灯验整条光路是测试行为，不是光路设置；
+        #   与"校准"（写配置）分开，档位选择与当前档位明细一起搬了过来。
         hg = self._section(box, '系统测试 · 真扫一遍（汞灯特征峰）')
         r_hg = self._row(hg, pady=(6, 2))
         tk.Label(r_hg, text=u'扫特征峰出宽度/强度/信噪比，判断光路是否正常',
@@ -1689,7 +1734,8 @@ class App:
             health_ts=dict(getattr(self, '_health_ts', {})),
             health_check=getattr(self, '_health_check', None),
             health_chain=getattr(self, '_health_chain', None),
-            health_hg=getattr(self, '_health_hg', None))
+            health_hg=getattr(self, '_health_hg', None),
+            health_accept=getattr(self, '_health_accept', None))
 
     def _render_hv_region(self):
         """按 UiState 快照统一刷新「高压 + 工作模式」区（幂等，只在变化时写控件）。
@@ -4600,10 +4646,7 @@ class App:
         self._refresh_reg_ts()
         self.update_exit_calc()
 
-        # ★ 2026-10-23：汞灯特征峰快检 —— 放在「光路与校准」里，与波长标定
-        #   挨着（都是"拿 Hg 标准灯验仪器"），但**单独一行**：本页这几行已经
-        #   各挤了 3~4 个控件，再并进去 1366×768 上尾巴会被切。
-        # ---- 校准（与"光路快检"分开：一个是改配置，一个是验光路）----
+        # ---- 校准（与「测试」阶段的系统测试分开：一个是改配置，一个是验光路）----
         cal = self._section(box, '校准')
         r_cal = self._row(cal, pady=(6, 0))
         self.btn_wlcal = self._btn(r_cal, '波长标定（Hg 253.65）',
@@ -5412,6 +5455,8 @@ class App:
         # ★ 2026-10-23：汞灯特征峰快检（未登记的事件一律静默忽略，
         #   用例 45 会拿后端 emit 的集合来对账这张表）。
         'hgcheck': '_ev_hgcheck',
+        # ★ 2026-10-24：L4 验收测试（开工前核对）
+        'accept': '_ev_accept',
         'status': '_ev_status',
         'cmd_end': '_ev_cmd_end',
         'mono': '_ev_mono',
@@ -5626,6 +5671,9 @@ class App:
         if self.pre['on']:
             self._precheck_feed(cps)
         self.peak = max(self.peak, cps)
+        # ★ 2026-10-24（T4）：记下最近一次读数 —— 验收测试判"会不会饱和 /
+        #   是不是太弱"要用它（没有就判"未判定"，不猜）。
+        self._last_cps = cps
         self.samples.append((el, cps))
         if self.monitoring:
             # ★ 2026-10-21：监测曲线（x = 时间，视作"时间无限的时间扫描"）。
@@ -6727,6 +6775,81 @@ class App:
         self._log(u'特征峰快检：%s（%d 条）→ %s'
                   % (_preset, _n, _cmd), 'scan')
         self.send(_cmd)
+
+    # ================= L4 验收测试（开工前核对）=================
+    def _hg_fwhm_ref(self):
+        """上次系统测试实测的典型线宽（FWHM 中位数，nm）；没有 → None。
+
+        ★ 拿不到就不给（后端按标称 0.35 nm 判）—— 绝不写假数。
+        """
+        _h = getattr(self, '_health_hg', None) or {}
+        _vals = sorted(float(m['fwhm_nm']) for m in (_h.get('lines') or [])
+                       if m.get('fwhm_nm'))
+        if not _vals:
+            return None
+        _n = len(_vals)
+        return (_vals[_n // 2] if _n % 2
+                else (_vals[_n // 2 - 1] + _vals[_n // 2]) / 2.0)
+
+    def do_accept(self):
+        """L4 验收测试：按**当前输入框**的设置，提前回答"这次能不能开工"。
+
+        ★ 与其余三层测试的分工：单元/集成/系统回答"仪器好不好"，
+          验收回答"这套设置能不能达到这次的目的"（波段 vs 光栅、步长 vs
+          线宽、强度 vs 饱和、基线同不同条件、模式登没登记、标定有没有效）。
+        ★ 只读、不动仪器；判据全在后端（Worker.do_accept），界面只发设置。
+        """
+        busy, who = self._instr_busy()
+        if busy:
+            self._log(u'仪器正忙（%s）—— 等它结束再验收' % who, 'warn')
+            return
+
+        def _f(var):
+            try:
+                return float(var.get())
+            except (tk.TclError, AttributeError, ValueError):
+                return None
+
+        def _i(var, dflt):
+            try:
+                return int(float(var.get()))
+            except (tk.TclError, AttributeError, ValueError):
+                return dflt
+
+        # 光栅策略：不换 = 0；按波长自动换 = 分界波长（与 _scan_params 同口径）
+        gr_switch = 0.0
+        try:
+            if self.var_grswitch.get():
+                gr_switch = float(self.var_grcross.get() or 0)
+        except (tk.TclError, AttributeError, ValueError):
+            gr_switch = 0.0
+        _cmd = accept_cmd(_f(self.var_start), _f(self.var_stop),
+                          _f(self.var_step), nrec=_i(self.var_nrec, 1),
+                          bwth=_i(self.var_bwth, -1),
+                          bg=str(self.var_bg.get() or 'none'),
+                          gr_switch=gr_switch,
+                          last_cps=getattr(self, '_last_cps', None),
+                          fwhm_ref=self._hg_fwhm_ref())
+        self._log(u'验收测试（按当前设置核对）→ %s' % _cmd, 'scan')
+        self.send(_cmd)
+
+    def _ev_accept(self, ev):
+        """L4 验收测试结果（★ 2026-10-24）。
+
+        ★ items 由后端判好（判据在 worker 里已有实现），这里只存 + 排版，
+          不重算 —— 重算必有两套口径。
+        """
+        _v = ev.get('verdict') or u'（无结论）'
+        _n_bad = int(ev.get('n_bad') or 0)
+        _n_unk = int(ev.get('n_unk') or 0)
+        self._log(u'验收测试：%s' % _v,
+                  'issue' if _n_bad else ('warn' if _n_unk else 'ok'))
+        _ts = ev.get('ts') or time.strftime('%Y-%m-%d %H:%M:%S')
+        self._health_accept = {'verdict': _v, 'items': ev.get('items') or [],
+                               'n_bad': _n_bad, 'n_unk': _n_unk, 'ts': _ts}
+        self._health_ts['accept'] = _ts
+        self._render_health_region()
+        self._render_stage_region()
 
     def do_darkbase(self):
         # ★ 2026-10-09：独占仪器的动作，先过统一门禁（原来一个检查都没有）
