@@ -599,7 +599,7 @@ class App:
         self._bg_scan = None           # 扫描基线 dict（读盘，变化点刷新）
         self._status_region_state = None   # 该区渲染结果的差异缓存
         self._task_ctrl_state = None       # 底部运行中控制三按钮的差异缓存（S2）
-        # P4 连接/仪器状态灯区（显示由 render_link_region 决定）：
+        # P4 连接/仪器状态灯区（显示由 render_sr_state_region 决定）：
         self._link_on = None           # None=还没连过 / True=连着 / False=断开
         self._link_note = ''           # 断开原因（展示在连接灯上）
         self._stat_sr430 = False       # 后端状态推来的 SR430 连接态
@@ -611,6 +611,8 @@ class App:
         self._sr_hv_known = False
         self._sr_synced = False        # SR430 面板已读取过并与仪器同步
         self._link_region_state = None     # 该区渲染结果的差异缓存
+        # ★ 2026-10-23（UI/UX S4）：顶栏读数区（高压读数 + 断开时整行退场）的差异缓存
+        self._topbar_region_state = None
         # P4 导出回执灯区（显示由 render_export_region 决定）：
         self._exp_scan = None          # 扫描页导出灯 None/'run'/'ok'/'insufficient'
         self._exp_flash_scan = ''      # 最近一次导出回执（优先显示，被状态覆盖）
@@ -692,13 +694,15 @@ class App:
         #   全部控件建完统一清缓存再渲染一次，保证初始显示是真值。
         for _attr in ('_hv_region_state', '_optics_region_state',
                       '_status_region_state', '_link_region_state',
-                      '_export_region_state', '_task_ctrl_state',
-                      '_stage_region_state', '_health_region_state'):
+                      '_topbar_region_state', '_export_region_state',
+                      '_task_ctrl_state', '_stage_region_state',
+                      '_health_region_state'):
             setattr(self, _attr, None)
         self._render_hv_region()
         self._render_optics_region()
         self._render_status_region()
-        self._render_link_region()
+        self._render_sr_state_region()
+        self._render_topbar_region()   # ★ S4：顶栏读数区（高压读数 + 断开退场）
         self._render_export_region()
         self._render_stage_region()
         self._render_health_region()
@@ -733,6 +737,9 @@ class App:
             idx = tk.Label(row, text=_num[i], bg=C_BG, fg=C_MUTED,
                            font=F_BODY_B, anchor='w')
             idx.pack(side='left', padx=(6, 3))
+            # ★ 2026-10-23（UI/UX S4）：序号徽标进渲染表 —— 阶段灯 bad 时序号也变红
+            #   （顶栏 4 盏状态灯删掉后的显著性补偿）。命名 lbl_idx_<阶段键>。
+            setattr(self, 'lbl_idx_%s' % key, idx)
             lbl = tk.Label(row, text=name, bg=C_BG, fg=C_TEXT2,
                            font=F_BODY, anchor='w')
             lbl.pack(side='left')
@@ -828,7 +835,10 @@ class App:
             _bg = C_CARD if active else C_BG
             row['frame'].configure(bg=_bg)
             row['bar'].configure(bg=C_PRIMARY if active else C_BG)
-            row['idx'].configure(bg=_bg, fg=C_TEXT if active else C_MUTED)
+            # ★ 2026-10-23（UI/UX S4）：序号徽标的**前景色**交给渲染表
+            #   （bad 阶段要变红，且"选中/未选中"也在表里判）⇒ 这里只改底色。
+            #   否则两套颜色写同一个控件：本函数改完、渲染表因差异缓存跳过 ⇒ 红色被刷掉。
+            row['idx'].configure(bg=_bg)
             row['name'].configure(bg=_bg, fg=C_TEXT if active else C_TEXT2,
                                   font=F_BODY_B if active else F_BODY)
             row['lamp'].configure(bg=_bg)
@@ -836,6 +846,8 @@ class App:
         self._active_stage_key = STAGES[idx][0]
         self.nb.select(0)
         self._sync_bottom_state()
+        # 序号徽标的常态色随"选中哪个阶段"变 ⇒ 清缓存让渲染表重判（含 bad 变红）
+        self._stage_region_state = None
         self._render_stage_region()      # 当前阶段的一句话明细立即跟上
 
     # ---------- 可竖向滚动的页内容（★ 2026-10-23 P1.5）----------
@@ -1377,18 +1389,25 @@ class App:
     # P3：状态区。var_bottom_mode 是 **textvariable**（Label 用 textvariable
     #   绑定、样式与文本不同）⇒ 写它用 .set()，不能 config(text=)（会打架）。
     _STATUS_REGION_ORDER = ('lbl_bg_note', 'lbl_bottom_state', 'var_bottom_mode')
-    # P4：连接/仪器状态灯区（断开时仪器灯全部作废，见 render_link_region）。
-    #   _link_on=None（还没连过）时渲染表返回空表 ⇒ 一个控件都不写。
-    _LINK_REGION_ORDER = ('lbl_link', 'lbl_sr430', 'lbl_sham',
-                          'lbl_hv', 'lbl_sr_state')
+    # P4：「SR430 配置」页同步灯（★ 2026-10-23 UI/UX S4：顶栏 4 盏灯已删，
+    #   本表只剩这一盏；断开时它照样作废，不能留"上次连接时"的历史值）。
+    #   link_on=None（还没连过）时渲染表返回空表 ⇒ 一个控件都不写。
+    _SR_STATE_REGION_ORDER = ('lbl_sr_state',)
+    # ★ 2026-10-23（UI/UX S4）新增：顶栏读数区（高压读数 + 断开时整行退场）。
+    #   只写 fg，不动 text —— cps/峰值/窗口是实时数值流，命令式写、不进渲染表。
+    _TOPBAR_REGION_ORDER = ('lbl_hv_read', 'lbl_cps', 'lbl_sub', 'lbl_read')
     # P4：三页导出回执灯（状态与瞬时回执叠在同一控件，回执优先）。
     # ★ 2026-10-23（UI/UX S6）：删掉 lbl_export / lbl_tscan_export / lbl_mon_export ——
     #   导出收拢到独立页后这三个控件不存在了，留在表里只是死键（调用方 getattr 取不到就跳过）。
     _EXPORT_REGION_ORDER = ('lbl_export_type_note', 'lbl_export_hub')
-    # P3：阶段灯（5 盏）+ 当前阶段的一句话明细
+    # P3：阶段灯 + 序号徽标（★ S4：bad 时序号也变红）+ 当前阶段的一句话明细
+    #   ⚠ 序号徽标的常态色（选中/未选中）也由渲染表写，_switch_stage 不再设 fg。
     _STAGE_REGION_ORDER = ('lbl_stg_instruments', 'lbl_stg_workmode',
                            'lbl_stg_health', 'lbl_stg_acquire',
                            'lbl_stg_export', 'lbl_stg_maintain',
+                           'lbl_idx_instruments', 'lbl_idx_workmode',
+                           'lbl_idx_health', 'lbl_idx_acquire',
+                           'lbl_idx_export', 'lbl_idx_maintain',
                            'lbl_stage_detail')
     # P4：体检四维汇总 + 总判定 + 上次运行 + 只读报告
     _HEALTH_REGION_ORDER = ('lbl_hlt_control', 'lbl_hlt_data',
@@ -1621,24 +1640,60 @@ class App:
             except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
                 pass
 
-    def _render_link_region(self):
-        """按 UiState 快照统一刷新连接/仪器状态灯区（幂等，P4）。
+    def _render_sr_state_region(self):
+        """按 UiState 快照统一刷新「SR430 配置」页同步灯（幂等，P4）。
 
-        ★ 与另三个区同一套机制。断开时五个灯的作废口径全在
-          sp_uistate.render_link_region —— 这里只负责差异写控件。
+        ★ 2026-10-23（UI/UX S4）：原名 _render_link_region，管的是顶栏 4 盏灯 + 本灯；
+          顶栏 4 盏与阶段①灯同源 ⇒ 已删，这里只剩同步灯。作废口径仍在
+          sp_uistate.render_sr_state_region，本函数只负责差异写控件。
         """
         try:
-            want = sp_uistate.render_link_region(self._ui_state())
+            want = sp_uistate.render_sr_state_region(self._ui_state())
         except Exception as e:                      # noqa: BLE001
             try:
-                self._log(u'连接状态灯渲染异常：%r' % (e,), 'err')
+                self._log(u'SR430 同步灯渲染异常：%r' % (e,), 'err')
             except Exception:                       # noqa: BLE001
                 pass
             return
         if want == self._link_region_state:
             return                                  # 没变化 ⇒ 一个字节都不写
         self._link_region_state = want
-        for name in self._LINK_REGION_ORDER:
+        for name in self._SR_STATE_REGION_ORDER:
+            spec = want.get(name)
+            w = getattr(self, name, None)
+            if spec is None or w is None:
+                continue
+            text, fg, stt = spec
+            try:
+                if text is not None:
+                    w.config(text=text)
+                if fg is not None:
+                    w.config(fg=fg)
+                if stt is not None:
+                    w.config(state=stt)
+            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
+                pass
+
+    def _render_topbar_region(self):
+        """按 UiState 快照统一刷新顶栏读数区（幂等，★ 2026-10-23 UI/UX S4 新增）。
+
+        ★ 顶栏改成纯读数后，新增本区管两件事：
+            ① 高压读数（文本 + 色）—— 它是实时读数，不是状态灯；
+            ② 服务断开时读数区整行退场（灰字）—— 补偿删灯后的显著性下降。
+        ★ 只写 fg、不写 text（cps/峰值/窗口是实时数值流，命令式写，不进渲染表）。
+        """
+        try:
+            want = sp_uistate.render_topbar_region(self._ui_state())
+        except Exception as e:                      # noqa: BLE001
+            try:
+                self._log(u'顶栏读数区渲染异常：%r' % (e,), 'err')
+            except Exception:                       # noqa: BLE001
+                pass
+            return
+        if want == self._topbar_region_state:
+            return                                  # 没变化 ⇒ 一个字节都不写
+        self._topbar_region_state = want
+        for name in self._TOPBAR_REGION_ORDER:
             spec = want.get(name)
             w = getattr(self, name, None)
             if spec is None or w is None:
@@ -3682,32 +3737,29 @@ class App:
 
     # ---------- 顶部：全局状态 + 主读数 ----------
     def _build_topbar(self):
-        """一条**常显**状态行：连接状态灯 + 主读数 cps + 峰值/采样 + 物理量小字。
+        """一条**常显**读数行：高压 + 主读数 cps + 峰值/采样 + 物理量小字。
 
         R2：原来状态灯单独占一行（27 px + 外边距），而工控机只有 678 px 高 ——
-        合并成一行后省掉约 37 px，且"状态 + 读数"本来就是一类信息，放一起更顺。
+        合并成一行后省掉约 37 px。
+        ★★ 2026-10-23（UI/UX S4）：顶栏从"4 盏状态灯 + 读数"改成**纯读数**。
+          那 4 盏灯（服务 / SR430 / 单色仪 / 高压）与**阶段①灯同源**
+          （都读 UiState 的 link_on / sr430_on / sham_on / hv_live），
+          属同一事实两个出口 ⇒ 删。连接事实改由阶段①灯表达（文案更具体：
+          含"还没连过"三态、USB 假死提示、指名哪个没连），高压值改为读数区的
+          一项（它本来就是实时读数，不是"状态"）。
         """
         card = tk.Frame(self.root, bg=C_CARD, bd=1, relief='solid')
         card.pack(fill='x', padx=PAD_X, pady=(4, 2))
         row_cps = tk.Frame(card, bg=C_CARD)
         row_cps.pack(fill='x', padx=10, pady=4)
 
-        self.lbl_sr430 = tk.Label(row_cps, text='● SR430 未知', fg=C_IDLE, bg=C_CARD,
-                                  font=F_TITLE)
-        self.lbl_sham = tk.Label(row_cps, text='● 单色仪 未知', fg=C_IDLE, bg=C_CARD,
-                                 font=F_TITLE)
-        self.lbl_hv = tk.Label(row_cps, text='高压 —', fg=C_IDLE, bg=C_CARD,
-                               font=F_TITLE)
-        # ★ 2026-10-08：加一个"常驻服务在不在"的灯。
-        #   以前这个信息**界面上根本没有** —— 服务被关掉后，SR430 / 单色仪
-        #   还死抱着最后一次的"已连接"文案，人根本看不出后端已经没了。
-        #   它现在是唯一能一眼分辨"仪器断了"和"服务没了"的指示。
-        self.lbl_link = tk.Label(row_cps, text='● 服务 未连接', fg=C_IDLE, bg=C_CARD,
-                                 font=F_TITLE)
-        for wdg in (self.lbl_link, self.lbl_sr430, self.lbl_sham, self.lbl_hv):
-            wdg.pack(side='left', padx=(0, 14))
+        # ① readout：高压是**读数**（现在多少 V），与 cps/窗口同类 ⇒ 放在读数区最前。
+        #   ⚠ 高压三态判据（未开 / 工作点 / 偏离）在「连接与高压」页，这里只报数值。
+        self.lbl_hv_read = tk.Label(row_cps, text='高压 —', fg=C_IDLE, bg=C_CARD,
+                                    font=F_BODY)
+        self.lbl_hv_read.pack(side='left', padx=(0, 14))
 
-        # ① readout：仪器读数一律**等宽**（含这颗大数字）—— 非等宽时数字一跳，
+        # ② readout：仪器读数一律**等宽**（含这颗大数字）—— 非等宽时数字一跳，
         #   整行就在左右晃，读数反而更难读。
         self.lbl_cps = tk.Label(row_cps, text='— cps', fg=sem_fg('readout_big'),
                                 bg=C_CARD, font=sem_font('readout_big'))
@@ -4740,12 +4792,15 @@ class App:
         """常驻服务连接灯（★ 2026-10-08 新增）。
 
         ★ 2026-10-21（P4）：只存事实 + 触发渲染，不再自己 configure ——
-          口径（含断开时仪器灯全部作废）在 sp_uistate.render_link_region。
+          口径（含断开时仪器灯全部作废）在 sp_uistate.render_sr_state_region。
           `on=None` 表示"还没连过"（启动阶段），渲染表返回空表不动任何控件。
         """
         self._link_on = on
         self._link_note = note or ''
-        self._render_link_region()
+        self._render_sr_state_region()
+        # ★ 2026-10-23（UI/UX S4）：顶栏读数区随连接态一起走 —— 断开时整行退场
+        #   （高压改报"服务已断开，实际值未知"），与阶段①灯同一个触发点。
+        self._render_topbar_region()
         # 断线可能发生在接收线程里（不在 _drain 的批次内）⇒ 阶段灯要立刻作废，
         # 不能等下一次 120ms 轮询（否则仪器灯还停在"还没连过"/绿色）。
         self._render_stage_region()
@@ -4896,7 +4951,7 @@ class App:
     def _sr_mark_dirty(self):
         """SR430 面板有改动（★ 2026-10-21 P4：只置位 + 触发渲染，文案在渲染表）。"""
         self.sr_dirty = True
-        self._render_link_region()
+        self._render_sr_state_region()
 
     def do_sr430_read(self):
         self.send('sr430:read')
@@ -5020,7 +5075,7 @@ class App:
                               self.last_peak_idx or '?', self.last_peak_bin))
         self.sr_dirty = False
         self._sr_synced = True        # 读过一轮 ⇒ 同步灯有资格显示"已与仪器同步"
-        self._render_link_region()
+        self._render_sr_state_region()
 
     def _reader(self):
         try:
@@ -5067,8 +5122,9 @@ class App:
         # ① 连接灯
         self._set_link_state(False, why or '服务已退出')
         # ② 仪器状态全部作废：不再显示服务最后推来的历史值（那是"上次连接时"的）
-        #   ★ 2026-10-21（P4）：具体文案由 render_link_region 的断开分支统一出
-        #   （lbl_sr430/lbl_sham/lbl_hv/lbl_sr_state 四盏灯 + 连接灯）——
+        #   ★ 2026-10-21（P4）：具体文案由 render_sr_state_region 的断开分支统一出。
+        #   ★ 2026-10-23（UI/UX S4）：顶栏那 4 盏灯（服务/SR430/单色仪/高压）已删 ——
+        #     它们与阶段①灯同源；现在断开由阶段①灯（+序号变红）+ 顶栏读数区整行退场表达。
         #     上面 _set_link_state(False) 已把 _link_on 置假并触发渲染，这里不再
         #     逐个 configure（那正是"两边各判一套"的根源）。
         try:
@@ -5177,9 +5233,11 @@ class App:
             # ★ P3（2026-10-21）：状态区（暗本底提示 + 底部统一状态行）。
             #   底部行的页签归约（_sync_bottom_state）与 trace 都还在，这里是兜底。
             self._render_status_region()
-            # ★ P4（2026-10-21）：连接/仪器状态灯 + 两页导出回执灯。
+            # ★ P4（2026-10-21）：SR430 同步灯 + 两页导出回执灯。
             #   断开时仪器灯作废、导出回执被状态推进覆盖，口径都在渲染表里。
-            self._render_link_region()
+            self._render_sr_state_region()
+            # ★ 2026-10-23（UI/UX S4）：顶栏读数区（高压读数 + 断开时整行退场）
+            self._render_topbar_region()
             self._render_export_region()
             # ★ 兜底存活探测（2026-10-08）：接收线程若因意外异常结束，
             #   EOF 那条路就走不到，界面会一直以为还连着。每 120 ms 查一次很便宜。
@@ -5948,7 +6006,7 @@ class App:
 
         ★ 2026-10-21（P4）：只把事实存进快照 + 触发渲染，不再自己拼文案
           configure —— 口径（含单色仪 USB 假死单独一档、高压灯判据）
-          在 sp_uistate.render_link_region。
+          在 sp_uistate.render_sr_state_region。
         """
         self._stat_sr430 = bool(ev.get('sr430'))
         self._stat_sham = bool(ev.get('sham'))
@@ -5957,7 +6015,7 @@ class App:
         #   hv_known 置位表示"后端报告过高压状态"（读失败也是报告）。
         self._sr_hv = ev.get('hv')
         self._sr_hv_known = True
-        self._render_link_region()
+        self._render_sr_state_region()
         # 连上后自动读一次 SR430 配置，让面板直接显示真实值（只做一次）
         if ev['sr430'] and not self.sr_shown and not self.closing:
             self.root.after(300, lambda: self.send('sr430:read'))

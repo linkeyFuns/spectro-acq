@@ -3912,7 +3912,7 @@ def main():
                   and _src33m.count('_probe_sr430()') >= 3)
 
             # ---- 33f GUI：常驻服务消失必须被检测到并切换状态 ----
-            # ★ 2026-10-21（P4）：状态灯文案搬进了 sp_uistate.render_link_region，
+            # ★ 2026-10-21（P4）：状态灯文案搬进了 sp_uistate.render_sr_state_region，
             #   所以"文案在不在"要查 sp_gui + sp_uistate 合体（同 41i 的修法）；
             #   "收口函数在不在 / 灯控件在不在"仍查 sp_gui。
             _srcg33 = src('sp_gui.py')
@@ -3920,11 +3920,16 @@ def main():
             check('33f GUI 有断连收口 _disconnected（清 socket + 状态灯转红 + 复位任务态）',
                   'def _disconnected(' in _srcg33 and '_sock_lost' in _srcg33
                   and '_set_link_state(False' in _srcg33)
-            check('33f GUI 顶栏有"服务在不在"的指示灯（原来界面上根本没这个信息）',
-                  'lbl_link' in _srcg33 and u'服务 已断开' in _ui33)
-            check('33f★ 断连时不再只写一行日志（必须显式切换 SR430/单色仪/高压 状态）',
+            # ★ 2026-10-23（UI/UX S4）：顶栏 4 盏灯（服务/SR430/单色仪/高压）已删 ——
+            #   "服务在不在"改由**阶段①灯**（含序号徽标变红）表达，"高压"改由顶栏读数区。
+            #   事实一条没少，只是换了出口；这两条断言也随之换锚点。
+            check('33f "服务在不在"有常显指示（阶段①灯 + 序号变红，原顶栏灯已删）',
+                  'lbl_stg_instruments' in _srcg33
+                  and 'lbl_idx_instruments' in _srcg33
+                  and u'服务已断开' in _ui33)
+            check('33f★ 断连时不再只写一行日志（高压读数作废 + 同步灯作废 + 读数区退场）',
                   u'高压 —（服务已断开，实际值未知）' in _ui33
-                  and u'● SR430 未连接' in _ui33)
+                  and u'● 未连接（服务已断开）' in _ui33)
             check('33f GUI 兜底探测接收线程存活（_reader_th.is_alive()）',
                   '_reader_th' in _srcg33 and 'is_alive()' in _srcg33)
             # ★ 2026-10-20：_handle 拆成分派表后，锚点从 `t == 'cmd_end'`
@@ -4935,11 +4940,20 @@ def main():
           'lbl_link.config(' not in _g41 and 'lbl_sr430.config(' not in _g41
           and 'lbl_sham.config(' not in _g41 and 'lbl_hv.config(' not in _g41
           and 'lbl_sr_state.config(' not in _g41
-          and 'render_link_region' in _g41)
-    check('41n 断开时仪器灯作废的口径在渲染表（文案只有一份）',
+          and 'render_sr_state_region' in _g41)
+    # ★ 2026-10-23（UI/UX S4）：顶栏 4 盏灯（服务/SR430/单色仪/高压）已删 ——
+    #   断开的口径现在分两处：同步灯作废（render_sr_state_region）+
+    #   读数区整行退场（render_topbar_region），两处的文案仍各只有一份。
+    check('41n 断开时作废口径在渲染表（文案只有一份）',
           u'● 未连接（服务已断开）' in _src41['sp_uistate.py']
-          and u'● SR430 未连接' in _src41['sp_uistate.py']
           and u'高压 —（服务已断开，实际值未知）' in _src41['sp_uistate.py'])
+    check('41n 顶栏读数区由渲染表接管（高压读数 + 断开退场）',
+          'def render_topbar_region' in _src41['sp_uistate.py']
+          and '_render_topbar_region()' in _dr41
+          and '_TOPBAR_REGION_ORDER' in _g41)
+    check('41n 阶段①灯 bad ⇒ 序号徽标同步变红（删灯后的显著性补偿）',
+          'def _stage_idx_fg' in _src41['sp_uistate.py']
+          and 'lbl_idx_' in _g41)
     check('41n link_on 三态（None=还没连过 ⇒ 启动阶段不动控件）',
           'link_on is None' in _src41['sp_uistate.py']
           and 'self._link_on = on' in _g41)
@@ -4973,7 +4987,8 @@ def main():
           and 'lbl_hv.config(' not in _dc41 and 'lbl_sr_state.config(' not in _dc41
           and 'lbl_link.config(' not in _dc41)
     check('41n _drain 兜底接入两区（忘了在事件里补刷新也不再停旧值）',
-          '_render_link_region()' in _dr41 and '_render_export_region()' in _dr41)
+          '_render_sr_state_region()' in _dr41
+          and '_render_export_region()' in _dr41)
     check('41n _ev_status 的 sham_err 只在未连时记录（连上就清）',
           "self._stat_sham_err = '' if ev.get('sham')"
           ' else (ev.get(\'sham_err\') or \'\')' in _g41)

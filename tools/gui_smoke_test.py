@@ -1337,13 +1337,25 @@ def main():
     app._handle({'t': '_link_lost', 'why': '与服务断开（socket EOF）'})
     chk(app.sock is None and app._sock_lost is True,
         '断连事件被收口：socket 已清空、失联状态位已置')
-    chk('已断开' in app.lbl_link.cget('text'),
-        '顶栏"服务"灯转为断开：%s' % app.lbl_link.cget('text'))
-    chk('未连接' in app.lbl_sr430.cget('text') and '未连接' in app.lbl_sham.cget('text'),
-        '两个仪器状态灯被作废、不再显示历史值：%s / %s'
-        % (app.lbl_sr430.cget('text'), app.lbl_sham.cget('text')))
-    chk('服务已断开' in app.lbl_hv.cget('text'),
-        '高压不再显示历史值：%s' % app.lbl_hv.cget('text'))
+    # ★ 2026-10-23（UI/UX S4）：顶栏 4 盏状态灯已删（与阶段①灯同源重复）⇒
+    #   "服务没了"改由 ①阶段①灯转红 ②序号徽标变红 ③读数区整行退场 表达。
+    import sp_uistate as _us6k
+    chk(not hasattr(app, 'lbl_link') and not hasattr(app, 'lbl_sr430')
+        and not hasattr(app, 'lbl_sham') and not hasattr(app, 'lbl_hv'),
+        '顶栏已无 4 盏状态灯（连接事实归阶段①灯一个出口）')
+    # ⚠ 阶段灯只写符号（●○⚠），断开的原因写在 lbl_stage_detail（当前阶段才是仪器阶段时）
+    _ins_fg = app.lbl_stg_instruments.cget('fg')
+    chk(app.lbl_stg_instruments.cget('text') == u'●'
+        and _ins_fg == _us6k.C_BAD,
+        '阶段①灯转红（断开）：%s / %s'
+        % (app.lbl_stg_instruments.cget('text'), _ins_fg))
+    chk(app.lbl_idx_instruments.cget('fg') == _us6k.C_BAD,
+        '阶段①序号徽标同步变红（删灯后的显著性补偿）')
+    chk(u'服务已断开' in app.lbl_hv_read.cget('text'),
+        '高压读数不再显示历史值：%s' % app.lbl_hv_read.cget('text'))
+    chk(app.lbl_cps.cget('fg') == _us6k.C_IDLE
+        and app.lbl_read.cget('fg') == _us6k.C_IDLE,
+        '读数区整行退场（断开时置灰，不冒充有效读数）')
     chk(app.scan_active is False and str(app.btn_scan.cget('state')) == 'normal',
         '正在"扫描中"的界面被复位（否则点「终止」也没有真任务可终止）')
 
@@ -1913,67 +1925,93 @@ def main():
         print('   ✗ 第 10c 节执行异常：%s' % _e)
         _s10[0] = False
 
-    # ---- 10d) P4 连接状态灯 + 导出回执灯口径 ----
-    print('\n10d) 连接状态灯/导出回执灯口径'
-          '（sp_uistate.render_link_region / render_export_region）…')
+    # ---- 10d) SR430 同步灯 + 顶栏读数区 + 导出回执灯口径 ----
+    # ★ 2026-10-23（UI/UX S4）：顶栏 4 盏状态灯（服务/SR430/单色仪/高压）已删 ——
+    #   它们与阶段①灯同源。连接三态改由**阶段①灯**表达，高压数值改由**顶栏读数区**
+    #   表达 ⇒ 本节断言对象同步换过去，事实覆盖一条不减。
+    print('\n10d) SR430 同步灯/顶栏读数区/导出回执灯口径'
+          '（render_sr_state_region / render_topbar_region / render_export_region）…')
     try:
-        _rl = _us.render_link_region
+        _rl = _us.render_sr_state_region
+        _rt = _us.render_topbar_region
+        _rg = _us.render_stage_region
         _re = _us.render_export_region
-        # ① 启动阶段（link_on=None）⇒ 空表，一个控件都不写（保持初始文案）
-        chk10(_rl(_us.UiState()) == {},
-              'link_on=None（还没连过）→ 渲染表为空，不动任何控件')
-        # ② 连接中的常态
+        # ① 启动阶段（link_on=None）⇒ 两张表都空，一个控件都不写（保持初始文案）
+        chk10(_rl(_us.UiState()) == {} and _rt(_us.UiState()) == {},
+              'link_on=None（还没连过）→ 两张表都为空，不动任何控件')
+        # ② 连接中：只剩 SR430 同步灯（顶栏 4 盏已删）
         _on = _rl(_us.UiState(link_on=True, sr430_on=True, sham_on=True,
                               hv_live=-1000.0, sr_synced=True))
-        chk10(_on['lbl_link'][0] == '● 服务 已连接'
-              and _on['lbl_link'][1] == _us.C_OK,
-              '连接中 → 服务灯绿色"已连接"')
-        chk10(_on['lbl_sr430'][0] == '● SR430 已连接'
-              and _on['lbl_sham'][0] == '● 单色仪 已连接',
-              '连接中 → SR430/单色仪灯同步"已连接"')
-        chk10(_on['lbl_hv'][0] == '高压 -1000 V' and _on['lbl_hv'][1] == _us.C_TEXT2,
-              '高压灯：|hv|≥20 → 显示伏特数（次一级文字色）')
         chk10(_on['lbl_sr_state'][0] == '● 已与仪器同步',
               '读取过且无改动 → 同步灯"已与仪器同步"')
-        # ③ 高压灯两极：归零 / 还没推过
-        _z = _rl(_us.UiState(link_on=True, hv_live=-5.0))
-        chk10(_z['lbl_hv'][0] == '高压 已归零' and _z['lbl_hv'][1] == _us.C_IDLE,
-              '高压灯：|hv|<20 → "已归零"（未知/空闲色）')
-        _nv = _rl(_us.UiState(link_on=True, hv_live=None))
-        chk10(_nv['lbl_hv'][0] == u'高压 —（未读取）'
-              and _nv['lbl_hv'][1] == _us.C_IDLE,
+        chk10(sorted(_on) == ['lbl_sr_state'],
+              '同步灯表只剩一个键（顶栏 4 盏已删，不留死键）｜%s' % sorted(_on))
+        # ③ 顶栏读数区：高压四态（原"高压灯"的事实，改成读数）
+        _t1 = _rt(_us.UiState(link_on=True, hv_live=-1000.0))
+        chk10(_t1['lbl_hv_read'][0] == '高压 -1000 V'
+              and _t1['lbl_hv_read'][1] == _us.C_TEXT2,
+              '高压读数：|hv|≥20 → 显示伏特数（次一级文字色）')
+        _t2 = _rt(_us.UiState(link_on=True, hv_live=-5.0))
+        chk10(_t2['lbl_hv_read'][0] == '高压 已归零'
+              and _t2['lbl_hv_read'][1] == _us.C_IDLE,
+              '高压读数：|hv|<20 → "已归零"（未知/空闲色）')
+        _t3 = _rt(_us.UiState(link_on=True, hv_live=None))
+        chk10(_t3['lbl_hv_read'][0] == u'高压 —（未读取）'
+              and _t3['lbl_hv_read'][1] == _us.C_IDLE,
               '高压还没推过 ⇒ 中性"—（未读取）"（不留旧值、也不当 0 V）')
         # ③b ★ 2026-10-22：AUX2? 读失败（hv_known=True 而 hv_live=None）
-        #   ⇒ 显示"读数失败"黄字。绝不能显示"已归零"——读不到 ≠ 归零，
-        #   那正是"仪器关了还显示正常"的一种形态。
-        _bad = _rl(_us.UiState(link_on=True, hv_live=None, hv_known=True))
-        chk10(_bad['lbl_hv'][0] == '高压 —（AUX2? 读数失败）'
-              and _bad['lbl_hv'][1] == _us.C_WARN,
+        #   ⇒ 显示"读数失败"黄字。绝不能显示"已归零"——读不到 ≠ 归零。
+        _t4 = _rt(_us.UiState(link_on=True, hv_live=None, hv_known=True))
+        chk10(_t4['lbl_hv_read'][0] == '高压 —（AUX2? 读数失败）'
+              and _t4['lbl_hv_read'][1] == _us.C_WARN,
               'AUX2? 读失败 ⇒ "—（读数失败）"黄字（不是"已归零"）')
-        _notyet = _rl(_us.UiState(link_on=True, hv_live=None, hv_known=False))
-        chk10(_notyet['lbl_hv'][0] == u'高压 —（未读取）'
-              and _notyet['lbl_hv'][1] == _us.C_IDLE,
+        _t5 = _rt(_us.UiState(link_on=True, hv_live=None, hv_known=False))
+        chk10(_t5['lbl_hv_read'][0] == u'高压 —（未读取）',
               '没推过（hv_known=False）⇒ 中性"—（未读取）"（与"读失败"区分开）')
-        # ④ 单色仪 USB 假死单独一档
-        _tw = _rl(_us.UiState(link_on=True, sham_on=False, sham_err='timeout'))
-        chk10(_tw['lbl_sham'][0] == '● 单色仪 USB 假死（重插 USB）'
-              and _tw['lbl_sham'][1] == _us.C_BAD,
-              '单色仪未连且原因 timeout → "USB 假死（重插 USB）"红字')
-        _tn = _rl(_us.UiState(link_on=True, sham_on=False, sham_err=''))
-        chk10(_tn['lbl_sham'][0] == '● 单色仪 未连接',
-              '单色仪未连但无 timeout 原因 → 普通"未连接"')
-        # ⑤ 断开：仪器灯全部作废（不擦掉会让人以为服务还在）
+        # ③c ★ Local（面板手动）：不许拿 AUX2 换算，只报登记值并注明"非在线"
+        _t6 = _rt(_us.UiState(link_on=True, hv_mode='local', hv_disk=-1005.0,
+                              hv_live=0.0))
+        chk10(u'登记 -1005 V' in _t6['lbl_hv_read'][0]
+              and u'非在线' in _t6['lbl_hv_read'][0],
+              'Local 下高压读数报登记值并注明"非在线"（不看 AUX2）｜%s'
+              % (_t6['lbl_hv_read'][0],))
+        # ④ 单色仪 USB 假死单独一档 —— 改由**阶段①灯**表达（顶栏灯已删）
+        _tw = _rg(_us.UiState(link_on=True, sham_on=False, sham_err='timeout',
+                              active_stage='instruments'))
+        chk10(_tw['lbl_stg_instruments'][0] == u'●'
+              and _tw['lbl_stg_instruments'][1] == _us.C_BAD
+              and u'USB 假死' in _tw['lbl_stage_detail'][0],
+              '单色仪未连且原因 timeout → 阶段①灯红 + 明细写"USB 假死（重插 USB）"')
+        _tn = _rg(_us.UiState(link_on=True, sham_on=False, sham_err='',
+                              active_stage='instruments'))
+        chk10(_tn['lbl_stg_instruments'][1] == _us.C_BAD
+              and u'USB 假死' not in _tn['lbl_stage_detail'][0]
+              and u'单色仪' in _tn['lbl_stage_detail'][0],
+              '单色仪未连但无 timeout 原因 → 普通"未连接"（不谎报 USB 假死）')
+        # ④b ★ S4：阶段灯 bad ⇒ 序号徽标也变红（顶栏删灯后的显著性补偿）
+        chk10(_tw['lbl_idx_instruments'][1] == _us.C_BAD,
+              '阶段① bad ⇒ 序号徽标同步变红')
+        _okg = _rg(_us.UiState(link_on=True, sr430_on=True, sham_on=True,
+                               active_stage='health'))
+        chk10(_okg['lbl_idx_health'][1] == _us.C_TEXT
+              and _okg['lbl_idx_instruments'][1] == _us.C_MUTED,
+              '序号徽标常态色：当前阶段主文字色、其它灰（不抢视线）')
+        # ⑤ 断开：同步灯作废 + 读数区整行退场（不擦掉会让人以为服务还在）
         _off = _rl(_us.UiState(link_on=False, link_note='服务已退出',
                                sr430_on=True, sham_on=True,
                                hv_live=-1000.0, sr_synced=True))
-        chk10(_off['lbl_link'][0] == '● 服务 已断开（服务已退出）'
-              and _off['lbl_link'][1] == _us.C_BAD,
-              '断开 → 连接灯红字并带上原因')
-        chk10(_off['lbl_sr430'][0] == '● SR430 未连接'
-              and _off['lbl_sham'][0] == '● 单色仪 未连接'
-              and _off['lbl_sr_state'][0] == '● 未连接（服务已断开）'
-              and _off['lbl_hv'][0] == '高压 —（服务已断开，实际值未知）',
-              '断开 → 四盏仪器灯全部作废（不再显示上次连接时的历史值）')
+        chk10(_off['lbl_sr_state'][0] == u'● 未连接（服务已断开）'
+              and _off['lbl_sr_state'][1] == _us.C_BAD,
+              '断开 → 同步灯作废（不再显示上次连接时的历史值）')
+        _offt = _rt(_us.UiState(link_on=False, link_note='服务已退出',
+                                hv_live=-1000.0))
+        chk10(u'服务已断开' in _offt['lbl_hv_read'][0]
+              and _offt['lbl_hv_read'][0] != u'高压 -1000 V',
+              '断开 → 高压读数不显示历史值｜%s' % (_offt['lbl_hv_read'][0],))
+        chk10(_offt['lbl_cps'][1] == _us.C_IDLE
+              and _offt['lbl_sub'][1] == _us.C_IDLE
+              and _offt['lbl_read'][1] == _us.C_IDLE,
+              '断开 → 读数区整行退场（灰字），不冒充有效读数')
         # ⑥ SR430 同步灯三态
         _dy = _rl(_us.UiState(link_on=True, sr_dirty=True, sr_synced=True))
         chk10(_dy['lbl_sr_state'][0] == '● 有改动（未应用）'

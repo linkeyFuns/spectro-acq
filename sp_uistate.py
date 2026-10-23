@@ -61,8 +61,8 @@
         实时数值流（lbl_cps/lbl_sub/pbar/lbl_prog）、参数派生流（lbl_scan_est/
         lbl_step_time/lbl_tscan_est，trace 即时刷新，进渲染表反而多 120 ms 延迟）。
 """
-from sp_style import (C_OK, C_WARN, C_BAD, C_SUB, C_TEXT, C_IDLE, C_TEXT2,
-                      sem_fg, marked)
+from sp_style import (C_OK, C_WARN, C_BAD, C_SUB, C_TEXT, C_TEXT2, C_IDLE,
+                      C_MUTED, sem_fg, marked)
 
 try:                                    # noqa: SIM105  导入失败时降级（见 _wp_state）
     import sp_optics
@@ -645,40 +645,58 @@ def _render_hv_manual(st):
 
 
 # ==================== P4 渲染表：连接/仪器状态灯 ====================
-def render_link_region(st):
-    """连接/仪器状态灯区 → {控件名: (文本, 前景色, 可用态)}。
+def render_sr_state_region(st):
+    """「SR430 配置」页同步灯 → {控件名: (文本, 前景色, 可用态)}。
 
-    五个只读标签：
-      lbl_link      常驻服务连接灯
-      lbl_sr430     SR430 连接灯
-      lbl_sham      单色仪连接灯（USB 假死单独一档）
-      lbl_hv        顶部高压灯（只报"现在多少 V"，与 P1 区的 AUX2/登记口径不同）
-      lbl_sr_state  「SR430 配置」页的同步灯
-
-    ★ 断开（link_on=False）时后四个**全部作废** —— 它们显示的是"上次连接时"
-      服务推来的历史值，不擦掉会让人以为服务还在（fun 现场反馈：
-      "程序开着的时候把仪器程序关掉，一直没检测到、状态也不变"）。
-    ★ link_on=None（还没连过）⇒ 返回空表，调用方一个控件都不写
-      （保持页面构建时的初始文案「● 服务 未连接」）。
+    ★★ 2026-10-23（UI/UX S4）改名并瘦身：本表原名 `render_link_region`，管的是
+      顶栏 4 盏状态灯 + 本灯。顶栏那 4 盏（服务 / SR430 / 单色仪 / 高压）与
+      **阶段①灯同源**（都读 UiState 的 link_on / sr430_on / sham_on / hv_live），
+      属同一事实的两个出口 ⇒ 顶栏灯已随 S4 删除，本表只剩 SR430 配置页这一盏。
+      ⚠ 那 4 个事实不是丢了，是换了出口：
+        · 连接三态（含"还没连过"、USB 假死、指名哪个没连）→ 阶段①灯
+          `_stage_instruments`，文案比原来的灯更具体；
+        · 高压数值 → `render_topbar_region` 的 `lbl_hv_read`（它是实时读数，不是灯）。
+    ★ 断开（link_on=False）时本灯作废：显示的是"上次连接时"服务推来的历史值，
+      不擦掉会让人以为服务还在。
+    ★ link_on=None（还没连过）⇒ 返回空表，调用方一个控件都不写。
     """
     if st.link_on is None:                 # 启动阶段：保持初始文案
         return {}
     if not st.link_on:
-        _note = (u'（%s）' % st.link_note) if st.link_note else u''
+        return {'lbl_sr_state': (u'● 未连接（服务已断开）', C_BAD, None)}
+    return {'lbl_sr_state': _render_sr_state(st)}
+
+
+def render_topbar_region(st):
+    """顶栏读数区 → {控件名: (文本, 前景色, 可用态)}。
+
+    ★★ 2026-10-23（UI/UX S4）：顶栏从"4 盏状态灯 + 读数"改成**纯读数**。
+      cps / 峰值 / 窗口 / 活时间是采集时的核心读数，与阶段灯的"就绪状态"是两类
+      信息，顶栏必须保留；4 盏灯删掉（与阶段①同源重复，见 render_sr_state_region）。
+    ★ 高压值从"灯"改成"读数"并**移进读数区**：它是实时读数（现在多少 V），
+      与 cps / 窗口同类；三态判据（未开 / 工作点 / 偏离）在「连接与高压」页，
+      本表只报数值，不复述判据。
+    ★ 服务断开 ⇒ 读数区整行退场（灰字）：补偿删灯后"断开"的显著性下降
+      （原来是 12pt 红字一眼可见；现在由"整条读数区退场" + 阶段①序号变红承担）。
+      ⚠ 灰用 C_IDLE 而不是 C_DISABLED：C_DISABLED(#eeeeee) 是输入框底色，
+        放在白色卡片上当前景色几乎看不见 —— "退场"要看得见是灰，不是看不见。
+    ★ 只写 fg、不动 text：cps/峰值/窗口是实时数值流（命令式写），不进渲染表。
+    """
+    if st.link_on is None:                 # 启动阶段：保持初始文案
+        return {}
+    if not st.link_on:
         return {
-            'lbl_link': (u'● 服务 已断开%s' % _note, C_BAD, None),
-            'lbl_sr430': (u'● SR430 未连接', C_BAD, None),
-            'lbl_sham': (u'● 单色仪 未连接', C_BAD, None),
-            'lbl_hv': (u'高压 —（服务已断开，实际值未知）', C_BAD, None),
-            'lbl_sr_state': (u'● 未连接（服务已断开）', C_BAD, None),
+            'lbl_hv_read': (u'高压 —（服务已断开，实际值未知）', C_IDLE, None),
+            'lbl_cps': (None, C_IDLE, None),
+            'lbl_sub': (None, C_IDLE, None),
+            'lbl_read': (None, C_IDLE, None),
         }
+    _hv_txt, _hv_fg, _ = _render_hv_lamp(st)
     return {
-        'lbl_link': (u'● 服务 已连接', C_OK, None),
-        'lbl_sr430': (u'● SR430 %s' % (u'已连接' if st.sr430_on else u'未连接'),
-                      C_OK if st.sr430_on else C_BAD, None),
-        'lbl_sham': _render_sham_lamp(st),
-        'lbl_hv': _render_hv_lamp(st),
-        'lbl_sr_state': _render_sr_state(st),
+        'lbl_hv_read': (_hv_txt, _hv_fg, None),
+        'lbl_cps': (None, sem_fg('readout_big'), None),
+        'lbl_sub': (None, C_MUTED, None),
+        'lbl_read': (None, C_SUB, None),
     }
 
 
@@ -1287,6 +1305,22 @@ def render_stage_region(st):
         kind, txt = fn(st)
         lamp, fg = _STAGE_LAMP[kind]
         out['lbl_stg_%s' % key] = (lamp, fg, None)
+        # ★ 2026-10-23（UI/UX S4）：阶段灯 bad ⇒ **序号徽标也变红** ——
+        #   顶栏 4 盏状态灯删掉后，"服务断开 / 仪器没连"这类坏状态需要一个
+        #   一眼可见的落点（原来靠顶栏 12pt 红字，现在靠阶段列）。
+        #   ⚠ 序号的常态色（选中/未选中）也一并交给本表：_switch_stage 已不再
+        #     自己设 fg —— 两套颜色写同一个控件会互相覆盖（命令式改完、渲染表
+        #     因差异缓存跳过 ⇒ 红色被刷掉）。
+        out['lbl_idx_%s' % key] = (None,
+                                   _stage_idx_fg(kind, key == st.active_stage),
+                                   None)
         if key == st.active_stage:
             out['lbl_stage_detail'] = (txt, _detail_fg(kind), None)
     return out
+
+
+def _stage_idx_fg(kind, active):
+    """阶段序号徽标色：bad 优先（红）> 当前阶段（主文字色）> 其它（灰）。"""
+    if kind == 'bad':
+        return C_BAD
+    return C_TEXT if active else C_MUTED
