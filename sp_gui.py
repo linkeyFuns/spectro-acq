@@ -914,6 +914,52 @@ class App:
         r.pack(fill='x', padx=SEC_PAD_X, pady=pady)
         return r
 
+    def _entry_row(self, parent, fields, pady=(0, ROW_GAP)):
+        """③ 参数输入行：若干组「字段名 + Entry（+ 单位说明）」横排。
+
+        ★ 2026-10-23（UI/UX S5）新增，用来收敛"字段名用什么字号/颜色、Entry 要不要
+          居中"这些散在各页各写一套的写法。字段名一律 `F_BODY` + **主文字色**
+          （不是灰） —— 灰字会被当成"说明/状态"，而它是"要填的项的名字"。
+        ⚠ **只统一写法，不改数据流方向**：可编辑输入框的值绝不进渲染表
+          （UiState 铁律，轮询覆盖会打断输入），这里只建控件 + 绑 textvariable。
+
+        fields: [(字段名, StringVar, 宽度, 单位说明或 None), ...]
+        返回 (row, entries) —— entries 与 fields 一一对应。
+        """
+        row = self._row(parent, pady=pady)
+        entries = []
+        for label, var, width, tail in fields:
+            tk.Label(row, text=label, bg=C_BG, fg=C_TEXT, font=F_BODY).pack(
+                side='left', padx=(8, 2))
+            e = tk.Entry(row, textvariable=var, width=width, font=F_BODY,
+                         justify='center')
+            e.pack(side='left')
+            if tail:
+                # 单位/格式说明虽属④说明类，但它说的是"这一格填什么" ⇒ 紧跟输入框同行
+                tk.Label(row, text=tail, bg=C_BG, fg=C_SUB,
+                         font=F_BODY).pack(side='left', padx=(0, 8))
+            entries.append(e)
+        return row, entries
+
+    def _option_row(self, parent, label, options, var, command=None,
+                    pady=(0, ROW_GAP)):
+        """② 控制选项行：字段名 + Radiobutton 组（在有限集合里选一个）。
+
+        ★ 2026-10-23（UI/UX S5）新增。样式口径在这里钉死一处：
+          `font=F_BTN`、`fg=C_TEXT`、`selectcolor=C_CARD`（与全库 Radiobutton 一致，
+          check_gui_style 会查"按钮/单选钮挂 F_CAPTION"）。
+        """
+        row = self._row(parent, pady=pady)
+        if label:
+            tk.Label(row, text=label, bg=C_BG, fg=C_TEXT, font=F_BODY).pack(
+                side='left', padx=(6, 2))
+        for val, txt in options:
+            tk.Radiobutton(row, text=txt, value=val, variable=var,
+                           bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                           selectcolor=C_CARD, font=F_BTN,
+                           command=command).pack(side='left', padx=(0, 8))
+        return row
+
     def _note(self, parent, text, pady=(2, SEC_PAD_Y), wraplength=560):
         """分区内说明行：统一灰小字、左对齐、可换行。"""
         lb = tk.Label(parent, text=text, bg=C_BG, fg=sem_fg('note'),
@@ -1068,24 +1114,20 @@ class App:
                        bg=C_BG, fg=C_TEXT, activebackground=C_BG,
                        selectcolor=C_CARD, font=F_BTN
                        ).pack(side='left', padx=(12, 0))
-        tk.Label(r2, text='信号弱就加大 nrec',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
-            side='left', padx=(8, 0))
+        # ★ 2026-10-23（UI/UX S5 ·M1）：「信号弱就加大 nrec」原是紧贴复选框的同行说明，
+        #   视觉上像复选框的标签 ⇒ 移到本区说明区独立成行（见下方 _note）。
 
         # ★ 2026-10-07 暗本底与扫描分离：暗本底不再每次扫描都重采。
         #   默认「用已存基线」= 读 暗本底基线.json（点「暗本底基线」测一次即可长期复用）。
         #   换光源 / 换高压 / 动过光路后，选「现场重采」对齐一次，或回校准页重测基线。
-        r2c = self._row(pf, pady=(4, 0))
-        # ③ param：这也是"要选的项"的名字（与上面两个字段名同类）
-        tk.Label(r2c, text='暗本底', bg=C_BG, fg=C_TEXT,
-                 font=F_BODY).pack(side='left', padx=(6, 2))
         self.var_bg = tk.StringVar(value='none')
-        for val, txt in (('scan', '扣扫描基线'), ('fixed', '扣定波长基线'), ('none', '不扣')):
-            tk.Radiobutton(r2c, text=txt, value=val, variable=self.var_bg,
-                           bg=C_BG, fg=C_TEXT, activebackground=C_BG,
-                           selectcolor=C_CARD, font=F_BTN,
-                           command=self._scan_refresh_estimate
-                           ).pack(side='left', padx=(0, 8))
+        # ★ 2026-10-23（UI/UX S5）：改用 ② 控制选项行助手 `_option_row`
+        #   （字段名 + Radiobutton 组的样式口径收在一处，各页不再各写一套）。
+        self._option_row(pf, '暗本底',
+                         (('scan', '扣扫描基线'), ('fixed', '扣定波长基线'),
+                          ('none', '不扣')),
+                         self.var_bg, command=self._scan_refresh_estimate,
+                         pady=(4, 0))
 
         # ★ 2026-10-23（UI/UX S2）：「测基线」的两个按钮已收口到「连接与高压」页
         #   —— 测基线是**仪器状态**动作（随高压/增益变），不是采集参数；
@@ -1099,6 +1141,10 @@ class App:
                                  font=sem_font('reg'))
         self.lbl_bg_note.pack(anchor='w')
         self._note(pf, '测基线请去「仪器模块 → 连接与高压」页的「暗本底测量」区。',
+                   pady=(2, 0))
+        # ★ 2026-10-23（UI/UX S5 ·M1）：从 r2 行挪过来的说明 —— 独立成行，
+        #   不再紧贴"存全 bin"复选框（否则看着像复选框的标签）。
+        self._note(pf, '信号弱就加大 nrec（累加次数越多，单点采光越久、噪声越低）。',
                    pady=(2, 0))
 
         # ★ 2026-10-10（fun 要求）：波长扫描页的「光栅策略」预设置 —— 两种模式。
@@ -3930,9 +3976,8 @@ class App:
 
         # ---- Local 手动增压：面板实际高压登记（★ 2026-10-20 fun：弹框 → 界面控件）----
         #   值一直可见、改面板电位器就改这里、点「确认默认值」才落盘。
-        _hvm_row = self._row(f2, pady=(6, 0))
-        tk.Label(_hvm_row, text='面板实际高压', bg=C_BG, width=10, anchor='w',
-                 font=F_BODY).pack(side='left')
+        # ★ 2026-10-23（UI/UX S5 ·M4）：这一行原来挤了五种元素（字段名 + 输入框 +
+        #   单位说明 + 按钮 + 回显）⇒ 拆成"③ 参数行 / ① 动作行"两行，各归其类。
         _hv0 = ''
         try:
             _v0 = sp_optics.get_hv_manual() if sp_optics is not None else None
@@ -3945,11 +3990,12 @@ class App:
                                          lambda *a: self._sync_hv_manual_ui())
         except Exception:                        # noqa: BLE001
             pass
-        self.ent_hv_manual = tk.Entry(_hvm_row, textvariable=self.var_hv_manual,
-                                      width=10, justify='center', font=F_BODY)
-        self.ent_hv_manual.pack(side='left', padx=(6, 4))
-        tk.Label(_hvm_row, text='V（含符号，例 -1000）', bg=C_BG, fg=C_SUB,
-                 font=F_BODY).pack(side='left', padx=(0, 8))
+        # 行1（③ 参数输入）：字段名 + Entry + 单位说明
+        _, (self.ent_hv_manual,) = self._entry_row(
+            f2, [('面板实际高压', self.var_hv_manual, 10,
+                  'V（含符号，例 -1000）')], pady=(6, 0))
+        # 行2（① 动作）：确认按钮独占一行（回显是② reg 状态，留在下面独立一行）
+        _hvm_row = self._row(f2, pady=(ROW_GAP, 0))
         self.btn_hv_manual = self._btn(_hvm_row, '确认默认值',
                                        self._do_confirm_hv_manual)
         self.lbl_hv_manual = tk.Label(f2, text='', bg=C_BG,
@@ -4392,9 +4438,10 @@ class App:
                                     primary=True)
         self._reg_busy_btn(self.btn_optics)
         self._btn(r_btn, '恢复常用值', self.reset_optics)
-        # ⑥ note：这是操作提醒（不是仪器给的数、也不是规格常数）⇒ 说明类样式
-        tk.Label(r_btn, text='切光栅要 56~62 s（超时须 ≥120 s）', bg=C_BG,
-                 fg=sem_fg('note'), font=sem_font('note')).pack(side='left', padx=(6, 0))
+        # ★ 2026-10-23（UI/UX S5 ·M2）：这条是**安全提示**（切光栅耗时的超时判据），
+        #   需要紧邻按钮 ⇒ 放在按钮下方**独立一行**，不再与按钮挤在一行
+        #   （挤一行时视觉上像第二个按钮的标签）。
+        self._note(opt, '切光栅要 56~62 s（超时须 ≥120 s）。', pady=(2, 0))
         # 闪耀波长实测值（2026-09-17/18 连机读出）—— 写在这里，免得再选错光栅
         # ④ const：光栅的**物理/规格属性**（闪耀波长、效率分界）改不了 ⇒ 恒定类 + 「规格：」前缀，
         #   与下方的操作说明（note，无前缀）一眼分开
@@ -4613,8 +4660,10 @@ class App:
         r_b = self._row(f_act, pady=(0, SEC_PAD_Y))
         self._btn(r_b, u'补导出缺件', self.do_backfill_exports)
         self._btn(r_b, u'打开输出目录', self.do_open_outdir)
-        tk.Label(r_b, text=u'给目录里缺曲线/摘要/Excel 的主数据补上（已有不覆盖）',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
+        # ★ 2026-10-23（UI/UX S5 ·M3）：原来这句说明夹在两个按钮中间（像按钮的标签）
+        #   ⇒ 移到说明区独立成行，并点名说的是哪个按钮。
+        self._note(f_act, u'「补导出缺件」：给目录里缺曲线/摘要/Excel 的主数据补上'
+                          u'（已有不覆盖）。')
 
         # ---- 偏好：采集完成后自动导出（从扫描页移来：它管的是导出）----
         f_pref = self._section(box, '偏好')
