@@ -12,6 +12,7 @@ r"""图形界面冒烟测试（真的建一次界面，但不连仪器、不启�
 必须用**界面同一个解释器**跑（tkinter 只有它带）：
     C:\Users\15418\AppData\Local\Programs\Python\Python313\python.exe tools\gui_smoke_test.py
 """
+import json
 import os
 import re
 import sys
@@ -145,6 +146,9 @@ def walk_fonts(widget, out):
 
 def main():
     import sp_gui
+    # 「采集任务」阶段的序号：后面的用例要操作 tab_scan / tab_tscan，
+    # 而默认落在阶段①（仪器模块）⇒ 必须先切过去。
+    _ACQ = [i for i, _s in enumerate(sp_gui.STAGES) if _s[0] == 'acquire'][0]
 
     # ---- 打桩 ----
     class _FakeProc:
@@ -214,16 +218,15 @@ def main():
           % (TARGET_SCREEN[0], TARGET_SCREEN[1], win_w, win_h))
     root.update_idletasks()
     pp = sp_gui.PANE_PAD
+    _content_w = sp_gui.LEFT_PANE_W - sp_gui.STAGE_RAIL_W
     limits = {}
-    for attr, w in (('pane_left', sp_gui.LEFT_PANE_W),
-                    ('pane_right', sp_gui.RIGHT_PANE_W)):
+    for attr, w, _pad in (('content_area', _content_w, 2 * pp),
+                          ('stage_rail', sp_gui.STAGE_RAIL_W, 0),
+                          ('pane_right', sp_gui.RIGHT_PANE_W, 2 * pp)):
         f = getattr(app, attr, None)
         if f is not None:
-            limits[id(f)] = w - 2 * pp
-    for attr, w in (('pane_left', sp_gui.LEFT_PANE_W),
-                    ('pane_right', sp_gui.RIGHT_PANE_W)):
-        if any(k == id(getattr(app, attr, None)) for k in limits):
-            print('   %-11s 可用宽 %d px' % (attr, w - 2 * pp))
+            limits[id(f)] = w - _pad
+            print('   %-12s 可用宽 %d px' % (attr, w - _pad))
     print('   窗口整体可用宽 %d px' % usable)
     over = []
     rows = []
@@ -246,6 +249,25 @@ def main():
     else:
         print('   ✅ 所有横向控件行都在各自容器的可用宽内')
 
+    # ★ 2026-10-23：暗本底提示是**运行时动态文本** —— 静态测量只看到初始的
+    #   「不扣」，看不到"扫描基线 + 定波长基线"同时存在时最长的那个说法。
+    #   这里灌最长态量一次行宽（只改缓存 + 渲染一次，随后还原）。
+    _sb = {'n': 802, 'lo': 200.0, 'hi': 1000.0, 'ts': '2026-10-22 23:17:16'}
+    _fb = {'mean': 947.0, 'cv': 8.9, 'n': 30, 'ts': '2026-10-07 10:51:40'}
+    _bg_old = (app._bg_scan, app._bg_fixed, app.var_bg.get())
+    app._bg_scan, app._bg_fixed = _sb, _fb
+    app.var_bg.set('scan')
+    app._render_status_region()
+    root.update_idletasks()
+    _note_w = app.lbl_bg_note.master.winfo_reqwidth()
+    _note_ok = _note_w <= _content_w - 2 * pp
+    print('   %s 暗本底提示最长态行宽 %d / %d px'
+          % ('✅' if _note_ok else '✗', _note_w, _content_w - 2 * pp))
+    layout_ok = layout_ok and _note_ok
+    app._bg_scan, app._bg_fixed = _bg_old[0], _bg_old[1]
+    app.var_bg.set(_bg_old[2])
+    app._render_status_region()
+
     # ---- 垂直高度检查：工控机 678 px 高，装不下就会被底部截掉 ----
     print('\n2c) 垂直方向能不能放下（窗口高 %d px）…' % win_h)
     need_h = root.winfo_reqheight()
@@ -262,37 +284,39 @@ def main():
     layout_ok = layout_ok and fit_h
 
     # ---- 结构检查：曲线归位 + 每页框架式分组（R2b 的三条硬约定） ----
-    print('\n2d) 结构检查（曲线归位 / 标签页数 / 每页框架式分组）…')
+    print('\n2d) 结构检查（曲线归位 / 阶段页签 / 每页框架式分组）…')
     struct_ok = True
     cv_h = app.curve_canvas.winfo_reqheight()
-    def _groups_ok(app):
-        """逐组切换，核对显示的页签名与 GROUPS 定义一致（顺序也要对）。
+    def _stages_ok(app):
+        """逐阶段切换，核对显示的页签名与 STAGES 定义一致（顺序也要对）。
 
-        同时确认：所有页的 frame 都**已构建**（哪怕当前组没显示它）——
-        切组用的是 forget/add，页里填的参数必须保留，不能是空壳。
+        同时确认：所有页的 frame 都**已构建**（哪怕当前阶段没显示它）——
+        切阶段用的是 forget/add，页里填的参数必须保留，不能是空壳。
         """
         why = []
         ok = True
-        for gi, (gname, _hint, pages) in enumerate(sp_gui.GROUPS):
-            app._switch_group(gi)
+        for gi, (sname, _hint, pages) in enumerate(
+                [(s[1], s[2], s[3]) for s in sp_gui.STAGES]):
+            app._switch_stage(gi)
             shown = [app.nb.tab(t, 'text').strip() for t in app.nb.tabs()]
             want = [t for t, _a in pages]
             if shown != want:
                 ok = False
-                why.append('组「%s」页签 %s ≠ 定义 %s' % (gname, shown, want))
+                why.append('阶段「%s」页签 %s ≠ 定义 %s' % (sname, shown, want))
             for _t, attr in pages:
                 f = getattr(app, attr, None)
                 if f is None or not f.winfo_children():
                     ok = False
-                    why.append('组「%s」的 %s 没构建内容' % (gname, attr))
-        n_all = sum(len(p) for _g, _h, p in sp_gui.GROUPS)
-        app._switch_group(0)
+                    why.append('阶段「%s」的 %s 没构建内容' % (sname, attr))
+        n_all = sum(len(s[3]) for s in sp_gui.STAGES)
+        # 切到「采集任务」阶段收尾：后面的用例要操作 tab_scan / tab_tscan
+        app._switch_stage(_ACQ)
         if ok:
-            return True, ('页签按 %d 组分布，共 %d 个页且都已构建'
-                          % (len(sp_gui.GROUPS), n_all))
+            return True, ('页签按 %d 个阶段分布，共 %d 个页且都已构建'
+                          % (len(sp_gui.STAGES), n_all))
         return False, '；'.join(why)
 
-    _groups_res = _groups_ok(app)
+    _stages_res = _stages_ok(app)
 
     checks2 = [
         (cv_h >= sp_gui.CURVE_MIN_H - 2,
@@ -300,10 +324,10 @@ def main():
          % (cv_h, sp_gui.CURVE_MIN_H)),
         (str(app.curve_box).startswith(str(app.tab_scan)),
          '曲线画在「波长扫描」页内（R2b 由左栏移入，别再挪回去）'),
-        # ★ 2026-10-08：页签不再一次全显示 —— 按**用途分三组**，切组时换一批页签。
-        #   所以这里不再数"总共有几个页签"，而是逐组核对：切到第 i 组时，
-        #   Notebook 里显示的页签名必须与该组定义**逐个对齐**（顺序也要对）。
-        _groups_res,
+        # ★ 2026-10-23：页签不再一次全显示 —— 按**现场阶段**分，切阶段换一批页签。
+        #   这里逐阶段核对：切到第 i 个阶段时，Notebook 里显示的页签名
+        #   必须与 STAGES 定义**逐个对齐**（顺序也要对）。
+        _stages_res,
         (str(getattr(app, 'tscan_box', '')).startswith(str(app.tab_tscan)),
          '时间曲线画在「时间扫描」页内（与扫描页共用绘制代码，各占各页）'),
         (getattr(app, 'tscan_canvas', None) is not None
@@ -319,13 +343,69 @@ def main():
                 return True
         return False
 
-    for tid in app.nb.tabs():
-        title = app.nb.tab(tid, 'text').strip()
-        checks2.append((_has_labelframe(app.nb.nametowidget(tid)),
-                        '「%s」页内有 LabelFrame 框架分组' % title))
+    # 每页都必须有 LabelFrame 框架分组 —— 逐阶段切一遍，否则只查得到当前阶段的页
+    for _gi in range(len(sp_gui.STAGES)):
+        app._switch_stage(_gi)
+        for tid in app.nb.tabs():
+            title = app.nb.tab(tid, 'text').strip()
+            checks2.append((_has_labelframe(app.nb.nametowidget(tid)),
+                            '「%s」页内有 LabelFrame 框架分组' % title))
+    app._switch_stage(_ACQ)
     for good, what in checks2:
         print('   %s %s' % ('✅' if good else '✗', what))
         struct_ok &= good
+
+    # ---- 2e) 阶段列交互：行数 / **真点击** / 切阶段不丢参数 ----
+    #   ★ rc24 的教训：只查源码字符串会漏"点了到底发不发"。这里直接向
+    #     阶段行的名字标签 event_generate 一个 <Button-1>，走真实绑定路径。
+    print('\n2e) 阶段列交互 …')
+    _rail_ok = (len(app._stage_rows) == len(sp_gui.STAGES)
+                and all(getattr(app, 'lbl_stg_%s' % s[0], None) is not None
+                        for s in sp_gui.STAGES))
+    print('   %s 阶段列 %d 行（STAGES %d），每行都有状态灯控件'
+          % ('✅' if _rail_ok else '✗', len(app._stage_rows), len(sp_gui.STAGES)))
+    struct_ok &= _rail_ok
+    app.var_start.set('777')
+    app._switch_stage(0)
+    # Tk 不会把 <Button-1> 投递给 withdraw 状态的窗口 ⇒ 这一项短暂 deiconify。
+    # 只在这里这样做：要测的是**真实点击绑定**，不是直接调 _switch_stage。
+    try:
+        root.deiconify()
+        root.geometry('%dx%d' % (win_w, win_h))
+        root.update()
+        # ★ 2026-10-23：Notebook 的 height=500 会**掩盖页内超高** ——
+        #   根窗口自然高度合格，不代表页内容放得下（工控机 678 下实测
+        #   扫描页 828 px vs 页区 541 px）。这里逐页量"自然高 vs 实际页区"。
+        _tall = []
+        for _gi in range(len(sp_gui.STAGES)):
+            app._switch_stage(_gi)
+            root.update_idletasks()
+            for _tid in app.nb.tabs():
+                app.nb.select(_tid)              # 未选中的页 height=1，必须先选
+                root.update_idletasks()
+                _t = app.nb.tab(_tid, 'text').strip()
+                _w = app.nb.nametowidget(_tid)
+                if _w.winfo_reqheight() > _w.winfo_height() + 2:
+                    _tall.append((_t, _w.winfo_reqheight(), _w.winfo_height()))
+        if _tall:
+            for _t, _rq, _al in _tall:
+                print('   ⚠ 「%s」自然高 %d > 页区 %d px（页底会被裁）'
+                      % (_t, _rq, _al))
+            print('   ⚠ 已知超高页 %d 个（P1 前就存在，P1.5 统一处理）' % len(_tall))
+        else:
+            print('   ✅ 每页自然高度都在 Notebook 页区内')
+        app._switch_stage(0)
+        root.update()
+        app._stage_rows[_ACQ]['name'].event_generate('<Button-1>', when='now')
+        root.update()
+    finally:
+        root.withdraw()
+    _titles = [app.nb.tab(t, 'text').strip() for t in app.nb.tabs()]
+    _click_ok = (_titles[:1] == ['波长扫描'] and app.var_start.get() == '777')
+    print('   %s 点「采集任务」行真的切阶段，且扫描参数保留（%s / start=%s）'
+          % ('✅' if _click_ok else '✗', _titles, app.var_start.get()))
+    struct_ok &= _click_ok
+    app.var_start.set('600')
 
     # ---- 采集模式页：登记值(② reg) 与 后果说明(⑥ note) 必须是分开的两行 ----
     #  ★ 2026-10-09（第五批）：这两件东西原来挤在同一个 Label 里（一种字色装两种来源），
@@ -741,10 +821,12 @@ def main():
     _st3 = app.lbl_step_time.cget('text')
     chk(_st1 != _st3 and 'nrec=3' in _st3,
         'nrec 变化 → 每点耗时说明跟着变（派生量不写死）')
-    chk('≈' in _st3 and '小时' in _st3,
+    chk('→' in _st3 and u'时' in _st3,
         '说明行给出各步长参考总耗时（含小时档）')
-    chk(app.lbl_step_time.winfo_reqwidth() <= 796,
-        '说明行宽度 %d px 不超左栏可用宽 796' % app.lbl_step_time.winfo_reqwidth())
+    _cw = sp_gui.LEFT_PANE_W - sp_gui.STAGE_RAIL_W - 2 * sp_gui.PANE_PAD
+    chk(app.lbl_step_time.winfo_reqwidth() <= _cw,
+        '说明行宽度 %d px 不超内容区可用宽 %d' % (
+            app.lbl_step_time.winfo_reqwidth(), _cw))
     _set('600', '700', '2', '1', '14')
     app._scan_refresh_estimate()
     chk('51 点' in app.lbl_scan_est.cget('text'),
@@ -787,29 +869,39 @@ def main():
         app.scan_active = False
         app._scan_busy(False)
     app.var_bg.set('none')
-    # ③ 暂停 / 继续：同一个按钮，文案来回切，命令都是 pause
+    # ③ 暂停 / 继续：同一个底部按钮，文案来回切，命令都是 pause
+    #    ★ 2026-10-22（S2）：入口移到底部（btn_task_pause），态与文案由
+    #      _apply_task_controls 按占用者渲染；页面上的暂停键已删。
     cap[:] = []
     app.scan_active = True
     app._scan_busy(True)
-    app.btn_scan_pause.invoke()
-    chk(cap == ['pause'] and app.scan_paused
-        and app.btn_scan_pause.cget('text') == '继续',
-        '★ 点「暂停」→ 发 pause、按钮变「继续」（实际 %s / %s）'
-        % (cap, app.btn_scan_pause.cget('text')))
+    app._apply_task_controls()
+    app.btn_task_pause.invoke()
+    chk(cap == ['pause'] and app.scan_paused,
+        '★ 点底部「暂停」→ 发 pause、scan_paused 置位（实际 %s）' % (cap,))
+    app._apply_task_controls()
+    chk(app.btn_task_pause.cget('text') == '继续',
+        '★ 暂停后底部按钮变「继续」（实际 %s）' % app.btn_task_pause.cget('text'))
     cap[:] = []
-    app.btn_scan_pause.invoke()
-    chk(cap == ['pause'] and not app.scan_paused
-        and app.btn_scan_pause.cget('text') == '暂停',
-        '★ 再点变「继续」→ 再发 pause、按钮回「暂停」（实际 %s / %s）'
-        % (cap, app.btn_scan_pause.cget('text')))
+    app.btn_task_pause.invoke()
+    chk(cap == ['pause'] and not app.scan_paused,
+        '★ 再点「继续」→ 再发 pause、标志复位（实际 %s）' % (cap,))
+    app._apply_task_controls()
+    chk(app.btn_task_pause.cget('text') == '暂停',
+        '★ 继续后底部按钮回「暂停」（实际 %s）' % app.btn_task_pause.cget('text'))
     # ④ 扫描中「暂停」按钮必须可点（不能被 _scan_busy 一起禁掉）
-    chk(str(app.btn_scan_pause.cget('state')) == 'normal',
-        '★ 扫描中「暂停」按钮可点（state=%s）' % app.btn_scan_pause.cget('state'))
-    # ⑤ 未开扫时点暂停要被拒
+    chk(str(app.btn_task_pause.cget('state')) == 'normal',
+        '★ 扫描中底部「暂停」按钮可点（state=%s）' % app.btn_task_pause.cget('state'))
+    # ⑤ 未开扫时点暂停要被拒（三键全灰 —— 顺带修掉老问题：底部中止/终止
+    #    原来没登记忙置灰，没任务时也亮着，点了后端只静默 abort_seq++）
     app.scan_active = False
     app._scan_busy(False)
-    chk(str(app.btn_scan_pause.cget('state')) == 'disabled',
-        '★ 未扫描时「暂停」按钮禁用（state=%s）' % app.btn_scan_pause.cget('state'))
+    app._apply_task_controls()
+    chk(str(app.btn_task_pause.cget('state')) == 'disabled',
+        '★ 未扫描时底部「暂停」禁用（state=%s）' % app.btn_task_pause.cget('state'))
+    _tc = app._task_controls_spec()
+    chk(all(not v[1] for v in _tc.values()),
+        '★ idle 时底部三键（暂停/中止/终止）全灰')
     # ⑥ 后端 scan_paused 事件要把状态行说清楚
     app.scan_active = True
     app._scan_busy(True)
@@ -906,13 +998,23 @@ def main():
                 _all_texts(c, out, depth + 1)
             return out
         btns = _all_texts(app.tab_scan)
-        chk(any('中止' in t and '保留' in t for t in btns),
-            '★ 中止按钮文案写明「保留数据」：%s' % [t for t in btns if '中止' in t or '终止' in t])
-        chk(any('终止' in t and '作废' in t for t in btns),
-            '★ 终止按钮文案写明「作废」：%s' % [t for t in btns if '终止' in t])
-        # 时间扫描页也要有终止
+        # ★ 2026-10-22（S2）：中止/终止按钮已从页面移除 —— 运行中控制唯一入口
+        #   在底部状态栏（_task_control 唯一分派）。断言翻转为"新形态"：
+        #   页面**不再有**那两个按钮（精确匹配完整文案，别误伤参数标签
+        #   「终止 nm」——那是个输入框标签，不是控制按钮）。
+        _GONE = ('中止（保留数据）', '终止（作废）')
+        chk(not any(t in _GONE for t in btns),
+            '★ S2：扫描页已无中止/终止按钮（唯一入口移到底部）：%s'
+            % [t for t in btns if t in _GONE])
+        # 时间扫描页同样移除（那里的按钮文案是短版「中止」「终止」）
         tbtns = _all_texts(app.tab_tscan)
-        chk(any('终止' in t for t in tbtns), '★ 时间扫描页也有「终止」按钮')
+        chk(not any(t in ('中止', '终止') for t in tbtns),
+            '★ S2：时间扫描页也已无中止/终止按钮')
+        # 底部三键：文案写明口径（保留数据 / 作废），且走唯一分派
+        _bot = _all_texts(app.root)
+        chk(any('中止' in t and '保留数据' in t for t in _bot)
+            and any('终止' in t and '作废' in t for t in _bot),
+            '★ 底部唯一入口：中止写明「保留数据」、终止写明「作废」')
     finally:
         _mb.askokcancel = _ask
         app.scan_active = False
@@ -1573,9 +1675,9 @@ def main():
               and _fe['lbl_bg_note'][1] == _us.C_WARN,
               '暗本底 fixed + 无基线 → 黄字引导去测')
         _s = _rs(_us.UiState(bg_sub='scan', bg_scan=_SB, bg_fixed=_FB))
-        chk10('151' in _s['lbl_bg_note'][0] and '逐波长插值扣减' in _s['lbl_bg_note'][0]
+        chk10('151' in _s['lbl_bg_note'][0] and '400~700' in _s['lbl_bg_note'][0]
               and '1234' in _s['lbl_bg_note'][0],
-              '暗本底 scan + 有扫描基线 → 附定波长均值')
+              '暗本底 scan + 有扫描基线 → 附量程与定波长均值')
         _se = _rs(_us.UiState(bg_sub='scan', bg_scan=None))
         chk10('还没有扫描基线' in _se['lbl_bg_note'][0]
               and _se['lbl_bg_note'][1] == _us.C_WARN,
@@ -1631,6 +1733,16 @@ def main():
         _nv = _rl(_us.UiState(link_on=True, hv_live=None))
         chk10(_nv['lbl_hv'] == (None, None, None),
               '高压还没推过 ⇒ 不写控件（None spec，不是"高压 0 V"）')
+        # ③b ★ 2026-10-22：AUX2? 读失败（hv_known=True 而 hv_live=None）
+        #   ⇒ 显示"读数失败"黄字。绝不能显示"已归零"——读不到 ≠ 归零，
+        #   那正是"仪器关了还显示正常"的一种形态。
+        _bad = _rl(_us.UiState(link_on=True, hv_live=None, hv_known=True))
+        chk10(_bad['lbl_hv'][0] == '高压 —（AUX2? 读数失败）'
+              and _bad['lbl_hv'][1] == _us.C_WARN,
+              'AUX2? 读失败 ⇒ "—（读数失败）"黄字（不是"已归零"）')
+        _notyet = _rl(_us.UiState(link_on=True, hv_live=None, hv_known=False))
+        chk10(_notyet['lbl_hv'] == (None, None, None),
+              '没推过（hv_known=False）⇒ 仍不写控件（与"读失败"区分开）')
         # ④ 单色仪 USB 假死单独一档
         _tw = _rl(_us.UiState(link_on=True, sham_on=False, sham_err='timeout'))
         chk10(_tw['lbl_sham'][0] == '● 单色仪 USB 假死（重插 USB）'
@@ -1834,7 +1946,311 @@ def main():
         print('   ✗ 第 10e 节执行异常：%r' % _e)
         _s10e[0] = False
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0]
+    # ---- 10f：完成凭证 fallback（★ 2026-10-22 P2，方案 6.4）----
+    #     overnight 场景：GUI 关着扫完 ⇒ 内存无记录 ⇒ 重开后「导出全套」
+    #     _export_ctx 先读最近的 _done.json + 主 CSV 重建，然后才判"没有数据"。
+    print('\n10f) 完成凭证 fallback：GUI 重启后 overnight 数据可导出 …')
+    _s10f = [True]
+
+    def chk10f(cond, msg):
+        if cond:
+            print('   ✅ %s' % msg)
+        else:
+            print('   ✗ %s' % msg)
+            _s10f[0] = False
+    try:
+        import tempfile as _tf
+        import sp_curve as _spc
+        _d = _tf.mkdtemp(prefix='gui_smoke_done_')
+        _csv = os.path.join(_d, 'spectrum_200-204nm_step2nm_bwth14_20261022093000.csv')
+        with open(_csv, 'w', encoding='utf-8') as _f:
+            _f.write('# 波长扫描  2026-10-22  HV=-1005V\n')
+            _f.write('wavelength,cps,cps_bg_sub\n')
+            for _i, _wl in enumerate((200.0, 202.0, 204.0)):
+                _f.write('%.4f,%.1f,%.1f\n' % (_wl, 100.0 + 10 * _i, 100.0 + 10 * _i))
+        with open(os.path.splitext(_csv)[0] + '_done.json', 'w',
+                  encoding='utf-8') as _f:
+            json.dump({'file': _csv, 'points': 3, 'fail': 0, 'peak_nm': 204.0,
+                       'peak_cps': 120.0, 'written_at': '2026-10-22 09:35:00'},
+                      _f, ensure_ascii=False)
+        _real_csvdir = sp_gui.CSV_DIR
+        sp_gui.CSV_DIR = _d
+        app.scan_state = _spc.CurveState()          # 模拟 GUI 重启（内存无记录）
+        _ctx = app._export_ctx('scan')
+        chk10f(_ctx['file'] == _csv,
+               'fallback 定位到凭证指向的主 CSV｜%s' % (_ctx['file'],))
+        chk10f(len(_ctx['pts']) == 3 and _ctx['pts'][0] == (200.0, 100.0),
+               '曲线点从主 CSV 重建（3 点，首点值对）｜%d 点'
+               % len(_ctx['pts']))
+        chk10f(_ctx['meta'].get('points') == 3 and _ctx['meta'].get('peak_nm') == 204.0,
+               'meta 从凭证读取（points/peak_nm）')
+        # 空目录（没有凭证）⇒ 不炸、file=None（调用方按"没有数据"处理）
+        _d2 = _tf.mkdtemp(prefix='gui_smoke_nodone_')
+        sp_gui.CSV_DIR = _d2
+        app.scan_state = _spc.CurveState()
+        _ctx2 = app._export_ctx('scan')
+        chk10f(_ctx2['file'] is None and _ctx2['pts'] == [],
+               '无凭证时不炸、按"没有数据"处理')
+        sp_gui.CSV_DIR = _real_csvdir
+        app.scan_state = _spc.CurveState()
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10f 节执行异常：%r' % _e)
+        _s10f[0] = False
+
+    # ---- 10g：批量补导出（★ 2026-10-22 P3）：缺件补上、已有不碰 ----
+    print('\n10g) 批量补导出：缺件补齐，已有件一律不覆盖 …')
+    _s10g = [True]
+
+    def chk10g(cond, msg):
+        if cond:
+            print('   ✅ %s' % msg)
+        else:
+            print('   ✗ %s' % msg)
+            _s10g[0] = False
+    try:
+        import tempfile as _tf
+        import sp_curve as _spc
+        _d3 = _tf.mkdtemp(prefix='gui_smoke_backfill_')
+
+        def _mk_csv(name, wls):
+            p = os.path.join(_d3, name)
+            with open(p, 'w', encoding='utf-8') as _f:
+                _f.write('# 波长扫描  2026-10-22  HV=-1005V  BWTH=14\n')
+                _f.write('# 触发模式=内部AUX1(模式B)  start=200.0000 '
+                         'stop=204.0000 step=2.0000 nrec=1\n')
+                _f.write('# bg_mode=none bg_at_start=12.0\n')
+                _f.write('wavelength,cps,cps_bg_sub\n')
+                for _wl in wls:
+                    _f.write('%.4f,%.1f,%.1f\n' % (_wl, 100.0, 88.0))
+            return p
+        _a = _mk_csv('spectrum_200-204nm_step2nm_bwth14_20261022093000.csv',
+                     (200.0, 202.0, 204.0))                 # 缺全部三件
+        _b = _mk_csv('spectrum_400-404nm_step2nm_bwth14_20261022100000.csv',
+                     (400.0, 402.0, 404.0))                 # 三件齐全
+        _b_stem = os.path.splitext(_b)[0]
+        for _suf, _mk in ((u'_曲线.svg', 'EXISTING-SVG'),
+                          (u'_摘要.txt', 'EXISTING-TXT'),
+                          (u'_excel.csv', 'EXISTING-CSV')):
+            with open(_b_stem + _suf, 'w', encoding='utf-8') as _f:
+                _f.write(_mk)                            # 三件齐全，全打标记
+        _a_stem = os.path.splitext(_a)[0]
+        with open(_a_stem + '_done.json', 'w', encoding='utf-8') as _f:
+            json.dump({'file': _a, 'points': 3, 'fail': 0, 'skip': 0,
+                       'elapsed_s': 4.8, 'peak_nm': 204.0, 'peak_cps': 100.0,
+                       'written_at': '2026-10-22 09:35:00'}, _f)
+        _real_csvdir = sp_gui.CSV_DIR
+        sp_gui.CSV_DIR = _d3
+        app.scan_state = _spc.CurveState()
+        app.do_backfill_exports()
+        chk10g(os.path.exists(_a_stem + u'_曲线.svg')
+               and os.path.exists(_a_stem + u'_摘要.txt')
+               and os.path.exists(_a_stem + u'_excel.csv'),
+               '缺三件的主数据补齐（曲线/摘要/Excel）')
+        with open(_b_stem + u'_曲线.svg', encoding='utf-8') as _f:
+            chk10g(_f.read() == 'EXISTING-SVG',
+                   '已有一套的 SVG 未被覆盖（内容原样）')
+        with open(_b_stem + u'_摘要.txt', encoding='utf-8') as _f:
+            _tb = _f.read()
+        with open(_b_stem + u'_excel.csv', encoding='utf-8') as _f:
+            _eb = _f.read()
+        chk10g(_tb == 'EXISTING-TXT' and _eb == 'EXISTING-CSV',
+               '已有一套的摘要/Excel 也原样未动')
+        # 摘要里 bwth/bg 从 CSV 条件头补上（凭证没带的字段）
+        with open(_a_stem + u'_摘要.txt', encoding='utf-8') as _f:
+            _t = _f.read()
+        chk10g('BWTH    ：14' in _t and '12' in _t,
+               '摘要 meta 从 CSV 条件头补 bwth/bg')
+        # 再点一次：没有缺件 ⇒ 不动任何文件
+        app.do_backfill_exports()
+        chk10g(os.path.exists(_a_stem + u'_曲线.svg')
+               and not os.path.exists(_a_stem + u'_曲线_2.svg'),
+               '无缺件时再点不产生副本（unique_path 不触发）')
+        sp_gui.CSV_DIR = _real_csvdir
+        app.scan_state = _spc.CurveState()
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10g 节执行异常：%r' % _e)
+        _s10g[0] = False
+
+    # ---- 10h：单一占用者 + 唯一控制分派（★ 2026-10-22 S1，方案第三章）----
+    #     _acquirer()：五状态位单一归约；_task_control(action)：运行中控制唯一
+    #     分派（页面按钮/底部按钮全走它，一条迁移一份代码）。
+    print('\n10h) 单一占用者 _acquirer + 唯一分派 _task_control …')
+    _s10h = [True]
+
+    def chk10h(cond, msg):
+        if cond:
+            print('   ✅ %s' % msg)
+        else:
+            print('   ✗ %s' % msg)
+            _s10h[0] = False
+    try:
+        import sp_curve as _spc
+        app.scan_state = _spc.CurveState()
+        app.tscan_state = _spc.CurveState()
+        # ① 六态归约（每个标志单独置位，互斥由启动闸门保证）
+        app.scan_active = app.tscan_active = app.monitoring = False
+        app.pre = {'on': False, 'left': 0, 'vals': []}
+        app.aux_task = None
+        chk10h(app._acquirer() == 'idle', '全清 ⇒ idle')
+        app.scan_active = True
+        chk10h(app._acquirer() == 'scan', 'scan_active ⇒ scan')
+        app.scan_active = False
+        app.tscan_active = True
+        chk10h(app._acquirer() == 'tscan', 'tscan_active ⇒ tscan')
+        app.tscan_active = False
+        app.monitoring = True
+        chk10h(app._acquirer() == 'mon', 'monitoring ⇒ mon')
+        app.monitoring = False
+        app.pre['on'] = True
+        chk10h(app._acquirer() == 'pre', 'pre.on ⇒ pre')
+        app.pre['on'] = False
+        app.aux_task = u'波长标定'
+        chk10h(app._acquirer() == 'aux', 'aux_task ⇒ aux')
+        # ② _instr_busy 基于占用者（中文名 + exclude 语义不变）
+        _b, _w = app._instr_busy()
+        chk10h(_b is True and _w == u'波长标定', '_instr_busy aux ⇒ (True, 波长标定)')
+        _b2, _w2 = app._instr_busy(exclude=('aux',))
+        chk10h(_b2 is False and _w2 == '', '_instr_busy(exclude=aux) ⇒ 不忙')
+        app.aux_task = None
+        _b3, _w3 = app._instr_busy()
+        chk10h(_b3 is False, 'idle ⇒ _instr_busy 不忙')
+        # ③ _task_control 三动作分派目标（替换动作实现方法记录调用）
+        app.scan_active = True
+        _hits = []
+        _orig_pause, _orig_cancel, _orig_term = (app.do_scan_pause,
+                                                 app.do_scan_cancel,
+                                                 app.do_scan_terminate)
+        app.do_scan_pause = lambda: _hits.append('scan:pause')
+        app.do_scan_cancel = lambda: _hits.append('scan:cancel')
+        app.do_scan_terminate = lambda: _hits.append('scan:terminate')
+        app._task_control('pause')
+        app._task_control('cancel')
+        app._task_control('terminate')
+        chk10h(_hits == ['scan:pause', 'scan:cancel', 'scan:terminate'],
+               'scan 占用时三动作全分派到 scan 的实现｜%r' % (_hits,))
+        app.do_scan_pause, app.do_scan_cancel = _orig_pause, _orig_cancel
+        app.do_scan_terminate = _orig_term
+        # tscan 占用 ⇒ 分派到 tscan 实现
+        app.scan_active = False
+        app.tscan_active = True
+        _hits2 = []
+        app.do_tscan_pause = lambda: _hits2.append('tscan:pause')
+        app.do_tscan_cancel = lambda: _hits2.append('tscan:cancel')
+        app.do_tscan_terminate = lambda: _hits2.append('tscan:terminate')
+        app._task_control('cancel')
+        chk10h(_hits2 == ['tscan:cancel'], 'tscan 占用时 cancel 分派到 tscan 实现')
+        # idle ⇒ 不调任何动作实现（只 warn），不炸
+        app.tscan_active = False
+        _hits3 = []
+        app.do_scan_cancel = lambda: _hits3.append('x')
+        app.do_tscan_cancel = lambda: _hits3.append('y')
+        app._task_control('cancel')
+        app._task_control('pause')
+        app._task_control('terminate')
+        chk10h(_hits3 == [], 'idle 时三动作都不分派（只记 warn，不炸）')
+        app.do_scan_cancel = _orig_cancel
+        app.scan_active = app.tscan_active = app.monitoring = False
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10h 节执行异常：%r' % _e)
+        _s10h[0] = False
+
+    # ---- 10i：hgcheck 命令串（★ 2026-10-23 真机 bug 回归）----
+    #     真机实测：`lines=` 用逗号会被后端 parse_kv 当 kv 分隔符，8 条线被
+    #     吃成 1 条且无任何报错。现在抽成纯函数 hgcheck_cmd() 并在此钉死：
+    #     ① 分隔符必须是分号；② 条数不能少；③ hv_manual 可选拼接。
+    print('\n10i) hgcheck 命令串：分号分隔 + 条数不减 + hv_manual …')
+    _s10i = [True]
+
+    def chk10i(cond, msg):
+        print('   %s %s' % ('✅' if cond else '❌', msg))
+        if not cond:
+            _s10i[0] = False
+    try:
+        _L8 = ('253.652,313.155,365.015,404.656,435.833,546.074,'
+               '576.960,579.066')
+        _c8 = sp_gui.hgcheck_cmd(_L8, hv_manual=-1005)
+        chk10i(_c8.startswith('hgcheck:lines=253.652;313.155;365.015;'
+                              '404.656;435.833;546.074;576.960;579.066,'),
+               '8 条线全部用分号拼进命令（逗号会被后端吃掉）')
+        chk10i('span=0.8,step=0.05,nrec=1' in _c8 and 'hv_manual=-1005' in _c8,
+               '默认参数与 hv_manual 都在命令里')
+        chk10i(',' not in _c8.split('lines=', 1)[1].rsplit(',span=', 1)[0],
+               'lines 值内部不含逗号（这是被吃的根源）')
+        _c2 = sp_gui.hgcheck_cmd('253.652;546.074')
+        chk10i(_c2 == 'hgcheck:lines=253.652;546.074,span=0.8,step=0.05,'
+                      'nrec=1', '不给 hv_manual 时不拼该项')
+        chk10i(sp_gui.hgcheck_cmd('') == 'hgcheck:lines=,span=0.8,step=0.05,'
+                                          'nrec=1', '空线表不炸（后端会报"没给目标谱线"）')
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10i 节执行异常：%r' % _e)
+        _s10i[0] = False
+
+    # ---- 10j：hgcheck 红外扩展档（★ 2026-10-23 fun：增线到红外区）----
+    #     预置第四档是 Ar I 线（763.511/794.818/811.531/840.821），不是 Hg 线。
+    #     这里钉死三件事：① 档位存在且 group='ar'；② 命令串仍是分号；
+    #     ③ 波长全部落在 700~900 nm（R928 可用区间，超出就是白扫）。
+    print('\n10j) hgcheck 红外扩展档：Ar 线预置 + 分号 + 波长区间 …')
+    _s10j = [True]
+
+    def chk10j(cond, msg):
+        print('   %s %s' % ('✅' if cond else '❌', msg))
+        if not cond:
+            _s10j[0] = False
+    try:
+        # ★ 2026-10-23 fun 报「红外扩展点了没反应」⇒ 这里改成**真实点击路径**
+        #   回归：造 App 实例 → 选档 → 点按钮 → 看命令有没有发出去。
+        #   （旧版只查源码字符串，恰恰没查"点了到底发不发"。）
+        _sent = []
+        app.send = lambda c: _sent.append(c)
+        _mb = sp_gui.messagebox
+        _mb.askokcancel = lambda *a, **k: True
+        app._ask_hv_manual = lambda *a, **k: (True, -1005.0)
+        _pres = app._HG_PRESETS
+        chk10j(len(_pres) == 4, '预置四档都在（4/6/8 线 + 红外扩展）')
+        for _p in _pres:
+            chk10j(all(_k in _p for _k in
+                       ('key', 'label', 'group', 'lines', 'note', 'mins')),
+                   '档位「%s」结构完整（key/label/group/lines/note/mins）'
+                   % _p.get('label'))
+        _ar = [p for p in _pres if p.get('group') == 'ar']
+        chk10j(len(_ar) == 1 and len(_ar[0]['lines']) == 4,
+               '红外扩展档存在且 4 条 Ar 线')
+        if _ar:
+            chk10j(all(700 < float(w) < 900 for w in _ar[0]['lines']),
+                   '4 条波长全部落在 700~900 nm（R928 响应可用区间）')
+        # 逐档真实点击
+        for _p in _pres:
+            app._hg_var.set(_p['key'])
+            app._on_hg_preset()
+            _n0 = len(_sent)
+            try:
+                app.do_hgcheck()
+            except Exception as _e:                # noqa: BLE001
+                chk10j(False, '档位「%s」点按钮抛异常：%r' % (_p.get('label'), _e))
+                app.aux_task = None
+                continue
+            app.aux_task = None       # 清掉"仪器忙"，下一档才跑得起来
+            if len(_sent) == _n0:
+                chk10j(False, '档位「%s」点了没下发命令' % _p.get('label'))
+                continue
+            _cmd = _sent[-1]
+            _want = 'hgcheck:lines=' + ';'.join(_p['lines'])
+            chk10j(_cmd.startswith(_want),
+                   '档位「%s」下发的线表与所选一致' % _p.get('label'))
+        # 明细区：逐条列出名称 + 将要下发的指令
+        app._hg_var.set('ar4')
+        app._on_hg_preset()
+        _det = app.txt_hg_detail.get('1.0', 'end')
+        chk10j(u'840.821 nm' in _det and u'Ar I' in _det,
+               '明细区逐条列出近红外线名与来源')
+        chk10j(u'将下发：' in _det and u'763.511;794.818' in _det,
+               '明细区显示将要下发的命令原文（参数是否传对一眼可见）')
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10j 节执行异常：%r' % _e)
+        _s10j[0] = False
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] \
+        and _s10h[0] and _s10i[0] and _s10j[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

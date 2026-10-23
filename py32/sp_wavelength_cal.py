@@ -38,6 +38,9 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # 本文件所在目录
 import sp_paths  # noqa: E402  路径唯一来源
+# ★ 2026-10-23：峰值指标的**唯一实现**（纯模块），本文件与 sp_worker 都转发到它，
+#   见下面"峰值定位"那段注释。
+import sp_peaks  # noqa: E402
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（与 sp_worker 共用）
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import sp_optics  # noqa: E402  原子写唯一实现（根目录模块，见 atomic_write_text）
@@ -75,73 +78,18 @@ os.environ['PATH'] = DLL_DIR + ';' + os.environ.get('PATH', '')
 os.add_dll_directory(DLL_DIR)
 
 
-# ---------------- 峰值定位（可离线测） ----------------
-def find_peak(wls, counts, bg=0.0):
-    """三点抛物线插值找峰 → (峰位, 峰计数, 是否可信)"""
-    y = [c - bg for c in counts]
-    if len(y) < 3:
-        return None, None, False
-    i = max(range(len(y)), key=lambda k: y[k])
-    if i == 0 or i == len(y) - 1:
-        return wls[i], y[i], False       # 顶点落在边界，不可信
-    y0, y1, y2 = y[i - 1], y[i], y[i + 1]
-    denom = (y0 - 2 * y1 + y2)
-    if abs(denom) < 1e-9:
-        return wls[i], y1, False
-    delta = 0.5 * (y0 - y2) / denom      # 以步长为单位的偏移
-    step = wls[1] - wls[0]
-    return wls[i] + delta * step, y1, True
-
-
-# ---------------- 倒线色散 RLD（由光栅方程算出，绝对量） ----------------
-GROOVES = 1200.0        # l/mm（光栅 1）
-FOCAL_MM = 500.0        # 单色仪焦距 mm
-DIFF_ORDER = 1
-
-
-def rld_nm_per_mm(lam_nm, grooves=GROOVES, f_mm=FOCAL_MM, m=DIFF_ORDER):
-    """倒线色散 dλ/dx（nm/mm）
-
-    光栅方程：sinβ = m·λ·N（λ 用 nm、N 用 l/mm，故乘 1e-6）
-    dλ/dx = 1e6 · cosβ / (m · N · f)
-    例：N=1200、f=500 → 253.65 nm 处 ≈ 1.59 nm/mm；500 nm 处 ≈ 1.33 nm/mm
-    """
-    s = m * lam_nm * grooves * 1e-6
-    if s >= 1.0:
-        return None
-    cosb = (1.0 - s * s) ** 0.5
-    return 1e6 * cosb / (m * grooves * f_mm)
-
-
-def fwhm_nm(wls, counts, bg=0.0):
-    """半高全宽（线性插值）→ (fwhm_nm, 左半高点, 右半高点, 峰高)，不可算则 None
-
-    以采样最大值为峰高，故 FWHM 略偏小；步长取 FWHM 的 1/10 时误差约 1%。
-    任一翼未降到半高（扫描范围不够）则返回 None。
-    """
-    y = [c - bg for c in counts]
-    if len(y) < 5:
-        return None
-    i = max(range(len(y)), key=lambda k: y[k])
-    if i == 0 or i == len(y) - 1:
-        return None
-    half = y[i] / 2.0
-    if half <= 0:
-        return None
-    step = wls[1] - wls[0]
-    j = i
-    while j > 0 and y[j] > half:
-        j -= 1
-    if y[j] > half or y[j + 1] == y[j]:
-        return None
-    xl = wls[j] + (half - y[j]) / (y[j + 1] - y[j]) * step
-    k = i
-    while k < len(y) - 1 and y[k] > half:
-        k += 1
-    if y[k] > half or y[k - 1] == y[k]:
-        return None
-    xr = wls[k - 1] + (y[k - 1] - half) / (y[k - 1] - y[k]) * step
-    return xr - xl, xl, xr, y[i]
+# ---------------- 峰值定位 / 宽度 / 倒线色散（全部转发 sp_peaks）----------------
+# ★ 2026-10-23：这三个函数以前是本文件的本地实现，sp_worker 里还抄了一份
+#   find_peak —— 做「Hg 特征峰快检」时必须共用同一套算法（同一个峰在两处
+#   算出两个 FWHM，谁都不敢信）。实现搬到纯模块 sp_peaks（32/64 位都能
+#   import），这里与 sp_worker 都只保留转发，**算法本身只有一份**。
+#   ⚠ 名字保持不变：本文件与 sp_worker 的调用点一字未改。
+find_peak = sp_peaks.find_peak            # noqa: E305
+fwhm_nm = sp_peaks.fwhm_nm
+rld_nm_per_mm = sp_peaks.rld_nm_per_mm
+GROOVES = sp_peaks.GROOVES
+FOCAL_MM = sp_peaks.FOCAL_MM
+DIFF_ORDER = sp_peaks.DIFF_ORDER
 
 
 def bar(v, vmax, width=40):

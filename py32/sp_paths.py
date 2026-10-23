@@ -67,13 +67,18 @@ LOG_PATH = os.path.join(BASE, '操作日志.md')
 #  现在所有写数据文件的地方都用这两个函数。
 # ============================================================
 def stamp():
-    """文件名时间戳，精确到**秒**（`%Y%m%d_%H%M%S`）。
+    """文件名时间戳，14 位定长（`%Y%m%d%H%M%S`）。
 
     只到分钟不够：改个参数重扫 / 中止后立刻重来 / "测一次暗本底"点两下，
     都落在同一分钟里，会算出同一个文件名。
+
+    ★ 2026-10-22：由 `%Y%m%d_%H%M%S`（带下划线）改为**无分隔 14 位定长** ——
+      命名规范要求"机器按段序可切"（见下方命名规范区），带分隔的戳在
+      文件名里占两段、位置不固定。存量文件（2026-10-22 之前落的盘）名字
+      不变，`parse_name()` 对两种格式都认。
     """
     import datetime as _dt
-    return _dt.datetime.now().strftime('%Y%m%d_%H%M%S')
+    return _dt.datetime.now().strftime('%Y%m%d%H%M%S')
 
 
 def unique_path(path):
@@ -90,6 +95,283 @@ def unique_path(path):
     while os.path.exists('%s_%d%s' % (root, n, ext)):
         n += 1
     return '%s_%d%s' % (root, n, ext)
+
+
+# ============================================================
+#  数据文件命名规范（★ 2026-10-22）
+#
+#  方案全文：<根目录>/扫描数据导出规范与GUI实现方案_20261022.md（第五章）
+#
+#  格式：
+#      <类型>_<参数段>[_<条件段>...]_<YYYYmmddHHMMSS>[_<备注>].<扩展名>
+#
+#  为什么把参数编进文件名：原来的 `spectrum_<戳>_gui230750.csv`
+#  不打开就不知道扫的是 200–1000 nm 还是 400–700 nm、步长 0.1 还是 1 ——
+#  找数据靠翻文件头。现在人扫一眼可读，机器按"段序固定 + key 值定式"
+#  可无损解析（parse_name）。
+#
+#  刚性边界：文件名只放"筛选/辨认"字段（类型/参数/关键条件/戳/备注），
+#  完整条件（高压/狭缝/出口缝/滤光片/暗本底模式……）以 CSV 头为唯一
+#  权威 —— 防止文件名无限膨胀（详见方案 5.1 原则 3）。
+#
+#  存量文件（2026-10-22 之前）不改名，parse_name() 对老格式容错。
+# ============================================================
+import re as _re
+
+#: 任务类型白名单（全单词、小写、不缩写）
+#: ★ 2026-10-23 加 'hgcheck'（汞灯特征峰快检）——新任务类型一律在此登记，
+#:   否则 _PARSE_RE 认不出、is_derived/parse_name 对它的产物一律按"不是规范名"处理。
+KINDS = ('spectrum', 'timescan', 'monitor', 'darkbase', 'darkscan', 'wlcal',
+         'hgcheck')
+
+#: 派生件后缀白名单（新增一律登记，禁自造；glob 排除也用它）
+#: ★ 2026-10-23 加 `_报告`：汞灯快检的体检报告（快检的主数据是 .csv，
+#:   报告是给人看的派生件）。不登记的话 is_derived 认不出它，扫目录时
+#:   会被当成"主数据"混进来。
+DERIVED_SUFFIXES = ('_bins', '_done', '_excel', u'_曲线', u'_摘要', u'_光谱图',
+                    u'_报告')
+
+
+def _num(v):
+    """数值 → 文件名段：整数去小数点、小数去尾零、禁 -0。
+
+    波长/步长的有效数字跟步长走（1 nm 步长标整数、0.1 nm 标 1 位），
+    与出图规范同口径 —— 这里用 %g 的自然截断实现。
+    """
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return '0'
+    if f == 0:
+        return '0'
+    if f == int(f) and abs(f) < 1e15:
+        return '%d' % int(f)
+    return '%g' % f
+
+
+def _cond(gr=None, bwth=None, nrec=None, trig=None):
+    """条件段短码，顺序固定 gr → bwth → nrec → trig，只写非默认值。
+
+    · gr：1 / 2 = 指定片；'auto' = 按波长自动换；None = 沿用当前片（旧行为，不写）
+    · bwth：**实际生效档位**（0–19）—— 它决定采样窗宽度，是数据口径的一部分，
+      扫描启动时已定（自动选档也已成定值），写实际值比写"自动"更有用于解读。
+    · nrec：>1 才写（1 是默认）
+    · trig：'A'（外部 TTL）才写；'B'（内部 AUX1）是默认且当前唯一验证过的模式。
+    """
+    segs = []
+    if gr in (1, 2):
+        segs.append('gr%d' % int(gr))
+    elif gr is not None and str(gr).lower().startswith('auto'):
+        segs.append('grAuto')
+    try:
+        if bwth is not None and int(bwth) >= 0:
+            segs.append('bwth%d' % int(bwth))
+    except (TypeError, ValueError):
+        pass
+    try:
+        if nrec and int(nrec) > 1:
+            segs.append('nrec%d' % int(nrec))
+    except (TypeError, ValueError):
+        pass
+    if trig is not None and str(trig).upper() == 'A':
+        segs.append('trigA')
+    return segs
+
+
+def _join(kind, params, conds, st, note):
+    segs = [kind] + [p for p in params if p] + list(conds) + [st or stamp()]
+    if note:
+        segs.append(str(note))
+    return '_'.join(segs)
+
+
+def spectrum_name(start, stop, step, gr=None, bwth=None, nrec=None,
+                  trig=None, note=None, st=None):
+    """波长扫描：spectrum_200-1000nm_step0.1nm_grAuto_<戳>[_备注]"""
+    params = ['%s-%snm' % (_num(start), _num(stop)), 'step%snm' % _num(step)]
+    return _join('spectrum', params, _cond(gr, bwth, nrec, trig), st, note)
+
+
+def timescan_name(wl, n=0, dur=0.0, gr=None, bwth=None, nrec=None,
+                  trig=None, note=None, st=None):
+    """时间扫描：timescan_wl546nm_n500_<戳>（仅限时则写 dur60s）"""
+    params = ['wl%snm' % _num(wl)]
+    try:
+        if n and int(n) > 0:
+            params.append('n%d' % int(n))
+        elif dur and float(dur) > 0:
+            params.append('dur%ss' % _num(dur))
+    except (TypeError, ValueError):
+        pass
+    return _join('timescan', params, _cond(gr, bwth, nrec, trig), st, note)
+
+
+def monitor_name(wl=None, note=None, st=None):
+    """光路监测：monitor_wl546nm_<戳>（wl 读不到时退化为 monitor_<戳>）"""
+    params = ['wl%snm' % _num(wl)] if wl else []
+    return _join('monitor', params, [], st, note)
+
+
+def darkbase_name(wl=None, n=0, note=None, st=None):
+    """暗本底定波长基线：darkbase_wl546nm_n30_<戳>"""
+    params = []
+    if wl:
+        params.append('wl%snm' % _num(wl))
+    try:
+        if n and int(n) > 0:
+            params.append('n%d' % int(n))
+    except (TypeError, ValueError):
+        pass
+    return _join('darkbase', params, [], st, note)
+
+
+def darkscan_name(start, stop, step, bwth=None, note=None, st=None):
+    """暗本底扫描：darkscan_200-800nm_step10nm_<戳>"""
+    params = ['%s-%snm' % (_num(start), _num(stop)), 'step%snm' % _num(step)]
+    return _join('darkscan', params, _cond(None, bwth, None, None), st, note)
+
+
+def wlcal_name(center, step, note=None, st=None):
+    """波长标定：wlcal_wl253.65nm_step0.1nm_<戳>"""
+    params = ['wl%snm' % _num(center), 'step%snm' % _num(step)]
+    return _join('wlcal', params, [], st, note)
+
+
+def hgcheck_name(nlines, step, gr=None, bwth=None, nrec=None, note=None,
+                 st=None):
+    """汞灯特征峰快检：hgcheck_n4_step0.05nm_grAuto_bwth14_<戳>
+
+    ★ 2026-10-23：一次快检扫的是**若干条离散谱线**（不是一个连续波段），
+      所以参数段记"线数 + 步长"，不记起止波长 —— 起止在这里没有意义，
+      具体是哪几条线在 CSV 报告里逐行写着。
+    """
+    params = ['n%s' % _num(nlines), 'step%snm' % _num(step)]
+    return _join('hgcheck', params, _cond(gr, bwth, nrec, None), st, note)
+
+
+# ---------- 解析（机器可读的另一半） ----------
+
+#: 备注段白名单（★ 2026-10-22 P2）：字母/数字/中文/点/连字符，1–20 字符。
+#: 禁空格与下划线：空格让 shell 必须加引号；下划线是段分隔符，备注含 `_` 会让
+#: parse_name() 把备注和派生件名连吃成一段（想写多词用连字符，如 `样品A-第3次`）。
+#: 与 _PARSE_RE 的 note 组**同一份白名单**——双端校验与解析必须同口径。
+NOTE_RE = _re.compile(u'^[A-Za-z0-9\u4e00-\u9fff.\\-]{1,20}$')
+
+
+def valid_note(s):
+    """备注段校验（GUI 启动扫描前 + 后端收命令后，双端调用）。
+
+    返回 (ok, value)：
+      ok=True  → value 是规范化后的备注（去首尾空白；空串 = 不写备注段）
+      ok=False → value 是给人看的拒绝原因（调用方据此拒绝启动/记 issue）
+
+    ★ 为什么双端都要校验（方案问题 #3）：备注一旦进文件名，`../x` 就是路径
+      穿越、`/ \\ : * ? " < > |` 是 Windows 非法文件名。GUI 校验是为了"不发
+      脏命令"；后端校验是防线不是副本——以"拒绝使用该段"替代"静默通过"。
+    """
+    t = str(s or '').strip()
+    if not t:
+        return True, ''
+    if len(t) > 20:
+        return False, (u'备注最长 20 字符（现在 %d）——它是文件名的一段，'
+                       u'写太长 Windows 会报路径无效' % len(t))
+    if not NOTE_RE.match(t):
+        bad = sorted({ch for ch in t if not NOTE_RE.match(ch)})
+        return False, (u'备注含非法字符 %s——只允许字母/数字/中文/点/连字符；'
+                       u'空格与下划线请改成连字符' % '、'.join(repr(c) for c in bad))
+    return True, t
+
+_PARSE_RE = _re.compile(
+    r'^(?P<kind>' + '|'.join(KINDS) + r')'
+    # params 段整体可选：新格式必有；老格式（kind 后直接是戳）没有。
+    # 非贪婪 + stamp 定长锚定 ⇒ 不会把参数段啃进 stamp。
+    r'(?:_(?P<params>.*?))?'
+    r'_(?P<stamp>\d{14}|\d{8}_\d{6})'
+    # note 不能以部件白名单词开头 —— 否则 `..._<戳>_曲线.svg` 里的"曲线"
+    #    会被 note 组抢先吃掉，part 解析成 None。
+    # note 白名单**不含下划线** —— 否则 `..._HgAr复测_曲线.svg` 的 note 会连吃
+    #    两段（'HgAr复测_曲线'），part 同样丢。备注想写多词用连字符。
+    r'(?:_(?P<note>(?!' + '|'.join(p.lstrip('_') for p in DERIVED_SUFFIXES) + r')'
+    r'[A-Za-z0-9\u4e00-\u9fff.\-]{1,20}))?'
+    r'(?:_(?P<part>' + '|'.join(p.lstrip('_') for p in DERIVED_SUFFIXES) + r'))?'
+    r'\.(?P<ext>[a-z0-9]+)$'
+)
+
+# 参数段里每一小段的定式（单位内嵌；解析不靠位置，靠 key 匹配）
+_SEG_RES = {
+    'range': _re.compile(r'^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)nm$'),
+    'step':  _re.compile(r'^step(\d+(?:\.\d+)?)nm$'),
+    'wl':    _re.compile(r'^wl(\d+(?:\.\d+)?)nm$'),
+    'n':     _re.compile(r'^n(\d+)$'),
+    'dur':   _re.compile(r'^dur(\d+(?:\.\d+)?)s$'),
+    'gr':    _re.compile(r'^gr(1|2|Auto)$'),
+    'bwth':  _re.compile(r'^bwth(\d{1,2})$'),
+    'nrec':  _re.compile(r'^nrec(\d+)$'),
+    'trig':  _re.compile(r'^trig([AB])$'),
+}
+
+
+def parse_name(filename):
+    """数据文件名 → dict；无法识别返回 None（调用方按"不是规范名"处理）。
+
+    返回 {'kind','start','stop','step','wl','n','dur','grating','bwth',
+          'nrec','trig','stamp','note','part','ext'}，缺项的字段为 None。
+
+    · 新格式按段序 + key 定式解析；
+    · 老格式容错：`spectrum_20261021_230802_gui230750.csv` → kind/stamp 照解、
+      note='gui230750'、参数段为空 ⇒ 参数字段 None；
+      `wlcal_20261021_235959_253.65nm.csv` → note='253.65nm'（老格式把参数放在
+      note 位，属容错解析，字段不保证有值）。
+    · 派生件（_曲线/_摘要/_excel/_bins/_done/_光谱图）解到 part 字段。
+    """
+    base = os.path.basename(str(filename))
+    m = _PARSE_RE.match(base)
+    if not m:
+        return None
+    out = {'kind': m.group('kind'), 'stamp': m.group('stamp'),
+           'note': m.group('note'), 'part': m.group('part'),
+           'ext': m.group('ext'),
+           'start': None, 'stop': None, 'step': None, 'wl': None,
+           'n': None, 'dur': None, 'grating': None, 'bwth': None,
+           'nrec': None, 'trig': None}
+    for seg in (m.group('params') or '').split('_'):
+        if not seg:
+            continue
+        for key, rx in _SEG_RES.items():
+            sm = rx.match(seg)
+            if not sm:
+                continue
+            if key == 'range':
+                out['start'], out['stop'] = float(sm.group(1)), float(sm.group(2))
+            elif key == 'step':
+                out['step'] = float(sm.group(1))
+            elif key == 'wl':
+                out['wl'] = float(sm.group(1))
+            elif key == 'n':
+                out['n'] = int(sm.group(1))
+            elif key == 'dur':
+                out['dur'] = float(sm.group(1))
+            elif key == 'gr':
+                out['grating'] = 'auto' if sm.group(1) == 'Auto' else int(sm.group(1))
+            elif key == 'bwth':
+                out['bwth'] = int(sm.group(1))
+            elif key == 'nrec':
+                out['nrec'] = int(sm.group(1))
+            elif key == 'trig':
+                out['trig'] = sm.group(1)
+            break
+    return out
+
+
+def is_derived(path):
+    """是否是派生件（_曲线/_摘要/_excel/_bins/_done/_光谱图…）。
+
+    glob `spectrum_*.csv` 会吞掉 _excel.csv / _bins.csv —— 所有按类型前缀
+    找"主数据"的地方都要先过这个函数（替掉各写一行的硬编码排除）。
+    """
+    base = os.path.basename(str(path))
+    stem, ext = os.path.splitext(base)
+    return any(stem.endswith(p) for p in DERIVED_SUFFIXES)
 
 
 def describe():

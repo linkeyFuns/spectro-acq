@@ -30,6 +30,7 @@ if len(_kept) != len(_sys.path):
 if _ROOT not in _sys.path:
     _sys.path.insert(0, _ROOT)
 
+import glob
 import json
 import math
 import os
@@ -68,10 +69,35 @@ try:
 except Exception:
     sp_lock = None
 
+# ★ 2026-10-22：sp_paths（命名规范 / 防覆盖 unique_path）同样在 py32\ 下，
+#   同样只依赖标准库 ⇒ 同样按文件路径加载。GUI 侧用到它的地方：
+#   ① 「导出全套」的 mon 分支拼 stem；② unique_path 防撞（三件绝不覆盖
+#   已有数据）。命名格式的**唯一实现**在 py32/sp_paths.py，GUI 不抄副本。
+try:
+    _paths_spec = _ilu.spec_from_file_location(
+        '_sp_paths_gui', _os.path.join(_ROOT, 'py32', 'sp_paths.py'))
+    sp_paths = _ilu.module_from_spec(_paths_spec)
+    _paths_spec.loader.exec_module(sp_paths)
+except Exception:
+    sp_paths = None
+
 try:
     import sp_log             # 统一日志落盘（<根>/日志/），见该文件头注释
 except Exception:
     sp_log = None
+
+# ★ 2026-10-23：sp_peaks（谱线指标与**线名表**的唯一实现）在 py32\ 下。
+#   跟 sp_lock / sp_paths 同一个理由按文件路径加载：py32 不能进 sys.path
+#   （32 位 _socket.pyd 会把 64 位进程搞崩），但 sp_peaks 纯标准库。
+#   GUI 侧要用它把每条参考线的**名称与用途**列出来（fun 要求
+#   「为每个选项明确列出对应的谱线条目」），不抄副本 —— 抄了就两处会漂。
+try:
+    _peaks_spec = _ilu.spec_from_file_location(
+        '_sp_peaks_gui', os.path.join(_ROOT, 'py32', 'sp_peaks.py'))
+    sp_peaks = _ilu.module_from_spec(_peaks_spec)
+    _peaks_spec.loader.exec_module(sp_peaks)
+except Exception:
+    sp_peaks = None
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # 本文件在根目录（推荐）；若被放回 py32\ 下也能工作
@@ -100,9 +126,6 @@ from sp_style import (  # noqa: E402
     C_OK, C_WARN, C_ERR, C_BAD, C_BAD_DOWN,
     C_PRIMARY, C_PRIMARY_DOWN, C_ON_PRIMARY, C_HOVER, C_DISABLED,
     C_DANGER_BG, C_HL,
-    # ⚠ 只取 BORDER：PAD_X/PAD_Y/PAD_IN/RELIEF 在**本文件**里另有定义
-    #   （本文件这条 import 之后会重新赋值），一并 import 会互相覆盖、看不出谁生效。
-    BORDER,
     # ---- 语义样式层（2026-10-08）：按"信息来源"取样式，别自己配字号+颜色 ----
     # 分类与判据见 docs\contract\界面文字与控件风格规范.md
     F_READOUT, F_READOUT_BIG, C_READOUT,
@@ -135,23 +158,27 @@ LOG_LEVELS = (
 LOG_MAX_LINES = 3000        # 超过就丢最旧的，防长时间运行后内存/滚动卡顿
 LOG_LEVEL_NAMES = tuple(_lv for _lv, _n, _c, _d in LOG_LEVELS)
 
-# ---- 页签分组（★ 2026-10-08 fun 要求：按**用途**分，不再按仪器平铺）----
-# 结构：(组名, 组提示, ((页签名, frame 属性名), ...))
-#   ① 实验采集   —— 产数据的。第一页是「采集模式」：先定接法（触发 / 增压），
-#                    因为接法决定这份数据能怎么用，必须登记并写进数据文件头。
-#   ② 仪器调试   —— 不产数据，只改仪器状态（连接 / 高压 / 光学 / 采集时序）
-#   ③ 数据与维护 —— 装包、搬家、排障（导出导入配置、日志、版本）
-# ⚠ 加页签时必须想清楚它归哪一组；「用途」不明确的页签说明它该拆开。
-GROUPS = (
-    ('实验采集', '产数据：先定接法 → 扫谱 / 看漂移',
-     (('采集模式', 'tab_mode'), ('波长扫描', 'tab_scan'),
-      ('时间扫描', 'tab_tscan'))),
-    ('仪器调试', '不产数据，只改仪器状态',
+# ---- 阶段列（★ 2026-10-23 阶段化导航 P1）----
+# 结构：(阶段键, 阶段名, 阶段提示, ((页签名, frame 属性名), ...))
+#   顺序 = **现场操作顺序**：先把仪器调好 → 选接法 → 体检 → 采集 → 导出。
+#   旧的「按用途分三组」把「实验采集」排在「仪器调试」前面，顺序是倒的。
+# ⚠ 加阶段/页签时先问"它在现场流程的哪一步"；答不上来说明它该拆或该并。
+# ⚠ 体检 / 导出两个阶段在建页后插入（P4 / P5）。在那之前**不摆空阶段** ——
+#   导航可以少一行，但不能点进去什么都没有。
+STAGES = (
+    ('instruments', u'仪器模块', u'检测与配置各台仪器',
      (('连接与高压', 'tab_conn'), ('单色仪与光路', 'tab_opt'),
       ('SR430 配置', 'tab_sr'))),
-    ('数据与维护', '装包 / 搬家 / 排障',
+    ('workmode', u'工作模式', u'触发源 + 高压控制权 = 联合调整仪器配置',
+     (('工作模式', 'tab_mode'),)),
+    ('acquire', u'采集任务', u'波长扫描 / 时间扫描',
+     (('波长扫描', 'tab_scan'), ('时间扫描', 'tab_tscan'))),
+    ('maintain', u'说明与维护', u'服务与配置 / 日志与诊断',
      (('服务与配置', 'tab_svc'), ('日志与诊断', 'tab_diag'))),
 )
+# 阶段列固定宽：pack_propagate(False) 钉死，内部标签不能把它撑宽 ——
+# 1366 屏只有 1256 px 可用，列宽每多 10 px 都是从曲线/参数行里抢的。
+STAGE_RAIL_W = 160
 
 # ---- 窗口与分栏尺寸（R2 左右分栏）----
 # 工控机是 1366×768 ⇒ 窗口取 1280×678；开发机更高时最高 880。
@@ -210,6 +237,34 @@ TSCAN_FIX_S = 0.12
 CSV_DIR = os.path.join(BASE, '现场验证_SR430快照')   # 扫描数据落盘目录（与后端一致）
 PRECHECK_N = 5              # 进光预检连采次数
 PRECHECK_CV_LIMIT = 5.0     # 预检 CV 上限（%）——超过就是"进光不稳"
+
+# ---- GUI 偏好（★ 2026-10-22，「完成后自动导出」开关的持久化）----
+# 为什么不塞进 光学条件.json：那是**光路登记契约**（要写进数据头、跨会话
+# 比对的一致性依据），GUI 偏好是另一回事，混在一起会让"改个勾选"看起来
+# 像"动过光路登记"。读写失败一律静默降级成默认值（默认开）——
+# 偏好丢了不该让界面起不来，更不该挡住采集。
+PREFS_PATH = os.path.join(BASE, 'gui_prefs.json')
+
+
+def prefs_load():
+    """读 GUI 偏好；文件不存在/损坏/不是对象 → 空 dict（调用方取默认值）。"""
+    try:
+        with open(PREFS_PATH, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def prefs_save(d):
+    """写 GUI 偏好（整体覆盖，调用方先 prefs_load 再改键）。
+    返回是否写成功；失败只让调用方记一条日志，不弹窗。"""
+    try:
+        with open(PREFS_PATH, 'w', encoding='utf-8') as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        return True
+    except OSError:
+        return False
 
 # ---- 光栅闪耀波长 / 分界 / 切换耗时（★ 2026-10-20 收敛到 sp_optics，审查第 17 条）----
 #   界面与 32 位后端共用同一组值（两侧解释器不能互相 import ⇒ 都从 sp_optics 取）。
@@ -287,6 +342,72 @@ def _fmt_dur(sec):
     return '%.1f 分钟' % m if m < 60 else '%.1f 小时' % (m / 60.0)
 
 
+def hgcheck_cmd(lines, span=0.8, step=0.05, nrec=1, hv_manual=None):
+    """拼 `hgcheck` 命令串（抽成纯函数是为了能单测，见 gui_smoke）。
+
+    ★★ lines 之间必须用**分号**。后端 `parse_kv` 按逗号切 kv，逗号列表会被
+    切成 `lines=第一条` + 一堆不含 `=` 的裸段，而裸段正是被丢的那部分 ⇒
+    2026-10-23 真机实测：命令写了 8 条线只扫 1 条，日志里 cmd_end 回显的
+    还是完整原始串，**一声不响**，白跑三趟才发觉。
+    （worker 的 parse_kv_listy 对逗号也容忍，这里发分号图个稳。）
+    """
+    _ls = ';'.join(s.strip() for s in re.split(r'[,;]', str(lines))
+                   if s.strip())
+    _c = 'hgcheck:lines=%s,span=%g,step=%g,nrec=%d' % (_ls, span, step, nrec)
+    if hv_manual:
+        _c += ',hv_manual=%g' % hv_manual
+    return _c
+
+
+def hgcheck_preset_detail(p, sp_peaks_mod=None):
+    """某个参考线组的**逐条清单 + 即将下发的指令**（纯函数，可单测）。
+
+    ★ 2026-10-23 fun 要求的「为每个选项明确列出对应的谱线条目」：
+      每一行给出 波长 / 来源 / 名称 / 用途，外加换光栅与耗时，
+      最后一行是**将要下发给 daemon 的命令原文** ——
+      参数有没有正确传到设备控制逻辑，看这一行就知道，不用猜。
+    """
+    if sp_peaks_mod is None:
+        sp_peaks_mod = globals().get('sp_peaks')
+    lines = list(p.get('lines') or ())
+    grp = p.get('group') or 'hg'
+    out = []
+    out.append(u'当前档位：%s（%d 条 %s 参考线）　%s'
+               % (p.get('label') or u'', len(lines),
+                  u'Ar I' if grp == 'ar' else u'Hg I', p.get('note') or u''))
+    for _w in lines:
+        try:
+            _nm = float(_w)
+        except (TypeError, ValueError):
+            _nm = 0.0
+        _src, _name, _use = (u'', u'', u'')
+        if sp_peaks_mod is not None:
+            try:
+                _src, _name, _use = sp_peaks_mod.line_desc(_nm)
+            except Exception:                   # noqa: BLE001
+                pass
+        if not _name:
+            _name = u'—'
+            _use = u'—'
+        out.append(u'  %8s nm  %-4s %-8s %s'
+                   % (_w, _src or u'—', _name, _use))
+    _n = len(lines)
+    if grp == 'ar':
+        _gr = u'切到光栅 2（闪耀 850 nm）'
+    elif _n and float(lines[-1]) > 575.0:
+        _gr = u'跨 575 nm 分界 ⇒ 切一次光栅 2'
+    else:
+        _gr = u'不换光栅（全部 ≤575 nm）'
+    out.append(u'  采集：每条 ±0.80 nm / 步长 0.05 nm（33 点）　%s　%s'
+               % (_gr, p.get('mins') or u''))
+    out.append(u'  将下发：%s' % hgcheck_cmd(','.join(lines)))
+    if grp == 'ar':
+        out.append(u'  ⓘ Ar 线只在汞氩混合灯里存在；纯汞灯下测不到属正常，'
+                   u'不是光路故障。')
+        out.append(u'  ⓘ PMT(R928) 在 >900 nm 无响应，Ar 线只到 840.82 nm。')
+    return '\n'.join(out)
+
+
 def calc_window_size(sw, sh):
     """按屏幕分辨率算窗口尺寸：预留 40/90 px 给边框、标题栏与任务栏。"""
     return (min(WIN_MAX_W, max(760, sw - 40)),
@@ -296,6 +417,16 @@ def calc_window_size(sw, sh):
 class App:
     def __init__(self, root):
         self.root = root
+        # ★★ 2026-10-23：回调异常兜底。tkinter 默认把回调里的异常打到
+        #   stderr，而本 GUI 用 **pythonw.exe** 启动（无控制台）⇒ 异常直接
+        #   蒸发，界面上表现就是"点了没反应"，日志里一条都没有。
+        #   真机踩过：hgcheck 红外档的确认文案里有个裸 %（`1~3%`），
+        #   格式化时抛 TypeError → 整个回调死在弹确认框之前 → 无响应。
+        #   现在：所有回调异常都进日志 + 弹窗，不再静默。
+        try:
+            root.report_callback_exception = self._on_callback_exception
+        except Exception:                           # noqa: BLE001
+            pass
         self.q = queue.Queue()
         self.sock = None
         self.proc = None
@@ -354,9 +485,14 @@ class App:
         self.mon_state.range = (0.0, 60.0)            # 初始看 60 s，超出自适应放宽
         # 监测读数 (elapsed_s, cps, total_counts, peak_bin_counts)：
         #   与曲线**同一份数据**（导出 CSV/摘要都从它生成，保证"看到的=导出的"）。
-        #   后端另有一份逐点原始记录 gui_monitor_*.csv（输出目录里），两者一致。
+        #   后端另有一份逐点原始记录 monitor_*.csv（输出目录里），两者一致。
         self.mon_rows = []
         self._mon_wl = None          # 停止时后端回报的波长（摘要用；None=未知）
+        # ★ 2026-10-22：后端 monitor_*.csv 的 stem（去扩展名）——「导出全套」
+        #   的 mon 分支用它取同 stem，GUI 三件与后端原始记录天然成组。
+        #   来源：{'t':'mon','on':True,'csv':<路径>}（mon_start 回报）；
+        #   没回报过（老后端 / GUI 重启后）就是 None，mon 分支改走拼名退化。
+        self._mon_csv = None
         # ★ 2026-10-07：自检逐项的成败，用来在 summary 处汇总成一行绿/红
         #   （明细是 dev 级默认隐藏，没有汇总会让"一键自检各项是灰的"）。
         self._chk_ok = []
@@ -380,7 +516,7 @@ class App:
         # 由 _apply_busy_ui 统一刷新（见那里注释：不在每个分支手工开关，免得漏）。
         self._busy_btns = []
         self._busy_ui_state = None
-        # ★ 2026-10-21：显示口径收敛（单向数据流）。这三个是「高压 + 采集模式」区的
+        # ★ 2026-10-21：显示口径收敛（单向数据流）。这三个是「高压 + 工作模式」区的
         #   **事实容器** —— 只在这里存，显示由 sp_uistate.render_hv_mode_region 决定。
         self._sr_aux2 = ''      # 最近一次读回的 AUX2 实测（字符串，原样显示）
         self._sr_hv = None      # 后端按 AUX2 换算的高压（V）；None = 还没读过
@@ -394,12 +530,17 @@ class App:
         self._bg_fixed = None          # 定波长基线 dict（读盘，变化点刷新）
         self._bg_scan = None           # 扫描基线 dict（读盘，变化点刷新）
         self._status_region_state = None   # 该区渲染结果的差异缓存
+        self._task_ctrl_state = None       # 底部运行中控制三按钮的差异缓存（S2）
         # P4 连接/仪器状态灯区（显示由 render_link_region 决定）：
         self._link_on = None           # None=还没连过 / True=连着 / False=断开
         self._link_note = ''           # 断开原因（展示在连接灯上）
         self._stat_sr430 = False       # 后端状态推来的 SR430 连接态
         self._stat_sham = False        # 单色仪连接态
         self._stat_sham_err = ''       # 未连原因（timeout = USB 假死）
+        # ★ 2026-10-22：后端**报告过**高压状态（含 AUX2? 读失败那次）。
+        #   用来区分"还没推过"与"推了但读失败"—— 后者显示"—（读数失败）"，
+        #   绝不显示"已归零"（读不到 ≠ 归零，见 _render_hv_lamp）。
+        self._sr_hv_known = False
         self._sr_synced = False        # SR430 面板已读取过并与仪器同步
         self._link_region_state = None     # 该区渲染结果的差异缓存
         # P4 导出回执灯区（显示由 render_export_region 决定）：
@@ -443,7 +584,7 @@ class App:
         # ① 顶部：全局状态 + 主读数（常显）
         self._build_topbar()
 
-        # ② 中部：左（模块 + 曲线）｜右（日志），分隔条可拖
+        # ② 中部：左（阶段列 + 页签/曲线）｜右（日志），分隔条可拖
         mid = tk.PanedWindow(self.root, orient='horizontal', bg=C_BG,
                              sashwidth=6, bd=0)
         mid.pack(fill='both', expand=True, padx=PAD_X, pady=(2, 2))
@@ -452,26 +593,73 @@ class App:
         self.pane_right = tk.Frame(mid, bg=C_BG)
         mid.add(self.pane_left, minsize=560, width=LEFT_PANE_W)
         mid.add(self.pane_right, minsize=340, width=RIGHT_PANE_W)
-        self._build_modules(self.pane_left)
+        self._build_stage_rail(self.pane_left)
+        self.content_area = tk.Frame(self.pane_left, bg=C_BG)
+        self.content_area.pack(side='left', fill='both', expand=True)
+        self._build_modules(self.content_area)
         self._build_log(self.pane_right)
 
         # ③ 底部：进度 + 中止（过程类信息集中在这一条）
         self._build_bottombar()
 
-    # ---------- 页签容器：按**用途**分三组（2026-10-08 fun 要求）----------
+    # ---------- 左侧阶段列（★ 2026-10-23 P1）----------
+    def _build_stage_rail(self, parent):
+        """阶段列：序号 + 阶段名 + 状态灯；整行可点。
+
+        ★ 宽度用 pack_propagate(False) 钉死 —— 内部标签的自然宽度不能把列撑宽，
+          否则内容区会被一寸寸挤掉（1366 屏只有 1256 px 可用）。
+        ★ 用 Frame + 三个 Label 而不是 tk.Button：序号 / 名称 / 灯要三种颜色，
+          按钮做不到；点击事件绑在整行与每个子控件上。
+        ★ 切换只调 _switch_stage（forget/add），绝不重建页签 Frame。
+        ★ 状态灯按约定命名 lbl_stg_<阶段键>，P3 由 render_stage_region 统一写；
+          现在恒为 ○（未知），**不是假绿**。
+        """
+        rail = tk.Frame(parent, bg=C_BG, width=STAGE_RAIL_W)
+        rail.pack(side='left', fill='y')
+        rail.pack_propagate(False)
+        self.stage_rail = rail
+        self._stage_rows = []
+        _num = u'①②③④⑤⑥⑦'
+        for i, (key, name, _hint, _pages) in enumerate(STAGES):
+            row = tk.Frame(rail, bg=C_BG)
+            row.pack(fill='x', pady=(0, 2))
+            bar = tk.Frame(row, bg=C_BG, width=3)
+            bar.pack(side='left', fill='y')
+            idx = tk.Label(row, text=_num[i], bg=C_BG, fg=C_MUTED,
+                           font=F_BODY_B, anchor='w')
+            idx.pack(side='left', padx=(6, 3))
+            lbl = tk.Label(row, text=name, bg=C_BG, fg=C_TEXT2,
+                           font=F_BODY, anchor='w')
+            lbl.pack(side='left')
+            lamp = tk.Label(row, text=u'○', bg=C_BG, fg=C_IDLE, font=F_BODY)
+            lamp.pack(side='right', padx=(4, 8))
+            setattr(self, 'lbl_stg_%s' % key, lamp)
+            self._stage_rows.append(dict(frame=row, bar=bar, idx=idx,
+                                         name=lbl, lamp=lamp))
+            for _w in (row, bar, idx, lbl, lamp):
+                _w.configure(cursor='hand2')
+                _w.bind('<Button-1>', lambda _e, i=i: self._switch_stage(i))
+        # 当前阶段说明 + 状态明细放在**阶段行下方**：内容区只剩 636 px 宽、
+        # 纵向余量只有十几 px，说明文字不能再占内容区一行。
+        self.lbl_stage_hint = tk.Label(
+            rail, text='', bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+            justify='left', anchor='nw', wraplength=STAGE_RAIL_W - 14)
+        self.lbl_stage_hint.pack(fill='x', padx=7, pady=(10, 0))
+        self.lbl_stage_detail = tk.Label(
+            rail, text='', bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+            justify='left', anchor='nw', wraplength=STAGE_RAIL_W - 14)
+        self.lbl_stage_detail.pack(fill='x', padx=7, pady=(6, 4))
+
+    # ---------- 页签容器：只显示当前阶段的子页签 ----------
     def _build_modules(self, parent):
-        """三组导航：先选"我要干什么"，再选具体页 —— 不再 5 个页签平铺。
+        """按阶段显示子页签：先选"现场流程的哪一步"，再选具体页。
 
-        为什么改（fun 2026-10-08）：原来 5 个页签是**按仪器**排的
-        （统一管理 / SR430 / 单色仪 / 波长扫描 / 时间扫描），采谱和调仪器混在一排，
-        现场找功能全靠记。现在按**用途**分：
-          ① 实验采集   —— 产数据的（先定接法，再扫谱/看漂移）
-          ② 仪器调试   —— 不产数据，只改仪器状态
-          ③ 数据与维护 —— 装包 / 搬家 / 排障
+        与旧「按用途分三组」的区别：组是并列的，阶段是有顺序的 ——
+        现场就是"先调仪器 → 选接法 → 体检 → 采集 → 导出"，顺序不能倒。
 
-        ★ 切组只用 `forget` / `add` 换显示，**绝不重建页签**：
-          页签里的输入框与勾选框状态必须保留，否则切个组就把刚填的
-          扫描参数丢了（这是这种改造最容易踩的坑）。
+        ★ 切阶段只用 forget/add，**绝不重建页签**：
+          页签里的输入框与勾选框状态必须保留，否则切一下就把刚填的
+          扫描参数丢了（这是这类改造最容易踩的坑）。
         """
         st = ttk.Style()
         try:
@@ -479,40 +667,20 @@ class App:
         except Exception:                    # noqa: BLE001
             pass
 
-        # ① 分组切换条
-        gbar = tk.Frame(parent, bg=C_BG)
-        gbar.pack(fill='x', padx=PANE_PAD, pady=(4, 0))
-        self._grp_btns = []
-        for i, (name, _hint, _pages) in enumerate(GROUPS):
-            b = tk.Button(gbar, text=name, font=F_BODY_B, bg=C_CARD, fg=C_TEXT,
-                          activebackground=C_HOVER, activeforeground=C_TEXT,
-                          relief='solid', bd=BORDER, padx=8, pady=0,
-                          command=lambda i=i: self._switch_group(i))
-            b.pack(side='left', padx=(0, 4))
-            self._grp_btns.append(b)
-        # ⑥ note：分组提示（GROUPS[idx][1]）是解释给人听的说明 ⇒ 走 note 类
-        self.lbl_grp_hint = tk.Label(gbar, text='', bg=C_BG, fg=sem_fg('note'),
-                                     font=sem_font('note'))
-        self.lbl_grp_hint.pack(side='left', padx=(6, 0))
-
-        # ★ height=500（2026-10-08）：Notebook 的**请求**高度封顶，不让它把窗口顶高。
-        #   原因：最高的页是「波长扫描 / 时间扫描」534 px（含曲线画布 182）。
-        #   加了新的分组按钮条之后，窗口自然高度到 713 px > 工控机 678 px ⇒
-        #   底部状态行会被挤出屏幕（冒烟 2c 会报）。
-        #   ⚠ 这不是"把内容藏起来"：520 只是**请求值**，实际显示时 pack(expand)
-        #   会把 Notebook 撑到剩余空间（工控机上约 589 px > 534），页内容完整可见。
-        #   若哪天某页内容真超过 520 且窗口又很小，底部才会被裁 —— 与改动前同风险。
+        # height=500 只是**请求值**：它把 Notebook 的自然高度封顶，
+        # 但**不保证页内容放得下** —— 1366×768 下页区只有约 541 px，
+        # 超过的页会被裁（冒烟 2e 会逐页打印 req vs 实际页区）。
         nb = ttk.Notebook(parent, height=500)
         nb.pack(fill='both', expand=True)
         self.nb = nb
-        self.tab_mode = tk.Frame(nb, bg=C_BG)     # ① 采集模式（接线方式登记）
+        self.tab_mode = tk.Frame(nb, bg=C_BG)     # ② 工作模式（接线方式登记）
         self.tab_scan = tk.Frame(nb, bg=C_BG)
         self.tab_tscan = tk.Frame(nb, bg=C_BG)
-        self.tab_conn = tk.Frame(nb, bg=C_BG)     # ② 连接与高压
+        self.tab_conn = tk.Frame(nb, bg=C_BG)     # ① 连接与高压
         self.tab_opt = tk.Frame(nb, bg=C_BG)
         self.tab_sr = tk.Frame(nb, bg=C_BG)
-        self.tab_svc = tk.Frame(nb, bg=C_BG)      # ③ 服务与配置
-        self.tab_diag = tk.Frame(nb, bg=C_BG)     # ③ 日志与诊断
+        self.tab_svc = tk.Frame(nb, bg=C_BG)      # ⑥ 服务与配置
+        self.tab_diag = tk.Frame(nb, bg=C_BG)     # ⑥ 日志与诊断
 
         self._build_tab_mode()
         self._build_tab_scan()
@@ -534,23 +702,26 @@ class App:
         #   波长扫描与时间扫描各有一条状态，切页后底部要跟着换成对应那条，
         #   否则会看到上一页的字（以为在看时间扫描，实际是波长扫描的结果）。
         self.nb.bind('<<NotebookTabChanged>>', lambda _e: self._sync_bottom_state())
-        self._switch_group(0)
+        self._switch_stage(0)
 
-    def _switch_group(self, idx):
-        """切到第 idx 组：只换 Notebook 里**显示哪些页签**，不动后端、不断任务。"""
+    def _switch_stage(self, idx):
+        """切到第 idx 个阶段：只换 Notebook 里**显示哪些页签**，不动后端、不断任务。"""
+        if not (0 <= idx < len(STAGES)):
+            return
         for tid in self.nb.tabs():
             self.nb.forget(tid)
-        for title, attr in GROUPS[idx][2]:
+        for title, attr in STAGES[idx][3]:
             self.nb.add(getattr(self, attr), text=' %s ' % title)
-        for i, b in enumerate(self._grp_btns):
-            if i == idx:
-                b.configure(bg=C_PRIMARY, fg=C_ON_PRIMARY,
-                            activebackground=C_PRIMARY_DOWN,
-                            activeforeground=C_ON_PRIMARY)
-            else:
-                b.configure(bg=C_CARD, fg=C_TEXT,
-                            activebackground=C_HOVER, activeforeground=C_TEXT)
-        self.lbl_grp_hint.configure(text=GROUPS[idx][1])
+        for i, row in enumerate(self._stage_rows):
+            active = (i == idx)
+            _bg = C_CARD if active else C_BG
+            row['frame'].configure(bg=_bg)
+            row['bar'].configure(bg=C_PRIMARY if active else C_BG)
+            row['idx'].configure(bg=_bg, fg=C_TEXT if active else C_MUTED)
+            row['name'].configure(bg=_bg, fg=C_TEXT if active else C_TEXT2,
+                                  font=F_BODY_B if active else F_BODY)
+            row['lamp'].configure(bg=_bg)
+        self.lbl_stage_hint.configure(text=STAGES[idx][2])
         self.nb.select(0)
         self._sync_bottom_state()
 
@@ -636,16 +807,21 @@ class App:
                            selectcolor=C_CARD, font=F_BTN,
                            command=self._scan_refresh_estimate
                            ).pack(side='left', padx=(0, 8))
+
+        # ★ 2026-10-23：两个基线入口 + 登记提示拆到**单独一行**。
+        #   阶段列占了 160 px（内容区可用宽从 796 收到 636），原来那一行实测
+        #   730 px 会被右边缘切掉；拆行比缩短按钮名安全（按钮名就是它的用途）。
+        r2d = tk.Frame(pf, bg=C_BG)
+        r2d.pack(fill='x', padx=8, pady=(2, 0))
         # ★ 2026-10-07（fun）：基线测量入口跟着"用它的模块"走。
-        #   逐波长基线只服务波长扫描 ⇒ 按钮就放在这一行（暗本底选择旁边）。
-        #   ⚠️ 同一行不能再塞别的 —— 冒烟测试会查行宽，1366×768 下超宽就截断。
+        #   逐波长基线只服务波长扫描 ⇒ 按钮就放在这里（暗本底选择下面）。
         # ★ 2026-10-09：这两个按钮都会独占仪器（逐波长 / 定波长采暗本底）
         #   ⇒ 登记进"仪器忙时置灰"名单（见 _apply_busy_ui）。
-        self.btn_darkscan = tk.Button(r2c, text='测本波段基线', command=self.do_darkscan,
+        self.btn_darkscan = tk.Button(r2d, text='测本波段基线', command=self.do_darkscan,
                                       font=F_BTN, bg=C_CARD,
                                       activebackground=C_HOVER)
         self.btn_darkscan.pack(side='left', padx=(6, 4))
-        self.btn_darkbase = tk.Button(r2c, text='测定波长基线', command=self.do_darkbase,
+        self.btn_darkbase = tk.Button(r2d, text='测定波长基线', command=self.do_darkbase,
                                       font=F_BTN, bg=C_CARD,
                                       activebackground=C_HOVER)
         self.btn_darkbase.pack(side='left', padx=(0, 6))
@@ -653,9 +829,13 @@ class App:
         self._reg_busy_btn(self.btn_darkbase)
         # ② reg：基线是**上次某个时刻留下来的**实测值、可能过时 ⇒ 归"登记"类，
         #   必须能看到是什么时候记的（措辞也统一成"登记于"，与同类的出口缝刻度一致）
-        self.lbl_bg_note = tk.Label(r2c, text='', bg=C_BG, fg=sem_fg('reg'),
+        # ★ 2026-10-23：登记提示**单独一行** —— 它的文字随基线状态变化，
+        #   最长的说法（扫描基线 + 定波长均值同日）和按钮挤一行会超宽。
+        r2e = tk.Frame(pf, bg=C_BG)
+        r2e.pack(fill='x', padx=8, pady=(1, 0))
+        self.lbl_bg_note = tk.Label(r2e, text='', bg=C_BG, fg=sem_fg('reg'),
                                  font=sem_font('reg'))
-        self.lbl_bg_note.pack(side='left', padx=(2, 0))
+        self.lbl_bg_note.pack(anchor='w')
 
         # ★ 2026-10-10（fun 要求）：波长扫描页的「光栅策略」预设置 —— 两种模式。
         #   ① 不换光栅：全程沿用当前片（= 旧行为）
@@ -706,6 +886,22 @@ class App:
                                       font=sem_font('note'), justify='left')
         self.lbl_step_time.pack(anchor='w')
 
+        # ★ 2026-10-22 P2（方案 6.3）：备注输入框（可选，进文件名）——
+        #   写实验语义（HgAr复测 / 样品A-第3次），找数据不用开文件；
+        #   它占的是原来 gui%H%M%S 那个没有溯源价值的位置。
+        #   可编辑控件的值**不进渲染表**（UiState 铁律，P4 边界）；
+        #   白名单校验放在启动扫描时（双端，后端再过一遍，见 valid_note）。
+        r2n = tk.Frame(pf, bg=C_BG)
+        r2n.pack(fill='x', padx=8, pady=(2, 0))
+        tk.Label(r2n, text='备注', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(6, 2))
+        self.var_scan_note = tk.StringVar(value='')
+        tk.Entry(r2n, textvariable=self.var_scan_note, width=20,
+                 font=F_BODY).pack(side='left')
+        tk.Label(r2n, text=u'可选，≤20 字符，会进文件名（字母/数字/中文/点/连字符）',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+                 side='left', padx=(8, 0))
+
         r3 = tk.Frame(pf, bg=C_BG)
         r3.pack(fill='x', padx=8, pady=(5, 0))
         self.btn_scan = tk.Button(r3, text='▶ 开始扫描', command=self.do_scan_start,
@@ -713,23 +909,23 @@ class App:
                                   activebackground=C_PRIMARY_DOWN)
         self.btn_scan.pack(side='left', padx=(0, 5))
         self._reg_busy_btn(self.btn_scan)      # 开始键：任何任务忙就置灰（_apply_busy_ui）
-        self.btn_scan_pause = tk.Button(r3, text='暂停', command=self.do_scan_pause,
-                                        width=8, font=F_BTN_PRIMARY, bg=C_CARD,
-                                        activebackground=C_HOVER, state='disabled')
-        self.btn_scan_pause.pack(side='left', padx=(0, 5))
-        tk.Button(r3, text='中止（保留数据）', command=self.do_scan_cancel, width=14,
-                  font=F_BTN_PRIMARY, bg=C_CARD, activebackground=C_HOVER
-                  ).pack(side='left', padx=(0, 5))
-        # ★ 终止 = 立即停且当前点作废；中止 = 当前点采完即停、数据保留可续扫。
-        #   两个都给是因为数据处理口径不同：中止的谱能接着扫，终止的那次不算数。
-        tk.Button(r3, text='终止（作废）', command=self.do_scan_terminate, width=12,
-                  font=F_BTN_PRIMARY, bg=C_CARD, activebackground=C_HOVER
-                  ).pack(side='left', padx=(0, 8))
+        # ★ 2026-10-22（S2，方案《状态控制入口收口方案_20261022》）：暂停/中止/
+        #   终止三个运行中控制按钮**移出本页**—— 底部状态栏是唯一入口
+        #   （_task_control 唯一分派 + _apply_task_controls 管态与文案）。
+        #   为什么移走：仪器同时只能一个任务，这三个按钮在扫描页/时间扫描页/
+        #   底部各有一份（共 8 个），每条迁移三条实现路径，改一处漏两处。
+        #   移走后本页只剩"参数 + 启动"，运行中控制在任何页签都可见可点。
         self.btn_precheck = tk.Button(r3, text='进光预检（连采 5 次）',
                                       command=self.do_precheck, font=F_BTN_PRIMARY,
                                       bg=C_CARD, activebackground=C_HOVER)
-        self.btn_precheck.pack(side='left', padx=(0, 8))
+        self.btn_precheck.pack(side='left', padx=(0, 5))
         self._reg_busy_btn(self.btn_precheck)
+        # ★ 2026-10-22（S3，方案 5.2）：预检是**独立短任务**（约 6 s 自己结束），
+        #   不是扫描状态机的一部分 —— 用一句说明把它与「开始扫描」的语义隔开，
+        #   免得看着像"扫描流程的第二步"。（手册 §七之一 有对应段落。）
+        tk.Label(r3, text=u'← 建议先预检：连采 5 次算 CV，挡掉"白跑一趟"',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+                 side='left', padx=(4, 0))
 
         # ★ 2026-10-13：估算行从按钮行（r3）**移到自己的行**。
         #   起因：建界面时就填充估算（见 _build_modules 末尾）之后，2b 行宽检查
@@ -771,6 +967,39 @@ class App:
         self.lbl_export = tk.Label(re_, text='扫描完成后可导出', bg=C_BG,
                                    fg=sem_fg('note'), font=sem_font('note'))
         self.lbl_export.pack(side='left', padx=(6, 0))
+        # ★ 2026-10-22（方案 6.1 / 6.2）：「导出全套」+「完成后自动导出」单独一行。
+        #   为什么不并进上一行：上一行 4 个按钮 + 回执灯已约 645 px，再并两个
+        #   控件约 +220 px ⇒ 超出左栏可用 796 px，工控机上尾巴被切（与估算行
+        #   2026-10-13 拆行同款处理）。
+        #   自动导出勾选放**导出区**而非扫描参数区：它管的就是"导出"，与
+        #   「导出全套」挨着语义成组；参数区已经两行快满了。
+        re2 = tk.Frame(ef, bg=C_BG)
+        re2.pack(fill='x', padx=8, pady=(0, 5))
+        # ★ 字号档与同一行的复选框保持一致（gui_smoke 第 8 节查"同容器同档"）——
+        #   主次关系用颜色表达（C_PRIMARY 底），不用字号。
+        tk.Button(re2, text=u'导出全套',
+                  command=lambda: self.do_export_bundle('scan'),
+                  font=F_BTN, bg=C_PRIMARY, fg=C_ON_PRIMARY,
+                  activebackground=C_PRIMARY_DOWN).pack(side='left', padx=(0, 8))
+        # 可编辑控件 ⇒ 命令式，值**不进渲染表**（UiState 铁律，P4 边界）。
+        # 勾选状态持久化在 BASE/gui_prefs.json（默认开），见 prefs_load/save。
+        self.var_auto_export = tk.BooleanVar(
+            value=bool(prefs_load().get('auto_export', True)))
+        tk.Checkbutton(re2, text=u'完成后自动导出（曲线/摘要/Excel 三件）',
+                       variable=self.var_auto_export,
+                       command=self._auto_export_changed,
+                       bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                       selectcolor=C_CARD, font=F_BTN).pack(side='left')
+        # ★ 2026-10-22 P3：批量补导出第三行 —— 扫数据目录给缺件的主数据补
+        #   三件（overnight 忘导 / 老数据补图用）。与「导出全套」的差别：
+        #   一个管"这一套"，一个管"这个目录里所有缺的"；已有件一律不碰。
+        re3 = tk.Frame(ef, bg=C_BG)
+        re3.pack(fill='x', padx=8, pady=(0, 5))
+        tk.Button(re3, text=u'补导出缺件', command=self.do_backfill_exports,
+                  font=F_BTN, bg=C_CARD,
+                  activebackground=C_HOVER).pack(side='left', padx=(0, 8))
+        tk.Label(re3, text=u'给目录里缺曲线/摘要/Excel 的主数据补上（已有不覆盖）',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
 
     # ---------- 曲线框（扫描页 / 时间扫描页 / 监测页共用） ----------
     def _build_curve(self, parent, src='scan', title=' 扫描曲线 ',
@@ -940,7 +1169,7 @@ class App:
             return False
 
     # ================= 显示口径：事实快照 → 渲染表 =================
-    # ★ 2026-10-21（P1 试点）：「高压 + 采集模式」区的显示全部收敛到这里。
+    # ★ 2026-10-21（P1 试点）：「高压 + 工作模式」区的显示全部收敛到这里。
     #   以前这段散在 _sync_hv_mode / _sync_hv_manual_ui / _refresh_hv_warn /
     #   _fill_sr430 四处，各自算一遍"当前高压是多少"、各自 configure ——
     #   于是出现 Local 下拿 AUX2 换算当高压显示的 bug（面板 −1000 V 显示成 0 V）。
@@ -1037,6 +1266,7 @@ class App:
             sham_on=getattr(self, '_stat_sham', False),
             sham_err=getattr(self, '_stat_sham_err', ''),
             hv_live=getattr(self, '_sr_hv', None),
+            hv_known=getattr(self, '_sr_hv_known', False),
             sr_dirty=getattr(self, 'sr_dirty', False),
             sr_synced=getattr(self, '_sr_synced', False),
             exp_scan=getattr(self, '_exp_scan', None),
@@ -1047,7 +1277,7 @@ class App:
             exp_flash_mon=getattr(self, '_exp_flash_mon', ''))
 
     def _render_hv_region(self):
-        """按 UiState 快照统一刷新「高压 + 采集模式」区（幂等，只在变化时写控件）。
+        """按 UiState 快照统一刷新「高压 + 工作模式」区（幂等，只在变化时写控件）。
 
         ★ 与 `_apply_busy_ui` 同一套机制：快照 → 渲染表 → 差异缓存。
           `_drain` 里每 120 ms 兜底刷一次，状态变化处再立刻调一次 ——
@@ -1257,7 +1487,7 @@ class App:
           面板电位器每次升到的值都不同，而程序**读不到**它（AUX2 那个读数与
           实际高压无关）。不登记，数据头里的 HV 就是 AUX2 残留值，
           事后无法判断两份数据能不能互比、基线能不能拿来扣。
-        ★ 2026-10-20（fun）：登记值会**落盘**，且**不再弹框** —— 值取自「采集模式」
+        ★ 2026-10-20（fun）：登记值会**落盘**，且**不再弹框** —— 值取自「工作模式」
           页的常驻文本框（面板拧过电位器就先改那里），这里只做校验与留痕。
         口径：
           · Remote 模式 → 直接返回 (True, 0.0)：高压由程序设定并读回，以实测为准；
@@ -1271,7 +1501,7 @@ class App:
         except Exception:                       # noqa: BLE001
             _tm, _hvmode, _bad = 'B', 'remote', []
         if _bad:
-            self._log(u'★ 采集模式异常：%s → 请到「采集模式」页重新确认，'
+            self._log(u'★ 工作模式登记异常：%s → 请到「工作模式」页重新确认，'
                       u'或用命令 mode:trig=B,hv=local 显式设置' % u'；'.join(_bad), 'err')
             return False, 0.0
         if _hvmode != 'local':
@@ -1281,7 +1511,7 @@ class App:
         ok, fv, err = self._hv_manual_from_field()
         if not ok:
             self._log(u'%s：未登记实际高压（%s）→ 不启动。'
-                      u'请到「实验采集 → 采集模式」页填面板实际高压后点「确认默认值」。'
+                      u'请到「工作模式」页填面板实际高压后点「确认默认值」。'
                       % (what, err), 'issue')
             return False, 0.0
         self._hv_manual_last = '%g' % fv
@@ -1397,11 +1627,17 @@ class App:
         for s in SCAN_STEPS:
             st = float(s)
             n = int(round(100.0 / st)) + 1
-            parts.append('%g≈%s' % (st, _fmt_dur(n * per)))
+            _d = n * per
+            # ★ 2026-10-23：短单位（秒/分/时）—— 8 档挤一行只需 571 px，
+            #   原来的"18 秒 / 2.8 分钟 / 4.6 小时"会到 626+，nrec 一大就截断。
+            _u = (u'%.0f秒' % _d) if _d < 60 else (
+                (u'%.1f分' % (_d / 60.0)) if _d < 3600 else
+                (u'%.1f时' % (_d / 3600.0)))
+            parts.append(u'%g→%s' % (st, _u))
         return ('每点约 %.1f s（nrec=%d·BWTH=%d，与步长几乎无关）\n'
                 '扫 100 nm 总耗时：%s\n'
-                '步长 0.01 nm 远细于波长标定精度（0.1 nm 级）与机械重复精度，'
-                '仅作极窄峰加密采样；该档总耗时以小时计，别当成真实分辨率。'
+                '0.01 nm 远细于标定精度（0.1 nm 级）与机械重复精度，'
+                '仅作加密采样，不是真实分辨率'
                 % (per, p['nrec'], _bw, '｜'.join(parts)))
 
     def _scan_refresh_estimate(self):
@@ -1527,33 +1763,98 @@ class App:
 
 
     # ================= 仪器占用（"忙"）统一判据 =================
+    # ---------- 单一占用者 + 唯一控制入口（★ 2026-10-22，方案《状态控制入口收口方案_20261022》）----------
+    #: 占用者中文名（_instr_busy 的提示与 _render_task_controls 共用，别再各写一份）
+    _ACQUIRER_NAMES = {'scan': u'波长扫描', 'tscan': u'时间扫描',
+                       'pre': u'进光预检', 'mon': u'光路监测'}
+
+    def _acquirer(self):
+        """当前占用仪器的任务 → 'idle'/'pre'/'scan'/'tscan'/'mon'/'aux'。
+
+        ★ 单一归约点（2026-10-22）：五个事实源（scan_active / tscan_active /
+          pre / monitoring / aux_task）**只此一处解读**。此前每个入口各查各的、
+          同一条迁移三条实现路径（页面中止 / 裸 send('cancel') / _bottom_terminate
+          分派）—— 改一条漏两条就分裂，本文件已为此吃过四次亏。
+
+        互斥由 `_instr_busy` 闸门保证（所有启动入口开机前都查过）；万一双真
+        （异常路径/兜底），按 scan > tscan > mon > pre > aux 取**并打 issue**，
+        不允许静默选错。
+        """
+        if self.scan_active:
+            who = 'scan'
+        elif self.tscan_active:
+            who = 'tscan'
+        elif self.monitoring:
+            who = 'mon'
+        elif self.pre.get('on'):
+            who = 'pre'
+        elif self.aux_task:
+            who = 'aux'
+        else:
+            return 'idle'
+        # 双真检测：占用者之外还有别的标志立着 ⇒ 打 issue（不改变取值，优先级已定）
+        _others = [n for n, flag in (('scan', self.scan_active),
+                                     ('tscan', self.tscan_active),
+                                     ('mon', self.monitoring),
+                                     ('pre', self.pre.get('on')),
+                                     ('aux', self.aux_task))
+                   if flag and n != who]
+        if _others:
+            self._log(u'⚠ 多个任务标志同时为真（主 %s / 另有 %s）—— 按优先级取 %s，'
+                      u'这不该发生，请把本行连同前后日志发给阿七'
+                      % (who, '、'.join(_others), who), 'issue')
+        return who
+
+    def _task_control(self, action):
+        """运行中控制的**唯一分派入口**（★ 2026-10-22）。
+
+        页面按钮 / 底部按钮全部走这里；动作实现方法（do_scan_pause /
+        do_scan_cancel / do_scan_terminate 及其 tscan 同款）只被调用、
+        **不再是按钮命令** —— 一条迁移一份代码。
+
+        action ∈ 'pause' | 'cancel' | 'terminate'。本方法只发命令/调用，
+        绝不自己置状态位（状态位仍只由 _ev_* 事件写，单向数据流铁律）。
+        """
+        who = self._acquirer()
+        if action == 'pause':
+            if who == 'scan':
+                self.do_scan_pause()
+            elif who == 'tscan':
+                self.do_tscan_pause()
+            else:
+                self._log('当前没有进行中的采集任务，无需暂停', 'warn')
+        elif action == 'cancel':
+            if who == 'scan':
+                self.do_scan_cancel()
+            elif who == 'tscan':
+                self.do_tscan_cancel()
+            else:
+                self._log('当前没有进行中的采集任务，无需中止', 'warn')
+        elif action == 'terminate':
+            if who == 'scan':
+                self.do_scan_terminate()
+            elif who == 'tscan':
+                self.do_tscan_terminate()
+            else:
+                self._log('当前没有任务在跑，无需终止', 'warn')
+        else:
+            self._log('未知的控制动作 %r（内部错误）' % (action,), 'err')
+
     def _instr_busy(self, exclude=()):
         """现在有没有任务占着仪器？返回 (忙不忙, 谁在占)。
 
-        ★ 为什么要收口成一处（2026-10-09）：
-          这套系统只有**一个 SR430 采样通道 + 一台单色仪**，同一时刻只能有一个
-          "要连续采集"的任务在跑。改之前每个入口**各查各的**：
-            · `do_scan_start`  查了 scan / tscan —— 漏了"进光预检 / 光路监测 / 辅助任务"
-            · `do_tscan_start` 查了 tscan / scan / pre —— 漏了"光路监测 / 辅助任务"
-            · 暗本底基线 / 暗本底扫描 / 波长标定 —— **一个都没查**
-          于是"光路监测在跑时点开始扫描""暗本底扫描在跑时点开始扫描"这类跨页
-          冲突完全没人管。而且后端是**单线程串行**执行命令：冲突命令只会排到队尾，
-          界面状态却已经被改写 —— 人看到"在跑"，仪器其实还没轮到。
-
-        exclude = 允许跳过的名字（给"同一任务再点一次"这类场景留口）。
+        ★ 2026-10-22：改为基于 `_acquirer()` 单一归约（原来这里自己枚举五个
+          标志，与 `_task_control` 两套解读——双真时两边可能选不同的"主"）。
+          exclude 语义不变：占用者恰好在名单里 ⇒ 视为不忙（给"同一任务再点
+          一次"留口，见 _apply_busy_ui 的 own 参数）。
         """
-        who = []
-        if 'scan' not in exclude and self.scan_active:
-            who.append('波长扫描')
-        if 'tscan' not in exclude and self.tscan_active:
-            who.append('时间扫描')
-        if 'pre' not in exclude and self.pre.get('on'):
-            who.append('进光预检')
-        if 'mon' not in exclude and self.monitoring:
-            who.append('光路监测')
-        if 'aux' not in exclude and self.aux_task:
-            who.append(self.aux_task)
-        return (bool(who), '、'.join(who))
+        who = self._acquirer()
+        if who == 'idle' or who in exclude:
+            return (False, '')
+        # aux 没有固定名字（任务名在 aux_task 里：暗本底基线/波长标定…）——
+        # 提示要说出"具体哪个辅助任务"，不能只说"aux"。
+        return (True, self.aux_task if who == 'aux'
+                else self._ACQUIRER_NAMES.get(who, who))
 
     def _reg_busy_btn(self, btn, normal='normal', own=None, gate=None):
         """登记一个"仪器忙时该置灰"的按钮（各页构建时调用一次）。
@@ -1604,27 +1905,22 @@ class App:
                 pass
 
     def _scan_busy(self, on):
-        """扫描中禁用「开始」、置灰相关输入，避免中途改参数。
+        """扫描中禁用「开始」、置灰本页参数输入，避免中途改参数。
 
-        ★ 2026-10-07：「暂停」按钮**不跟着禁用** —— 暂停是扫描中随时可用的动作。
-          中止也一直可用（暂停中点中止会立即结束，优先级高于继续）。
-        ★ 2026-10-09：开始键改由 `_apply_busy_ui` 统一管（任何任务忙就置灰），
-          这里只管本页"暂停键 / 档位框"的态与色 —— 单一来源，免得两处打架。
+        ★ 2026-10-22（S2）：暂停/中止/终止按钮已移出本页（底部状态栏唯一入口，
+          态与文案归 `_apply_task_controls`）—— 这里只管**参数框**。
+        ★ 2026-10-09：开始键由 `_apply_busy_ui` 统一管（任何任务忙就置灰）。
+        ★ scan_paused 复位保留在 `not on` 分支：扫描结束 = 暂停态作废
+          （标志仍只由事件与本方法写，不归按钮管）。
         """
         try:
             self.btn_scan.config(bg=C_DISABLED if on else C_PRIMARY)
-            self.btn_scan_pause.config(state='normal' if on else 'disabled')
             self.cbo_step.config(state='disabled' if on else 'readonly')
         except Exception:                    # noqa: BLE001
             pass
         self._apply_busy_ui()
         if not on:
-            # 扫描结束/未开始 ⇒ 按钮回到"暂停"初始态
             self.scan_paused = False
-            try:
-                self.btn_scan_pause.config(text='暂停')
-            except Exception:                # noqa: BLE001
-                pass
 
     def do_scan_start(self):
         p, err = self._scan_params()
@@ -1692,7 +1988,18 @@ class App:
             elif g in (1, 2):
                 self._log('光栅：%s（由「单色仪与光路」模块设定，本次沿用）'
                           % GRATING_NAMES.get(g, '光栅 %d' % g), 'scan')
-        tag = time.strftime('gui%H%M%S')
+        # ★ 2026-10-22 P2：备注段双端校验的 GUI 一半 —— 空格/下划线/路径
+        #   符号/超长一律拒绝启动，一个命令都不发（后端还会再校验一次，
+        #   那是防线不是副本）。合法空串 = 不写备注段。
+        if sp_paths is None:
+            self._log('启动扫描被拒：命名模块 sp_paths 没加载上（发布包不完整？）',
+                      'err')
+            return
+        _ok_note, _note = sp_paths.valid_note(self.var_scan_note.get())
+        if not _ok_note:
+            self._log(u'启动扫描被拒：%s' % _note, 'issue')
+            messagebox.showwarning(u'备注不合法', _note)
+            return
         # ★ 2026-10-10（fun）：Local 手动增压 → **每次扫描**登记本次实际高压。
         #   放在这里（参数校验 / 仪器忙 / 光栅检查都过了之后）—— 取消则一个命令都不发。
         _ok_hv, _hvman = self._ask_hv_manual('本次波长扫描')
@@ -1702,9 +2009,9 @@ class App:
         #   2=用已存基线（默认）/1=现场重采/0=不扣
         # ★ 2026-10-10：gr_switch>0 由后端按波长分段自动换光栅（见「光栅策略」）
         args = ('start=%g,stop=%g,step=%g,nrec=%d,bwth=%d,grating=0,gr_switch=%g,'
-                'hv_manual=%g,bg_sub=%s,save_bins=%d,tag=%s'
+                'hv_manual=%g,bg_sub=%s,save_bins=%d,note=%s'
                 % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth'],
-                   p.get('gr_switch', 0.0), _hvman, p['bg_sub'], p['save_bins'], tag))
+                   p.get('gr_switch', 0.0), _hvman, p['bg_sub'], p['save_bins'], _note))
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0          # ★ 扫描峰值按"本次扫描"重新计（否则会带进扫描前单次读数/监测的旧峰值）
         self.scan_active = True
@@ -1758,18 +2065,17 @@ class App:
         self.send('terminate')
 
     def do_scan_pause(self):
-        """暂停 / 继续 同一个按钮（★ 2026-10-07 新增）。
+        """暂停 / 继续（★ 2026-10-07 新增；2026-10-22 S2 起入口在底部状态栏）。
 
         与「中止」的区别，这是这次改动最需要讲清的一点：
           暂停 = 停在当前点之前，仪器不动、数据不丢、**可以接着跑**
           中止 = 结束本次任务，光标停住，需要另起续扫才能继续
-        所以按钮文案随状态切，暂停期间也允许点中止（中止优先级更高）。
+        按钮文案（暂停/继续）由底部 `_apply_task_controls` 按 scan_paused 渲染。
         """
         if not self.scan_active:
             self._log('当前没有扫描在跑', 'warn')
             return
         self.scan_paused = not self.scan_paused
-        self.btn_scan_pause.config(text='继续' if self.scan_paused else '暂停')
         self.send('pause')
         if self.scan_paused:
             self.var_scan_state.set('已请求暂停（当前点结束后生效）；可点「继续」接着跑，'
@@ -1869,18 +2175,8 @@ class App:
                                    activebackground=C_PRIMARY_DOWN)
         self.btn_tscan.pack(side='left', padx=(0, 5))
         self._reg_busy_btn(self.btn_tscan)
-        self.btn_tscan_pause = tk.Button(r3, text='暂停',
-                                         command=self.do_tscan_pause, width=8,
-                                         font=F_BTN_PRIMARY, bg=C_CARD,
-                                         activebackground=C_HOVER, state='disabled')
-        self.btn_tscan_pause.pack(side='left', padx=(0, 5))
-        tk.Button(r3, text='中止', command=self.do_tscan_cancel, width=8,
-                  font=F_BTN_PRIMARY, bg=C_CARD, activebackground=C_HOVER
-                  ).pack(side='left', padx=(0, 5))
-        # ★ 终止：立即停、当前点作废（区别见 do_scan_terminate 的说明）
-        tk.Button(r3, text='终止', command=self.do_tscan_terminate, width=8,
-                  font=F_BTN_PRIMARY, bg=C_CARD, activebackground=C_HOVER
-                  ).pack(side='left', padx=(0, 8))
+        # ★ 2026-10-22（S2）：暂停/中止/终止移出本页 —— 底部状态栏唯一入口
+        #   （同波长扫描页，理由见该页 r3 的注释）。
         # ⑤ derived：与波长扫描页同一类（点数 / 耗时是算出来的）⇒ 同一副样子
         self.lbl_tscan_est = tk.Label(r3, text='', bg=C_BG, fg=sem_fg('derived'),
                                       font=sem_font('derived'))
@@ -1916,6 +2212,16 @@ class App:
         self.lbl_tscan_export = tk.Label(re_, text='时间扫描完成后可导出', bg=C_BG,
                                          fg=sem_fg('note'), font=sem_font('note'))
         self.lbl_tscan_export.pack(side='left', padx=(6, 0))
+        # ★ 2026-10-22 P3：时间扫描页接入「导出全套」——与扫描页同一套
+        #   do_export_bundle（src='tscan'，stem 取 daemon 落盘路径，三件
+        #   与主 CSV 同 stem）。**不加**"自动导出"勾选：时间扫描是人在
+        #   旁边等结果的短任务，导不导自己点（方案 P3 范围，防过度工程）。
+        re2 = tk.Frame(ef, bg=C_BG)
+        re2.pack(fill='x', padx=8, pady=(0, 5))
+        tk.Button(re2, text=u'导出全套',
+                  command=lambda: self.do_export_bundle('tscan'),
+                  font=F_BTN, bg=C_PRIMARY, fg=C_ON_PRIMARY,
+                  activebackground=C_PRIMARY_DOWN).pack(side='left')
         self._tscan_refresh_estimate()
 
     # ================= 时间扫描：参数与启动 =================
@@ -1989,20 +2295,16 @@ class App:
     def _tscan_busy(self, on):
         """扫描中禁用「开始」、置灰输入，避免中途改参数。
 
-        ★ 2026-10-07：「暂停」按钮不跟着禁用（暂停中随时可继续或中止）。
+        ★ 2026-10-22（S2）：暂停/中止/终止按钮已移出本页（底部状态栏唯一入口，
+          态与文案归 `_apply_task_controls`）。tscan_paused 复位保留在 not on 分支。
         """
         try:
             self.btn_tscan.config(bg=C_DISABLED if on else C_PRIMARY)
-            self.btn_tscan_pause.config(state='normal' if on else 'disabled')
         except Exception:                    # noqa: BLE001
             pass
         self._apply_busy_ui()
         if not on:
             self.tscan_paused = False
-            try:
-                self.btn_tscan_pause.config(text='暂停')
-            except Exception:                # noqa: BLE001
-                pass
 
     def do_tscan_terminate(self):
         """终止时间扫描（与「中止」区别同 do_scan_terminate）。"""
@@ -2019,12 +2321,11 @@ class App:
         self.send('terminate')
 
     def do_tscan_pause(self):
-        """时间扫描的暂停/继续（与波长扫描同一个后端命令 pause）。"""
+        """时间扫描的暂停/继续（与波长扫描同一个后端命令 pause；入口在底部状态栏）。"""
         if not self.tscan_active:
             self._log('当前没有时间扫描在跑', 'warn')
             return
         self.tscan_paused = not self.tscan_paused
-        self.btn_tscan_pause.config(text='继续' if self.tscan_paused else '暂停')
         self.send('pause')
         if self.tscan_paused:
             self.var_tscan_state.set('已请求暂停（当前点结束后停住；暂停时间不计入时长）')
@@ -2364,13 +2665,89 @@ class App:
         return '\n'.join(o)
 
     # ================= 数据导出 =================
+    # ---------- 完成凭证 fallback（★ 2026-10-22 P2，方案 6.4）----------
+    def _load_scan_points(self, path):
+        """从主 CSV 读 (wavelength, cps) 点序列 —— GUI 重启后重建曲线用。
+
+        主 CSV = # 开头条件头 + 一行表头 + 数据（wavelength,cps,cps_bg_sub,…）。
+        只取前两列，与凭证字段无关（凭证可能没写全）。
+        """
+        pts = []
+        with open(path, 'r', encoding='utf-8-sig') as f:
+            for line in f:
+                if line.startswith('#') or line.startswith('wavelength'):
+                    continue
+                parts = line.split(',')
+                if len(parts) < 2:
+                    continue
+                try:
+                    pts.append((float(parts[0]), float(parts[1])))
+                except ValueError:
+                    continue
+        return pts
+
+    def _load_latest_done(self):
+        """扫数据目录找最新的 `*_done.json`（overnight 场景：GUI 关着扫完）。
+
+        返回 (csv_path, meta) 或 (None, {})。按 written_at 取最新；
+        凭证里的 file 必须真实存在（可能被移走/删掉）。
+        """
+        best, best_key = None, ''
+        for p in glob.glob(os.path.join(CSV_DIR, '*_done.json')):
+            try:
+                with open(p, 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+            except (OSError, ValueError):
+                continue
+            fpath = d.get('file') or ''
+            if not fpath or not os.path.exists(fpath):
+                continue
+            key = str(d.get('written_at') or d.get('stamp') or '')
+            if key > best_key:
+                best_key, best = key, (fpath, d)
+        return best or (None, {})
+
+    def _restore_scan_ctx(self):
+        """_export_ctx 的 fallback：内存里没有本次扫描记录（GUI 重启过）时，
+        用最近的完成凭证 + 主 CSV 重建 scan 源的 file/meta/pts。
+
+        ★ 只补"缺的"：file 已有且存在就什么都不做（绝不覆盖当次扫描的记录）。
+        ★ 任何失败都静默 False —— 调用方按"没有数据"处理即可（overnight 是
+          增强项，不能因为它把正常路径搞坏）。
+        """
+        st = self.scan_state
+        if st.file and os.path.exists(st.file):
+            return True
+        try:
+            fpath, meta = self._load_latest_done()
+            if not fpath:
+                return False
+            pts = self._load_scan_points(fpath)
+            if not pts:
+                return False
+            st.file = fpath
+            # ★ 2026-10-23：补摘要参数（老凭证缺 step/nrec/bwth ⇒ 从文件名 +
+            #   CSV 条件头补）。与 _ev_scan_done 走同一个 _meta_from_done。
+            st.meta = self._meta_from_done(dict(meta), fpath)
+            st.pts = pts
+            st.range = (pts[0][0], pts[-1][0])
+            self._log(u'已从完成凭证恢复最近一次扫描：%s（%d 点）'
+                      % (os.path.basename(fpath), len(pts)), 'info')
+            return True
+        except Exception:                     # noqa: BLE001
+            return False
+
     def _export_ctx(self, src='scan'):
         """导出上下文：一次取齐"该用哪份数据 / 哪个文件 / 哪个提示标签"。
 
         ★ 扫描页、时间扫描页、监测页共用导出代码，差别只在这张表里。
         ★ src='mon'：没有落盘文件（数据在 mon_rows 里现生成），rows 单独给出。
+        ★ 2026-10-22 P2：src='scan' 且内存无记录时，先试完成凭证 fallback
+          （GUI 重启后「导出全套」对 overnight 扫完的数据仍可执行）。
         """
         st = self._curve_state(src)
+        if src == 'scan' and not (st.file and os.path.exists(st.file)):
+            self._restore_scan_ctx()
         if src == 'tscan':
             return dict(pts=st.pts, file=st.file,
                         meta=st.meta, src='tscan',
@@ -2416,6 +2793,24 @@ class App:
             self._exp_flash_scan = text
         self._render_export_region()
 
+    def _curve_svg_name(self, src='scan'):
+        """曲线图的默认文件名：**优先跟随主数据 stem**（同 stem 天然成组）。
+
+        ★ 2026-10-22：部件后缀统一 `_曲线.svg`（sp_paths.DERIVED_SUFFIXES
+          白名单成员；glob 排除靠它，禁自造）。mon 源跟后端回报的 _mon_csv；
+          连它都没有（GUI 重启、后端没重发过）才退化成独立时间戳名。
+        """
+        ctx = self._export_ctx(src)
+        if src == 'mon':
+            base = os.path.basename(self._mon_csv) if self._mon_csv else ''
+            if not base:
+                base = 'monitor_%s' % time.strftime('%Y%m%d%H%M%S')
+        else:
+            base = os.path.splitext(os.path.basename(ctx['file'] or ''))[0]
+            if not base:
+                base = 'curve_%s' % time.strftime('%Y%m%d%H%M%S')
+        return base + u'_曲线.svg'
+
     def do_export_svg(self, src='scan'):
         ctx = self._export_ctx(src)
         if not ctx['pts']:
@@ -2424,15 +2819,9 @@ class App:
                                 % ('时间扫描' if src == 'tscan'
                                    else ('光路监测' if src == 'mon' else '扫描')))
             return
-        if src == 'mon':
-            name = 'monitor_%s_curve.svg' % time.strftime('%Y%m%d_%H%M%S')
-        else:
-            name = time.strftime('curve_%Y%m%d_%H%M%S.svg')
-            base = os.path.splitext(os.path.basename(ctx['file'] or ''))[0]
-            if base:
-                name = base + '_curve.svg'
         path = filedialog.asksaveasfilename(
-            title='导出曲线图（SVG）', defaultextension='.svg', initialfile=name,
+            title='导出曲线图（SVG）', defaultextension='.svg',
+            initialfile=self._curve_svg_name(src),
             initialdir=CSV_DIR if os.path.isdir(CSV_DIR) else BASE,
             filetypes=[('SVG 矢量图', '*.svg'), ('全部', '*.*')])
         if not path:
@@ -2452,7 +2841,7 @@ class App:
             return
         if src == 'mon':
             # ★ 监测没有后端 CSV 可复制 —— 用 mon_rows **现场生成**（与曲线同一
-            #   份数据 ⇒ 看到的=导出的）。列名与后端 gui_monitor_*.csv 一致，
+            #   份数据 ⇒ 看到的=导出的）。列名与后端 monitor_*.csv 一致，
             #   两份文件可以互相替代。后端那份逐点原始记录仍在输出目录里。
             _lines = ['elapsed_s,cps,total_counts,peak_bin_counts']
             for _el, _cps, _tot, _pb in ctx['rows']:
@@ -2515,6 +2904,277 @@ class App:
             return
         self._log('摘要已导出：%s（可直接贴进实验记录本）' % path, 'ok')
         self._export_flash(src, u'已导出摘要')
+
+    # ---------- 导出全套（★ 2026-10-22，方案 6.1）----------
+    _BUNDLE_WHAT = {'scan': u'扫描', 'tscan': u'时间扫描', 'mon': u'监测'}
+
+    def do_export_bundle(self, src='scan', silent=False):
+        """一键导出 B 层三件：`<stem>_曲线.svg` + `<stem>_摘要.txt` + `<stem>_excel.csv`。
+
+        ★ 与「另存为」的本质区别：**不弹对话框、不挑目录** —— 三件直接落在
+          主数据同目录，与主 CSV 同 stem 天然聚成一套。
+        ★ stem 直接取 daemon 落盘路径（ctx['file'] 去扩展名）—— GUI 不重新
+          拼名，从机制上保证"GUI 导出的件与 daemon 落盘的件同名同 stem"；
+          mon 源没有主文件，用后端回报的 _mon_csv 取同 stem。
+        ★ 失败语义：三件各自 try；任一失败只记 issue 日志并说明哪几件成功，
+          **已写出的保留**（数据无价，重点一次即可补，unique_path 不会覆盖），
+          不回滚、不连环弹错误框。
+        ★ silent=True 供「完成后自动导出」用：不弹消息框、不抢焦点，任何失败
+          都只写日志 —— 绝不能影响或打断 _ev_scan_done 后面的状态推进。
+        """
+        if sp_paths is None:
+            self._log('导出全套：命名模块 sp_paths 没加载上（发布包不完整？）',
+                      'err')
+            return
+        ctx = self._export_ctx(src)
+        # ---- ① 定位主数据 stem 与输出目录 ----
+        if src == 'mon':
+            if not ctx['rows']:
+                self._log('导出全套：监测还没有读数，无可导出', 'warn')
+                return
+            if not self._mon_csv:
+                self._log('导出全套：后端没回报监测文件名，无法与原始记录同 stem'
+                          '（可先用「另存数据」手动导）', 'warn')
+                return
+            stem = self._mon_csv
+            outdir = os.path.dirname(stem)
+        else:
+            f = ctx['file']
+            if not f or not os.path.exists(f):
+                self._log('导出全套：还没有完整跑完一次%s'
+                          % self._BUNDLE_WHAT.get(src, u'扫描'), 'warn')
+                return
+            stem = os.path.splitext(f)[0]
+            outdir = os.path.dirname(f)
+        outdir = outdir or CSV_DIR
+        if not os.path.isdir(outdir):
+            try:
+                os.makedirs(outdir, exist_ok=True)
+            except OSError as e:
+                self._log('导出全套：建输出目录失败 %r' % (e,), 'err')
+                return
+        # ---- ② 三件各自独立写（unique_path 防撞，绝不覆盖已有数据）----
+        ok, bad = self._bundle_write3(stem, src, ctx)
+        # ---- ③ 回执（silent 时只写日志，不抢焦点）----
+        if bad:
+            self._log('导出全套：%d 件成功（%s）；%s 失败 —— 已写出的保留，'
+                      '重点一次「导出全套」即可补（不会覆盖已有件）'
+                      % (len(ok), '、'.join(ok) or u'无',
+                         '；'.join('%s: %s' % b for b in bad)), 'issue')
+            if not silent:
+                self._export_flash(src, u'导出不全（见日志）')
+            return
+        self._log('导出全套：%s（%d 件，与主数据同目录同 stem）'
+                  % ('、'.join(ok), len(ok)), 'ok')
+        if not silent:
+            self._export_flash(src, u'已导出全套（%d 件）' % len(ok))
+
+    def _bundle_write3(self, stem, src, ctx):
+        """写 B 层三件（曲线 SVG / 摘要 TXT / Excel 副本 CSV）。
+
+        从 do_export_bundle 抽出（★ 2026-10-22 P3）：批量补导出要逐套复用
+        同一套写入逻辑 —— "哪件缺补哪件、已有不碰、unique_path 防撞"的
+        语义必须只有一份实现。
+
+        ctx = _export_ctx(src) 的返回值（pts / file / meta / rows）。
+        返回 (ok_names, bad_list)；bad_list 元素为 (件名, 错误 repr)。
+        """
+        ok, bad = [], []
+        # 曲线 SVG（与屏幕上同一份几何，走 _curve_plot_svg）
+        try:
+            if not ctx['pts']:
+                raise ValueError(u'曲线上没有点')
+            p = sp_paths.unique_path(stem + u'_曲线.svg')
+            with open(p, 'w', encoding='utf-8') as fh:
+                fh.write(self._curve_plot_svg(src=src))
+            ok.append(os.path.basename(p))
+        except Exception as e:                     # noqa: BLE001
+            bad.append((u'曲线图', repr(e)))
+        # 摘要 TXT（与手动「导出摘要」同一套文字）
+        try:
+            if src == 'mon':
+                body = self._mon_summary_text(ctx['rows'])
+            elif src == 'tscan':
+                if not ctx['meta']:
+                    raise ValueError(u'没有摘要元信息（没跑完）')
+                body = self._tscan_summary_text(ctx['meta'])
+            else:
+                if not ctx['meta']:
+                    raise ValueError(u'没有摘要元信息（没跑完）')
+                body = self._summary_text(ctx['meta'])
+            p = sp_paths.unique_path(stem + u'_摘要.txt')
+            with open(p, 'w', encoding='utf-8') as fh:
+                fh.write(body)
+            ok.append(os.path.basename(p))
+        except Exception as e:                     # noqa: BLE001
+            bad.append((u'摘要', repr(e)))
+        # Excel 副本 CSV（补 BOM，双击不乱码；列名/表头与主文件一致）
+        try:
+            if src == 'mon':
+                _lines = ['elapsed_s,cps,total_counts,peak_bin_counts']
+                for _el, _cps, _tot, _pb in ctx['rows']:
+                    _lines.append('%.1f,%d,%d,%d' % (_el, _cps, _tot, _pb))
+                data = ('\n'.join(_lines) + '\n').encode('utf-8')
+            else:
+                with open(ctx['file'], 'rb') as fh:
+                    data = fh.read()
+            if not data.startswith(b'\xef\xbb\xbf'):
+                data = b'\xef\xbb\xbf' + data
+            p = sp_paths.unique_path(stem + u'_excel.csv')
+            with open(p, 'wb') as fh:
+                fh.write(data)
+            ok.append(os.path.basename(p))
+        except Exception as e:                     # noqa: BLE001
+            bad.append((u'Excel 副本', repr(e)))
+        return ok, bad
+
+    # ---------- 批量补导出（★ 2026-10-22 P3）----------
+    def _csv_head_fields(self, path):
+        """读主 CSV 的 `#` 条件头 → {key: value}（摘要要用的 bwth/nrec/bg 从这里补）。
+
+        头行形如：
+          `# T_BIN=0.00032768s window=0.335544s nbins=1024 bg_mode=none bg_at_start=0.0 …`
+        按空格切、只留含 `=` 的 token —— 中文说明文字里没有 `=`，不会混进来。
+        读不到/读失败返回 {}（调用方有降级文案，不写假数）。
+        """
+        out = {}
+        try:
+            with open(path, 'r', encoding='utf-8-sig') as f:
+                for line in f:
+                    if not line.startswith('#'):
+                        break
+                    for tok in line.lstrip('#').split():
+                        if '=' in tok:
+                            k, v = tok.split('=', 1)
+                            out[k.strip()] = v.strip()
+        except OSError:
+            pass
+        return out
+
+    def _meta_from_done(self, d, path):
+        """完成凭证 + 文件名解析 + CSV 条件头 → 摘要用 meta。
+
+        优先级：凭证 > 文件名 parse_name > CSV 条件头。都缺的字段留空，
+        `_summary_text` 自己有「（未记录）」降级文案 —— 宁可留空不写假数。
+
+        ★ 2026-10-23：补 `step` / `start` / `stop`（原来只补 bwth/nrec/bg）。
+          起因：这五项是摘要要显示的参数，但来源长期只有"文件名"一条 ——
+          老格式文件名（`spectrum_20261022_094925_gui094910.csv`）解不出
+          step/bwth，人改过名的也解不出，于是 10-22 那两份扫描的摘要恒显示
+          「步长 0 nm / nrec 未记录 / BWTH 未记录」。
+          CSV 条件头是**每一次采集必写**的（`# … step=0.1000 nrec=1 … BWTH=14`），
+          比文件名可靠 ⇒ 兜底一律落到条件头。
+          同时后端 10-23 起已把 start/stop/step/nrec/bwth 直接写进 scan_done
+          与完成凭证（那是权威来源），这里的兜底只为**老数据**服务。
+        """
+        m = dict(d or {})
+        if sp_paths is not None:
+            p = sp_paths.parse_name(path)
+            if p:
+                for k in ('step', 'nrec', 'bwth', 'start', 'stop'):
+                    if m.get(k) in (None, '') and p.get(k) is not None:
+                        m[k] = p[k]
+        head = self._csv_head_fields(path)
+        # (meta 键, 条件头键, 目标类型)：只补缺的，解析失败就留空（不写假数）
+        for k, hk, cv in (('bwth', 'BWTH', int), ('nrec', 'nrec', int),
+                          ('step', 'step', float),
+                          ('start', 'start', float), ('stop', 'stop', float)):
+            if m.get(k) in (None, '') and head.get(hk):
+                try:
+                    m[k] = cv(float(head[hk]))
+                except ValueError:
+                    pass
+        if m.get('bg') in (None, '') and head.get('bg_at_start'):
+            try:
+                m['bg'] = float(head['bg_at_start'])
+            except ValueError:
+                pass
+        return m
+
+    def do_backfill_exports(self):
+        """批量补导出（★ 2026-10-22 P3）：扫数据目录，给缺件的主数据补 B 层三件。
+
+        · 只扫 `spectrum_*.csv` 主文件（`is_derived` 排除 _excel/_bins 等派生件；
+          老格式文件名同样认 —— 补导出按内容与 stem 走，不依赖新命名）。
+        · 每套缺哪件补哪件：三件齐全的**整套跳过**（已有的一律不碰，
+          unique_path 只是二次保险，正常路径下不会触发）。
+        · meta 组装：同 stem `_done.json`（P2 凭证）→ 文件名 parse_name →
+          CSV 条件头；曲线点从主 CSV 读。GUI 重启 / 夜里扫完都能补。
+        · 中途把 self.scan_state 临时指向目标套（三件写入与屏幕上走同一份
+          代码路径），finally 恢复 —— 绝不让补导出改掉当前扫描的显示状态。
+        """
+        if sp_paths is None:
+            self._log('补导出：命名模块 sp_paths 没加载上（发布包不完整？）', 'err')
+            return
+        targets = []
+        for p in sorted(glob.glob(os.path.join(CSV_DIR, 'spectrum_*.csv'))):
+            if sp_paths.is_derived(p) or not os.path.exists(p):
+                continue
+            stem = os.path.splitext(p)[0]
+            if all(os.path.exists(stem + s) for s in
+                   (u'_曲线.svg', u'_摘要.txt', u'_excel.csv')):
+                continue
+            targets.append(p)
+        if not targets:
+            self._log(u'批量补导出：没有缺件的主数据（全部齐全，或目录里还没有数据）',
+                      'ok')
+            self._export_flash('scan', u'无需补导出')
+            return
+        self._log(u'批量补导出：%d 套主数据缺件，开始补…' % len(targets), 'scan')
+        _bak = self.scan_state
+        n_ok = n_bad = 0
+        try:
+            for p in targets:
+                stem = os.path.splitext(p)[0]
+                pts = self._load_scan_points(p)
+                if not pts:
+                    self._log(u'批量补导出：%s 读不出数据点，跳过'
+                              % os.path.basename(p), 'warn')
+                    n_bad += 1
+                    continue
+                d = {}
+                dj = stem + '_done.json'
+                if os.path.exists(dj):
+                    try:
+                        with open(dj, 'r', encoding='utf-8') as f:
+                            d = json.load(f)
+                    except (OSError, ValueError):
+                        d = {}
+                st = sp_curve.CurveState()
+                st.file = p
+                st.pts = pts
+                st.range = (pts[0][0], pts[-1][0])
+                st.meta = self._meta_from_done(d, p)
+                self.scan_state = st
+                ctx = self._export_ctx('scan')
+                ok, bad = self._bundle_write3(stem, 'scan', ctx)
+                if bad:
+                    n_bad += 1
+                    self._log(u'批量补导出：%s 有 %d 件失败（%s）—— 已写出的保留'
+                              % (os.path.basename(p), len(bad),
+                                 '；'.join('%s: %s' % b for b in bad)), 'issue')
+                else:
+                    n_ok += 1
+        finally:
+            self.scan_state = _bak
+        self._log(u'批量补导出完成：补齐 %d 套，失败 %d 套（与主数据同目录同 stem）'
+                  % (n_ok, n_bad), 'ok' if not n_bad else 'issue')
+        self._export_flash('scan', u'补导出 %d 套' % n_ok)
+
+    def _auto_export_changed(self):
+        """「完成后自动导出」勾选变化 → 持久化到 gui_prefs.json。
+        ★ 可编辑控件的值**不进渲染表**（UiState 铁律，P4 边界）—— 这里只做
+          "落盘"，不碰任何显示。写失败只记 warn：偏好丢了下次用默认值（开），
+          不影响采集。
+        """
+        d = prefs_load()
+        d['auto_export'] = bool(self.var_auto_export.get())
+        if prefs_save(d):
+            self._log('自动导出偏好已保存：%s（%s）'
+                      % (u'开' if d['auto_export'] else u'关', PREFS_PATH), 'info')
+        else:
+            self._log(u'⚠ 自动导出偏好写入失败（%s 不可写？）—— 本次会话仍生效，'
+                      u'重启后回到默认值（开）' % PREFS_PATH, 'warn')
 
     def _mon_summary_text(self, rows):
         """光路监测摘要（★ 2026-10-21）：口径与时间扫描摘要一致 —— 关注
@@ -2579,14 +3239,16 @@ class App:
             u'线性斜率：%+.3f cps/s' % slope,
             u'',
             u'— 口径说明 —',
-            u'· cps = 全部 1024 个 bin 之和 ÷ 活时间；**未扣暗本底**（原始计数率）。',
+            # ★ 2026-10-22：去掉 `**未扣暗本底**` 的 Markdown 星号 —— 摘要是
+            #   纯文本（贴实验记录本），星号会原样显示；重点用「」标。
+            u'· cps = 全部 1024 个 bin 之和 ÷ 活时间；「未扣暗本底」（原始计数率）。',
             u'· 活时间 = 1024 × T_BIN；BWTH=%d 时窗口 %.3f s。'
             % (self.cur_bwth, self.rec_window),
             u'· 模式 B（内部 AUX1）⇒ 点与点之间没有物理时间零点，',
             u'  只能看秒级以上的慢变化，不可用于寿命或时间分辨。',
             u'· 强度只在进光固定的前提下可跨次比较（光纤必须夹持，不能手持）。',
             u'· 本摘要由界面收到的读数现算生成，与曲线、导出的 CSV 完全一致；',
-            u'  后端另有一份逐点原始记录 gui_monitor_*.csv（在输出目录里）。',
+            u'  后端另有一份逐点原始记录 monitor_*.csv（在输出目录里）。',
             u'',
             u'— 数据 —',
             u'%d 点，首点 %.1f s，末点 %.1f s' % (nn, xs[0], xs[-1]),
@@ -2628,32 +3290,88 @@ class App:
         return '\n'.join(lines) + '\n'
 
     def _summary_text(self, m):
-        """摘要正文：参数 + 结果 + 口径说明（数据来源要写清楚）。"""
-        nm0, nm1 = self.scan_state.range
+        """摘要正文：参数 + 结果 + 口径说明（数据来源要写清楚）。
+
+        ★ 2026-10-23 三处口径修正（起因：摘要里「步长 0 nm / nrec 未记录 /
+          BWTH 未记录」，以及「峰值（扣暗本底后）」在 bg_mode=none 下是假话）：
+            ① 波长范围 / 步长 改从 meta 的 start / stop / step 取（本次采集的
+               实际参数），不再用界面当前的 range —— 那两个输入框人会改，
+               改完就与躺在盘上的这份数据不符了；
+            ② 峰位带 ±半步长 的不确定度 —— 步长决定峰位能定多准，不是无限精确；
+            ③ 「扣暗本底后」按 bg_mode / bg 实测值决定措辞 —— 没扣就写没扣，
+               不写一个看起来更体面但假的口径（数据口径不能美化）。
+        """
+        nm0, nm1 = m.get('start'), m.get('stop')
+        if nm0 is None or nm1 is None:
+            nm0, nm1 = self.scan_state.range
+        step = m.get('step') or 0
+        bwth = m.get('bwth')
+        bg_mode = (m.get('bg_mode') or '').strip()
+        bg = m.get('bg') or 0
+        if bg_mode == 'none' or not bg:
+            _pk = u'（未扣本底）'
+            _bgline = u'暗本底  ：%s' % (u'未扣（bg_mode=none）'
+                                        if bg_mode == 'none' else u'未记录')
+        else:
+            _pk = u'（扣暗本底后）'
+            _bgline = u'暗本底  ：%.0f cps（bg_mode=%s）' % (bg, bg_mode or '?')
+        # 采集条件：拿到什么写什么，缺项写"未记录"（不猜、不写假数）
+        _hv = m.get('hv_manual') or 0
+        _hvline = (u'%.0f V（人工登记）' % _hv) if _hv else u'未登记'
+        if (m.get('gr_switch') or 0) > 0:
+            _grline = u'按波长自动换（分界 %.1f nm，本次切换 %s 次）' % (
+                m['gr_switch'], m.get('gr_switches', 0))
+        else:
+            _grline = u'本次未换光栅'
         lines = [
             '波长扫描摘要',
             '生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'),
             '',
             '— 扫描参数 —',
             '波长范围：%g → %g nm' % (nm0, nm1),
-            '步长    ：%g nm' % (m.get('step', 0) or 0),
+            '步长    ：%s' % (u'%g nm' % step if step else u'（未记录）'),
             '点数    ：%s' % m.get('points', '?'),
             'nrec    ：%s' % (m.get('nrec', '?') if m.get('nrec') else '（未记录）'),
-            'BWTH    ：%s' % (m.get('bwth', '?') if m.get('bwth') else '（未记录）'),
+            'BWTH    ：%s' % (bwth if bwth else '（未记录）'),
+            '',
+            '— 采集条件 —',
+            '高压    ：%s' % _hvline,
+            '光栅    ：%s' % _grline,
+            '%s' % _bgline,
+            '备注    ：%s' % (m.get('note') or '（无）'),
             '',
             '— 结果 —',
             '成功点数：%s' % m.get('points', '?'),
             '失败/跳过：%s / %s' % (m.get('fail', '?'), m.get('skip', '?')),
             '用时    ：%s' % _fmt_dur(m.get('elapsed_s', 0) or 0),
-            '峰位    ：%.2f nm' % (m.get('peak_nm') or 0),
-            '峰值    ：%.0f cps（扣暗本底后）' % (m.get('peak_cps') or 0),
-            '暗本底  ：%.0f cps' % (m.get('bg') or 0),
+            '峰位    ：%s' % (u'%.2f ± %.2f nm（半步长）'
+                              % (m.get('peak_nm') or 0, step / 2.0)
+                              if step else u'%.2f nm' % (m.get('peak_nm') or 0)),
+            '峰值    ：%.0f cps%s' % (m.get('peak_cps') or 0, _pk),
             '',
             '— 口径说明 —',
-            '· 曲线与峰值均为「扣暗本底后」的计数率；cps = 全部 1024 个 bin 之和 ÷ 活时间。',
-            '· 活时间 = 1024 × T_BIN；BWTH=14 时窗口 0.33554 s。',
-            '· 触发为内部 AUX1（模式 B）⇒ 「时间轴无物理意义，不可用于寿命结论」。',
-            '· 强度只在进光固定的前提下可跨扫描比较（光纤必须夹持，不能手持）。',
+            u'· cps = 全部 1024 个 bin 之和 ÷ 活时间；活时间 = 1024 × T_BIN。',
+        ]
+        # ★ 2026-10-23：原文案写死「BWTH=14 时窗口 0.33554 s」—— 那只是默认档，
+        #   而 BWTH 有 0~19 档且会在扫描里被自动选档改掉（本次是 14 纯属巧合）。
+        #   改成按本次真实的 bwth 从 BWTH_WINDOW 查（与界面读数同一张表）。
+        if bwth is not None:
+            try:
+                _bi = int(bwth)
+                if 0 <= _bi < len(BWTH_WINDOW):
+                    lines.append(u'· 本次 BWTH=%d ⇒ 单 bin %.5g s，采集窗口 %.5g s。'
+                                 % (_bi, BWTH_WINDOW[_bi] / 1024.0,
+                                    BWTH_WINDOW[_bi]))
+            except (TypeError, ValueError):
+                pass
+        lines += [
+            u'· 曲线与峰值均为「%s」的计数率。'
+            % (u'扣暗本底后' if (bg_mode and bg_mode != 'none' and bg) else u'未扣本底'),
+            u'· 模式 B（内部 AUX1 自触发）⇒ 每点各自从自己的触发沿起算，'
+            u'时间轴无物理零点，不可用于寿命或时间分辨结论。',
+            u'· 强度只在进光固定的前提下可跨次比较（光纤必须夹持，不能手持）。',
+            u'· 单色仪无阶次滤光片：短波强线会在 λ×2、λ×3 处出现「高阶鬼峰」，'
+            u'长波段的峰要先辨阶次再当谱线用。',
             '',
             '— 数据文件 —',
             '%s' % (self.scan_state.file or '（无）'),
@@ -2723,7 +3441,7 @@ class App:
         ★ 2026-10-08：这是原「统一管理」页拆出来的两半之一。
           原页把三件事塞在一起：连接+高压（**改仪器状态**）与
           服务启停+配置备份（**搬数据**）—— 用途不同，分组后拆成两页：
-          本页进「仪器调试」组，配置那半进「数据与维护」组。
+          本页进「仪器模块」阶段，配置那半进「说明与维护」阶段。
 
         状态在顶部常显、进度在底部常显，所以本页只放「动作」，不放状态 —— 避免同一信息两处显示。
         """
@@ -2784,13 +3502,13 @@ class App:
         #   免得有人去找 138.1 的输入框（规范 §四对照表点名的风险点）
         tk.Label(f2, text=marked('const',
                          '高压 = −AUX2 × 138.1，工作点 −1000 V。增压方式在'
-                         '「实验采集 → 采集模式」页登记。'),
+                         '「工作模式」页登记。'),
                  bg=C_BG, fg=sem_fg('const'), font=sem_font('const')).pack(anchor='w', padx=8, pady=(2, 6))
         # 让按钮态与已登记的增压方式一致（页建完后再同步一次）
         self._sync_hv_mode(save=False)
 
     def _build_tab_svc(self):
-        """常驻服务 + 配置备份（原「统一管理」页的框架③，搬进「数据与维护」组）。"""
+        """常驻服务 + 配置备份（原「统一管理」页的框架③，搬进「说明与维护」阶段）。"""
         box = tk.Frame(self.tab_svc, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
         f3 = tk.LabelFrame(box, text=' 服务与配置 ', bg=C_BG, font=F_EMPH_B)
@@ -2813,7 +3531,7 @@ class App:
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
                  wraplength=520, justify='left').pack(anchor='w', padx=8, pady=(0, 6))
 
-    # ---------- 标签页①-1：实验采集组 · 采集模式（接线方式登记）----------
+    # ---------- 阶段②：工作模式（接线方式登记）----------
     def _build_tab_mode(self):
         """登记这套仪器**现在是怎么接的线**：触发方式 + 增压方式。
 
@@ -3002,7 +3720,7 @@ class App:
                     except Exception:            # noqa: BLE001
                         pass
                     self._log(u'未登记实际高压（%s）→ 不切换到 Local，已保留原模式（%s）。'
-                              u'请在「采集模式」页填面板实际高压后点「确认默认值」'
+                              u'请在「工作模式」页填面板实际高压后点「确认默认值」'
                               % (_err, h), 'issue')
             # ★ 2026-10-20：写入走**严格校验 + 回读核对**（原来是裸 save，
             #   写错值 / 被别的进程覆盖都无从发现）。
@@ -3029,7 +3747,7 @@ class App:
         #   这里只负责触发一次渲染（以前是四个地方各自 configure，口径会打架）。
         self._render_hv_region()
 
-    # ---------- 标签页③-2：数据与维护组 · 日志与诊断 ----------
+    # ---------- 阶段⑥：日志与诊断 ----------
     def _build_tab_diag(self):
         """打开日志/数据目录、看版本、清旧日志 —— 都是本地操作，不碰仪器。
 
@@ -3207,10 +3925,21 @@ class App:
         # ★ 2026-10-07（fun）：底部同时给「中止」和「终止」两个入口。
         #   中止 = 当前点采完即停、数据保留可续扫；终止 = 立即停、当前点作废。
         #   这两个在任何长任务里都该能按，不只波长扫描页有。
-        tk.Button(row3, text='中止（保留数据）', command=lambda: self.send('cancel'),
+        # ★ 2026-10-22（S2）：这里是**运行中控制的唯一入口**（方案第三章）——
+        #   扫描页/时间扫描页的暂停/中止/终止已删除。三个按钮的态与文案由
+        #   `_apply_task_controls` 按 `_acquirer()` 渲染（IDLE/预检/监测/辅助
+        #   任务时全灰），复用 `_drain` 120ms 轮询，不靠事件分支手工开关。
+        self.btn_task_pause = tk.Button(row3, text='暂停',
+                                        command=lambda: self._task_control('pause'),
+                                        width=8, font=F_BTN_PRIMARY, bg=C_CARD,
+                                        activebackground=C_HOVER, state='disabled')
+        self.btn_task_pause.pack(side='left', padx=(0, 5))
+        tk.Button(row3, text='中止（保留数据）',
+                  command=lambda: self._task_control('cancel'),
                   font=F_BTN_PRIMARY, bg=C_CARD
                   ).pack(side='left', padx=(0, 5))
-        tk.Button(row3, text='终止（作废）', command=self._bottom_terminate,
+        tk.Button(row3, text='终止（作废）',
+                  command=lambda: self._task_control('terminate'),
                   font=F_BTN_PRIMARY, bg=C_CARD
                   ).pack(side='left', padx=(0, 8))
         self.pbar = ttk.Progressbar(row3, length=120, mode='determinate')
@@ -3247,14 +3976,48 @@ class App:
         """
         self._render_status_region()
 
-    def _bottom_terminate(self):
-        """底部的「终止」：对当前正在跑的那个任务生效。"""
-        if self.scan_active:
-            self.do_scan_terminate()
-        elif self.tscan_active:
-            self.do_tscan_terminate()
-        else:
-            self._log('当前没有任务在跑，无需终止', 'warn')
+    # ---------- 运行中控制按钮的态与文案（★ 2026-10-22 S2，方案 3.2 迁移表）----------
+    def _task_controls_spec(self):
+        """底部三按钮渲染表 → {控件名: (文案, 可用)}。
+
+        按 `_acquirer()` 一张表定生死：
+          idle / pre / mon / aux ⇒ 三键全灰（没有"进程型"任务可停；
+            预检 5 次约 6 s 自己结束、监测停止在监测页、辅助任务等 done）
+          scan / tscan           ⇒ 三键全可用；「暂停」文案跟任务的 paused 态
+             （暂停期间也允许中止/终止 —— 中止优先级高于继续，见 do_scan_pause）
+        """
+        who = self._acquirer()
+        if who not in ('scan', 'tscan'):
+            return {'btn_task_pause': (u'暂停', False),
+                    'btn_task_cancel': (u'中止（保留数据）', False),
+                    'btn_task_terminate': (u'终止（作废）', False)}
+        paused = self.scan_paused if who == 'scan' else self.tscan_paused
+        return {'btn_task_pause': (u'继续' if paused else u'暂停', True),
+                'btn_task_cancel': (u'中止（保留数据）', True),
+                'btn_task_terminate': (u'终止（作废）', True)}
+
+    def _apply_task_controls(self):
+        """把渲染表应用到三个按钮（差异缓存，只在翻转时动手）。
+
+        ★ 与 `_apply_busy_ui` 同机制：挂在 `_drain` 的 120 ms 轮询上 ——
+          不靠每个"任务开始/结束"分支手工开关按钮（那种写法一定会漏，
+          本文件已吃过好几次亏）。IDLE 时三键全灰也顺带修掉了老问题：
+          底部中止/终止原来**永远亮着**（没登记忙置灰），没任务点它
+          后端只静默 abort_seq++，界面零反馈。
+        """
+        spec = self._task_controls_spec()
+        sig = tuple(sorted((k, v[0], v[1]) for k, v in spec.items()))
+        if sig == self._task_ctrl_state:
+            return
+        self._task_ctrl_state = sig
+        for name, (txt, enabled) in spec.items():
+            btn = getattr(self, name, None)
+            if btn is None:
+                continue
+            try:
+                btn.config(text=txt, state='normal' if enabled else 'disabled')
+            except Exception:                # noqa: BLE001  控件已销毁等
+                pass
 
 
     # ---------- 标签页③：单色仪与光路（原「单色仪配置」+「仪器校准」合并） ----------
@@ -3359,12 +4122,14 @@ class App:
                 pass
         self.var_exit.trace_add('write', lambda *a: self.update_exit_calc())
         # ★ 2026-10-21（P2）：登记时间戳缓存此刻可能还是空的（若本页构建早于
-        #   「采集模式」页的 _sync_hv_mode），先读一次盘 ——
+        #   「工作模式」页的 _sync_hv_mode），先读一次盘 ——
         #   否则 lbl_exit_calc 的"上次登记 …"在头 100 ms 内显示不出来。
         self._refresh_reg_ts()
         self.update_exit_calc()
 
-        # 光路与校准：三个动作 + 说明
+        # ★ 2026-10-23：汞灯特征峰快检 —— 放在「光路与校准」里，与波长标定
+        #   挨着（都是"拿 Hg 标准灯验仪器"），但**单独一行**：本页这几行已经
+        #   各挤了 3~4 个控件，再并进去 1366×768 上尾巴会被切。
         cal = tk.LabelFrame(box, text=' 光路与校准 ', bg=C_BG, font=F_EMPH_B)
         cal.pack(fill='x', pady=(0, 4))
         r_mon = tk.Frame(cal, bg=C_BG)
@@ -3394,6 +4159,88 @@ class App:
                                         command=self.do_setup_mono, font=F_BTN_PRIMARY, bg=C_CARD)
         self.btn_setup_mono.pack(side='left', padx=(0, 6))
         self._reg_busy_btn(self.btn_setup_mono)
+        # ---- 汞灯特征峰快检（★ 2026-10-23）----
+        # 四档预设：线越多越慢（跨 575 nm 分界还要换一次光栅，+60 s）。
+        # 默认 4 线 ≈ 3 分钟 —— "快检"要真的快，全谱扫 3.5 小时不能每次都跑。
+        r_hg = tk.Frame(cal, bg=C_BG)
+        r_hg.pack(fill='x', padx=8, pady=(4, 0))
+        tk.Label(r_hg, text=u'汞灯特征峰快检',
+                 bg=C_BG, fg=sem_fg('reg'), font=sem_font('reg')).pack(
+            side='left', padx=(0, 8))
+        self.btn_hgcheck = tk.Button(r_hg, text=u'▶ 执行快检',
+                                     command=self.do_hgcheck,
+                                     font=F_BTN_PRIMARY, bg=C_CARD,
+                                     activebackground=C_HOVER)
+        self.btn_hgcheck.pack(side='right')
+        self._reg_busy_btn(self.btn_hgcheck)
+        tk.Label(r_hg, text=u'扫特征峰出宽度/强度/信噪比，判断光路是否正常',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='right')
+        # ---- 线组四档（★ 2026-10-23 改成单选组，不再用下拉框）----
+        #   为什么换掉下拉框：Combobox 只能显示一个短标签，宽度一压就截断，
+        #   "红外扩展·Ar" 和 "4 线·UV→可见" 长得完全不一样 ⇒ 选项之间看不出
+        #   包含关系，也看不到每档到底扫哪几条线。fun 明确要求
+        #   「为每个选项明确列出对应的谱线条目、避免只显示部分内容、
+        #   各选项样式一致」。
+        #   改成 Radiobutton 组：四个选项的排版/图标/选中态天然统一，
+        #   每行右侧固定列出该档的全部谱线波长，下面再逐条给名称与用途。
+        #
+        #   第四档「红外扩展·Ar」是 Ar 线不是 Hg 线 ——
+        #   ① Hg 红外强线 1013.98 撞两道墙：PMT(R928) 响应截止 ≈900 nm，
+        #      且 253.65×4 = 1014.61 与它只差 0.63 nm（无阶次滤光片分不清）；
+        #   ② 这盏是汞氩混合灯，763~841 nm 有 4 条实测 12~23σ 的 Ar 线可用；
+        #   ③ 价值在覆盖光栅 2 的闪耀区（850 nm）与 PMT 长波响应 ——
+        #      这是前三个 Hg 档（≤579 nm）完全没验的维度。
+        #   选线口径见 sp_peaks.AR_LINES 注释。
+        self._HG_PRESETS = (
+            {'key': 'hg4', 'label': u'4 线 · UV→可见', 'group': 'hg',
+             'lines': (u'253.652', u'365.015', u'435.833', u'546.074'),
+             'note': u'UV→可见全走一遍，全程不换光栅',
+             'mins': u'约 3 分钟'},
+            {'key': 'hg6', 'label': u'6 线 · 加密', 'group': 'hg',
+             'lines': (u'253.652', u'313.155', u'365.015', u'404.656',
+                       u'435.833', u'546.074'),
+             'note': u'在 4 线基础上加密 UV 段（多 313.16 / 404.66）',
+             'mins': u'约 4.5 分钟'},
+            {'key': 'hg8', 'label': u'8 线 · 含红光', 'group': 'hg',
+             'lines': (u'253.652', u'313.155', u'365.015', u'404.656',
+                       u'435.833', u'546.074', u'576.960', u'579.066'),
+             'note': u'再加红光双线 576.96/579.07（分不开 ⇒ 分辨率不够）',
+             'mins': u'约 7 分钟'},
+            {'key': 'ar4', 'label': u'红外扩展 · Ar', 'group': 'ar',
+             'lines': (u'763.511', u'794.818', u'811.531', u'840.821'),
+             'note': u'验光栅 2 闪耀区(850 nm) + PMT 长波响应；'
+                     u'Ar 线只在汞氩混合灯里有',
+             'mins': u'约 5 分钟'},
+        )
+        self._hg_preset_by_key = dict((p['key'], p) for p in self._HG_PRESETS)
+        self._hg_var = tk.StringVar(value='hg4')
+        f_opts = tk.LabelFrame(r_hg, text=u' 参考线组 ', bg=C_BG,
+                                font=F_EMPH_B)
+        f_opts.pack(fill='x', pady=(4, 0))
+        for _i, _p in enumerate(self._HG_PRESETS):
+            _rb = tk.Radiobutton(
+                f_opts, text=_p['label'], value=_p['key'],
+                variable=self._hg_var, command=self._on_hg_preset,
+                bg=C_BG, fg=sem_fg('reg'), font=sem_font('reg'),
+                activebackground=C_BG, activeforeground=sem_fg('reg'),
+                indicatoron=True, anchor='w')
+            _rb.grid(row=_i, column=0, sticky='w', padx=(6, 4), pady=1)
+            _rb._hg_key = _p['key']            # noqa: SLF001 （给测试/事件用）
+            tk.Label(f_opts, text=self._hg_preset_summary(_p),
+                     bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+                     anchor='w').grid(row=_i, column=1, sticky='w',
+                                      padx=(0, 6))
+        # ---- 当前档位明细（逐条列出名称与配置 + 即将下发的指令）----
+        f_det = tk.LabelFrame(r_hg, text=u' 当前档位 ', bg=C_BG, font=F_EMPH_B)
+        f_det.pack(fill='x', pady=(4, 0))
+        self.txt_hg_detail = tk.Text(
+            f_det, height=6, wrap='none',
+            font=sem_font('readout'), fg=sem_fg('readout'),
+            bg=C_CARD, bd=0, highlightthickness=0,
+            insertwidth=0, state='disabled')
+        self.txt_hg_detail.pack(fill='x', padx=4, pady=3)
+        self._on_hg_preset()             # 初始化明细
         tk.Label(cal, text='基线测量在各扫描页内。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(anchor='w', padx=8, pady=(2, 0))
         tk.Label(cal, text='会设入缝 10 µm、出口摆镜位置 1（有电机声响属正常）；不碰 SR430。',
@@ -3421,6 +4268,16 @@ class App:
         self.lbl_mon_export = tk.Label(re_, text='监测停止后可导出', bg=C_BG,
                                        fg=sem_fg('note'), font=sem_font('note'))
         self.lbl_mon_export.pack(side='left', padx=(6, 0))
+        # ★ 2026-10-22 P3：监测页接入「导出全套」（src='mon'：监测没有
+        #   落盘主文件，三件用 mon_rows 现场生成；stem 跟后端回报的
+        #   _mon_csv，与后端原始记录同 stem 成组）。停止即导由人自己点 ——
+        #   监测是连续过程，"什么时候算一段"只有操作者知道。
+        re2 = tk.Frame(ef, bg=C_BG)
+        re2.pack(fill='x', padx=8, pady=(0, 5))
+        tk.Button(re2, text=u'导出全套',
+                  command=lambda: self.do_export_bundle('mon'),
+                  font=F_BTN, bg=C_PRIMARY, fg=C_ON_PRIMARY,
+                  activebackground=C_PRIMARY_DOWN).pack(side='left')
 
     # ---------- 右栏：日志 ----------
     def _build_log(self, parent):
@@ -3681,7 +4538,7 @@ class App:
         r2.pack(fill='x', pady=1)
         tk.Label(r2, text='AUX2', bg=C_BG, width=6, anchor='w',
                  font=F_BODY_B).pack(side='left', padx=(6, 4))
-        tk.Label(r2, text='PMT 高压控制（HV = −AUX2 × 138.1）', bg=C_BG,
+        tk.Label(r2, text='PMT 高压（×138.1）', bg=C_BG,
                  font=F_BODY).pack(side='left')
         # ① readout：AUX2 读回值 + 算出高压，都是仪器给的 ⇒ 等宽 + 凹陷
         self.lbl_aux2 = tk.Label(r2, text='—', bg=C_CARD, width=22, anchor='center',
@@ -3772,7 +4629,7 @@ class App:
 
         ★ 2026-10-20：`local=True`（面板手动增压）时**不能按 AUX2 判工作点** ——
           那时 hv 是登记值而非实测，判"未开/偏离"都会是假结论。改为只报登记值
-          并提示"面板拧过请到采集模式页改"。
+          并提示"面板拧过请到工作模式页改"。
 
         ★ 2026-10-21：口径已收敛到 `sp_uistate.render_hv_mode_region` ——
           这里只负责"把新读到的事实存进快照，然后触发一次渲染"。
@@ -3920,7 +4777,7 @@ class App:
             self._mon_pending = False
             self._mon_ui(False)
             self._log('★ 光路监测期间与常驻服务失联：监测已停止，已采到的点仍在 '
-                      'gui_monitor_*.csv 里。', 'err')
+                      '监测 CSV（monitor_*.csv）里。', 'err')
         if self.aux_task:
             self._log('★ %s 期间与常驻服务失联：该任务已中断，结局未知。'
                       % self.aux_task, 'err')
@@ -3976,7 +4833,10 @@ class App:
             #   幂等 + 状态翻转才动手，所以放在这里最省心：任何任务开始/结束都不用
             #   记着去改按钮（那种写法一定会漏），见 _apply_busy_ui。
             self._apply_busy_ui()
-            # ★ 2026-10-21：同一套机制推广到「高压 + 采集模式」区 ——
+            # ★ 2026-10-22（S2）：底部运行中控制三按钮的态与文案（同一套轮询机制，
+            #   见 _apply_task_controls；迁移表在方案 3.2）。
+            self._apply_task_controls()
+            # ★ 2026-10-21：同一套机制推广到「高压 + 工作模式」区 ——
             #   快照 → 渲染表 → 差异缓存，所以放这里最省心：任何事件改了事实，
             #   界面都会自己跟上，不用记着在哪个分支补一句刷新。见 _render_hv_region。
             self._render_hv_region()
@@ -4003,6 +4863,36 @@ class App:
                 self.root.after(120, self._drain)
             except tk.TclError:
                 pass
+
+    def _on_callback_exception(self, exc, val, tb):
+        """tkinter 回调异常兜底（★ 2026-10-23）。
+
+        pythonw.exe 启动时没有 stderr ⇒ tkinter 默认的"打到 stderr"等于
+        蒸发 ⇒ 界面表现"点了没反应"、日志零记录。这里把异常写进界面
+        日志 + 诊断日志 + 弹窗，三处都留痕。
+        """
+        import traceback as _tb_mod
+        try:
+            _txt = ''.join(_tb_mod.format_exception(exc, val, tb))
+        except Exception:                           # noqa: BLE001
+            _txt = '%r: %r' % (exc, val)
+        _tail = _txt.strip().splitlines()[-1] if _txt.strip() else repr(val)
+        try:
+            self._log(u'界面回调异常：%s（详见诊断日志）' % _tail, 'err')
+        except Exception:                           # noqa: BLE001
+            pass
+        try:
+            if sp_log is not None:
+                sp_log.write('gui', '===== 回调异常 =====\n%s' % _txt)
+        except Exception:                           # noqa: BLE001
+            pass
+        try:
+            from tkinter import messagebox as _mb
+            _mb.showerror(u'界面回调异常',
+                          u'刚才的操作没能完成：\n\n%s\n\n'
+                          u'（已记入日志/日志/gui_*.log）' % _tail)
+        except Exception:                           # noqa: BLE001
+            pass
 
     def _session_log(self, ev):
         """把后端事件追加到诊断日志（<根>/日志/gui_YYYYMMDD.log，诊断用）
@@ -4045,6 +4935,9 @@ class App:
         'baseline': '_ev_baseline',
         'baseline_scan': '_ev_baseline_scan',
         'wlcal': '_ev_wlcal',
+        # ★ 2026-10-23：汞灯特征峰快检（未登记的事件一律静默忽略，
+        #   用例 45 会拿后端 emit 的集合来对账这张表）。
+        'hgcheck': '_ev_hgcheck',
         'status': '_ev_status',
         'cmd_end': '_ev_cmd_end',
         'mono': '_ev_mono',
@@ -4136,6 +5029,12 @@ class App:
         on = bool(ev.get('on'))
         self._mon_pending = False
         if on:
+            # ★ 2026-10-22：收下后端本次监测的原始 CSV 路径，取 stem 供
+            #   「导出全套」与它同 stem（GUI 三件与后端记录天然成组）。
+            #   幂等确认（on=True 重复到达）也要重新收 —— 早退发生在下面，
+            #   这里先收不会漏；老后端不带 csv 字段时置 None，导出侧走拼名退化。
+            self._mon_csv = (os.path.splitext(ev['csv'])[0]
+                             if ev.get('csv') else None)
             if not self.monitoring:
                 self.monitoring = True
                 self._mon_ui(True)
@@ -4300,12 +5199,13 @@ class App:
     def _ev_scan_paused(self, ev):
         """后端确认已暂停"""
         # ★ 2026-10-07：后端确认已停在某个点之前（按钮态以本地点击为准，这里只更新状态行）
+        # ★ 2026-10-22（S2）：按钮（文案+置灰）已移到底部 _apply_task_controls ——
+        #   这里只写状态行 + 兜底切 scan_paused 标志，**不碰任何按钮**。
         pos = ev.get('pos') or ''
         self.var_scan_state.set('已暂停于 %s ｜ 仪器不动、数据不丢，可「继续」或「中止」' % pos)
-        self._log('扫描已暂停：%s（可点「继续」接着跑）' % pos, 'warn')
+        self._log('扫描已暂停：%s（可点底部「继续」接着跑）' % pos, 'warn')
         if not self.scan_paused:      # 后端先于界面切态时兜底
             self.scan_paused = True
-            self.btn_scan_pause.config(text='继续')
 
     def _ev_scan_resumed(self, ev):
         """后端确认已继续"""
@@ -4313,14 +5213,16 @@ class App:
         self._log('扫描已继续', 'scan')
         if self.scan_paused:
             self.scan_paused = False
-            self.btn_scan_pause.config(text='暂停')
 
     def _ev_scan_done(self, ev):
         """波长扫描结束"""
         self.scan_active = False
         self._scan_busy(False)
         self.scan_state.file = ev.get('file')
-        self.scan_state.meta = dict(ev)
+        # ★ 2026-10-23：scan_done 事件 10-23 起自带 start/stop/step/nrec/bwth；
+        #   这里再过一遍 _meta_from_done 只为**老后端 / 老数据**兜底（缺的才补，
+        #   已有的不会被覆盖）。摘要从此不会再出现「步长 0 nm / BWTH 未记录」。
+        self.scan_state.meta = self._meta_from_done(dict(ev), ev.get('file'))
         # ★ 2026-10-07：把单色仪真实波长同步回「单色仪与光路」页的输入框。
         #   那个框是可编辑字段，扫描不会自动改它 —— 以前扫完 700 nm 它还显示 500 nm，
         #   导致时间扫描页「用当前波长」拿到过期值。
@@ -4387,6 +5289,18 @@ class App:
         self._exp_flash_scan = ''
         self._render_export_region()
         self._curve_redraw('scan')
+        # ★ 2026-10-22（方案 6.2）：完成后自动导出 B 层三件（默认开；勾选在
+        #   扫描页导出区，状态存 gui_prefs.json）。只导"完整跑完"的 ——
+        #   中止/终止的数据不完整，导了反而是误导（中止后续扫的那份会有
+        #   真正的完成事件，到时一样会触发）。
+        #   silent 模式：不弹窗、不抢焦点，任何失败只写日志 —— 绝不能打断
+        #   上面的状态推进；外层再兜一层 try 是防 stem 定位出意外。
+        try:
+            if (self.var_auto_export.get() and not ev.get('aborted')
+                    and not ev.get('terminated')):
+                self.do_export_bundle('scan', silent=True)
+        except Exception as e:                     # noqa: BLE001
+            self._log(u'⚠ 自动导出异常（不影响本次扫描结果）：%r' % (e,), 'warn')
 
     def _ev_tscan_done(self, ev):
         """时间扫描结束"""
@@ -4485,6 +5399,136 @@ class App:
                             '「扣扫描基线」，扫描就会按波长逐点扣减。'
                             % (ev['n'], ev['wl_min'], ev['wl_max'], ev['mean']))
 
+    def _ev_hgcheck(self, ev):
+        """汞灯特征峰快检结果（★ 2026-10-23）
+
+        ★ 结果与界面**同一份口径**：指标全部由后端 sp_peaks 算好随事件带来，
+          界面只负责排版 —— 不在这里重算一遍（重算必有两份口径，迟早对不上）。
+        ★ 单独开一个窗口而不是塞进日志：这张表要拿去贴实验记录本，
+          日志里会混进时间戳和别的事件，不适合直接抄。
+        """
+        self.aux_task = None
+        self._prog_reset()
+        _good = not ev.get('detail') and not ev.get('pre')
+        _v = ev.get('verdict') or u'（无结论）'
+        self._log(u'汞灯特征峰快检：%s' % _v, 'ok' if _good else 'issue')
+        for _d in (ev.get('detail') or []):
+            self._log(u'    · %s' % _d, 'warn')
+        for _p in (ev.get('pre') or []):
+            self._log(u'    · 前置条件 %s' % _p, 'warn')
+        if ev.get('file'):
+            self._log(u'快检数据：%s' % ev['file'], 'scan')
+        if ev.get('report'):
+            self._log(u'快检报告：%s（与数据同目录）' % ev['report'], 'scan')
+        self._show_hgcheck(ev)
+
+    def _show_hgcheck(self, ev):
+        """快检结果窗口（表格 + 结论，等宽字体，可直接复制去记录本）。"""
+        _f = lambda v, fmt=u'%s', na=u'—': (
+            fmt % v) if v is not None else na      # noqa: E731
+        _L = []
+        _L.append(u'汞灯特征峰快检　%s' % (ev.get('verdict') or u''))
+        _L.append(u'生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'))
+        _L.append(u'')
+        _L.append(u'%-11s %9s %8s %8s %8s %11s %8s %9s'
+                  % (u'标称 nm', u'实测 nm', u'偏差 nm', u'FWHM', u'等效光阑',
+                     u'净高 cps', u'SNR', u'显著性'))
+        _L.append(u'-' * 82)
+        _ar_noted = False
+        for m in (ev.get('lines') or []):
+            _L.append(u'%-11.2f %9s %8s %8s %8s %11s %8s %9s'
+                      % (m.get('nominal') or 0.0,
+                         _f(m.get('peak_nm'), u'%.3f'),
+                         _f(m.get('delta'), u'%+0.3f'),
+                         _f(m.get('fwhm_nm'), u'%.3f'),
+                         _f(m.get('slit_um'), u'%.0f µm'),
+                         _f(m.get('net'), u'%.0f'),
+                         _f(m.get('snr'), u'%.0f'),
+                         _f(m.get('signif'), u'%.0fσ')))
+            for s in (m.get('issues') or []):
+                _L.append(u'      ⚠ ' + s)
+            if m.get('order'):
+                _L.append(u'      ⓘ ' + m['order'])
+            # ★ 2026-10-23：红外段参考线是 Ar I，不是 Hg —— 标称列不敢加后缀
+            #   （会破等宽对齐），在这里补一条一次性说明。
+            if m.get('band') == 'nir' and not _ar_noted:
+                _ar_noted = True
+                _L.append(u'      ⓘ 以上近红外段参考线为 Ar I，只在汞氩混合灯里'
+                          u'存在；纯汞灯下未检出不算光路故障。')
+                _L.append(u'        PMT(R928) 在此只剩 1~3% 灵敏度 ⇒ 强度只与'
+                          u'同灯同时段比，不与紫外/可见段比。')
+                _L.append(u'        本段鬼峰多（如 435.83×2 → 871.7 nm），'
+                          u'另见的强峰先查阶次再当谱线。')
+        _L.append(u'')
+        if ev.get('pre'):
+            _L.append(u'前置条件（不满足也没拦，结果按"这一项不可信"读）：')
+            for p in ev['pre']:
+                _L.append(u'  ⚠ ' + p)
+            _L.append(u'')
+        if ev.get('detail'):
+            _L.append(u'不达标项：')
+            for d in ev['detail']:
+                _L.append(u'  · ' + d)
+            _L.append(u'')
+        _L.append(u'口径：σ = √(cps/窗口)（泊松）；'
+                  u'显著性 = 净峰高/σ（峰是不是真的）；'
+                  u'SNR = 净峰高/本底（比背景亮多少倍）。')
+        _L.append(u'      等效光阑 = FWHM ÷ 倒线色散 → µm，'
+                  u'它不等于出口缝的物理宽度，只便于横向比较。')
+        _L.append(u'      峰位不确定度 = 半步长 ±%.3f nm。' % (ev.get('step', 0) / 2.0))
+        if ev.get('file'):
+            _L.append(u'')
+            _L.append(u'数据 %s' % ev['file'])
+        if ev.get('report'):
+            _L.append(u'报告 %s（与数据同目录，纯文本可直接贴记录本）' % ev['report'])
+
+        win = tk.Toplevel(self.root)
+        win.title(u'汞灯特征峰快检')
+        win.configure(bg=C_BG)
+        try:
+            win.transient(self.root)
+        except Exception:                           # noqa: BLE001
+            pass
+        _good = not ev.get('detail') and not ev.get('pre')
+        # 结论一眼可见：整块结论色 = 结果好坏（与日志色系一致：绿 ok / 红 err）
+        tk.Label(win, text=ev.get('verdict') or u'',
+                 bg=C_CARD, fg=(C_OK if _good else C_ERR),
+                 font=F_BODY_B, wraplength=760, justify='left',
+                 bd=1, relief='solid').pack(fill='x', padx=10, pady=(10, 6))
+        body = tk.Frame(win, bg=C_BG)
+        body.pack(fill='both', expand=True, padx=10)
+        txt = tk.Text(body, width=96, height=22, font=F_MONO, bg=C_CARD,
+                      fg=C_TEXT, relief='solid', bd=1, wrap='none')
+        sb = ttk.Scrollbar(body, command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        txt.pack(side='left', fill='both', expand=True)
+        txt.insert('1.0', u'\n'.join(_L))
+        txt.configure(state='disabled')
+        _bar = tk.Frame(win, bg=C_BG)
+        _bar.pack(fill='x', padx=10, pady=(6, 10))
+        tk.Button(_bar, text=u'复制全文', font=F_BTN, bg=C_CARD,
+                  activebackground=C_HOVER,
+                  command=lambda: self._copy_text(u'\n'.join(_L))).pack(
+                      side='left')
+        tk.Button(_bar, text=u'关闭', font=F_BTN, bg=C_CARD,
+                  activebackground=C_HOVER,
+                  command=win.destroy).pack(side='right')
+        win.geometry('820x520')
+        try:
+            win.lift()
+        except Exception:                           # noqa: BLE001
+            pass
+
+    def _copy_text(self, s):
+        """把文本放进剪贴板（失败只提示，不炸）。"""
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(s)
+            self._log(u'快检报告已复制到剪贴板', 'ok')
+        except Exception as e:                      # noqa: BLE001
+            self._log(u'复制失败：%r（可手动选中复制）' % (e,), 'warn')
+
     def _ev_wlcal(self, ev):
         """波长标定结果"""
         self.aux_task = None
@@ -4509,7 +5553,10 @@ class App:
         self._stat_sr430 = bool(ev.get('sr430'))
         self._stat_sham = bool(ev.get('sham'))
         self._stat_sham_err = '' if ev.get('sham') else (ev.get('sham_err') or '')
-        self._sr_hv = ev.get('hv', 0)
+        # ★ 2026-10-22：hv 可能是 None（AUX2? 读失败）—— 原样存，不再默认 0；
+        #   hv_known 置位表示"后端报告过高压状态"（读失败也是报告）。
+        self._sr_hv = ev.get('hv')
+        self._sr_hv_known = True
         self._render_link_region()
         # 连上后自动读一次 SR430 配置，让面板直接显示真实值（只做一次）
         if ev['sr430'] and not self.sr_shown and not self.closing:
@@ -4584,10 +5631,12 @@ class App:
                 pass
             self.var_tscan_state.set('后端已结束这条命令，但没有回报完成事件 → 界面已复位')
             self._log('★ 后端结束了时间扫描命令却没有完成事件 → 界面已复位。', 'warn')
-        elif head in ('darkbase', 'darkscan', 'wlcal') and self.aux_task:
+        elif head in ('darkbase', 'darkscan', 'wlcal', 'hgcheck') and self.aux_task:
             # ★ 2026-10-09：辅助任务（暗本底基线 / 暗本底扫描 / 波长标定）同样会
             #   在前置条件不满足时**只打日志就 return**，不发 *_done 事件。
             #   界面若不复位，就会一直以为"正在测暗本底"，而且挡住后续所有启动。
+            # ★ 2026-10-23 加 'hgcheck'：特征峰快检同样会在"监测在跑 / 仪器不在线 /
+            #   参数格式错"时直接 return，那时一个事件都不会发过来。
             name = self.aux_task
             self.aux_task = None
             self._prog_reset()
@@ -4924,6 +5973,103 @@ class App:
             cmd += ',hv_manual=%g' % hvm
         self.send(cmd)
 
+    def _hg_preset_summary(self, p):
+        """单选组右侧那行摘要：档名之外的"扫哪几条"一览。
+
+        ★ 2026-10-23 fun 要求：每个选项都要**明确列出对应的谱线条目**，
+        不能只显示一个短标签让人猜。所以这一行把该档全部波长都写出来。
+        """
+        _ls = [s for s in (p.get('lines') or ()) if s]
+        _grp = u'Ar I' if (p.get('group') == 'ar') else u'Hg I'
+        return u'%-4s  %s nm　（%d 条，%s）' % (
+            _grp, u' / '.join(_ls), len(_ls), p.get('mins') or u'')
+
+    def _on_hg_preset(self):
+        """单选组切换 → 刷新明细区（逐条清单 + 将要下发的指令）。"""
+        _p = self._hg_preset_by_key.get(self._hg_var.get())
+        if not _p:
+            return
+        try:
+            _txt = hgcheck_preset_detail(_p)
+        except Exception as e:                   # noqa: BLE001
+            _txt = u'档位明细渲染失败：%r' % e
+        try:
+            self.txt_hg_detail.configure(state='normal')
+            self.txt_hg_detail.delete('1.0', 'end')
+            self.txt_hg_detail.insert('1.0', _txt)
+            self.txt_hg_detail.configure(state='disabled')
+        except Exception:                       # noqa: BLE001
+            pass
+        # 按钮文案随档位走（执行对象一目了然）
+        try:
+            _n = len(_p.get('lines') or ())
+            _what = u'Ar 线' if _p.get('group') == 'ar' else u'Hg 线'
+            self.btn_hgcheck.configure(
+                text=u'▶ 执行快检（%d 条 %s）' % (_n, _what))
+        except Exception:                       # noqa: BLE001
+            pass
+
+    # ---------- 汞灯特征峰快检（★ 2026-10-23）----------
+    # 与「波长标定」的分工：标定 = 只扫 1 条线、求 Δ 并把修正写回仪器行为；
+    # 快检 = 扫若干条线、逐条出"峰位/宽度/强度/信噪比"，**不改任何配置**。
+    # 用途是光路调试：灯亮不亮、进光被没被挡、缝宽合不合适、波长准不准，
+    # 一次快检（3~7 分钟）全说出来，不用先花 3.5 小时扫全谱才能发现光路是歪的。
+    def do_hgcheck(self):
+        busy, who = self._instr_busy()
+        if busy:
+            self._log(u'仪器正忙（%s）—— 等它结束再做特征峰快检' % who, 'warn')
+            return
+        # ★ 2026-10-23：档位从单选组读（原来是从下拉框读）。
+        #   读不到就**明确报错**，不再静默回落第 0 档 —— 静默回落会让人
+        #   以为扫的是自己选的那档，其实扫的是别的（fun 报的"点了没反应"
+        #   背后就有这条兜底在掩盖问题）。
+        _key = self._hg_var.get()
+        _p = self._hg_preset_by_key.get(_key)
+        if not _p:
+            self._log(u'没取到参考线组（键=%r）—— 请重新选一次' % _key, 'err')
+            return
+        _lines = ','.join(_p['lines'])
+        _preset = _p['label']
+        _group = _p.get('group') or 'hg'
+        _n = len(_p['lines'])
+        # 红外档全在 >700 nm ⇒ 必切一次光栅（575 nm 分界）；Hg 8 线档同理
+        _gr = (u'8 线要换一次光栅' if _n >= 8 else u'不换光栅')
+        if _group == 'ar':
+            _gr = u'全在近红外，换一次光栅 2'
+        _ar_note = u''
+        if _group == 'ar':
+            _ar_note = (
+                u'\n⚠ 本档参考线是「氩线（Ar I）」，不是汞线：\n'
+                u'· 只在汞氩混合灯里存在 —— 纯汞灯下这 %d 条测不到属正常，\n'
+                u'  总判定不会因此报"光路异常"；\n'
+                u'· 验的是光栅 2 闪耀区（850 nm）+ PMT 长波响应，\n'
+                u'  强度只能与同灯同时段比（R928 在此只剩 1~3%% 灵敏度）；\n'
+                u'· 红外段鬼峰多，另见的强峰先查阶次再当谱线。\n' % _n)
+        if not messagebox.askokcancel(
+                u'汞灯特征峰快检',
+                u'将逐条扫描 %d 条特征线（%s），给出每条线的\n'
+                u'  峰位 / FWHM 宽度 / 等效光阑 / 强度 / 信噪比 / 显著性，\n'
+                u'  最后给一句"光路是否正常"。\n\n'
+                u'开始前请确认：\n'
+                u'· Hg 标准灯已稳定点亮、收光端对准\n'
+                u'· 入口缝 10 µm、出口摆镜位 1、光栅按波长自动换\n'
+                u'· 高压已在 −1000 V 左右（不够也能跑，但强度不可作定量）\n'
+                u'%s\n'
+                u'预计 3~7 分钟（%s）。继续？' % (_n, _preset, _ar_note, _gr)):
+            return
+        ok, hvm = self._ask_hv_manual(u'本次特征峰快检')
+        if not ok:
+            return
+        self._prog_reset(clear_text=False)
+        self.aux_task = u'汞灯特征峰快检'
+        # ★ 2026-10-23：lines 之间用**分号**。逗号会被 parse_kv 当 kv 分隔符
+        #   吃掉后面的线（真机实测：命令写 8 条只扫 1 条，且无任何报错）。
+        #   worker 的 parse_kv_listy 对两种写法都容忍，这里发分号图个稳。
+        _cmd = hgcheck_cmd(_lines, hv_manual=hvm)
+        self._log(u'特征峰快检：%s（%d 条）→ %s'
+                  % (_preset, _n, _cmd), 'scan')
+        self.send(_cmd)
+
     def do_darkbase(self):
         # ★ 2026-10-09：独占仪器的动作，先过统一门禁（原来一个检查都没有）
         busy, who = self._instr_busy()
@@ -5003,6 +6149,7 @@ class App:
             self.samples = []
             self.mon_rows = []
             self._mon_wl = None
+            self._mon_csv = None         # 等本次 mon:start 回报新 stem
             self.last_elapsed = None        # 时间计数与采样间隔按"每次监测"重新计
             self.intervals = []
             # 曲线也按"每次监测"重新计（停止时不清，供停止后导出；这里清是防止

@@ -147,9 +147,16 @@ def main():
     # ⑥ 界面文案里不得有 Markdown 记号（2026-10-09 新增）
     #    为什么单列一条：这类"记号"在源码里看着很自然，编辑器还会高亮，
     #    但 tk / Text / messagebox **都不渲染 Markdown** —— 现场看到的是两颗星号。
+    #    ★ 2026-10-22 豁免名单：这些文件的字符串是**写给 Markdown 报告**的
+    #      （落盘 .md，`**` 就是加粗语法，刻意为之），从不进 tk/Text/
+    #      messagebox ⇒ 不算界面文案。新增"写 markdown 报告的脚本"往里登记；
+    #      除此之外，一律不许有 `**`。
+    MD_REPORT_WRITERS = ('py32/scan_guard.py',)
     ui_files = [GUI]
     for p in sorted(ROOT.glob('*.py')) + sorted((ROOT / 'py32').glob('*.py')):
         if p in ui_files or p == STYLE:
+            continue
+        if str(p.relative_to(ROOT)).replace('\\', '/') in MD_REPORT_WRITERS:
             continue
         ui_files.append(p)
     md_hits = []

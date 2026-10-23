@@ -43,6 +43,7 @@ ROOT_PY = [
 PY32_PY = [
     'sp_paths.py', 'sp_worker.py', 'sp_lock.py',
     'sp_bins.py',             # 1024-bin 读数唯一实现（三程序共用）
+    'sp_peaks.py',            # 谱线峰值指标唯一实现（2026-10-23；快检与波长标定共用）
     'spectro_daemon.py', 'spectro_console.py', 'sp_client.py',
     'sp_daemon_stop.py', 'sp_check.py', 'sp_wavelength_cal.py',
     'sham_probe.py', 'ftdi_kick.py',
@@ -59,6 +60,7 @@ TOOLS_PY = [
     'pe_imports.py',            # 读 PE 导入表：现场判断"缺哪个系统 DLL"
     'check_dist_drift.py',      # 现场自校验：包内文件有没有被手改过
     'check_curve_text.py',      # 曲线刻度/文字几何回归（直接 import 真实 sp_gui）
+    'check_pct_format.py',      # 裸 % 静态检查（★ 2026-10-23 真机静默故障的根因）
     'audit_silent_except.py',   # 把所有 except: pass 列出来（不给结论，供人判断）
 ]
 

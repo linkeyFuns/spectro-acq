@@ -29,6 +29,7 @@ import sp_lock  # noqa: E402  单实例锁：同一台仪器只能被一个程�
 import sp_optics  # noqa: E402  人工登记项（SDK 读不到的，如出口手动狭缝）
 import wl_cal  # noqa: E402  波长标定修正表（Hg-Ar 五点实测；设 W → 设 W−Δ）
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（三个程序共用，见该文件头注释）
+import sp_peaks  # noqa: E402  谱线峰值指标的唯一实现（纯函数，见该文件头注释）
 import sp_log  # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
 DLL_DIR = sp_paths.DLL_DIR        # 三级回退：环境变量 → <根>/dll → 开发工作区旧位置
 SNAP_DIR = sp_paths.SNAP_DIR
@@ -865,11 +866,13 @@ class Worker:
         emit({'t': 'scan_paused', 'i': self._pause_i, 'n': self._pause_n,
               'nm': self._pause_nm, 'pos': self._pause_pos})
 
-    def start_keepalive(self, interval=60):
-        """心跳保活：定期做一次廉价查询，让单色仪保持"清醒"。
+    def start_keepalive(self, interval=20):
+        """心跳保活 + 掉线判据：定期廉价查询，让单色仪保持"清醒"，并盯着两台设备在不在。
 
-        为什么需要：设备空置一段时间会进入低功耗/挂起，再访问可能等 30 秒甚至卡住。
-        实测它是 USB 设备且 SDK 句柄不释放时最稳，因此连接建立后持续轻触它。
+        ★ 2026-10-22（fun 现场报"好几次仪器关了但状态显示在线"）：
+          interval 60→20 s、连续失败阈值 3→2 —— 发现时间从 60~180 s 降到
+          20~40 s。代价：每 20 s 一次毫秒级 *IDN? / GetWavelength（设备不在
+          时各等约 1 s 超时），对采集无打扰（采集期间本来就整轮让路）。
         """
         if self.keepalive_th and self.keepalive_th.is_alive():
             return
@@ -900,7 +903,7 @@ class Worker:
                         rc = -1
                     if rc != SHAMROCK_OK:
                         fail_s += 1
-                        if fail_s >= 3:
+                        if fail_s >= 2:
                             emit({'t': 'issue', 'msg': '单色仪保活失败（连续 %d 次）→ 建议点'
                                                        '"连接/重连"，或运行 fix_mono_usb_admin.bat'
                                                        % fail_s})
@@ -927,7 +930,7 @@ class Worker:
                 #   一旦连上，SR430 后来掉电 / 关机 / 被拔掉 GPIB 线，gpib_ok
                 #   **永远是 True**，界面顶部「● SR430 已连接」就一直绿着。
                 #   （fun 2026-10-09 现场报的"关掉仪器，状态栏还显示已连接"就是这条。）
-                #   ⇒ 这里对称补上：连续 3 次问不到 *IDN? 判掉线，并当场补推 status。
+                #   ⇒ 这里对称补上：连续 2 次问不到 *IDN? 判掉线，并当场补推 status。
                 #   ⚠ 用短超时（TMO=10 ≈ 1 s）：设备不在时 ibtmo 会等到超时才返回，
                 #     不能让探活自己把心跳线程卡住。
                 if self.gpib_ok and self.g is not None:
@@ -939,7 +942,7 @@ class Worker:
                         idn = None
                     if not (idn and idn.strip()):
                         fail_g += 1
-                        if fail_g >= 3:
+                        if fail_g >= 2:
                             emit({'t': 'issue', 'msg': 'SR430 探活连续 %d 次无响应 → '
                                                        '已判为「已掉线」（顶部状态已置'
                                                        '"未连接"）。请检查 SR430 电源与 GPIB 线，'
@@ -1258,11 +1261,61 @@ class Worker:
         if self.gpib_ok or self.sham_ok:
             self.start_keepalive()
 
+    def _probe_sr430(self):
+        """SR430 在线探针：一次带短超时的 `*IDN?`，返回 True=在线。
+
+        ★ 2026-10-22 修"仪器关了状态还显示在线"（fun 现场报了好几次）：
+          `gpib_ok` 是**缓存标志**，只在 open_gpib()（主动点"连接/重连"）时
+          更新；采集途中掉电 / 拔 GPIB 线时它永远是 True。而 keepalive 在
+          任务/监测期间整轮让路（不打扰采集）⇒ 那段时间没有任何判据。
+          本方法给"采集失败路径"（监测循环 / 扫描熔断）提供一个**不依赖
+          keepalive 让路**的硬判据。
+        · timeout=10 ≈ 1 s：设备不在时 ibtmo 等到超时才返回，不能长
+        · 拿 io_lock：与其它 GPIB 访问串行
+        · 只问不改：不在线也不 close 句柄（重连由「连接 / 重连」负责）
+        """
+        if not (self.gpib_ok and self.g is not None):
+            return False
+        try:
+            with self.io_lock:
+                self.drain_gpib()
+                idn = self.qy('*IDN?', timeout=10)
+            return bool(idn and idn.strip())
+        except Exception:                     # noqa: BLE001
+            return False
+
+    def _mark_sr430_down(self, where):
+        """判 SR430 掉线：置位 + 当场补推 status（界面灯立刻红）+ 红 issue。
+
+        与 keepalive 的判掉线分支同一套动作（那边是连续 N 次探活失败，
+        这边是采集失败路径的探针确认）—— 口径必须一处定义。
+        """
+        if not self.gpib_ok:
+            return
+        self.gpib_ok = False
+        emit({'t': 'issue',
+              'msg': u'SR430 已判为「已掉线」（%s）：顶部状态已置"未连接"。'
+                     u'请检查 SR430 电源与 GPIB 线，再点"连接 / 重连"。' % where})
+        try:
+            with self.io_lock:
+                self.send_status()
+        except Exception:                     # noqa: BLE001
+            pass
+
     def send_status(self):
-        hv = 0.0
+        hv = None
         if self.gpib_ok:
             a = self.fv('AUX2?')
-            hv = -abs(a) * HV_SCALE if a is not None else 0.0
+            if a is None:
+                # ★ 2026-10-22：AUX2? 读失败时**不能推 0** —— 那会让顶部高压灯
+                #   显示"已归零"（假信息：实际是"未知"，仪器可能刚被关掉）。
+                #   推 None ⇒ GUI 显示"—"；keepalive 的 *IDN? 探针会在 20 s 内
+                #   给出"在线/掉线"的结论。
+                emit({'t': 'issue',
+                      'msg': u'AUX2? 读数失败 → 高压值未知（顶部高压灯显示"—"）；'
+                             u'若仪器已被关闭，走「连接 / 重连」重新建立'})
+            else:
+                hv = -abs(a) * HV_SCALE
         emit({'t': 'status', 'sr430': self.gpib_ok, 'sham': self.sham_ok, 'hv': hv,
               'sham_err': self.sham_err})
 
@@ -2082,7 +2135,17 @@ class Worker:
 
         # 存 CSV（带元数据头）+ JSON 基线文件
         os.makedirs(SNAP_DIR, exist_ok=True)
-        csv_path = unique_path(os.path.join(SNAP_DIR, 'darkbase_%s.csv' % _stamp()))
+        # ★ 2026-10-22：命名规范（方案第五章）——带"当时波长 + 点数"。
+        _wl = None
+        if self.sham_ok:
+            try:
+                _w = ctypes.c_float(0)
+                if self.cif.ShamrockGetWavelength(0, ctypes.byref(_w)) == SHAMROCK_OK:
+                    _wl = round(_w.value, 4)
+            except Exception:
+                _wl = None
+        csv_path = unique_path(os.path.join(
+            SNAP_DIR, sp_paths.darkbase_name(_wl, n=n, st=_stamp()) + '.csv'))
         meta = self._meta_line('暗本底基线')
         _o = io.StringIO()
         _o.write('# %s\n' % meta)
@@ -2318,9 +2381,12 @@ class Worker:
         arch_path = None
         try:
             os.makedirs(SNAP_DIR, exist_ok=True)
-            _sfx = ('_%s' % tag) if tag else ''
+            # ★ 2026-10-22：命名规范（方案第五章）——参数段进文件名；tag 只进
+            #   文件内 # tag= 行（那里才是完整条件的权威），不拼进文件名。
             arch_path = unique_path(os.path.join(
-                SNAP_DIR, 'darkscan%s_%s.csv' % (_sfx, _stamp())))
+                SNAP_DIR, sp_paths.darkscan_name(start, stop, step,
+                                                 bwth=self.bwth,
+                                                 st=_stamp()) + '.csv'))
             _write_csv(arch_path, '归档副本（不受后续 darkscan 影响）')
         except Exception as _e:
             arch_path = None      # ★ 必须清掉：否则下面会照样报"已另存副本"（数据没落盘却报成功）
@@ -2771,18 +2837,13 @@ class Worker:
     # ---------- 波长标定 ----------
     @staticmethod
     def find_peak(wls, counts, bg=0.0):
-        y = [c - bg for c in counts]
-        if len(y) < 3:
-            return None, None, False
-        i = max(range(len(y)), key=lambda k: y[k])
-        if i == 0 or i == len(y) - 1:
-            return wls[i], y[i], False
-        y0, y1, y2 = y[i - 1], y[i], y[i + 1]
-        den = y0 - 2 * y1 + y2
-        if abs(den) < 1e-9:
-            return wls[i], y1, False
-        step = wls[1] - wls[0]
-        return wls[i] + 0.5 * (y0 - y2) / den * step, y1, True
+        """★ 2026-10-23：实现搬到 sp_peaks（纯模块），这里只做转发。
+
+        以前 sp_worker 与 sp_wavelength_cal 各抄一份三点抛物线插值 —— 做
+        「Hg 特征峰快检」时需要它，而快检的指标算法必然与波长标定共用同一套
+        （否则同一个峰在两处算出两个 FWHM，谁都不敢信）。
+        """
+        return sp_peaks.find_peak(wls, counts, bg)
 
     @long_task
     def do_wlcal(self, center=253.65, span=2.0, step=0.1, hv_manual=0.0):
@@ -2900,8 +2961,9 @@ class Worker:
         peak_nm, peak_c, ok = self.find_peak(wls, counts, bg)
         delta = peak_nm - center
         os.makedirs(SNAP_DIR, exist_ok=True)
-        csv_path = unique_path(
-            os.path.join(SNAP_DIR, 'wlcal_%s_%.2fnm.csv' % (_stamp(), center)))
+        # ★ 2026-10-22：命名规范（方案第五章）——wlcal_wl<中心>nm_step<步长>nm_<戳>
+        csv_path = unique_path(os.path.join(
+            SNAP_DIR, sp_paths.wlcal_name(center, step, st=_stamp()) + '.csv'))
         _o = io.StringIO()
         _o.write('# %s\n' % self._meta_line('Hg 波长标定'))
         _o.write('# nominal=%.4f span=%.2f step=%.3f bg_wl=%.2f bg=%.0f\n'
@@ -2937,6 +2999,371 @@ class Worker:
                 emit({'t': 'log',
                       'msg': '标定配置回写失败：%r（不影响本次标定结果，'
                              '可手工编辑 波长标定.json）' % e})
+
+    # ---------- 汞灯特征峰快检（★ 2026-10-23） ----------
+    # 用途：光路调试时，扫几条 Hg 标准线，给出「峰位 / 宽度 / 强度 / 信噪比」，
+    #       直接回答"光路现在是不是正常的"，不用先花 3.5 小时扫全谱。
+    #
+    # 与相关任务的边界（三个都不一样，别混）：
+    #   · do_wlcal  = 只扫**一条**线、只求 Δ、并把它写回标定表（改仪器行为）
+    #   · do_scan   = 扫一整段出全谱（慢，几十分钟～几小时）
+    #   · do_hgcheck= 扫**若干条**离散线，逐条出指标，**不改任何配置**
+    #
+    # ★★ 与 do_wlcal 最重要的设计差别：wlcal 遇到前置条件不满足会**中止**
+    #     （它要拿真信号当基准）；快检**不中止** —— 它存在的意义就是告诉你
+    #     "光路哪里不对"，把自己要检查的条件当成启动门槛是本末倒置。
+    #     不满足的条件会**原样记进报告**，让人看见"哦，摆镜没打到 1"。
+    #
+    # 判据口径全部在 sp_peaks（唯一来源），这里只负责采数 + 组织报告。
+    HGCHECK_DEFAULTS = {
+        # 默认扫 UV→可见四条强线：跨 253/365/435/546，覆盖光栅 1 的全工作段，
+        # 且四条都 ≤ 575 nm 分界 ⇒ **一次光栅都不用切**（省 60 s）。
+        'lines': '253.652,365.015,435.833,546.074',
+        'span': 0.8,          # 每条线左右各扫 ±0.8 nm（FWHM 约 0.3 nm ⇒ 6 倍宽，翼够用）
+        'step': 0.05,         # 0.05 nm：FWHM 的 1/7，宽度误差约 1%
+        'nrec': 1,
+        'bwth': -1,           # -1 = 按光强自动选档（与 do_scan 同口径）
+        'hv_manual': 0.0,
+    }
+
+    @long_task
+    def do_hgcheck(self, cfg=None):
+        """扫若干条 Hg 特征线 → 逐条出指标 + 总判定。
+
+        cfg 见 HGCHECK_DEFAULTS。lines 是逗号分隔的波长串（按 nm）。
+        """
+        # ★★ 控制序号第一行就拍（与其余长任务统一，见 do_scan 的注释）
+        seq0 = self.abort_seq
+        term0 = self.terminate_seq
+        try:
+            self.hv_manual = float((cfg or {}).get('hv_manual') or 0.0)
+        except (TypeError, ValueError):
+            self.hv_manual = 0.0
+        # 监测独占 SR430 ⇒ 与其余任务同一道门禁
+        if self.mon.get('on'):
+            emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再做特征峰快检'
+                                       '（两者都要独占 SR430 的采样通道）'})
+            return
+        if not (self.gpib_ok and self.sham_ok):
+            emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能做特征峰快检'
+                                       '（先「连接 / 重连」）'})
+            return
+        # 模式闸门（同 do_scan：不硬拒高压，只把登记值带进报告）
+        if not self._task_mode_begin(u'汞灯特征峰快检'):
+            return
+
+        c = dict(self.HGCHECK_DEFAULTS)
+        for k, v in (cfg or {}).items():
+            if k in c and v is not None and v != '':
+                c[k] = v
+        # ---- 解析目标线（逗号/分号都认；见 parse_kv_listy 的说明）----
+        lines = []
+        for seg in re.split(r'[,;]', str(c['lines'] or '')):
+            seg = seg.strip()
+            if not seg:
+                continue
+            try:
+                w = float(seg)
+            except ValueError:
+                continue
+            if 0 < w < 2000 and w not in lines:
+                lines.append(round(w, 4))
+        try:
+            span = abs(float(c['span']))
+            step = abs(float(c['step']))
+            nrec = max(1, int(c['nrec']))
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': '特征峰快检参数格式错：span/step/nrec'})
+            return
+        if not lines:
+            emit({'t': 'issue', 'msg': '特征峰快检：没给目标谱线'})
+            return
+        if step <= 0 or span <= 0:
+            emit({'t': 'issue', 'msg': '特征峰快检：span 与 step 必须 > 0'})
+            return
+        lines.sort()
+        n_per = int(round(2 * span / step)) + 1
+        if n_per < 7:
+            emit({'t': 'issue', 'msg': '特征峰快检：每条线只有 %d 个点 —— span/step '
+                                       '配比太小，至少要 7 点才能算 FWHM' % n_per})
+            return
+
+        # ---- 前置条件：不满足**记下来但不拦**（见本段开头的设计说明）----
+        pre = []
+        gr_now = ctypes.c_int(0)
+        self.cif.ShamrockGetGrating(0, ctypes.byref(gr_now))
+        fp = ctypes.c_int(0)
+        self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
+        sw = ctypes.c_float(0)
+        self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
+        _hv_ok, _hv_eff = self._hv_preflight(self._aux2_hv(), u'汞灯特征峰快检')
+        hv = _hv_eff if _hv_eff is not None else 0.0
+        if fp.value != 1:
+            pre.append(u'出口摆镜=%d（应为 1，否则光到不了 PMT）' % fp.value)
+        if abs(hv) < sp_optics.HV_LOW_V:
+            # ★ 口径与 _hv_preflight 一致（HV_LOW_V=800 是唯一来源）——
+            #   这里**不拦**，只如实记下：高压不够时"强度"不可作定量，
+            #   但"线在不在 / 位置对不对"照样能判（快检的意义就在这里）。
+            pre.append(u'高压=%.0f V（未达工作点 %.0f V ⇒ 强度不可作定量，'
+                       u'但"线在不在/位置对不对"仍可判）'
+                       % (hv, sp_optics.HV_LOW_V))
+        _exit = ''
+        try:
+            _exit = (sp_optics.exit_slit_text() or '').strip()
+        except Exception:                           # noqa: BLE001
+            pass
+        if not _exit:
+            pre.append(u'出口缝刻度未登记（分辨率判据缺一条腿）')
+
+        # ---- 采集窗口档位（与 do_scan 同一套：固定档 or 自动选档）----
+        want_bwth = int(c['bwth'])
+        if want_bwth < 0:
+            if self.stop_requested(seq0, term0):
+                emit({'t': 'log', 'msg': '收到停止请求 → 快检未启动'})
+                return
+            # 探针放在**第一条线**上：选档要照顾本次最关心的那段光强
+            _rc, _dl = self._set_wl(lines[0])
+            if _rc == SHAMROCK_OK:
+                time.sleep(self._settle_wait({'settle': 0}))
+            probe = self.read_once()
+            cps_probe = probe[0] if probe else 0.0
+            want_bwth = pick_bwth(cps_probe) if cps_probe > 0 else DEFAULT_BWTH
+            emit({'t': 'log', 'msg': '自动选档：%.1f nm 处实测 %.0f cps → BWTH=%d'
+                                     % (lines[0], cps_probe, want_bwth)})
+        want_bwth = max(0, min(19, want_bwth))
+        got_bwth = self.set_bwth(want_bwth)
+        if got_bwth != want_bwth:
+            emit({'t': 'issue', 'msg': 'BWTH 设置失败：请求 %d，回读 %s → 快检中止'
+                                       '（避免用错误窗口算 cps）' % (want_bwth, got_bwth)})
+            return
+        self.bwth = want_bwth
+        self.t_bin = BIN_WIDTH[want_bwth]
+        self.rec_window = NBINS * self.t_bin
+
+        # ---- 时间预估（与 do_scan 同口径）----
+        _pts = len(lines) * n_per
+        _per_pt = (SCAN_MOVE_S + 0.6 + SCAN_FIX_FAST_S
+                   + nrec * (self.rec_window + 0.05) + SCAN_BINB_S)
+        _sw = sum(1 for i in range(1, len(lines))
+                  if (lines[i] > GRATING_CROSS_NM) != (lines[i - 1] > GRATING_CROSS_NM))
+        _est = _pts * _per_pt + _sw * GRATING_SWITCH_S
+        emit({'t': 'log', 'msg': u'═' * 46})
+        emit({'t': 'log', 'msg': u'汞灯特征峰快检：%d 条线（%s），每条 ±%.2f nm / %.3f nm '
+                                 u'步长 = %d 点/条' % (
+                                     len(lines),
+                                     u'、'.join(u'%.2f' % w for w in lines),
+                                     span, step, n_per)})
+        emit({'t': 'log', 'msg': u'预计耗时约 %.0f 分钟（%d 点，每点约 %.1f s；'
+                                 u'换光栅 %d 次）' % (_est / 60.0, _pts, _per_pt, _sw)})
+        for p in pre:
+            emit({'t': 'issue', 'msg': u'前置条件：%s（记录下来，不拦 —— 本次结果里'
+                                       u'这一项请按"不可信"读）' % p})
+
+        # ---- 逐条扫描 ----
+        results = []
+        raw_rows = []          # (线序, 波长, cps, 总计数)
+        _cur_gr = 0
+        for li, center in enumerate(lines):
+            _want_gr = 1 if center <= GRATING_CROSS_NM else 2
+            if _cur_gr != _want_gr:
+                emit({'t': 'log', 'msg': u'切到光栅 %d（%s）→ 扫 %.2f nm'
+                                         % (_want_gr, GRATING_LABEL.get(
+                                             _want_gr, ''), center)})
+                try:
+                    self.cif.ShamrockSetGrating(0, ctypes.c_int(_want_gr))
+                except Exception as _e:              # noqa: BLE001
+                    emit({'t': 'issue', 'msg': u'切光栅失败：%r' % (_e,)})
+                time.sleep(2.0)
+                _cur_gr = _want_gr
+            wls, cpss, tots = [], [], []
+            x = center - span
+            while len(wls) < n_per:
+                if self.terminated(term0):
+                    emit({'t': 'log', 'msg': u'收到「终止」请求 → 快检立即停止'
+                                             u'（当前这条线作废）'})
+                    break
+                if self.aborted(seq0):
+                    emit({'t': 'log', 'msg': u'收到中止请求 → 快检停止'})
+                    break
+                w = round(x, 4)
+                # ★ 走 _set_wl（应用五点标定修正）—— 与 do_wlcal 相反：
+                #   这里验的就是"设定 546.07 时仪器到底落没落在 546.07"，
+                #   不修正的话，波长标定的功劳会被算进"峰位很准"的假象里。
+                rc, _dl = self._set_wl(w)
+                if rc is None or rc != SHAMROCK_OK:
+                    x += step
+                    continue
+                time.sleep(self._settle_wait({'settle': 0}))
+                _rd = self.read_once()          # (cps, 总计数)；失败 None
+                if _rd is not None:
+                    wls.append(w)
+                    cpss.append(_rd[0])
+                    tots.append(_rd[1])
+                    raw_rows.append((li, w, _rd[0], _rd[1]))
+                _done = li * n_per + len(wls)
+                emit({'t': 'progress', 'what': 'hgcheck',
+                      'done': _done, 'total': _pts,
+                      'text': u'%.2f nm  %.0f cps' % (w, _rd[0] if _rd else 0)})
+                x += step
+            if len(wls) < 5:
+                results.append(sp_peaks.line_metrics([], [], nominal=center))
+                continue
+            m = sp_peaks.line_metrics(wls, cpss, bg=None, nominal=center,
+                                      window_s=self.rec_window, step=step)
+            results.append(m)
+            _tag = u'✓' if not m['issues'] else u'⚠'
+            # 红外段的线是 Ar 线 ⇒ 日志里也标出来，别让人拿 Hg 的线强去比
+            _suf = u'（Ar）' if center >= 700 else u''
+            emit({'t': 'log',
+                  'msg': u'%s %.2f nm%s：峰位 %.2f（%+.2f），净高 %.0f cps，'
+                         u'%.0fσ，SNR %.0f，FWHM %.3f nm'
+                         % (_tag, center, _suf, m['peak_nm'] or 0,
+                            m.get('delta') or 0.0, m['net'] or 0,
+                            m['signif'] or 0, m['snr'] or 0, m['fwhm_nm'] or 0)})
+            for s in m['issues']:
+                emit({'t': 'log', 'msg': u'    · %s' % s})
+            if self.terminated(term0) or self.aborted(seq0):
+                break
+
+        verdict, detail = sp_peaks.overall(results)
+        # ---- 落盘（数据 + 报告，两条都写；失败只记日志不回滚）----
+        os.makedirs(SNAP_DIR, exist_ok=True)
+        stem = unique_path(os.path.join(
+            SNAP_DIR,
+            sp_paths.hgcheck_name(len(lines), step,
+                                  gr=('auto' if _sw else None),
+                                  bwth=self.bwth, nrec=nrec, st=_stamp())))
+        csv_path = stem + '.csv'
+        rep_path = stem + u'_报告.txt'
+        try:
+            _o = io.StringIO()
+            _o.write(u'# %s\n' % self._meta_line(u'汞灯特征峰快检'))
+            _o.write(u'# lines=%s span=%.3f step=%.3f nrec=%d bwth=%d window=%.6f\n'
+                     % (u','.join(u'%.4f' % w for w in lines), span, step,
+                        nrec, self.bwth, self.rec_window))
+            _o.write(u'# 入口缝=%.1fum 光栅=%d 出口摆镜=%d 出口缝刻度=%s\n'
+                     % (sw.value, gr_now.value, fp.value, _exit or u'未登记'))
+            _o.write(u'line_idx,wavelength_nm,cps,total_counts\n')
+            for li, w, cp, tt in raw_rows:
+                _o.write(u'%d,%.4f,%.0f,%d\n' % (li, w, cp, tt))
+            sp_optics.atomic_write_text(csv_path, _o.getvalue())
+        except Exception as _e:                     # noqa: BLE001
+            emit({'t': 'issue', 'msg': u'快检数据文件写入失败：%r' % (_e,)})
+            csv_path = ''
+        try:
+            sp_optics.atomic_write_text(rep_path,
+                                       self._hgcheck_report(results, verdict,
+                                                            detail, pre, lines,
+                                                            span, step, nrec,
+                                                            sw.value, _exit))
+        except Exception as _e:                     # noqa: BLE001
+            emit({'t': 'issue', 'msg': u'快检报告写入失败：%r' % (_e,)})
+            rep_path = ''
+        emit({'t': 'log', 'msg': u'═' * 46})
+        emit({'t': 'log', 'msg': u'快检结论：%s' % verdict})
+        emit({'t': 'hgcheck', 'verdict': verdict, 'detail': detail,
+              'pre': pre, 'bwth': self.bwth,
+              'span': span, 'step': step, 'nrec': nrec,
+              'lines': [sp_peaks._jsonable(m) for m in results],
+              'file': os.path.basename(csv_path) if csv_path else '',
+              'report': os.path.basename(rep_path) if rep_path else ''})
+        log_to_file(u'汞灯特征峰快检 %d 条线：%s'
+                    % (len(lines), verdict))
+
+    def _hgcheck_report(self, results, verdict, detail, pre, lines,
+                        span, step, nrec, slit_um, exit_slot):
+        """快检报告正文（贴实验记录本的纯文本，不带 Markdown 星号）。"""
+        out = [u'汞灯特征峰快检报告',
+               u'生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'),
+               u'']
+        out.append(u'— 采集参数 —')
+        # ★ 2026-10-23：红外档的线是 Ar 线，只在含氩的灯里存在 —— 目标谱线
+        #   必须分段写清楚，否则纯汞灯下"4 条线没测到"会被读成光路故障。
+        _uv_vis = [w for w in lines if w < 700]
+        _nir = [w for w in lines if w >= 700]
+        if _uv_vis:
+            out.append(u'目标谱线（Hg，紫外/可见）：%s nm'
+                       % u'、'.join(u'%.2f' % w for w in _uv_vis))
+        if _nir:
+            out.append(u'目标谱线（Ar，近红外）：%s nm'
+                       % u'、'.join(u'%.2f' % w for w in _nir))
+            out.append(u'  ⓘ 近红外段参考线取自 Ar I —— 仅「汞氩混合灯」有；'
+                       u'纯汞灯下这几条测不到属正常，不是光路故障。')
+        out.append(u'扫描范围：每条线 ±%.2f nm，步长 %.3f nm（每条 %d 点）'
+                   % (span, step, int(round(2 * span / step)) + 1))
+        out.append(u'nrec    ：%d' % nrec)
+        out.append(u'BWTH    ：%d（采集窗口 %.5g s）' % (self.bwth, self.rec_window))
+        out.append(u'入口缝  ：%.1f µm' % slit_um)
+        out.append(u'出口缝刻度：%s' % (exit_slot or u'未登记'))
+        out.append(u'')
+        out.append(u'— 前置条件（不满足的项已记下，本次未因此中止）—')
+        if pre:
+            for p in pre:
+                out.append(u'· ⚠ %s' % p)
+        else:
+            out.append(u'· 全部满足（摆镜 1、高压在工作点、出口缝已登记）')
+        out.append(u'')
+        out.append(u'— 逐线结果 —')
+        hdr = (u'  %-9s %9s %9s %8s %7s %9s %8s %8s'
+               % (u'标称nm', u'实测nm', u'偏差nm', u'FWHMnm', u'等效光阑µm',
+                  u'净高cps', u'SNR', u'显著性'))
+        out.append(hdr)
+        out.append(u'  ' + u'-' * (len(hdr) - 2))
+        for m in results:
+            _fw = m.get('fwhm_nm')
+            _sl = m.get('slit_um')
+            _clip = bool(m.get('clipped'))
+            # 饱和行的峰位/偏差是削顶削出来的假数 ⇒ 直接打标记，不给"可信"的错觉
+            out.append(u'  %-9.2f %9s %9s %8s %11s %9s %8s %8s%s'
+                       % (m.get('nominal') or 0.0,
+                          (u'%.3f%s' % (m['peak_nm'], u'*' if _clip else u''))
+                          if m.get('peak_nm') is not None else u'—',
+                          (u'%+0.3f' % m['delta']) if m.get('delta') is not None
+                          else (u'饱和' if _clip else u'—'),
+                          (u'%.3f%s' % (_fw, u'*' if _clip else u''))
+                          if _fw is not None else u'—',
+                          (u'%.0f' % _sl) if _sl is not None else u'—',
+                          (u'%.0f' % m['net']) if m.get('net') is not None else u'—',
+                          (u'%.0f' % m['snr']) if m.get('snr') is not None else u'—',
+                          (u'%.0fσ' % m['signif']) if m.get('signif') is not None
+                          else u'—',
+                          u'  ⛔ 强度饱和' if _clip else u''))
+            for s in (m.get('issues') or []):
+                out.append(u'      ⚠ %s' % s)
+            _on = sp_peaks.order_note(m.get('nominal') or 0.0)
+            if _on:
+                out.append(u'      ⓘ %s' % _on)
+        out.append(u'')
+        if any(m.get('clipped') for m in results):
+            out.append(u'  注：带 * 的峰位/FWHM 是"削顶"后的形状算出来的，'
+                       u'不代表真实谱线位置与宽度 —— 降光后重扫才可作定量。')
+        out.append(u'')
+        out.append(u'— 结论 —')
+        out.append(u'%s' % verdict)
+        if _nir:
+            out.append(u'')
+            out.append(u'  近红外段（≥700 nm）两件事要知道：')
+            out.append(u'  · 参考线是 Ar I，只在含氩的灯里存在；纯汞灯下未检出不算故障。')
+            out.append(u'  · PMT（R928）响应截止 ≈900 nm，本段灵敏度只剩可见段的 1~3%，')
+            out.append(u'    强度只能与「同灯同时段」比，不能与紫外/可见段比。')
+            out.append(u'  · 单色仪未插阶次滤光片：短波强线的 2/3/4 阶像会落在本段')
+            out.append(u'    （如 435.83×2 → 871.7 nm、253.65×3 → 761.0 nm），')
+            out.append(u'    本段若另见强峰，先按阶次查再当谱线用。')
+        if detail:
+            for d in detail:
+                out.append(u'  · %s' % d)
+        out.append(u'')
+        out.append(u'— 口径说明 —')
+        out.append(u'· cps = 全部 1024 个 bin 之和 ÷ 活时间；σ = √(cps/窗口)（泊松）。')
+        out.append(u'· 「显著性」= 净峰高/σ ⇒ 这个峰是不是真的；'
+                   u'「SNR」= 净峰高/本底 ⇒ 信号比背景亮多少倍。两个不是一回事。')
+        out.append(u'· 等效光阑 = FWHM ÷ 倒线色散 RLD（nm/mm）→ µm。'
+                   u'它不等于出口缝的物理宽度 —— 只有当限光的确实是某个光阑时才相等，'
+                   u'失焦/像差/光纤芯径同样会把 FWHM 撑大。')
+        out.append(u'· 峰位不确定度取半步长 ±%.3f nm。' % (step / 2.0))
+        out.append(u'· 单色仪无阶次滤光片：短波强线会在 λ×2、λ×3 处出现高阶鬼峰，'
+                   u'长波段的峰要先辨阶次再当谱线用。')
+        return u'\n'.join(out) + u'\n'
 
     # ---------- 波长扫描（光谱采谱） ----------
     # 与 do_wlcal 的关系：do_wlcal 是"在已知谱线附近小范围扫，只为求偏差 Δ"；
@@ -2983,6 +3410,7 @@ class Worker:
         'reverse': 0,         # 0 = 从 start 向 stop 扫；1 = 反向
         'resume': 1,          # 允许断点续扫
         'tag': '',            # 文件名后缀（如 'coarse' / 'fine'）
+        'note': '',           # ★ 2026-10-22 P2：用户备注，进文件名（白名单校验，见 valid_note）
         'resume_from': '',    # 指定要续扫的 CSV 路径（留空 = 新建）
     }
 
@@ -3067,6 +3495,14 @@ class Worker:
                                                % (k, v, c[k])})
         start, stop, step = c['start'], c['stop'], c['step']
         nrec = max(1, int(c['nrec']))
+        # ★ 2026-10-22 P2：备注段双端校验的后端一半。GUI 启动前已校验过
+        #   （非法不发命令）；这里再校一次是防线不是副本 —— 脚本/其它客户端
+        #   直连时同样不能把 `../x` 之流拼进文件名。不 ok ⇒ 拒绝使用该段
+        #   （记 issue，不静默通过、不因此终止扫描）。
+        _ok_note, _note = sp_paths.valid_note(c.get('note'))
+        if not _ok_note:
+            emit({'t': 'issue', 'msg': u'扫描备注未采用：%s' % _note})
+            _note = ''
         # ★ 2026-10-10：本次实际高压（人工登记）。必须在任何 _meta_line() / _cond_now()
         #   之前设置 —— 它们据此决定数据头写"登记值"还是"AUX2 残留值"。
         try:
@@ -3297,8 +3733,15 @@ class Worker:
 
         # ---- 断点续扫：找同名 CSV，跳过已完成点 ----
         os.makedirs(SNAP_DIR, exist_ok=True)
-        tag = c.get('tag') or ''
-        fname = 'spectrum_%s%s.csv' % (_stamp(), ('_' + tag) if tag else '')
+        # ★ 2026-10-22：命名规范（方案 扫描数据导出规范与GUI实现方案_20261022.md
+        #   第五章）——参数段（起止/步长）+ 条件段（光栅/BWTH/累加/触发）进文件名，
+        #   不打开文件就知道扫的是什么。tag 暂停拼接：GUI 的"备注输入框"属 P2，
+        #   开放用户输入前必须先做双端白名单校验（方案问题 #3：路径穿越）。
+        _gr_seg = 'auto' if gr_sw > 0 else (c['grating'] if c['grating'] in (1, 2) else None)
+        fname = (sp_paths.spectrum_name(start, stop, step, gr=_gr_seg,
+                                        bwth=self.bwth, nrec=nrec,
+                                        trig=self.trig_mode, st=_stamp(),
+                                        note=_note) + '.csv')
         csv_path = unique_path(os.path.join(SNAP_DIR, fname))
         done = {}
         if c['resume'] and c.get('resume_from'):
@@ -3600,6 +4043,12 @@ class Worker:
                                                        '高压未加 / 触发没被接受（光没进来）。'
                                                        '已采到的 %d 个点已保存。'
                                                        % (consec_fail, ok_pts)})
+                            # ★ 2026-10-22：熔断时用 *IDN? 探针分清"仪器掉线"与
+                            #   "在线但触发/进光故障"（如 AUX1→TRIGGER 接触不良）——
+                            #   顶灯该红才红，别让"信号弱"背锅。
+                            if not self._probe_sr430():
+                                self._mark_sr430_down(u'扫描期间连续 %d 点读数失败'
+                                                      % consec_fail)
                             break
                         continue
                     consec_fail = 0
@@ -3712,8 +4161,41 @@ class Worker:
         except Exception:
             wl_end = None
             gr_end = None
+        # ★ 2026-10-22 P2：完成凭证 `<stem>_done.json`（方案 6.4）——治
+        #   overnight 缺口：daemon 独立于 GUI，人睡了之后 GUI 若被关掉，
+        #   scan_done 无人接收，SVG/摘要永远不会生成。写一次纯文件 I/O，
+        #   失败只记日志（不影响扫描结果）；明早重开 GUI，「导出全套」
+        #   对这份数据仍可执行（_export_ctx 的 fallback 读它重建）。
+        try:
+            _write_done_json(csv_path, {
+                'file': csv_path, 'points': ok_pts, 'fail': fail_pts,
+                'skip': skip_pts, 'elapsed_s': el,
+                # ★ 2026-10-23：步长 / nrec / BWTH / 波段**写进完成凭证**。
+                #   起因：scan_done 事件与凭证里都没有这四项，而 csv_path 的命名
+                #   与内容又不保证能被 parse_name 解出（老格式文件名解不出来、
+                #   用户手改过名的也解不出来）⇒ 「导出全套」的摘要恒显示
+                #   「步长 0 nm / nrec 未记录 / BWTH 未记录」（实测 10-22 两份
+                #   扫描的摘要都是这样）。参数在 do_scan 里本来就现成，随结果
+                #   一起带走即可 —— 摘要的**权威来源**应当是本次采集的实际参数，
+                #   不是事后从文件名反推。
+                'start': start, 'stop': stop, 'step': step,
+                'nrec': nrec, 'bwth': self.bwth,
+                'peak_nm': peak_nm, 'peak_cps': peak_cps,
+                'wl_end': wl_end, 'gr_end': gr_end,
+                'gr_switch': gr_sw, 'gr_switches': sw_count,
+                'points_total': n_tasks, 'hv_manual': self._hv_manual_eff(),
+                'bg_mode': bg_mode, 'note': _note,
+                'stamp': os.path.splitext(os.path.basename(csv_path))[0],
+            })
+        except Exception as _e:                     # noqa: BLE001
+            emit({'t': 'log', 'msg': u'⚠ 完成凭证写入失败（不影响数据）：%r' % (_e,)})
         emit({'t': 'scan_done', 'file': csv_path, 'points': ok_pts,
               'fail': fail_pts, 'skip': skip_pts, 'elapsed_s': el,
+              # ★ 2026-10-23：与完成凭证同步带上本次实际采集参数（同上面注释）。
+              #   GUI 的 scan_state.meta = dict(ev) ⇒ 摘要/曲线脚注直接就有值，
+              #   不必再从文件名或 CSV 头反推（老文件/改过名的照样对）。
+              'start': start, 'stop': stop, 'step': step,
+              'nrec': nrec, 'bwth': self.bwth,
               'wl_nm': wl_end,
               # ★ 2026-10-13：转塔**实际所在**的光栅（None=读不到）——
               #   界面据此同步「单色仪与光路」页的下拉，见上方注释。
@@ -3948,8 +4430,11 @@ class Worker:
 
         # ---- 文件 ----
         os.makedirs(SNAP_DIR, exist_ok=True)
-        tag = c.get('tag') or ''
-        fname = 'timescan_%s%s.csv' % (_stamp(), ('_' + tag) if tag else '')
+        # ★ 2026-10-22：命名规范（方案第五章）。tag 暂停拼接（P2 备注输入框 +
+        #   双端校验后才恢复，见方案问题 #3）。
+        fname = (sp_paths.timescan_name(wl_act, n=n_want, dur=dur_want,
+                                        bwth=self.bwth, nrec=nrec,
+                                        trig=self.trig_mode, st=_stamp()) + '.csv')
         csv_path = unique_path(os.path.join(SNAP_DIR, fname))
 
         per_pt = (SCAN_FIX_FAST_S + nrec * (self.rec_window + 0.05) + SCAN_BINB_S + interval)
@@ -4042,6 +4527,11 @@ class Worker:
                                   'msg': '连续 %d 次读不到计数 → 停止。'
                                          '最常见原因是触发没被接受（AUX1→TRIGGER 那根线），'
                                          '或高压未加 / 光没进来' % consec_fail})
+                            # ★ 2026-10-22：同 do_scan 熔断口径 —— *IDN? 探针
+                            #   分清"仪器掉线"（顶灯红）与"在线但触发故障"。
+                            if not self._probe_sr430():
+                                self._mark_sr430_down(u'时间扫描连续 %d 次读数失败'
+                                                      % consec_fail)
                             break
                     else:
                         consec_fail = 0
@@ -4244,8 +4734,19 @@ class Worker:
             emit({'t': 'mon', 'on': False})
             return
         os.makedirs(SNAP_DIR, exist_ok=True)
+        # ★ 2026-10-22：命名规范（方案第五章）——监测文件名带"当时波长"。
+        #   wl 取本次启动时的单色仪读数（监测期间没人动单色仪；读不到就退化
+        #   成 monitor_<戳>）。原 gui_monitor_ 前缀退场（GUI 导出侧同口径）。
+        _wl = None
+        if self.sham_ok:
+            try:
+                _w = ctypes.c_float(0)
+                if self.cif.ShamrockGetWavelength(0, ctypes.byref(_w)) == SHAMROCK_OK:
+                    _wl = round(_w.value, 4)
+            except Exception:
+                _wl = None
         self.mon['csv_path'] = unique_path(os.path.join(
-            SNAP_DIR, 'gui_monitor_%s.csv' % _stamp()))
+            SNAP_DIR, sp_paths.monitor_name(_wl, st=_stamp()) + '.csv'))
         self.mon['csv'] = open(self.mon['csv_path'], 'w', encoding='utf-8')
         self.mon['csv'].write('elapsed_s,cps,total_counts,peak_bin_counts\n')
         self.mon['rows'] = 0
@@ -4254,12 +4755,32 @@ class Worker:
         self.mon['on'] = True
 
         def loop():
+            _fail = 0            # 连续读数失败次数（探针判据用）
             while self.mon['on']:
                 res = self.read_once()
                 el = time.time() - self.mon['t0']
                 if res is None:
+                    _fail += 1
                     emit({'t': 'log', 'msg': '%.0fs 读数失败(丢弃)' % el})
+                    # ★★ 2026-10-22 修"仪器关了状态还显示在线"（fun 现场报）：
+                    #   监测期间 keepalive **整轮让路**（设计上不打扰采集），
+                    #   而读数失败原来只丢数据、不改任何状态 ⇒ 关掉 SR430 后
+                    #   顶部灯永远绿着、监测曲线默默掉 0，人以为"信号弱"。
+                    #   连续 5 次（约 5~6 s）失败 ⇒ 自行探一次 *IDN?：
+                    #     真掉线   ⇒ 置位 + 推 status（灯立刻红）
+                    #     SR430 在线 ⇒ 只是触发/进光类故障（AUX1→TRIGGER 等），
+                    #                   记 issue 但不冤枉仪器（灯保持绿是对的）
+                    if _fail >= 5:
+                        _fail = 0
+                        if self._probe_sr430():
+                            emit({'t': 'issue',
+                                  'msg': u'监测读数连续失败，但 SR430 在线 —— '
+                                         u'查触发/进光：AUX1→TRIGGER 接线、'
+                                         u'光纤是否固定、光路是否被挡'})
+                        else:
+                            self._mark_sr430_down(u'监测期间')
                 else:
+                    _fail = 0
                     cps, tot = res
                     self.mon['rows'] += 1
                     self.mon['peak'] = max(self.mon['peak'], cps)
@@ -4417,6 +4938,26 @@ def split_cmd(cmd):
     return cmd, ''
 
 
+def _write_done_json(csv_path, info):
+    """扫描完成凭证（★ 2026-10-22 P2，方案 6.4）：`<stem>_done.json`。
+
+    治 overnight 缺口：daemon 独立于 GUI，GUI 关着扫完 ⇒ scan_done 无人
+    接收 ⇒ 曲线/摘要永远不生成。凭证让"产物完整性"不依赖 GUI 活着：
+    明早重开 GUI，「导出全套」对这份数据仍可执行（读凭证 + 主 CSV 重建）。
+
+    纯文件 I/O、原子写（先 .tmp 再 replace）。失败抛异常由调用方记日志 ——
+    凭证是锦上添花，永远不能因为它影响扫描本身。
+    """
+    path = os.path.splitext(csv_path)[0] + '_done.json'
+    d = dict(info or {})
+    d['written_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+    return path
+
+
 def parse_kv(arg):
     """`'start=200,stop=800'` → `{'start': '200', 'stop': '800'}`。
 
@@ -4430,6 +4971,43 @@ def parse_kv(arg):
             k, v = kv.split('=', 1)
             d[k.strip()] = v.strip()
     return d
+
+
+def parse_kv_listy(arg, list_key='lines'):
+    """parse_kv 的宽容版：`list_key` 的值允许用逗号列多项。
+
+    为什么需要它（★ 2026-10-23 真机踩坑）
+    -----------------------------------
+    `hgcheck:lines=253.652,313.155,...,span=0.8` 走 parse_kv 会被按逗号
+    切成 `lines=253.652` + 一串**不含 `=` 的裸段**，而那些裸段正是被
+    parse_kv 丢掉的东西 ⇒ 命令明明写了 8 条线，实际只扫 1 条，而且
+    **一声不响**（日志里 cmd_end 回显的是完整原始串，更容易误判成扫过了）。
+
+    本函数把 `list_key=` 后面连续的裸段重新并回它的值里，两种写法都对：
+        lines=253.652,546.074,span=0.8      → lines='253.652,546.074'
+        lines=253.652;546.074,span=0.8      → lines='253.652;546.074'
+    其余键的口径与 parse_kv 完全一致。
+    """
+    segs = [s.strip() for s in (arg or '').split(',')]
+    pre = list_key + '='
+    merged = []
+    i = 0
+    while i < len(segs):
+        s = segs[i]
+        if s.startswith(pre):
+            parts = [s]
+            j = i + 1
+            while j < len(segs) and segs[j] and '=' not in segs[j]:
+                parts.append(segs[j])          # 裸段 = lines 的续体，收回
+                j += 1
+            # ★ 用分号拼回去：parse_kv 只按逗号拆，用逗号拼会被二次拆散，
+            #   等于没修（2026-10-23 第一版就犯了这个错，回放时才发现）。
+            merged.append(';'.join(parts))
+            i = j
+            continue
+        merged.append(s)
+        i += 1
+    return parse_kv(','.join(merged))
 
 
 def describe_commands():
@@ -4561,7 +5139,8 @@ def _c_darkscan(w, arg):
 
     ★ 正式基线固定写 `暗本底扫描基线.csv`，**会被下一次 darkscan 覆盖**（有意为之）；
       要留证就传 `tag=`，会在 `现场验证_SR430快照/` 另存一份带时间戳的副本。
-      tag 只保留字母/数字/中文与 `_-`；最长 24 字符（它要进文件名）。
+      tag 只保留字母/数字/中文与 `_-`；最长 24 字符（它进归档副本文件名与
+      文件内 `# tag=` 行——★ 2026-10-22 起**不再**进正式数据文件名，见方案第五章）。
     ★ 2026-10-10：`hv_manual=` 登记本次实际高压（Local 手动增压用；写进基线条件）。
     """
     pd_ = parse_kv(arg)
@@ -4615,6 +5194,40 @@ def _c_wlcal(w, arg):
         except (ValueError, IndexError):
             pass
     w.do_wlcal(center, span, step, hv_manual=hv_manual)
+
+
+@command('hgcheck', 'prefix')
+def _c_hgcheck(w, arg):
+    """汞灯特征峰快检（★ 2026-10-23）：扫几条 Hg 标准线，逐条出
+    峰位 / 宽度 / 强度 / 信噪比，直接回答"光路正不正常"。
+
+        hgcheck                                    → 默认 4 线 / ±0.8 nm / 0.05 nm
+        hgcheck:lines=253.652,546.074,span=0.6
+        hgcheck:lines=253.652;546.074,span=1.0,step=0.1,nrec=1,bwth=14,hv_manual=-1005
+
+    全部走 k=v（与 wlcal 的位置参数不同 —— 这里参数多，位置参数容易记错顺序）。
+    lines 省略时用默认组（见 Worker.HGCHECK_DEFAULTS）。
+    ★ lines 用逗号或分号列多项都认（GUI 发分号；逗号写法由 parse_kv_listy
+      兜住，不会再静默丢线，见那个函数的说明）。
+    """
+    pd_ = parse_kv_listy(arg, 'lines')
+    c = {}
+    for k, v in (pd_ or {}).items():
+        if k in ('lines',):
+            c[k] = str(v)
+            continue
+        try:
+            c[k] = float(v)
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': u'hgcheck 参数 %s=%r 无法识别，已忽略'
+                                       % (k, v)})
+    for k in ('span', 'step', 'nrec', 'bwth', 'hv_manual'):
+        if k in c:
+            if k in ('nrec', 'bwth'):
+                c[k] = int(c[k])
+            else:
+                c[k] = float(c[k])
+    w.do_hgcheck(c)
 
 
 # ------------------------------- 扫描 ----------------------------------

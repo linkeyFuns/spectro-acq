@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""只读分析 E:\LAB.zip —— 不解压、不修改，仅流式读取条目内容"""
+r"""只读分析 E:\LAB.zip —— 不解压、不修改，仅流式读取条目内容"""
 import zipfile, re, collections
 
 Z = r"E:\LAB.zip"

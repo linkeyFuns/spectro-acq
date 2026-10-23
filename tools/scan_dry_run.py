@@ -33,6 +33,7 @@ sys.path.insert(0, BASE)
 import sp_worker  # noqa: E402
 import sp_log     # noqa: E402  统一日志落盘（用例 30）
 import sp_optics  # noqa: E402  人工登记项（出口缝刻度 + 采集模式，用例 29 / 34）
+import sp_paths   # noqa: E402  命名规范/派生件白名单（用例 1/2/15/27 定位文件用）
 
 FAILS = []
 
@@ -307,6 +308,43 @@ def patch_snapshot(tmp):
 
 
 # ============================================================
+# 「这次任务落盘了哪些文件」的定位方式（★ 2026-10-22 命名规范后改版）
+#
+#   原来各处用 `f.endswith('_<tag>.csv')` 定位本次产物 —— 2026-10-22 起
+#   数据文件名不再含 tag（规范格式 `<类型>_<参数段>_<戳>[_备注]`，见
+#   py32/sp_paths.py 与《扫描数据导出规范与GUI实现方案》第五章），那套
+#   定位方式全部失效。
+#   改成**与命名格式完全解耦**的"快照前/后取差集"：以后改命名只改
+#   sp_paths，测试一行不用动。派生件（_bins/_excel…）用 is_derived
+#   排除，与 plot_spectrum.py 同一口径。
+# ============================================================
+def snap(d):
+    """目录内容快照（set）—— 配 new_files() 用。"""
+    return set(os.listdir(d))
+
+
+def new_files(d, before):
+    """快照之后新出现的文件（sorted）。"""
+    return sorted(set(os.listdir(d)) - set(before))
+
+
+def new_data_csvs(d, before, kind=None):
+    """差集里的**主数据** CSV（排除 _bins/_excel 等派生件）。
+
+    kind 给类型名（spectrum/timescan/monitor/darkbase/darkscan/wlcal）
+    则再按 parse_name 过滤；返回 sorted list，调用方判个数。
+    """
+    out = []
+    for f in new_files(d, before):
+        if not f.endswith('.csv') or sp_paths.is_derived(f):
+            continue
+        if kind is not None and (sp_paths.parse_name(f) or {}).get('kind') != kind:
+            continue
+        out.append(f)
+    return out
+
+
+# ============================================================
 # 契约锚点基础设施（★ 2026-10-20，审查第 21 条第二批）
 #   自测里有 24 处"读产品源码做文本断言" + 21 处 inspect.getsource。原来每处
 #   各写一遍 `io.open(os.path.join(BASE, ...))`，问题是：
@@ -391,6 +429,13 @@ ANCHORS = [
     ('47h/i', 'sp_gui.py', '合法范围行由 describe_optics_lines() 生成'),
     ('47j', 'py32/spectro_console.py', '合法范围行来自 describe_optics()'),
     ('47k', 'tools/grating_filter_check.py', '不写死 range(1,7) / BLAZE'),
+    # ★ 2026-10-23 汞灯特征峰快检
+    ('48a~n', 'py32/sp_peaks.py', '峰值指标唯一实现：峰位/FWHM/RLD/判定阈值的算法'),
+    ('48o/p', 'py32/sp_worker.py', 'do_hgcheck 与 find_peak 都转发到 sp_peaks（无副本）'),
+    ('48o/p', 'py32/sp_wavelength_cal.py', '三个峰值函数转发到 sp_peaks（无本地实现）'),
+    ('48o', 'sp_gui.py', '快检结果与后端同口径（界面只排版，不重算）'),
+    ('48w', 'tools/check_pct_format.py', '裸 % 静态检查（防真机静默故障复发）'),
+    ('48w', 'sp_gui.py', '回调异常兜底 + 单选组选档 + 逐条明细（不静默）'),
 ]
 ANCHOR_FILES = sorted({f for _c, f, _w in ANCHORS})
 
@@ -404,6 +449,8 @@ ANCHOR_FILES = sorted({f for _c, f, _w in ANCHORS})
 #     · .git / __pycache__ —— git 与解释器自己的事
 #     · 日志/ —— GUI 进程同时在写；且 sp_log.BASE 已单独沙箱（见 main()）
 #     · .spectro_* 锁文件 —— GUI/daemon 是外部进程，会自行更新
+#     · gui_heartbeat.txt —— daemon 运行时心跳（2026-10-22 补：夜间扫描结束后
+#      daemon 未收尾仍在跑，心跳每几秒改一次，与"被测代码写脏数据"无关）
 # ⚠ 2026-10-20 第二次修订：豁免范围**聚焦到"仪器/程序会写的东西"**。
 #   第一次上线就连抓两次"开发者在自测运行期间并行编辑仓库"（改 CHANGELOG /
 #   README / VERSION / docs）—— 守卫是有效的，但那不是污染：
@@ -411,7 +458,8 @@ ANCHOR_FILES = sorted({f for _c, f, _w in ANCHORS})
 #   ⇒ 纯文档、记忆、版本文件全部豁免；留下的是代码 / 配置 / 数据 / 手册成品，
 #     也就是"程序和仪器真正会动"的那一类。
 _ROOT_SKIP_DIRS = {'.git', '__pycache__', u'日志', 'docs', '.workbuddy'}
-_ROOT_SKIP_FILES = ('.spectro_lock.json', '.spectro_gui_lock.json')
+_ROOT_SKIP_FILES = ('.spectro_lock.json', '.spectro_gui_lock.json',
+                    'gui_heartbeat.txt')
 _ROOT_SKIP_ROOT_FILES = ('VERSION', 'CHANGELOG.md', 'README.md', 'SELFTEST.bat')
 
 
@@ -621,9 +669,11 @@ def main():
             print('[1] 默认参数扫描（200→800 / 2 nm）')
             fake = FakeInstrument()
             w = make_worker(fake, tmp)
+            before1 = snap(tmp)
             w.do_scan({'start': 200, 'stop': 800, 'step': 2, 'nrec': 1, 'bg_sub': 0,
                        'tag': 'coarse'})
-            csvs = [f for f in os.listdir(tmp) if f.endswith('_coarse.csv')]
+            # ★ 2026-10-22：文件名不再含 tag ⇒ 用快照差集定位（见文件头辅助函数）
+            csvs = new_data_csvs(tmp, before1, 'spectrum')
             check('产出 CSV 文件', len(csvs) == 1, '实际 %d 个' % len(csvs))
             wls, cps = [], []
             with io.open(os.path.join(tmp, csvs[0]), encoding='utf-8') as f:
@@ -650,11 +700,13 @@ def main():
             print('[2] 精扫步长 0.1 nm（容差检查）')
             fake = FakeInstrument()
             w = make_worker(fake, tmp)
+            before2 = snap(tmp)
             w.do_scan({'start': 400, 'stop': 401, 'step': 0.1, 'nrec': 1, 'bg_sub': 0,
                        'tag': 'fine'})
-            # ★ 用 tag 精确定位本次文件（不能靠"最新"，同分钟内两次扫描文件名会撞）
-            fine = [f for f in os.listdir(tmp) if f.endswith('_fine.csv')]
-            check('精扫文件按 tag 生成', len(fine) == 1, '实际 %d 个' % len(fine))
+            # ★ 2026-10-22：文件名不再含 tag（命名规范）⇒ 用"快照差集"定位本次
+            #   文件（同样不怕同分钟内连跑两次）。
+            fine = new_data_csvs(tmp, before2, 'spectrum')
+            check('精扫产出且只产出一个 CSV', len(fine) == 1, '实际 %d 个' % len(fine))
             target = os.path.join(tmp, fine[0])
             with io.open(target, encoding='utf-8') as f:
                 wl2 = [float(l.split(',')[0]) for l in f
@@ -741,10 +793,14 @@ def main():
             _e5 = sp_worker.emit
             sp_worker.emit = ev5.append
             w = make_worker(fake, tmp)
-            before = len([f for f in os.listdir(tmp) if f.startswith('spectrum_')])
+            before = len([f for f in os.listdir(tmp)
+                          if f.startswith('spectrum_')
+                          and not sp_paths.is_derived(f)])
             w.do_scan({'start': 200, 'stop': 204, 'step': 2, 'nrec': 1,
                        'bwth': 14, 'bg_sub': 0, 'tag': 'allbad5'})
-            after = len([f for f in os.listdir(tmp) if f.startswith('spectrum_')])
+            after = len([f for f in os.listdir(tmp)
+                         if f.startswith('spectrum_')
+                         and not sp_paths.is_derived(f)])
             m5 = '\n'.join(e.get('msg', '') for e in ev5)
             sp_worker.emit = _e5
             check('★ 三个条件全不对时仍然扫完并出文件',
@@ -1287,9 +1343,10 @@ def main():
                 return wk, (done[-1] if done else None), evs
 
             # 15a 按点数停：n=5 → 5 行，index 连续，事件逐点带 kind='tscan'
+            before15a = snap(tmp)
             wk, done, evs = run_tscan({'wl': 'cur', 'n': 5, 'dur': 0, 'interval': 0,
                                        'nrec': 1, 'bwth': 14, 'bg_sub': 0, 'tag': 'tsa'})
-            tsa = [f for f in os.listdir(tmp) if f.endswith('_tsa.csv')]
+            tsa = new_data_csvs(tmp, before15a, 'timescan')
             check('15a 按点数产出 timescan_*.csv', len(tsa) == 1, '实际 %d 个' % len(tsa))
             rows = []
             if tsa:
@@ -1342,12 +1399,13 @@ def main():
                 return _clk['t']
 
             sp_worker.time.time = _step_time
+            before15c = snap(tmp)
             try:
                 wk_c, done_c, _ = run_tscan({'wl': 'cur', 'n': 10, 'dur': 3.0,
                                              'tag': 'tsc'})
             finally:
                 sp_worker.time.time = _real_time
-            tsc = [f for f in os.listdir(tmp) if f.endswith('_tsc.csv')]
+            tsc = new_data_csvs(tmp, before15c, 'timescan')
             check('15c 时长先到时也会落盘（不是白跑）', len(tsc) == 1, '实际 %d 个' % len(tsc))
             if tsc:
                 with io.open(os.path.join(tmp, tsc[0]), encoding='utf-8') as f:
@@ -1368,10 +1426,10 @@ def main():
                     wk.aborted = _ab
                 return hook
 
-            before_d = len([f for f in os.listdir(tmp) if f.startswith('timescan_')])
+            before_d = snap(tmp)
             wk_d, done_d, _ = run_tscan({'wl': 'cur', 'n': 100, 'dur': 0, 'tag': 'tsd'},
                                         hooks=abort_after(3))
-            tsd = [f for f in os.listdir(tmp) if f.endswith('_tsd.csv')]
+            tsd = new_data_csvs(tmp, before_d, 'timescan')
             check('15d 中止时有效点 ≥3 → 文件保留', len(tsd) == 1, '实际 %d 个' % len(tsd))
             check('15d 保留的点数 = 3', done_d and done_d.get('points') == 3,
                   'points=%s' % (done_d.get('points') if done_d else '?'))
@@ -1380,9 +1438,10 @@ def main():
                   and done_d.get('aborted') is True, str(done_d)[:90])
 
             # 15e 中止且不足 3 点 → 丢弃（否则会留一堆垃圾 CSV）
+            before_e = snap(tmp)
             wk_e, done_e, _ = run_tscan({'wl': 'cur', 'n': 100, 'dur': 0, 'tag': 'tse'},
                                         hooks=abort_after(2))
-            tse = [f for f in os.listdir(tmp) if f.endswith('_tse.csv')]
+            tse = new_data_csvs(tmp, before_e, 'timescan')
             check('15e 中止时有效点 <3 → 文件被删除', len(tse) == 0, '实际 %d 个' % len(tse))
             check('15e 事件里明确 discarded=True、file=None',
                   done_e and done_e.get('discarded') is True
@@ -1555,13 +1614,14 @@ def main():
                     return False
                 return False
             w16e.wait_if_paused = fake_wait
+            before16e = snap(tmp)
             w16e.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
                           'bg_sub': 0, 'tag': 'pause'})
             check('16e 暂停闸门被触发过（确实走进暂停分支）',
                   len(paused_ev) >= 1, '触发 %d 次' % len(paused_ev))
             check('16e 暂停后扫描**继续跑完**（没被当成中止）',
                   w16e.task_running is False and len(
-                      [f for f in os.listdir(tmp) if f.endswith('_pause.csv')]) == 1)
+                      new_data_csvs(tmp, before16e, 'spectrum')) == 1)
 
             # --- 16f 真中止时 paused 心跳不能被当成数据点（发 paused 标记）---
             w16f = make_worker(FakeInstrument(), tmp)
@@ -1777,9 +1837,10 @@ def main():
             ev18 = []
             sp_worker.emit = ev18.append
             w18b = make_worker(FakeInstrument(), tmp)
+            before18b = snap(tmp)
             w18b.do_scan({'start': 400, 'stop': 600, 'step': 100, 'nrec': 1,
                           'bg_sub': 'scan', 'tag': 'bgscan'})
-            f18 = [f for f in os.listdir(tmp) if f.endswith('_bgscan.csv')]
+            f18 = new_data_csvs(tmp, before18b, 'spectrum')
             rows18 = []
             if f18:
                 with open(os.path.join(tmp, f18[0]), encoding='utf-8') as f:
@@ -1864,6 +1925,7 @@ def main():
                 wq = make_worker(FakeInstrument(), tmp)
                 n = [0]
                 _rr = wq.read_records
+                before_stop = snap(tmp)
 
                 # ★ 关键：钩在 **read_records** 上，不能钩 aborted()。
                 #   钩 aborted() 会在"进点之前"就触发 ⇒ 主循环顶部的检查先命中，
@@ -1884,7 +1946,7 @@ def main():
                 wq.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
                             'bg_sub': 'none', 'tag': tag})
                 dn = [e for e in ev if e.get('t') == 'scan_done']
-                cs = [f for f in os.listdir(tmp) if f.endswith('_%s.csv' % tag)]
+                cs = new_data_csvs(tmp, before_stop, 'spectrum')
                 rows = 0
                 if cs:
                     with open(os.path.join(tmp, cs[0]), encoding='utf-8') as f:
@@ -2715,8 +2777,8 @@ def main():
             print('[22] 数据文件名：秒级时间戳 + 已存在自动改名（绝不覆盖）')
 
             st22 = sp_worker._stamp()
-            check('22a 时间戳精确到秒（YYYYmmdd_HHMMSS）',
-                  len(st22) == 15 and st22[8] == '_' and st22.replace('_', '').isdigit(),
+            check('22a 时间戳精确到秒（YYYYmmddHHMMSS，14 位定长）',
+                  len(st22) == 14 and st22.isdigit(),
                   st22)
             src_scan22 = _insp.getsource(sp_worker.Worker.do_scan)
             check('22a 四个数据任务都改用了 _stamp()（不再有 %Y%m%d_%H%M）',
@@ -2736,12 +2798,14 @@ def main():
             check('22c 连续冲突继续递增（_3），不会覆盖 _2',
                   sp_worker.unique_path(p22).endswith('_3.csv'))
 
+            before22 = snap(tmp)
             w22 = make_worker(FakeInstrument(), tmp)
             for _ in range(2):
                 w22.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
                              'bg_sub': 0, 'tag': 'uniq22'})
-            # 注意：撞车那次文件名是 ..._uniq22_2.csv，所以用 in 而不是 endswith
-            files22 = sorted(f for f in os.listdir(tmp) if 'uniq22' in f)
+            # ★ 2026-10-22：文件名不再含 tag ⇒ 用快照差集（同一秒撞车时第二个
+            #   文件带 unique_path 的 _2 后缀，一样落在差集里）
+            files22 = new_data_csvs(tmp, before22, 'spectrum')
             check('22d 同一秒内连跑两次扫描 → 两个文件，谁也没被覆盖',
                   len(files22) >= 2, str(files22))
 
@@ -2758,6 +2822,7 @@ def main():
             ev23 = []
             sp_worker.emit = ev23.append
             w23 = make_worker(FakeInstrument(), tmp)
+            before23 = snap(tmp)
             w23.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
                          'bg_sub': 0, 'resume': 1, 'resume_from': outside23,
                          'tag': 'out23'})
@@ -2767,7 +2832,7 @@ def main():
                   str([e.get('msg', '')[:26] for e in ev23
                        if e.get('t') == 'issue'][:2]))
             check('23b 越界被拒后不产生任何数据文件',
-                  not [f for f in os.listdir(tmp) if 'out23' in f])
+                  not new_files(tmp, before23))
 
             rp23 = os.path.join(snap_abs23, 'spectrum_20260101_000000_rs23.csv')
             with io.open(rp23, 'w', encoding='utf-8') as f:
@@ -2941,10 +3006,15 @@ def main():
             print('[26] dispatch 命令注册表（可枚举 + 路由与老 if/elif 等价）')
 
             _cmds26 = sp_worker.describe_commands()
-            # ★ 2026-10-20：+1 = 新增 `mode`（采集模式确认/写入，脚本直连不用手改 json）
-            check('26a 命令可枚举（%d 条，含新增 help / mode）' % len(_cmds26),
-                  len(_cmds26) == 25 and any(n == 'help' for n, _f in _cmds26)
-                  and any(n == 'mode' for n, _f in _cmds26),
+            # ★ 2026-10-20：25 = 原 24 条 + `mode`（采集模式确认/写入）
+            # ★ 2026-10-23：26 = + `hgcheck`（汞灯特征峰快检）
+            #   这个数字**故意写死**：加命令就要改这里 —— 它钉的是"新命令有没有
+            #   真的登记进 COMMANDS"，忘登记的话后端收不到、界面按钮点了没反应。
+            check('26a 命令可枚举（%d 条，含新增 help / mode / hgcheck）'
+                  % len(_cmds26),
+                  len(_cmds26) == 26 and any(n == 'help' for n, _f in _cmds26)
+                  and any(n == 'mode' for n, _f in _cmds26)
+                  and any(n == 'hgcheck' for n, _f in _cmds26),
                   str(len(_cmds26)))
             check('26b 名字不重复（匹配取首个命中，重名会让后面的永远不生效）',
                   len(set(n for n, _f in _cmds26)) == len(_cmds26),
@@ -3069,10 +3139,11 @@ def main():
             nonlocal _f, f, l
             print('[27] 存全 bin（3D 矩阵）：GUI 传得下去 + 表头带时间轴')
 
+            before27 = snap(tmp)
             w27 = make_worker(FakeInstrument(), tmp)
             w27.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
                          'bg_sub': 'none', 'save_bins': 1, 'tag': 'bins27'})
-            bf27 = sorted(f for f in os.listdir(tmp) if f.endswith('_bins27_bins.csv'))
+            bf27 = [f for f in new_files(tmp, before27) if f.endswith('_bins.csv')]
             check('27a save_bins=1 确实产出了 _bins.csv 文件', len(bf27) == 1, str(bf27))
 
             txt27 = ''
@@ -3094,11 +3165,12 @@ def main():
             check('27f 每个数据行都是 1025 列（波长 + 1024 个 bin 计数）',
                   all(len(l.split(',')) == 1025 for l in _d27[1:]))
 
+            before27b = snap(tmp)
             w27b = make_worker(FakeInstrument(), tmp)
             w27b.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
                           'bg_sub': 'none', 'tag': 'nobins27'})
             check('27g save_bins 不勾时**不产生** _bins.csv（默认行为不变）',
-                  not [f for f in os.listdir(tmp) if f.endswith('_nobins27_bins.csv')])
+                  not [f for f in new_files(tmp, before27b) if f.endswith('_bins.csv')])
 
             _gui27 = src('sp_gui.py')
             check('27h GUI 不再把 save_bins 写死为 0（这个 bug 让能力对用户不存在）',
@@ -3706,6 +3778,60 @@ def main():
                   '（设备不在时 ibtmo 会等满，不能让探活卡住心跳线程）',
                   "self.qy('*IDN?', timeout=10)" in _src33h)
 
+            # ---- 33i 采集失败路径的探针（2026-10-22 修"仪器关了状态还显示在线"）----
+            # 33g/33h 覆盖 keepalive。但 keepalive 在任务/监测期间**整轮让路**
+            #   ⇒ 那段时间没有任何判据（fun 现场：监测开着时关仪器，灯永远绿）。
+            #   修法：_probe_sr430()/_mark_sr430_down() 两个方法，供 mon 循环
+            #   与两处熔断（do_scan/do_tscan）在"读数连续失败"时自证。
+            _w33i = sp_worker.Worker()
+            _w33i.gpib_ok = True
+            _w33i.g = object()
+            _w33i.drain_gpib = lambda maxn=40: 0
+            _w33i.qy = lambda c, timeout=None: None          # 设备不在
+            check('33i _probe_sr430：*IDN? 问不到 ⇒ False',
+                  _w33i._probe_sr430() is False)
+            _w33i.qy = lambda c, timeout=None: 'SR430 MultiChannel'   # 在线
+            check('33i _probe_sr430：*IDN? 有回应 ⇒ True',
+                  _w33i._probe_sr430() is True)
+            _w33i.gpib_ok = False
+            _w33i.qy = lambda c, timeout=None: 'SR430'
+            check('33i _probe_sr430：gpib_ok 已假 ⇒ 不再问直接 False',
+                  _w33i._probe_sr430() is False)
+            _w33j = sp_worker.Worker()
+            _w33j.gpib_ok = True
+            _w33j.g = object()
+            _w33j.sham_ok = False
+            _w33j.sham_err = ''
+            _w33j.drain_gpib = lambda maxn=40: 0
+            _w33j.qy = lambda c, timeout=None: 7.24
+            _w33j.fv = lambda c: 7.24
+            _ev33j = []
+            sp_worker.emit = _ev33j.append
+            try:
+                _w33j._mark_sr430_down(u'测试')
+            finally:
+                sp_worker.emit = _emit33
+            check('33j _mark_sr430_down：gpib_ok 置假',
+                  _w33j.gpib_ok is False)
+            check('33j _mark_sr430_down：当场推 status(sr430=False)'
+                  '（界面顶灯立刻红，不留历史绿）',
+                  any(e.get('t') == 'status' and e.get('sr430') is False
+                      for e in _ev33j))
+            check('33j _mark_sr430_down：红 issue 点名电源与 GPIB 线',
+                  any(e.get('t') == 'issue' and u'GPIB' in e.get('msg', '')
+                      for e in _ev33j))
+            _src33m = src('py32/sp_worker.py')
+            _mon_seg = _src33m.split('def mon_start')[1].split('def mon_stop')[0]
+            check('33j★ mon 循环连续 5 次读数失败 ⇒ 探针自查'
+                  '（keepalive 监测期间整轮让路，原来那段时间没人报掉线）',
+                  u'监测读数连续失败' in _mon_seg
+                  and '_probe_sr430()' in _mon_seg
+                  and '_mark_sr430_down' in _mon_seg)
+            check('33j★ 两处熔断（do_scan/do_tscan）也接探针'
+                  '——分清"仪器掉线"（灯红）与"在线但触发故障"（灯绿+issue）',
+                  _src33m.count('_mark_sr430_down') >= 3
+                  and _src33m.count('_probe_sr430()') >= 3)
+
             # ---- 33f GUI：常驻服务消失必须被检测到并切换状态 ----
             # ★ 2026-10-21（P4）：状态灯文案搬进了 sp_uistate.render_link_region，
             #   所以"文案在不在"要查 sp_gui + sp_uistate 合体（同 41i 的修法）；
@@ -3787,10 +3913,12 @@ def main():
 
             # 界面侧：sp_gui 在 32 位里 import 不了（没有 tkinter）⇒ 只能查源码文本
             _g34 = src('sp_gui.py')
-            check('34j 页签按**用途**分三组（实验采集 / 仪器调试 / 数据与维护）',
-                  'GROUPS = (' in _g34
-                  and all(n in _g34 for n in (u'实验采集', u'仪器调试', u'数据与维护')))
-            check('34k 有「采集模式」页；Local 时高压按钮置灰（不给按不动的假按钮）',
+            check('34j 导航按**现场阶段**排序（仪器模块 → 工作模式 → 采集任务 → 说明与维护）',
+                  'STAGES = (' in _g34
+                  and all(n in _g34 for n in (u'仪器模块', u'工作模式', u'采集任务',
+                                              u'说明与维护'))
+                  and '_switch_stage' in _g34 and 'STAGE_RAIL_W' in _g34)
+            check('34k 有「工作模式」页；Local 时高压按钮置灰（不给按不动的假按钮）',
                   # ★ 2026-10-20：置灰不再直接 configure（会被"仪器忙"刷新刷回去），
                   #   改成 gate 判据 + _reg_busy_btn 叠加 ⇒ 断言跟着换成新机制。
                   'tab_mode' in _g34 and '_sync_hv_mode' in _g34
@@ -3830,9 +3958,16 @@ def main():
 
             check('35b GUI 有"仪器忙"统一判据 _instr_busy（五类都算）',
                   'def _instr_busy(self, exclude=())' in _g34
-                  and all(u"who.append('%s')" % k in _g34
-                          for k in (u'波长扫描', u'时间扫描', u'进光预检', u'光路监测'))
-                  and 'who.append(self.aux_task)' in _g34)
+                  # ★ 2026-10-22（S1）：判据改为基于 `_acquirer()` 单一归约
+                  #   （原来这里自己枚举五个标志——与 _task_control 两套解读，
+                  #   双真时两边可能选不同的"主"）。锚点随实现更新：归约点
+                  #   存在 + 五类都进归约 + aux 的任务名不被吞。
+                  and 'def _acquirer(self)' in _g34
+                  and all(k in _fn_seg(_g34, '_acquirer')
+                          for k in ('self.scan_active', 'self.tscan_active',
+                                    'self.monitoring', "self.pre.get('on')",
+                                    'self.aux_task'))
+                  and 'self.aux_task if who ==' in _fn_seg(_g34, '_instr_busy'))
             check('35c 暗本底基线 / 暗本底扫描 / 波长标定 三个入口都过统一门禁'
                   '（原来一个检查都没有 ⇒ 命令只会排队、界面却已改状态）',
                   all('_instr_busy' in _fn_seg(_g34, n)
@@ -3854,6 +3989,43 @@ def main():
                   and '_apply_busy_ui()' in _fn_seg(_g34, '_drain'))
             check('35h 监测自己的「停止」键不被自己的忙态灰掉（own= 语义）',
                   "own='mon'" in _g34 and 'exclude=(own,)' in _g34)
+
+            # ---- 35m 单一占用者 + 唯一控制分派（2026-10-22 S1，方案第三章）----
+            #    背景：中止/终止/暂停原先 8 个按钮散 4 处，其中底部「中止」是裸
+            #    `send('cancel')`（同一条迁移的第二条实现路径），_bottom_terminate
+            #    是第三条。改一条漏两条就分裂——本文件已为此修过四次。
+            check('35m★ 运行中控制有唯一分派 _task_control(action)',
+                  'def _task_control(self, action)' in _g34
+                  and "action == 'pause'" in _fn_seg(_g34, '_task_control')
+                  and "action == 'cancel'" in _fn_seg(_g34, '_task_control')
+                  and "action == 'terminate'" in _fn_seg(_g34, '_task_control'))
+            check('35m★ 分派只调动作实现、不自己置状态位'
+                  '（状态位仍只由事件写，单向数据流铁律；方法体内不得碰'
+                  'scan_active/tscan_active/monitoring）',
+                  'scan_active' not in _fn_seg(_g34, '_task_control')
+                  and 'tscan_active' not in _fn_seg(_g34, '_task_control')
+                  and 'monitoring' not in _fn_seg(_g34, '_task_control'))
+            check('35m★ 运行中控制只剩底部一个入口（S2 后页面六按钮已删）：'
+                  '三动作命令各出现且只出现一次，全在底部状态栏',
+                  _g34.count("self._task_control('pause')") == 1
+                  and _g34.count("self._task_control('cancel')") == 1
+                  and _g34.count("self._task_control('terminate')") == 1
+                  and 'btn_task_pause' in _fn_seg(_g34, '_build_bottombar'))
+            check('35m★ 扫描页/时间扫描页不再建暂停/中止/终止按钮'
+                  '（页面只剩"参数 + 启动入口"；老控件名彻底退场）',
+                  'btn_scan_pause' not in _g34
+                  and 'btn_tscan_pause' not in _g34)
+            check('35m★ 底部三键的态与文案由 _apply_task_controls 渲染'
+                  '（一张迁移表定生死；挂在 _drain 轮询上，不靠事件分支手工开关）',
+                  'def _task_controls_spec(' in _g34
+                  and 'def _apply_task_controls(' in _g34
+                  and '_apply_task_controls()' in _fn_seg(_g34, '_drain'))
+            check('35m★ 裸 send(\'cancel\') 不再出现在按钮命令里'
+                  '（只剩三处动作实现/收尾：do_scan_cancel / do_tscan_cancel / on_close）',
+                  "command=lambda: self.send('cancel')" not in _g34)
+            check('35m★ _bottom_terminate 已删除（分派逻辑并入 _task_control）',
+                  'def _bottom_terminate' not in _g34
+                  and 'self._bottom_terminate' not in _g34)
 
             # ---- 35i / 35j：非标准操作（2026-10-09，"全面检查非标准操作"扫出来的）----
             #   ① **双开界面**：双击两次 bat（或以为没起来又开一次）就会有两个界面，
@@ -3969,21 +4141,24 @@ def main():
     _emit37 = sp_worker.emit
 
     def _scan37(cfg, tag):
-        """跑一次扫描 → (fake, CSV 全文, 事件列表)。"""
+        """跑一次扫描 → (fake, CSV 全文, 事件列表)。
+
+        注：tag 只为兼容调用签名保留（文件名已不含 tag，见文件头辅助函数）。
+        """
         fk = FakeInstrument()
         wk = make_worker(fk, tmp)
         evs = []
         sp_worker.emit = evs.append
+        before37 = snap(tmp)
         try:
             wk.do_scan(cfg)
         finally:
             sp_worker.emit = _emit37
         txt = ''
-        for x in os.listdir(tmp):
-            if x.endswith('_%s.csv' % tag):
-                with io.open(os.path.join(tmp, x), encoding='utf-8') as f:
-                    txt = f.read()
-                break
+        for x in new_data_csvs(tmp, before37, 'spectrum'):
+            with io.open(os.path.join(tmp, x), encoding='utf-8') as f:
+                txt = f.read()
+            break
         return fk, txt, evs
 
     def _rows37(txt):
@@ -4100,17 +4275,16 @@ def main():
         wk._meta_line = types.MethodType(sp_worker.Worker._meta_line, wk)
         evs = []
         sp_worker.emit = evs.append
+        before38 = snap(tmp)
         try:
             wk.do_scan(cfg)
         finally:
             sp_worker.emit = _emit38
         txt = ''
-        tg = '_%s.csv' % cfg['tag']
-        for x in os.listdir(tmp):
-            if x.endswith(tg):
-                with io.open(os.path.join(tmp, x), encoding='utf-8') as f:
-                    txt = f.read()
-                break
+        for x in new_data_csvs(tmp, before38, 'spectrum'):
+            with io.open(os.path.join(tmp, x), encoding='utf-8') as f:
+                txt = f.read()
+            break
         return wk, fk, txt, evs
 
     # --- 38a Local + 已登记 → 写登记值 ---
@@ -4280,6 +4454,7 @@ def main():
     wk39b.read_once = _spy39b
     _evs39b = []
     sp_worker.emit = _evs39b.append
+    before39b = snap(tmp)
     try:
         wk39b.do_scan({'start': 600.0, 'stop': 601.0, 'step': 0.5, 'nrec': 1,
                        'bwth': -1, 'bg_sub': 'none', 'tag': 's39b'})
@@ -4293,11 +4468,10 @@ def main():
           repr([e.get('msg', '')[:40] for e in _evs39b if e.get('t') == 'log'][:3]))
     # 归位只挪到第一个点，不破坏栅格：数据文件第一个点仍是起始波长
     _tx39b = ''
-    for _x in os.listdir(tmp):
-        if _x.endswith('_s39b.csv'):
-            with io.open(os.path.join(tmp, _x), encoding='utf-8') as _f:
-                _tx39b = _f.read()
-            break
+    for _x in new_data_csvs(tmp, before39b, 'spectrum'):
+        with io.open(os.path.join(tmp, _x), encoding='utf-8') as _f:
+            _tx39b = _f.read()
+        break
     check('39b 归位后第一点仍是起始波长 600.00（栅格没被探针带偏）',
           _rows37(_tx39b)[:1] == [600.0], repr(_rows37(_tx39b)[:3]))
 
@@ -4542,8 +4716,8 @@ def main():
 
     # --- 41f 时间戳：秒级 + 撞名不覆盖 ---
     _st41 = _sp41.stamp()
-    check('41f stamp 精确到秒（%Y%m%d_%H%M%S）',
-          bool(re.match(r'^\d{8}_\d{6}$', _st41)), _st41)
+    check('41f stamp 精确到秒（%Y%m%d%H%M%S，14 位定长无分隔）',
+          bool(re.match(r'^\d{14}$', _st41)), _st41)
     _dup41 = os.path.join(tmp, u'dup41.csv')
     open(_dup41, 'w').close()
     _u41 = _sp41.unique_path(_dup41)
@@ -4748,7 +4922,7 @@ def main():
     check('41o 监测导出：数据现生成（没有"落盘文件"这个前提）',
           "return dict(pts=st.pts, file=None, meta={}, src='mon'," in _g41)
     check('41o 监测导出链：SVG/CSV/摘要都有 mon 分支',
-          'monitor_%s_curve.svg' in _g41
+          u'_曲线.svg' in _g41 and 'self._mon_csv' in _g41
           and 'elapsed_s,cps,total_counts,peak_bin_counts' in _g41
           and 'def _mon_summary_text' in _g41)
     check('41o 监测导出灯进渲染表顺序（三页一盏，UiState 同增字段）',
@@ -5096,9 +5270,300 @@ def main():
           and "sp_optics.OPTICS_SPECS['filter']['choices']" in _f47
           and 'BLAZE = sp_optics.GRATING_BLAZE' in _f47, '')
 
-    # ---------- 用例 48：全仓指纹兜底真的能抓到漏写（审查第 21 条）----------
+    # ---------- 用例 48：Hg 特征峰快检（★ 2026-10-23）----------
+    # 快检是"光路调试的一号工具"，它出的数（峰位/FWHM/等效光阑/信噪比）会被
+    # 直接拿去判断"光路要不要动"。所以这里钉三件事：
+    #   ① 指标算法本身对不对（合成谱上已知真值，反推回来必须吻合）；
+    #   ② 判定口径对不对（没线就不能报"检出"、缝太宽必须报出来）；
+    #   ③ 实现只有一份（sp_worker/sp_wavelength_cal 都不许再自带 find_peak）。
     print()
-    print('[48] 沙箱兜底：_fp_root/_fp_diff 检出能力 + 排除项不误报')
+    print('[48] 汞灯特征峰快检：指标算法 + 判定口径 + 实现唯一')
+    import math as _m48
+    import sp_peaks
+    import sp_worker as _sw48
+
+    def _synth48(center, sigma_nm, amp, bg, span, step):
+        """合成一条高斯谱线（已知真值，用于反推验证）。"""
+        w, c = [], []
+        x = center - span
+        while x <= center + span + 1e-9:
+            w.append(round(x, 6))
+            c.append(bg + amp * _m48.exp(-0.5 * ((x - center) / sigma_nm) ** 2))
+            x += step
+        return w, c
+
+    # ① 合成谱：σ=0.15 nm ⇒ 理论 FWHM = 2.3548σ = 0.3532 nm
+    _sg = 0.15
+    _fw_true = 2.0 * _m48.sqrt(2 * _m48.log(2)) * _sg
+    _w48, _c48 = _synth48(546.074, _sg, 120000.0, 100.0, 0.8, 0.05)
+    _m48a = sp_peaks.line_metrics(_w48, _c48, bg=None, nominal=546.074,
+                                  window_s=0.335544, step=0.05)
+    check('48a 合成谱峰位回到真值（±0.01 nm）',
+          abs(_m48a['peak_nm'] - 546.074) < 0.01,
+          '%.4f' % (_m48a['peak_nm'] or -1))
+    check('48b 合成谱 FWHM 回到理论值（±0.02 nm）',
+          abs((_m48a['fwhm_nm'] or -1) - _fw_true) < 0.02,
+          '实测 %.4f / 理论 %.4f' % (_m48a['fwhm_nm'] or -1, _fw_true))
+    check('48c 本底自估回到真值（100 cps，±15）',
+          abs((_m48a['bg'] or -1) - 100.0) < 15,
+          '%.1f' % (_m48a['bg'] or -1))
+    # σ = √(cps/窗口)：峰顶 cps≈120100 ⇒ √(120100/0.3355)=598.4
+    _sig_exp = _m48.sqrt((120100.0) / 0.335544)
+    check('48d 泊松 σ 与 √(cps/窗口) 一致（±5%）',
+          abs((_m48a['sigma'] or -1) - _sig_exp) / _sig_exp < 0.05,
+          '%.1f vs %.1f' % (_m48a['sigma'] or -1, _sig_exp))
+    check('48e 强线判定为"检出且无问题"',
+          _m48a['detected'] and not _m48a['issues'], repr(_m48a['issues']))
+    # 等效光阑 = FWHM ÷ RLD ×1000；546 nm 处 RLD≈1.259 ⇒ 0.3532/1.259*1000≈280
+    _rld48 = sp_peaks.rld_nm_per_mm(546.074)
+    check('48f 等效光阑 = FWHM/RLD×1000（±2 µm）',
+          _rld48 and abs((_m48a['slit_um'] or -1) - _fw_true / _rld48 * 1000.0)
+          < 2.0,
+          '%.1f µm（RLD %.4f）' % (_m48a['slit_um'] or -1, _rld48 or -1))
+    check('48g 倒线色散随波长单调下降（短波 RLD 大 —— 与光栅方程一致）',
+          sp_peaks.rld_nm_per_mm(253.652) > sp_peaks.rld_nm_per_mm(546.074),
+          '%.4f / %.4f' % (sp_peaks.rld_nm_per_mm(253.652),
+                           sp_peaks.rld_nm_per_mm(546.074)))
+
+    # ② 判定口径：没线 ⇒ 不许报检出
+    _w48b, _c48b = _synth48(546.074 + 9.0, 0.15, 120000.0, 100.0, 0.8, 0.05)
+    # 把谱线放窗外，窗内只剩一条很浅的尾巴 ⇒ 应当报"未检出"
+    _flat = [100.0 + (i % 3) for i in range(len(_w48b))]
+    _m48b = sp_peaks.line_metrics(_w48b, _flat, bg=None, nominal=546.074,
+                                  window_s=0.335544, step=0.05)
+    check('48h 平谱（没有峰）⇒ 判"未检出"（绝不报光路正常）',
+          not _m48b['detected'], repr(_m48b['issues']))
+    _v48b, _d48b = sp_peaks.overall([_m48b])
+    check('48i 整组都没线 ⇒ 总判定指向"先查灯/进光/高压/摆镜"',
+          u'光路异常' in _v48b, _v48b)
+
+    # ③ 峰位偏 0.8 nm ⇒ 必须被点名（>delta_bad=0.5）
+    _w48c, _c48c = _synth48(546.874, _sg, 120000.0, 100.0, 0.8, 0.05)
+    _m48c = sp_peaks.line_metrics(_w48c, _c48c, bg=None, nominal=546.074,
+                                  window_s=0.335544, step=0.05)
+    check('48j 峰位偏 0.8 nm ⇒ 报"波长标定失效"级问题',
+          any(u'波长标定失效' in s for s in _m48c['issues']),
+          repr(_m48c['issues']))
+
+    # ④ 峰过宽（σ=1.0 ⇒ FWHM 2.35 nm）⇒ 必须报"缝太宽/失焦"
+    _w48d, _c48d = _synth48(546.074, 1.0, 120000.0, 100.0, 2.5, 0.05)
+    _m48d = sp_peaks.line_metrics(_w48d, _c48d, bg=None, nominal=546.074,
+                                  window_s=0.335544, step=0.05)
+    check('48k 峰过宽 ⇒ 报"缝太宽/失焦"',
+          any(u'过宽' in s for s in _m48d['issues']), repr(_m48d['issues']))
+
+    # ⑤ 本底跟峰一样高 ⇒ SNR<3，必须报出来（进了光但光里全是杂散）
+    _w48e, _c48e = _synth48(546.074, _sg, 120.0, 100.0, 0.8, 0.05)
+    _m48e = sp_peaks.line_metrics(_w48e, _c48e, bg=100.0, nominal=546.074,
+                                  window_s=0.335544, step=0.05)
+    check('48l 本底与峰同量级 ⇒ 报"信噪比偏低"',
+          any(u'信噪比偏低' in s for s in _m48e['issues']),
+          repr(_m48e['issues']))
+
+    # ⑥ 高阶鬼峰：871.67 = 435.833×2 必须被点名
+    check('48m 高阶鬼峰能被点名（871.6 = 435.833×2）',
+          sp_peaks.order_note(871.67) is not None
+          and u'2 阶' in (sp_peaks.order_note(871.67) or u''),
+          repr(sp_peaks.order_note(871.67)))
+    check('48n 普通谱线不被误标成鬼峰（546.074）',
+          sp_peaks.order_note(546.074) is None,
+          repr(sp_peaks.order_note(546.074)))
+
+    # ⑦ 实现唯一：find_peak 只在 sp_peaks 里有实现
+    _sp48 = src('py32/sp_peaks.py')
+    _wk48 = src('py32/sp_worker.py')
+    _wc48 = src('py32/sp_wavelength_cal.py')
+    # 判据：sp_peaks 里有且只有一份抛物线插值；另两处**不许再出现插值算式**
+    # （转发本身必须有 `def find_peak(` —— 那是调用点兼容用的壳，不是算法）。
+    _MATH48 = ('0.5 * (y0 - y2)', '2 * y1 + y2', 'y0 - 2 * y1', '2*y1 + y2')
+    check('48o 抛物线插值只写在 sp_peaks 里（另两处不许再出现插值算式）',
+          'def find_peak(' in _sp48
+          and all(t in _sp48 for t in ('0.5 * (y0 - y2)',))
+          and not any(t in _wk48 for t in _MATH48)
+          and not any(t in _wc48 for t in _MATH48),
+          'worker 命中 %s / cal 命中 %s'
+          % ([t for t in _MATH48 if t in _wk48],
+             [t for t in _MATH48 if t in _wc48]))
+    check('48p sp_worker 的 find_peak 转发到 sp_peaks（壳里只有一行转发）',
+          'return sp_peaks.find_peak(wls, counts, bg)' in _wk48, '')
+    check('48p2 波长标定脚本的三个峰值函数都是 sp_peaks 的别名（无本地实现）',
+          'find_peak = sp_peaks.find_peak' in _wc48
+          and 'fwhm_nm = sp_peaks.fwhm_nm' in _wc48
+          and 'rld_nm_per_mm = sp_peaks.rld_nm_per_mm' in _wc48, '')
+    # ⑧ 阈值唯一来源：判定口径不许在别处再写一份 3σ
+    check('48q 判定阈值集中在 sp_peaks.TH（三处阈值只有一个来源）',
+          "'signif': 3.0" in _sp48 and 'sp_peaks.TH' not in _wk48, '')
+
+    # ---- 48r~48t：饱和（★ 2026-10-23 真机回放后补，见当日日志）----
+    # 真机实测：253.65 nm 在 BWTH=14 下峰顶 5 个点的每窗计数钉在 955k~965k
+    # （相差 1.3%），cps 2.87 M。老代码只按 cps 阈值报警，结论还写成
+    # 「线都在，但有 1 项不达标」—— 听着像光路没问题，其实峰位/宽度全是
+    # 削顶削出来的假数。下面几条把这两个缺口钉死。
+    def _gauss48(xs, mu, sig, amp, base=0.0):
+        return [base + amp * _m48.exp(-0.5 * ((x - mu) / sig) ** 2)
+                for x in xs]
+
+    xs = [253.0 + 0.05 * i for i in range(41)]             # 253.00→254.00
+    # 复刻真机 09:06 那次的形状：左翼缓升（σ=0.08）→ 253.55~253.80 平顶
+    # （每窗计数钉在 955k~965k，相差 1.3%）→ 右翼陡降（σ=0.04）。
+    # ⚠ 右翼必须陡：真机在 253.85 就掉到 36%、253.90 掉到 4.5%。第一版把
+    #   右翼设成 σ=0.35，平顶被撑成 spread 8.8%，判据反而不认了 —— 形状
+    #   参数本身就是这条用例的一部分，不能随手填。
+    _clip = []
+    for x in xs:
+        if 253.55 <= x <= 253.80:
+            _clip.append(2.87e6 * (1.0 - 0.013 * (x - 253.55) / 0.25))
+        elif x < 253.55:
+            _clip.append(2.87e6 * _m48.exp(-0.5 * ((x - 253.55) / 0.08) ** 2))
+        else:
+            _clip.append(2.87e6 * _m48.exp(-0.5 * ((x - 253.80) / 0.04) ** 2))
+    _ft_clip = sp_peaks.flat_top(xs, _clip, 0.0)
+    _ft_good = sp_peaks.flat_top(xs, _gauss48(xs, 253.65, 0.145, 1.34e6), 0.0)
+    check('48r 平顶判据抓得住"削平"的峰（真机 5 点/1.3% 形状）',
+          _ft_clip['flat'] and _ft_clip['n_top'] >= 4
+          and _ft_clip['spread'] <= 0.03,
+          'n_top=%s spread=%s' % (_ft_clip['n_top'], _ft_clip['spread']))
+    check('48r2 平顶判据不误判真峰（高斯顶 spread≈10%，点也不够）',
+          not _ft_good['flat'],
+          'n_top=%s spread=%s' % (_ft_good['n_top'], _ft_good['spread']))
+    _mclip = sp_peaks.line_metrics(xs, _clip, nominal=253.652,
+                                   window_s=0.335544, step=0.05)
+    check('48s 饱和 ⇒ 不给峰位偏差（不拿削顶假位置判波长）',
+          _mclip['clipped'] and _mclip.get('delta') is None
+          and any(u'不可作定量' in s for s in _mclip['issues']),
+          'clipped=%s delta=%s' % (_mclip['clipped'], _mclip.get('delta')))
+    _mgood = sp_peaks.line_metrics(xs, _gauss48(xs, 253.65, 0.145, 1.34e6),
+                                   nominal=253.652, window_s=0.335544,
+                                   step=0.05)
+    check('48s2 未饱和 ⇒ 峰位偏差照常给（回归：别把好数据也吞了）',
+          not _mgood['clipped'] and _mgood.get('delta') is not None
+          and abs(_mgood['delta']) < 0.1,
+          'clipped=%s delta=%s' % (_mgood['clipped'], _mgood.get('delta')))
+    _v_sat, _d_sat = sp_peaks.overall([_mclip])
+    check('48t 饱和的结论不再说"线都在"（要点名"降光"）',
+          u'降光' in _v_sat and u'线都在' not in _v_sat, _v_sat[:40])
+    # parse_kv_listy：2026-10-23 真机 bug —— 命令写 8 条线只扫 1 条且无报错
+    _kv_c = _sw48.parse_kv_listy(
+        'lines=253.652,313.155,365.015,404.656,435.833,546.074,576.960,'
+        '579.066,span=0.8,step=0.05,nrec=1,hv_manual=-1005', 'lines')
+    _kv_s = _sw48.parse_kv_listy('lines=253.652;546.074,span=0.6', 'lines')
+    check('48u parse_kv_listy 保住逗号列表（真机 8 条不再被吃成 1 条）',
+          _kv_c.get('lines') == '253.652;313.155;365.015;404.656;435.833;'
+                                '546.074;576.960;579.066'
+          and _kv_c.get('span') == '0.8' and _kv_c.get('hv_manual') == '-1005',
+          repr(_kv_c.get('lines')))
+    check('48u2 分号写法同样认；其余键口径与 parse_kv 一致',
+          _kv_s.get('lines') == '253.652;546.074' and _kv_s.get('span') == '0.6'
+          and 'lines' not in _sw48.parse_kv('span=0.8,step=0.05'), '')
+    check('48u3 老 parse_kv 确实会丢线（证明这个补丁不是无病呻吟）',
+          _sw48.parse_kv('lines=253.652,313.155,span=0.8').get('lines')
+          == '253.652', '')
+
+    # ---- 48v~48v6：红外扩展档（★ 2026-10-23 fun：增线到红外区）----
+    # 边界不是"想不想"，是硬件：PMT = Hamamatsu R928，响应截止 ≈900 nm；
+    # Hg 红外强线 1013.98 又撞 253.652×4 = 1014.61（差 0.63 nm，无阶次滤光片
+    # 分不清）⇒ 红外段只能用 Ar I 线，且只能到 ~870 nm。
+    check('48v band_of 三档分界（400 / 700 nm，与 R928 可用区间对齐）',
+          sp_peaks.band_of(253.652) == 'uv' and sp_peaks.band_of(546.074) == 'vis'
+          and sp_peaks.band_of(763.511) == 'nir' and sp_peaks.band_of(699.9) == 'vis',
+          '')
+    check('48v2 AR_LINES 4 条全部落在 R928 可用区间（700~900 nm）',
+          len(sp_peaks.AR_LINES) == 4
+          and all(700 < w < 900 for w, _c, _e in sp_peaks.AR_LINES),
+          str([w for w, _c, _e in sp_peaks.AR_LINES]))
+    # 选线口径：与任一 Hg 强线的整数倍相距 ≥ 2.2 nm（FWHM 仅 0.35 nm ⇒ 鬼峰不串线）
+    _ar48 = [w for w, _c, _e in sp_peaks.AR_LINES]
+    _minsep48 = 99.0
+    for _w in _ar48:
+        for _m in (2, 3, 4):
+            for _hw, _c, _e in sp_peaks.HG_LINES:
+                _minsep48 = min(_minsep48, abs(_w - _hw * _m))
+    check('48v3 Ar 线与 Hg 强线整数倍最近距离 ≥ 2.2 nm（鬼峰不串线）',
+          _minsep48 >= 2.2, 'min=%.2f nm' % _minsep48)
+    check('48v4 line_metrics/_jsonable 都带 band（红外判定靠它分流）',
+          sp_peaks.band_of(763.511) == 'nir'
+          and 'band' in str(sp_peaks._jsonable({'nominal': 840.821}).keys()), '')
+    _mk48 = lambda wl, det, clip=False, iss=None: {
+        'nominal': wl, 'detected': det, 'clipped': clip,
+        'band': sp_peaks.band_of(wl), 'issues': iss or []}
+    check('48v5 纯汞灯（Ar 全缺）不报"光路异常"（换灯不能误报）',
+          u'光路异常' not in sp_peaks.overall(
+              [_mk48(763.511, 0), _mk48(840.821, 0)])[0]
+          and u'纯汞灯' in sp_peaks.overall(
+              [_mk48(763.511, 0), _mk48(840.821, 0)])[0], '')
+    check('48v5b Hg 正常 + Ar 缺 ⇒ 分开说，不并成"部分异常"',
+          sp_peaks.overall([_mk48(253.652, 1), _mk48(435.833, 1),
+                            _mk48(763.511, 0)])[0].startswith(u'UV/可见段正常'), '')
+    check('48v5c Hg 缺线优先报（红外缺失不能让真正的光路故障被降级）',
+          sp_peaks.overall([_mk48(253.652, 1), _mk48(435.833, 0),
+                            _mk48(763.511, 0)])[0].startswith(u'部分异常'), '')
+    check('48v6 红外段饱和仍走饱和档（不因 band 特殊而放过）',
+          u'饱和' in sp_peaks.overall([_mk48(840.821, 1, clip=True)])[0], '')
+    check('48v6b 全检出时结论不写死"Hg"（红外档是 Ar 线）',
+          u'目标谱线' in sp_peaks.overall([_mk48(763.511, 1)])[0], '')
+    check('48v7 后端报告按 band 分段标谱线（否则纯汞灯下读成故障）',
+          u'目标谱线（Hg，紫外/可见）' in _wk48
+          and u'目标谱线（Ar，近红外）' in _wk48
+          and u'仅「汞氩混合灯」有' in _wk48, '')
+    check('48v8 红外档逐线日志带（Ar）后缀（免得拿 Hg 线强去比）',
+          u"'（Ar）' if center >= 700 else u''" in _wk48, '')
+    check('48v9 红外档结论后带三条须知（灯型 / 灵敏度 / 阶次鬼峰）',
+          u'PMT（R928）响应截止 ≈900 nm' in _wk48
+          and u'先按阶次查再当谱线用' in _wk48, '')
+    _sg48 = src('sp_gui.py')
+    check('48v10 GUI 预置有第四档「红外扩展 · Ar」且 group=ar',
+          u"'key': 'ar4'" in _sg48
+          and u"'label': u'红外扩展 · Ar'" in _sg48
+          and u"'group': 'ar'" in _sg48
+          and u"'763.511', u'794.818', u'811.531', u'840.821'" in _sg48, '')
+    check('48v11 红外档确认框注明"纯汞灯下测不到属正常"',
+          u'纯汞灯下这 %d 条测不到属正常' in _sg48, '')
+
+    # ---- 48w~48w6：★ 2026-10-23 fun 报「红外扩展点了没反应」----
+    # 真机根因：红外档确认文案里有个裸 %（`1~3%`），% 格式化时抛 TypeError
+    #   ⇒ 回调死在弹确认框之前 ⇒ GUI 用 pythonw.exe 启动没有 stderr ⇒
+    #   **界面零反应、日志零记录**。这次一起修三件事：
+    #   ① 裸 % 的静态检查（tools/check_pct_format.py）
+    #   ② tkinter 回调异常兜底（不再静默）
+    #   ③ 选档控件从 Combobox 换成 Radiobutton 组 + 逐条明细
+    _pct48 = src('tools/check_pct_format.py')
+    check('48w1 有「裸 % 静态检查」工具（防止同类 bug 再犯）',
+          'check_pct_format' in _pct48, '')
+    check('48w2 检查器用 AST 找 str % 运算（不是 grep 糊弄）',
+          'ast.parse' in _pct48 and 'ast.BinOp' in _pct48
+          and "isinstance(node.op, ast.Mod)" in _pct48, '')
+    # ★ 真跑一遍：全仓（含本文件自己）不能有裸 % —— 这条就是防真机那个坑
+    try:
+        import check_pct_format as _cpf48
+        _hits48 = _cpf48.check_project()
+    except Exception as _e:                        # noqa: BLE001
+        _hits48 = ['import 失败: %r' % _e]
+    check('48w2b 全仓无「裸 % 隐患」（真机静默故障的根因，已静态钉死）',
+          not _hits48, str(_hits48[:3]))
+    check('48w3 GUI 有回调异常兜底（pythonw 下不再静默蒸发）',
+          'def _on_callback_exception' in _sg48
+          and 'report_callback_exception' in _sg48, '')
+    check('48w4 选档控件已从 Combobox 换成 Radiobutton（选中态统一）',
+          'tk.Radiobutton' in _sg48 and 'cbo_hg' not in _sg48, '')
+    check('48w5 选档读取失败不再静默回落第 0 档（要报错）',
+          u'没取到参考线组' in _sg48
+          and u'self._hg_preset_by_key.get(_key)' in _sg48, '')
+    check('48w6 明细区逐条列出线名/来源/用途（fun 明确要求）',
+          'def hgcheck_preset_detail' in _sg48
+          and u'将下发：%s' in _sg48
+          and 'line_desc' in _sg48, '')
+    _sp48b = src('py32/sp_peaks.py')
+    check('48w6b 线名表在 sp_peaks（唯一来源，GUI 不抄副本）',
+          'LINE_DESC' in _sp48b and 'def line_desc' in _sp48b, '')
+    check('48w7 预置四档都是完整结构（key/label/group/lines/note/mins）',
+          all((u"'key':" in _sg48 and u"'label':" in _sg48
+               and u"'group':" in _sg48 and u"'lines':" in _sg48
+               and u"'note':" in _sg48 and u"'mins':" in _sg48)
+              for _k in ('hg4', 'hg6', 'hg8', 'ar4')), '')
+
+    # ---------- 用例 49：全仓指纹兜底真的能抓到漏写（审查第 21 条）----------
+    print()
+    print('[49] 沙箱兜底：_fp_root/_fp_diff 检出能力 + 排除项不误报')
     _r48 = tempfile.mkdtemp(prefix='fp48_')
     try:
         os.makedirs(os.path.join(_r48, 'sub'))
@@ -5113,7 +5578,7 @@ def main():
             with io.open(os.path.join(_r48, _rel), 'w', encoding='utf-8') as _f:
                 _f.write(_txt)
         _b48 = _fp_root(_r48)
-        check('48a 指纹只收真实文件（.git / __pycache__ / 日志 / .spectro_* 全排除）',
+        check('49a 指纹只收真实文件（.git / __pycache__ / 日志 / .spectro_* 全排除）',
               len(_b48) == 2 and 'a.txt' in _b48
               and os.path.join('sub', 'b.txt') in _b48
               and not any('.git' in k for k in _b48)
@@ -5133,7 +5598,7 @@ def main():
         with io.open(os.path.join(_r48, '.spectro_lock.json'), 'w', encoding='utf-8') as _f:
             _f.write('{"pid": 1}')
         _d48 = _fp_diff(_b48, _fp_root(_r48))
-        check('48b 新增 / 改动 / 删除都能检出（漏写路径会现形）',
+        check('49b 新增 / 改动 / 删除都能检出（漏写路径会现形）',
               len(_d48) == 3
               and any(x.startswith('新增 c.txt') for x in _d48)
               and any(x.startswith('改动 a.txt') for x in _d48)
@@ -5141,8 +5606,8 @@ def main():
 
         # 因果链演示：把 sp_log.BASE 指到一个"忘沙箱"的目录 → 指纹变红
         #   （在临时树里做，不碰真实 日志/）
-        #   ⚠ before 必须是**此刻**的状态（48b 刚改过这个树），不能再用 _b48 ——
-        #     第一版就是忘了这条，diff 里全是 48b 造的三个改动，48c 直接红。
+        #   ⚠ before 必须是**此刻**的状态（49b 刚改过这个树），不能再用 _b48 ——
+        #     第一版就是忘了这条，diff 里全是 49b 造的三个改动，49c 直接红。
         _real_log_base48 = sp_log.BASE
         # ⚠ skip_log=False：真实仓库里 `日志/` 被豁免（GUI 同时在写），
         #   但这里要**专门验证"日志写入能被指纹抓到"**，所以临时树里不豁免。
@@ -5152,7 +5617,7 @@ def main():
                      __import__('datetime').date(2026, 3, 4))
         sp_log.BASE = _real_log_base48
         _leak48 = _fp_diff(_before_leak, _fp_root(_r48, skip_log=False))
-        check('48c 若忘沙箱 sp_log.BASE，指纹立刻报"新增 日志\\worker_20260304.log"',
+        check('49c 若忘沙箱 sp_log.BASE，指纹立刻报"新增 日志\\worker_20260304.log"',
               any(u'新增 日志' in x and 'worker_20260304' in x for x in _leak48),
               str(_leak48[:3]))
     finally:
@@ -5160,9 +5625,9 @@ def main():
 
     # ---------- 用例 49：契约锚点登记表对账（审查第 21 条第二批）----------
     print()
-    print('[49] ANCHORS 表：登记了就一定被用到，用了一定登记')
-    # 快照必须在 49a 之前取（49a 自己也会调 src()，会把表里文件塞进缓存）
-    # 49b 按"基文件"对账：errors='replace' 只是读模式，不是另一个文件，
+    print('[50] ANCHORS 表：登记了就一定被用到，用了一定登记')
+    # 快照必须在 50a 之前取（49a 自己也会调 src()，会把表里文件塞进缓存）
+    # 50b 按"基文件"对账：errors='replace' 只是读模式，不是另一个文件，
     # src() 缓存键带 '#replace' 后缀，比对前必须归一化掉。
     _used49 = {k.split('#', 1)[0] for k in _SRC_CACHE}
     with io.open(os.path.abspath(__file__), encoding='utf-8') as _f49:
@@ -5173,23 +5638,23 @@ def main():
             src(_f)
         except AssertionError as _e:
             _bad49.append('%s（%s）：%s' % (_f, _c, _e))
-    check('49a ANCHORS 登记的每个文件都真实存在（改名/挪目录会在这里现形）',
+    check('50a ANCHORS 登记的每个文件都真实存在（改名/挪目录会在这里现形）',
           not _bad49, '；'.join(_bad49))
     _reg49 = set(ANCHOR_FILES)
     _unreg49 = sorted(_used49 - _reg49)
-    check('49b 用过的源码文件都登记进 ANCHORS（新增锚点忘登记 → 红）',
+    check('50b 用过的源码文件都登记进 ANCHORS（新增锚点忘登记 → 红）',
           not _unreg49, '未登记：%s' % _unreg49)
     _idle49 = sorted(_reg49 - _used49)
-    check('49c 登记的文件都真被用到（没有躺着不用的死登记）',
+    check('50c 登记的文件都真被用到（没有躺着不用的死登记）',
           not _idle49, '登记了没用：%s' % _idle49)
     # 哨兵串拆开写（'def ' 与 '_rd30(' 用 + 拼接），源码里就
     # 不再出现二者相连的连续串，否则这条检查自身的源码就会命中、恒失败。
     _def_rd30 = 'def ' + '_rd30('
     _def_rd31 = 'def ' + '_rd31('
-    check('49d 局部读取函数已全部收编到 src()（不留第二套读法）',
+    check('50d 局部读取函数已全部收编到 src()（不留第二套读法）',
           _def_rd30 not in _src49_self and _def_rd31 not in _src49_self,
           '')
-    check('49e ANCHORS 每条都写了"在守什么"（登记项不许只有文件名）',
+    check('50e ANCHORS 每条都写了"在守什么"（登记项不许只有文件名）',
           all(_c and _f and _w and len(_w) >= 6 for _c, _f, _w in ANCHORS),
           '%d 条登记' % len(ANCHORS))
 
@@ -5234,7 +5699,7 @@ def main():
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（47 组用例）')
+    print(' ✓ 全部通过（48 组用例）')
     print('=' * 64)
     return 0
 

@@ -21,7 +21,7 @@
   状态变化处再立刻调一次 —— "忘了在某个事件里补一句刷新"不会再让界面停在旧值上。
 
 ★ 现在收了五个区：
-    P1「高压 + 采集模式」8 控件（render_hv_mode_region）
+    P1「高压 + 工作模式」8 控件（render_hv_mode_region）
     P2「单色仪与光路」+ 扫描页光栅提示（render_optics_region）
     P3 状态区：暗本底基线提示 + 底部统一状态行（render_status_region）
     P4 连接/仪器状态灯区（render_link_region）+ 两页导出回执灯（render_export_region）
@@ -86,7 +86,7 @@ class UiState(object):
                  'scan_state_text', 'tscan_state_text', 'bottom_tab',
                  # ---- P4 连接/仪器状态灯区 ----
                  'link_on', 'link_note', 'sr430_on', 'sham_on', 'sham_err',
-                 'hv_live', 'sr_dirty', 'sr_synced',
+                 'hv_live', 'hv_known', 'sr_dirty', 'sr_synced',
                  # ---- P4 三页导出回执灯 ----
                  'exp_scan', 'exp_flash_scan', 'exp_tscan', 'exp_flash_tscan',
                  'exp_mon', 'exp_flash_mon')
@@ -98,7 +98,8 @@ class UiState(object):
                  bg_sub='none', bg_fixed=None, bg_scan=None,
                  scan_state_text='', tscan_state_text='', bottom_tab='scan',
                  link_on=None, link_note='', sr430_on=False, sham_on=False,
-                 sham_err='', hv_live=None, sr_dirty=False, sr_synced=False,
+                 sham_err='', hv_live=None, hv_known=False,
+                 sr_dirty=False, sr_synced=False,
                  exp_scan=None, exp_flash_scan='',
                  exp_tscan=None, exp_flash_tscan='',
                  exp_mon=None, exp_flash_mon=''):
@@ -134,6 +135,10 @@ class UiState(object):
         self.sham_on = bool(sham_on)        # 单色仪连接态
         self.sham_err = sham_err or ''      # 未连原因（timeout = USB 假死）
         self.hv_live = hv_live              # 顶部高压灯的实时值（V）；None = 没推过
+        # hv_known：后端**报告过**高压状态（2026-10-22）。用来区分两种 None：
+        #   没推过（保持初始文案「高压 —」）vs 推了但 AUX2? 读失败（显示
+        #   "读数失败"）—— 后者绝不显示成"已归零"，那会把未知说成事实。
+        self.hv_known = bool(hv_known)
         self.sr_dirty = bool(sr_dirty)      # SR430 面板有改动未应用
         self.sr_synced = bool(sr_synced)    # 已读取过并与仪器同步（否则"未读取"）
         # ---- P4 导出回执灯 ----
@@ -269,7 +274,7 @@ def _wp_state(v):
 
 
 def _mode_reg_text(st):
-    """「采集模式」页的登记行：触发 / 增压 / 实际高压 / 登记时间。"""
+    """「工作模式」页的登记行：触发 / 增压 / 实际高压 / 登记时间。"""
     if sp_optics is not None:
         _tm = _label_of(getattr(sp_optics, 'TRIG_MODES', ()), st.trig_mode,
                         u'模式 B · 内部自触发（AUX1）')
@@ -291,7 +296,7 @@ def _mode_reg_text(st):
 
 
 def _mode_note_text(st):
-    """「采集模式」页的选择后果说明（触发 / 增压各一条）。"""
+    """「工作模式」页的选择后果说明（触发 / 增压各一条）。"""
     _tn = (u'模式 B 无物理零点 ⇒ 时间轴只能比较相对时间，不能据此下寿命结论'
            if st.trig_mode == 'B' else
            u'⚠ 模式 A 采集路径尚未上机验证 —— 当前只登记，实际采集仍走模式 B')
@@ -303,7 +308,7 @@ def _mode_note_text(st):
 
 # ==================== 渲染表 ====================
 def render_hv_mode_region(st):
-    """「高压 + 采集模式」区 → {控件名: (文本, 前景色, 可用态)}。
+    """「高压 + 工作模式」区 → {控件名: (文本, 前景色, 可用态)}。
 
     未涉及的维度给 `None`，调用方只写非 None 的 —— 这样一个渲染表能同时管
     纯文本标签（`lbl_*`）和输入控件（`ent_*` / `btn_*` 的 state）。
@@ -320,7 +325,11 @@ def render_hv_mode_region(st):
         out['lbl_aux2'] = ((u'登记值 %.0f V（面板手动）' % st.hv_disk)
                            if st.hv_disk else u'未登记（面板手动）', None, None)
     else:
-        out['lbl_aux2'] = (u'%s V → 高压 %.0f V' % (st.aux2 or u'—', st.hv_meas or 0),
+        # ★ 2026-10-22：hv_meas=None = AUX2? 读失败 ⇒ 显示"—"而不是 0 V
+        #   （"读不到"不等于"没高压"，同 _render_hv_lamp 口径）。
+        _hv_txt = (u'高压 %.0f V' % st.hv_meas) if st.hv_meas is not None \
+            else u'高压 —（读数失败）'
+        out['lbl_aux2'] = (u'%s V → %s' % (st.aux2 or u'—', _hv_txt),
                            None, None)
 
     # ---- ② lbl_hv_warn：高压工作点提醒（★ 自检全绿但高压没开最容易被漏）----
@@ -475,10 +484,12 @@ def _render_bg_note(st):
     """
     fb, sb = st.bg_fixed, st.bg_scan
     if st.bg_sub == 'none':
-        return (u'不扣：cps_bg_sub 列写 0（原始计数率）', C_SUB, None)
+        return (u'不扣：cps_bg_sub 写 0', C_SUB, None)
     if st.bg_sub == 'fixed':
         if fb:
-            return (u'定波长基线 %.0f cps（CV %.1f%%，n=%d，登记于 %s）'
+            # ★ 2026-10-23：阶段列占宽后本行只剩 ~380 px，换成"·"短分隔；
+            #   全量信息（n / 时刻）仍在，删掉的只有重复的单位说明。
+            return (u'定波长基线 %.0f cps · CV %.1f%% · n=%d · 登记于 %s'
                     % (fb.get('mean', 0), fb.get('cv', 0), fb.get('n', 0),
                        fb.get('ts', '?')), C_SUB, None)
         return (u'还没有定波长基线 → 请到校准页点「暗本底基线（30 点）」', C_WARN, None)
@@ -486,7 +497,7 @@ def _render_bg_note(st):
     if not sb:
         return (u'还没有扫描基线 → 请点「暗本底扫描基线」；没有它会退回定波长基线',
                 C_WARN, None)
-    txt = (u'扫描基线 %d 点（%.0f~%.0f nm，登记于 %s）· 逐波长插值扣减'
+    txt = (u'扫描基线 %d 点（%.0f~%.0f nm）· 登记于 %s'
            % (sb['n'], sb['lo'], sb['hi'], sb['ts']))
     if fb:
         txt += u'　｜定波长 %.0f cps' % fb.get('mean', 0)
@@ -514,10 +525,10 @@ def _render_hv_warn(st):
     if st.local:
         if st.hv_disk:
             return (u'★ Local（面板手动）：高压以登记值 %.0f V 为准 —— '
-                    u'程序读不到实测；面板拧过请先到「采集模式」页改。' % st.hv_disk,
+                    u'程序读不到实测；面板拧过请先到「工作模式」页改。' % st.hv_disk,
                     C_WARN, None)
         return (u'★ Local（面板手动）：尚未登记实际高压 → 数据头里的 HV 不可信。'
-                u'请到「采集模式」页填面板读数后点「确认默认值」。', C_BAD, None)
+                u'请到「工作模式」页填面板读数后点「确认默认值」。', C_BAD, None)
 
     if st.hv_meas is None:
         # ★ 还没读过 ⇒ 不置评。"没数据"不等于"高压是 0 V"，别把未读当成未开。
@@ -614,10 +625,14 @@ def _render_sham_lamp(st):
 def _render_hv_lamp(st):
     """顶部高压灯：hv_live = 后端状态推来的高压（V，负值）；None = 还没推过。
 
-    ★ 与「高压 + 采集模式」区的分工：那边讲 AUX2/登记值口径与工作点判据，
+    ★ 与「高压 + 工作模式」区的分工：那边讲 AUX2/登记值口径与工作点判据，
       这里只报"现在高压是多少"这一个事实，判据只有 |hv|<20 算已归零。
+    ★ 2026-10-22：hv_known=True 而 hv_live=None = 后端报告过但 AUX2? 读失败
+      ⇒ 显示"—（读数失败）"（黄色）。绝不能显示"已归零"：读不到 ≠ 归零。
     """
     if st.hv_live is None:
+        if st.hv_known:
+            return (u'高压 —（AUX2? 读数失败）', C_WARN, None)
         return (None, None, None)          # 没推过 ⇒ 不写（保持「高压 —」）
     try:
         fv = float(st.hv_live)

@@ -50,6 +50,12 @@ from matplotlib.ticker import LogLocator, LogFormatter, NullFormatter
 SNAP_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         '现场验证_SR430快照')
 
+# ★ 2026-10-22：命名规范收敛到 sp_paths（唯一来源）——DERIVED_SUFFIXES /
+#   is_derived 替掉本文件里各写一行的硬编码排除（'_bins' not in c）。
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), 'py32'))
+import sp_paths  # noqa: E402
+
 # ============================================================================
 #  学术排版（2026-10-19 起改 Nature 取向，fun 要求"Arial + Nature 作图规范"）
 #
@@ -348,7 +354,7 @@ def plot_cal(out_dir=None):
 
     # ---------- 图 3：最新宽扫（单联对数轴，与上两张同风格）----------
     cands = [c for c in sorted(glob.glob(os.path.join(SNAP_DIR, 'spectrum_*.csv')))
-             if '_bins' not in c]
+             if not sp_paths.is_derived(c)]
     if cands:
         wls, cps, csub, pk, tot, nrec, sig_f, meta = load(cands[-1])
         if len(wls) >= 2:
@@ -410,7 +416,7 @@ def main():
     path = args.csv
     if args.latest or not path:
         cands = sorted(glob.glob(os.path.join(SNAP_DIR, 'spectrum_*.csv')))
-        cands = [c for c in cands if '_bins' not in c]
+        cands = [c for c in cands if not sp_paths.is_derived(c)]
         if not cands:
             print('[x] 没找到 spectrum_*.csv（在 %s）' % SNAP_DIR)
             return 1
@@ -452,7 +458,9 @@ def main():
     peak_u = step / 2.0 if step > 0 else float('nan')
     _dec = max(0, int(round(-np.log10(step)))) if step > 0 else 2
 
-    out = args.out or os.path.splitext(path)[0] + '.png'
+    # ★ 2026-10-22：命名规范（方案第五章）——出版级图统一 `<stem>_光谱图.png`，
+    #   与 GUI 导出的 `_曲线/_摘要/_excel` 同一套部件后缀（sp_paths 白名单）。
+    out = args.out or os.path.splitext(path)[0] + u'_光谱图.png'
     # 双栏期刊正文宽约 7 in；两联 3:1
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7.0, 5.6), sharex=True,
                                    gridspec_kw={'height_ratios': [3, 1]})
