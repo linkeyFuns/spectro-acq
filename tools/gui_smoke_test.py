@@ -182,6 +182,11 @@ def main():
         _f.write('{"exit_slit_manual": "25", "trig_mode": "B", "hv_mode": "remote",'
                  ' "updated": "2026-10-10 00:00", "note": ""}')
 
+    # ★ 2026-10-23 P3：CSV_DIR 也沙箱 —— App 启动时会查最新完成凭证（判断"有没有
+    #   可导出数据"）。不沙箱就会读到真机历史数据，测试结果随机器变化。
+    _csv_tmp = _tempfile.mkdtemp(prefix='gui_smoke_csv_')
+    sp_gui.CSV_DIR = _csv_tmp
+
     # ★ 2026-10-20：Local 手动增压的登记已从「弹框」改成**界面控件** ——
     #   `app.var_hv_manual`（文本框）+ 「确认默认值」按钮。弹框不再存在，
     #   所以这里**不再给 simpledialog 打桩**；用例直接设 app.var_hv_manual 即可。
@@ -438,6 +443,72 @@ def main():
           % ('✅' if _click_ok else '✗', _titles, app.var_start.get()))
     struct_ok &= _click_ok
     app.var_start.set('600')
+
+    # ---- 2f) 阶段灯：未连 / 已连 / 断开 / 有数据 ----
+    print()
+    print('2f) 阶段灯（连接 + 数据可用性）…')
+    import sp_uistate as _us2
+    _l0 = (app._link_on, app._link_note, app._active_stage_key,
+           dict(app._data_avail))
+    _s2f = [True]
+
+    def _chk2f(good, what):
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _s2f[0] = _s2f[0] and bool(good)
+
+    try:
+        # ① 还没连过：仪器灯 ○ 灰（不能写"未连接"）
+        app._set_link_state(None)
+        app._stage_region_state = {}
+        app._render_stage_region()
+        _l = app._stage_region_state
+        _chk2f(_l.get('lbl_stg_instruments') == ('○', _us2.C_IDLE, None),
+               '未连过 ⇒ 仪器灯 ○ 灰（不写"未连接"）')
+        # ② 已连接：仪器灯 ● 绿
+        app._stat_sr430 = True
+        app._stat_sham = True
+        app._stat_sham_err = ''
+        app._set_link_state(True)
+        app._render_stage_region()
+        _l = app._stage_region_state
+        _chk2f(_l.get('lbl_stg_instruments') == ('●', _us2.C_OK, None),
+               'SR430 + 单色仪都连上 ⇒ 仪器灯 ● 绿')
+        # ③ 断开：仪器灯 ● 红
+        app._set_link_state(False, 'socket EOF')
+        app._render_stage_region()
+        _l = app._stage_region_state
+        _chk2f(_l.get('lbl_stg_instruments') == ('●', _us2.C_BAD, None),
+               '服务断开 ⇒ 仪器灯 ● 红')
+        # ④ 有数据：导出灯照实绿（导出是本地操作，不依赖服务）
+        app._data_avail['scan'] = True
+        app._active_stage_key = 'export'
+        app._render_stage_region()
+        _l = app._stage_region_state
+        _chk2f(_l.get('lbl_stg_export') == ('●', _us2.C_OK, None)
+               and u'可导出' in (_l.get('lbl_stage_detail') or (u'',))[0],
+               '有扫描数据 ⇒ 导出灯 ● 绿，明细写"可导出"')
+        _chk2f(_l.get('lbl_stg_instruments') == ('●', _us2.C_BAD, None),
+               '服务断开时仪器灯仍红（不被数据灯带绿）')
+        # ⑤ 幂等：同一快照再渲染 0 次 configure
+        _writes = []
+        _old_cfg = app.lbl_stg_export.config
+        app.lbl_stg_export.config = lambda *a, **k: _writes.append(1)
+        try:
+            app._render_stage_region()
+        finally:
+            app.lbl_stg_export.config = _old_cfg
+        _chk2f(not _writes, '阶段灯幂等：同一快照再渲染 0 次 configure')
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 阶段灯检查异常：%s' % _e)
+        _s2f[0] = False
+    finally:
+        app._link_on, app._link_note = _l0[0], _l0[1]
+        app._active_stage_key = _l0[2]
+        app._data_avail.clear()
+        app._data_avail.update(_l0[3])
+        app._stage_region_state = {}
+        app._render_stage_region()
+    struct_ok = struct_ok and _s2f[0]
 
     # ---- 采集模式页：登记值(② reg) 与 后果说明(⑥ note) 必须是分开的两行 ----
     #  ★ 2026-10-09（第五批）：这两件东西原来挤在同一个 Label 里（一种字色装两种来源），
@@ -1832,8 +1903,9 @@ def main():
         chk10(_z['lbl_hv'][0] == '高压 已归零' and _z['lbl_hv'][1] == _us.C_IDLE,
               '高压灯：|hv|<20 → "已归零"（未知/空闲色）')
         _nv = _rl(_us.UiState(link_on=True, hv_live=None))
-        chk10(_nv['lbl_hv'] == (None, None, None),
-              '高压还没推过 ⇒ 不写控件（None spec，不是"高压 0 V"）')
+        chk10(_nv['lbl_hv'][0] == u'高压 —（未读取）'
+              and _nv['lbl_hv'][1] == _us.C_IDLE,
+              '高压还没推过 ⇒ 中性"—（未读取）"（不留旧值、也不当 0 V）')
         # ③b ★ 2026-10-22：AUX2? 读失败（hv_known=True 而 hv_live=None）
         #   ⇒ 显示"读数失败"黄字。绝不能显示"已归零"——读不到 ≠ 归零，
         #   那正是"仪器关了还显示正常"的一种形态。
@@ -1842,8 +1914,9 @@ def main():
               and _bad['lbl_hv'][1] == _us.C_WARN,
               'AUX2? 读失败 ⇒ "—（读数失败）"黄字（不是"已归零"）')
         _notyet = _rl(_us.UiState(link_on=True, hv_live=None, hv_known=False))
-        chk10(_notyet['lbl_hv'] == (None, None, None),
-              '没推过（hv_known=False）⇒ 仍不写控件（与"读失败"区分开）')
+        chk10(_notyet['lbl_hv'][0] == u'高压 —（未读取）'
+              and _notyet['lbl_hv'][1] == _us.C_IDLE,
+              '没推过（hv_known=False）⇒ 中性"—（未读取）"（与"读失败"区分开）')
         # ④ 单色仪 USB 假死单独一档
         _tw = _rl(_us.UiState(link_on=True, sham_on=False, sham_err='timeout'))
         chk10(_tw['lbl_sham'][0] == '● 单色仪 USB 假死（重插 USB）'
@@ -1901,6 +1974,10 @@ def main():
         _h3 = _re(_us.UiState(export_src='bogus', exp_scan='ok'))
         chk10(_h3['lbl_export_hub'][0].startswith('可导出'),
               '非法类型（bogus）⇒ 合并灯回落 scan（不抛错）')
+        _h4 = _re(_us.UiState(export_src='scan', data_avail={'scan': True}))
+        chk10(_h4['lbl_export_hub'][0].startswith('可导出')
+              and _h4['lbl_export_hub'][1] == _us.C_OK,
+              '没有导出事件但有数据 ⇒ 回执照照样亮"可导出"（与阶段灯同口径）')
         # ⑨ 事实与显示分离：key() 仍是 P1 七元组（新区字段不进签名）
         chk10(len(_us.UiState().key()) == 7,
               'UiState.key() 仍是 P1 七元组（P4 字段不影响签名）')
@@ -2360,8 +2437,114 @@ def main():
         print('   ✗ 第 10j 节执行异常：%r' % _e)
         _s10j[0] = False
 
+    # ---- 10k) P3 阶段灯口径（★ 2026-10-23）----
+    print()
+    print('10k) 阶段灯口径（render_stage_region）…')
+    _s10k = [True]
+
+    def chk10k(good, what):
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _s10k[0] = _s10k[0] and bool(good)
+
+    try:
+        _rsg = _us.render_stage_region
+        # ① 启动未连过：仪器灯 ○ 灰，明细说"还没连过"
+        _g = _rsg(_us.UiState(active_stage='instruments'))
+        chk10k(_g['lbl_stg_instruments'] == ('○', _us.C_IDLE, None)
+               and u'还没连过' in _g['lbl_stage_detail'][0],
+               '未连过 ⇒ 仪器灯 ○ 灰 + "还没连过"')
+        # ② 两机都连上：● 绿
+        _g = _rsg(_us.UiState(link_on=True, sr430_on=True, sham_on=True,
+                              active_stage='instruments'))
+        chk10k(_g['lbl_stg_instruments'] == ('●', _us.C_OK, None)
+               and u'均已连接' in _g['lbl_stage_detail'][0],
+               'SR430 + 单色仪都连上 ⇒ ● 绿')
+        # ③ 单色仪 USB 假死：● 红 + 重插提示
+        _g = _rsg(_us.UiState(link_on=True, sr430_on=True, sham_on=False,
+                              sham_err='timeout'))
+        chk10k(_g['lbl_stg_instruments'] == ('●', _us.C_BAD, None)
+               and u'USB 假死' in _g['lbl_stage_detail'][0],
+               '单色仪 timeout ⇒ ● 红 + "USB 假死"')
+        # ④ 工作模式三态
+        _g = _rsg(_us.UiState(active_stage='workmode'))
+        chk10k(_g['lbl_stg_workmode'] == ('○', _us.C_IDLE, None),
+               '工作模式未登记 ⇒ ○ 灰')
+        _g = _rsg(_us.UiState(active_stage='workmode',
+                              reg_ts='2026-10-23 10:00'))
+        chk10k(_g['lbl_stg_workmode'] == ('●', _us.C_OK, None)
+               and u'已登记' in _g['lbl_stage_detail'][0],
+               '工作模式已登记 ⇒ ● 绿')
+        _g = _rsg(_us.UiState(active_stage='workmode', hv_mode='local'))
+        chk10k(_g['lbl_stg_workmode'] == ('⚠', _us.C_WARN, None),
+               'Local 未登记实际高压 ⇒ ⚠ 橙')
+        # ⑤ 采集：进行中 > 有数据 > 暂无
+        _g = _rsg(_us.UiState(link_on=True, scan_active=True,
+                              active_stage='acquire'))
+        chk10k(_g['lbl_stg_acquire'] == ('●', _us.C_OK, None)
+               and u'进行中' in _g['lbl_stage_detail'][0],
+               '采集进行中 ⇒ ● 绿 + "进行中"')
+        _g = _rsg(_us.UiState(link_on=True, active_stage='acquire',
+                              data_avail={'scan': True, 'mon': True}))
+        chk10k(u'有数据' in _g['lbl_stage_detail'][0]
+               and u'波长扫描' in _g['lbl_stage_detail'][0],
+               '有数据 ⇒ 明细列出数据类型')
+        _g = _rsg(_us.UiState(link_on=True, active_stage='acquire'))
+        chk10k(_g['lbl_stg_acquire'] == ('○', _us.C_IDLE, None),
+               '没跑过也没有数据 ⇒ ○ 灰')
+        # ⑥ 断开 + 有数据：仪器红、导出绿（导出不依赖服务）
+        _g = _rsg(_us.UiState(link_on=False, link_note='socket EOF',
+                              data_avail={'scan': True},
+                              active_stage='export'))
+        chk10k(_g['lbl_stg_instruments'] == ('●', _us.C_BAD, None)
+               and _g['lbl_stg_export'] == ('●', _us.C_OK, None),
+               '断开 + 有数据 ⇒ 仪器红 / 导出绿')
+        # ⑦ 维护阶段不装灯
+        _g = _rsg(_us.UiState(active_stage='maintain'))
+        chk10k(_g['lbl_stg_maintain'] == ('—', _us.C_IDLE, None)
+               and u'常驻' in _g['lbl_stage_detail'][0],
+               '维护阶段 ⇒ — 灰 + "常驻"')
+        # ⑧ 明细跟随当前阶段
+        _g1 = _rsg(_us.UiState(active_stage='instruments', link_on=True,
+                               sr430_on=True, sham_on=True))
+        _g2 = _rsg(_us.UiState(active_stage='export', link_on=True,
+                               sr430_on=True, sham_on=True,
+                               data_avail={'scan': True}))
+        chk10k(_g1['lbl_stage_detail'][0] != _g2['lbl_stage_detail'][0],
+               '当前阶段的明细随 active_stage 变')
+        # ⑨ 启动数据可用性：完成凭证（隔离目录，避免读到别的测试文件）
+        _av_tmp = _tempfile.mkdtemp(prefix='gui_smoke_avail_')
+        _csv_old = sp_gui.CSV_DIR
+        sp_gui.CSV_DIR = _av_tmp
+        try:
+            _fake_csv = os.path.join(_av_tmp, 'spectrum_smoke.csv')
+            _fake_done = os.path.join(_av_tmp, 'spectrum_smoke_done.json')
+            with open(_fake_csv, 'w', encoding='utf-8') as _f:
+                _f.write('wavelength_nm,cps')
+                _f.write(chr(10))
+                _f.write('500.0,1')
+                _f.write(chr(10))
+            with open(_fake_done, 'w', encoding='utf-8') as _f:
+                json.dump({'file': _fake_csv,
+                           'written_at': '2099-01-01 00:00:00'}, _f)
+            app._data_avail['scan'] = False
+            app._refresh_data_avail()
+            chk10k(app._data_avail['scan'] is True,
+                   '完成凭证在 ⇒ 启动时判定有数据')
+            os.remove(_fake_csv)
+            os.remove(_fake_done)
+            app._refresh_data_avail()
+            chk10k(app._data_avail['scan'] is False,
+                   '凭证/主文件不在 ⇒ 判定无数据')
+        finally:
+            sp_gui.CSV_DIR = _csv_old
+            app._data_avail['scan'] = False
+            app._render_stage_region()
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10k 节执行异常：%r' % _e)
+        _s10k[0] = False
+
     ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] \
-        and _s10h[0] and _s10i[0] and _s10j[0]
+        and _s10h[0] and _s10i[0] and _s10j[0] and _s10k[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

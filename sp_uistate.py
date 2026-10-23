@@ -90,7 +90,10 @@ class UiState(object):
                  'hv_live', 'hv_known', 'sr_dirty', 'sr_synced',
                  # ---- P4 三页导出回执灯 ----
                  'exp_scan', 'exp_flash_scan', 'exp_tscan', 'exp_flash_tscan',
-                 'exp_mon', 'exp_flash_mon', 'export_src')
+                 'exp_mon', 'exp_flash_mon', 'export_src',
+                 # ---- P3 阶段灯 ----
+                 'data_avail', 'scan_active', 'tscan_active', 'mon_on',
+                 'active_stage')
 
     def __init__(self, hv_mode='remote', trig_mode='B', hv_disk=None,
                  hv_field_raw='', aux2='', hv_meas=None, reg_ts='',
@@ -104,7 +107,9 @@ class UiState(object):
                  sr_dirty=False, sr_synced=False,
                  exp_scan=None, exp_flash_scan='',
                  exp_tscan=None, exp_flash_tscan='',
-                 exp_mon=None, exp_flash_mon='', export_src='scan'):
+                 exp_mon=None, exp_flash_mon='', export_src='scan',
+                 data_avail=None, scan_active=False, tscan_active=False,
+                 mon_on=False, active_stage='instruments'):
         self.hv_mode = (hv_mode or 'remote').strip().lower()
         self.trig_mode = (trig_mode or 'B').strip().upper()
         self.hv_disk = hv_disk           # 盘上登记的实际高压（V，负值）；未登记 = None
@@ -155,6 +160,12 @@ class UiState(object):
         # 导出页选中的数据类型（只用于显示对应回执；非法值回落 scan）
         self.export_src = (export_src if export_src in ('scan', 'tscan', 'mon')
                            else 'scan')
+        # ---- P3 阶段灯 ----
+        self.data_avail = dict(data_avail or {})   # {'scan':bool,'tscan':bool,'mon':bool}
+        self.scan_active = bool(scan_active)
+        self.tscan_active = bool(tscan_active)
+        self.mon_on = bool(mon_on)
+        self.active_stage = active_stage or 'instruments'
 
     @property
     def local(self):
@@ -647,7 +658,10 @@ def _render_hv_lamp(st):
     if st.hv_live is None:
         if st.hv_known:
             return (u'高压 —（AUX2? 读数失败）', C_WARN, None)
-        return (None, None, None)          # 没推过 ⇒ 不写（保持「高压 —」）
+        # ★ 2026-10-23：写中性事实，**不能返回 None 保留旧值** ——
+        #   断线时灯是"高压 —（服务已断开…）"，重连后若这里不写，
+        #   那句"服务已断开"会一直挂着（截图复核时抓到的自相矛盾）。
+        return (u'高压 —（未读取）', C_IDLE, None)
     try:
         fv = float(st.hv_live)
     except (TypeError, ValueError):
@@ -679,6 +693,11 @@ def render_export_region(st):
             'tscan': (st.exp_tscan, st.exp_flash_tscan, u'时间扫描中…'),
             'mon': (st.exp_mon, st.exp_flash_mon, u'监测中…')}
     _sel = _src.get(st.export_src, _src['scan'])
+    _hub_state = _sel[0]
+    # ★ 2026-10-23：没有导出事件、但盘上/内存里确实有可导数据 ⇒ 回执照也要亮，
+    #   否则阶段灯写"可导出"、导出页却写"暂无导出记录"（同一事实两种说法）。
+    if _hub_state is None and (st.data_avail or {}).get(st.export_src):
+        _hub_state = 'ok'
     _type_note = {
         'scan': u'波长扫描：主 CSV（9 列）+ 曲线 / 摘要 / Excel 三件',
         'tscan': u'时间扫描：主 CSV + 曲线 / 摘要 / Excel 三件',
@@ -695,7 +714,7 @@ def render_export_region(st):
         # ★ 2026-10-23 P5：导出页一盏合并回执灯（按选中的数据类型取对应事实）。
         #   三个页面灯仍保留在表里：页面控件已移除，调用方 getattr 取不到就跳过；
         #   纯函数用例也仍按三个键断言。
-        'lbl_export_hub': _render_export_lamp(_sel[0], _sel[1], _sel[2]),
+        'lbl_export_hub': _render_export_lamp(_hub_state, _sel[1], _sel[2]),
         'lbl_export_type_note': (_type_note.get(st.export_src,
                                                 _type_note['scan']),
                                  sem_fg('note'), None),
@@ -712,3 +731,137 @@ def _render_export_lamp(state, flash, run_txt):
     if state == 'ok':
         return (u'可导出（曲线图 / 数据 / 摘要）', C_OK, None)
     return (None, None, None)              # 还没跑过 ⇒ 保持页面初始文案
+
+
+# ==================== P3 渲染表：阶段列状态灯 ====================
+# ★ 只依据 UiState 的事实，不读盘、不发命令、不猜。
+# ★ 五档灯：ok=●绿 / bad=●红 / warn=⚠橙 / idle=○灰 / none=—灰（无"就绪"概念）
+_STAGE_LAMP = {
+    'ok':   ('●', C_OK),
+    'bad':  ('●', C_BAD),
+    'warn': ('⚠', C_WARN),
+    'idle': ('○', C_IDLE),
+    'none': ('—', C_IDLE),
+}
+
+
+def _avail_names(av):
+    """数据可用性 dict → ['波长扫描', ...]（顺序固定，便于差异缓存）。"""
+    out = []
+    if (av or {}).get('scan'):
+        out.append(u'波长扫描')
+    if (av or {}).get('tscan'):
+        out.append(u'时间扫描')
+    if (av or {}).get('mon'):
+        out.append(u'光路监测')
+    return out
+
+
+def _stage_instruments(st):
+    """仪器模块：只报**连接事实**（服务推来的），未连/断开都要说清。"""
+    if st.link_on is None:
+        return ('idle', u'○ 服务未连接（还没连过）')
+    if not st.link_on:
+        _n = (u'（%s）' % st.link_note) if st.link_note else u''
+        return ('bad', u'● 服务已断开%s' % _n)
+    if st.sham_err == 'timeout':
+        return ('bad', u'● 单色仪 USB 假死（重插 USB）')
+    if st.sr430_on and st.sham_on:
+        return ('ok', u'● SR430 / 单色仪 均已连接')
+    _miss = []
+    if not st.sr430_on:
+        _miss.append(u'SR430')
+    if not st.sham_on:
+        _miss.append(u'单色仪')
+    return ('bad', u'● %s 未连接' % u' / '.join(_miss))
+
+
+def _stage_workmode(st):
+    """工作模式：报**登记事实**（盘上 光学条件.json），不是连接状态。
+
+    ★ 服务断开时登记值仍然有效（它是盘上的），所以灯不擦；detail 里补一句
+      "服务断开"，避免把"已登记"误读成"现在能采"。
+    """
+    if st.local and st.hv_disk is None:
+        return ('warn', u'⚠ Local 未登记实际高压')
+    if st.reg_ts or st.hv_disk:
+        _txt = (u'● 工作模式 已登记（%s / %s）'
+                % (st.trig_mode or '?', st.hv_mode or '?'))
+        if st.local and st.hv_disk:
+            _txt += u' · 登记 %.0f V' % st.hv_disk
+        if st.link_on is False:
+            _txt += u'　·　服务断开（采集不可用）'
+        return ('ok', _txt)
+    return ('idle', u'○ 工作模式 未登记（用默认 %s / %s）'
+            % (st.trig_mode or '?', st.hv_mode or '?'))
+
+
+def _stage_acquire(st):
+    """采集任务：**进行中** > **有数据** > 暂无。
+
+    ★ 断线时 running 标志可能是上一次连接的残留，不能当"进行中"；
+      数据可用性来自盘/内存，与服务无关，照实显示。
+    """
+    _av = _avail_names(st.data_avail)
+    _running = None
+    if st.scan_active:
+        _running = u'波长扫描'
+    elif st.tscan_active:
+        _running = u'时间扫描'
+    elif st.mon_on:
+        _running = u'光路监测'
+    if _running and st.link_on is not False:
+        return ('ok', u'● 采集进行中：%s' % _running)
+    if _av:
+        _txt = u'● 有数据可导出（%s）' % u' / '.join(_av)
+        if st.link_on is False:
+            _txt += u'　·　服务断开'
+        return ('ok', _txt)
+    if st.link_on is False:
+        return ('idle', u'○ 暂无数据（服务断开）')
+    return ('idle', u'○ 暂无数据')
+
+
+def _stage_export(st):
+    """导出数据：只看**数据是否可导**（导出本来就是本地操作，不依赖服务）。"""
+    _av = _avail_names(st.data_avail)
+    if _av:
+        return ('ok', u'● 可导出：%s' % u' / '.join(_av))
+    return ('idle', u'○ 暂无可导出数据')
+
+
+def _stage_maintain(st):
+    """说明与维护：常驻可进入，没有"就绪"概念 —— 显示 —，不装灯。"""
+    return ('none', u'常驻：服务与配置 / 日志与诊断')
+
+
+_STAGE_FN = (
+    ('instruments', _stage_instruments),
+    ('workmode', _stage_workmode),
+    ('acquire', _stage_acquire),
+    ('export', _stage_export),
+    ('maintain', _stage_maintain),
+)
+
+
+def _detail_fg(kind):
+    return {'ok': C_OK, 'bad': C_BAD, 'warn': C_WARN}.get(kind, sem_fg('note'))
+
+
+def render_stage_region(st):
+    """阶段列状态灯 → {控件名: (文本, 前景色, 可用态)}。
+
+    ★ 灯只写符号（●○⚠—），详细一句话写在当前阶段的 lbl_stage_detail；
+      两者都只依据 UiState 的事实，不在这里读文件/发命令。
+    ★ link_on=None（还没连过）不擦任何一个控件：仪器的 idle 分支给"还没连过"，
+      不是"未连接"（A9）。
+    ★ 断线口径见各 _stage_* 的注释：连接类事实作废，盘上登记/数据照实显示。
+    """
+    out = {}
+    for key, fn in _STAGE_FN:
+        kind, txt = fn(st)
+        lamp, fg = _STAGE_LAMP[kind]
+        out['lbl_stg_%s' % key] = (lamp, fg, None)
+        if key == st.active_stage:
+            out['lbl_stage_detail'] = (txt, _detail_fg(kind), None)
+    return out

@@ -571,7 +571,12 @@ class App:
         self._export_region_state = None   # 该区渲染结果的差异缓存
         # ★ P1.5：需要竖向滚动的页 → {页键: 内层 Frame}
         self._scroll_inners = {}
+        # ★ P3 阶段灯：数据可用性 / 当前阶段 / 差异缓存
+        self._data_avail = {'scan': False, 'tscan': False, 'mon': False}
+        self._active_stage_key = 'instruments'
+        self._stage_region_state = {}
         self._write_heartbeat()
+        self._refresh_data_avail()      # 只查一次完成凭证（120ms 路径不读盘）
         self._build_ui()
         self._spawn_worker()
         self.root.after(100, self._drain)
@@ -628,13 +633,15 @@ class App:
         #   全部控件建完统一清缓存再渲染一次，保证初始显示是真值。
         for _attr in ('_hv_region_state', '_optics_region_state',
                       '_status_region_state', '_link_region_state',
-                      '_export_region_state', '_task_ctrl_state'):
+                      '_export_region_state', '_task_ctrl_state',
+                      '_stage_region_state'):
             setattr(self, _attr, None)
         self._render_hv_region()
         self._render_optics_region()
         self._render_status_region()
         self._render_link_region()
         self._render_export_region()
+        self._render_stage_region()
         try:
             self._apply_task_controls()
         except Exception:                    # noqa: BLE001
@@ -764,8 +771,10 @@ class App:
                                   font=F_BODY_B if active else F_BODY)
             row['lamp'].configure(bg=_bg)
         self.lbl_stage_hint.configure(text=STAGES[idx][2])
+        self._active_stage_key = STAGES[idx][0]
         self.nb.select(0)
         self._sync_bottom_state()
+        self._render_stage_region()      # 当前阶段的一句话明细立即跟上
 
     # ---------- 可竖向滚动的页内容（★ 2026-10-23 P1.5）----------
     def _scroll_region(self, parent):
@@ -1266,6 +1275,10 @@ class App:
     _EXPORT_REGION_ORDER = ('lbl_export', 'lbl_tscan_export',
                             'lbl_mon_export', 'lbl_export_type_note',
                             'lbl_export_hub')
+    # P3：阶段灯（5 盏）+ 当前阶段的一句话明细
+    _STAGE_REGION_ORDER = ('lbl_stg_instruments', 'lbl_stg_workmode',
+                           'lbl_stg_acquire', 'lbl_stg_export',
+                           'lbl_stg_maintain', 'lbl_stage_detail')
 
     def _ui_state(self):
         """汇集全部显示区的事实 → sp_uistate.UiState。
@@ -1373,7 +1386,12 @@ class App:
             exp_flash_tscan=getattr(self, '_exp_flash_tscan', ''),
             exp_mon=getattr(self, '_exp_mon', None),
             exp_flash_mon=getattr(self, '_exp_flash_mon', ''),
-            export_src=_var('var_export_src', 'scan'))
+            export_src=_var('var_export_src', 'scan'),
+            data_avail=dict(getattr(self, '_data_avail', {})),
+            scan_active=bool(getattr(self, 'scan_active', False)),
+            tscan_active=bool(getattr(self, 'tscan_active', False)),
+            mon_on=bool(getattr(self, 'monitoring', False)),
+            active_stage=getattr(self, '_active_stage_key', 'instruments'))
 
     def _render_hv_region(self):
         """按 UiState 快照统一刷新「高压 + 工作模式」区（幂等，只在变化时写控件）。
@@ -1547,6 +1565,39 @@ class App:
                 if stt is not None:
                     w.config(state=stt)
             except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
+                pass
+
+    def _render_stage_region(self):
+        """按 UiState 快照统一刷新阶段列（5 盏灯 + 当前阶段一句话，幂等）。
+
+        ★ 与其余渲染区同一套机制：事实 → UiState → sp_uistate.render_stage_region
+          → 差异写控件。120ms 轮询兜底 + 切阶段时立刻调。
+        """
+        try:
+            want = sp_uistate.render_stage_region(self._ui_state())
+        except Exception as e:                      # noqa: BLE001
+            try:
+                self._log(u'阶段灯渲染异常：%r' % (e,), 'err')
+            except Exception:                       # noqa: BLE001
+                pass
+            return
+        if want == self._stage_region_state:
+            return                                  # 没变化 ⇒ 一个字节都不写
+        self._stage_region_state = want
+        for name in self._STAGE_REGION_ORDER:
+            spec = want.get(name)
+            w = getattr(self, name, None)
+            if spec is None or w is None:
+                continue
+            text, fg, stt = spec
+            try:
+                if text is not None:
+                    w.config(text=text)
+                if fg is not None:
+                    w.config(fg=fg)
+                if stt is not None:
+                    w.config(state=stt)
+            except Exception:                       # noqa: BLE001  控件已销毁
                 pass
 
     def _prog_reset(self, clear_text=True):
@@ -2444,6 +2495,7 @@ class App:
         self._curve_reset(0.0, max(span, 1.0), src='tscan')
         self.peak = 0.0
         self.tscan_active = True
+        self._data_avail['tscan'] = False   # 旧 tscan 上下文已重置，成功后再说
         self._tscan_busy(True)
         stop = ('采满 %d 点' % p['n']) if p['n'] > 0 else ''
         if p['dur'] > 0:
@@ -2772,6 +2824,19 @@ class App:
             if key > best_key:
                 best_key, best = key, (fpath, d)
         return best or (None, {})
+
+    def _refresh_data_avail(self):
+        """启动时只查一次：有没有可导出的扫描数据（完成凭证 + 主文件都在）。
+
+        ★ 120ms 渲染路径绝不读盘；这里只在启动时跑一次。
+        ★ 只认 scan：tscan/mon 的数据在内存里，GUI 重启后无法重建导出上下文，
+          所以不在这时声称"可导出"（宁可少报，不虚报）。
+        """
+        try:
+            fpath, _meta = self._load_latest_done()
+            self._data_avail['scan'] = bool(fpath and os.path.exists(fpath))
+        except Exception:                      # noqa: BLE001
+            self._data_avail['scan'] = False
 
     def _restore_scan_ctx(self):
         """_export_ctx 的 fallback：内存里没有本次扫描记录（GUI 重启过）时，
@@ -4508,6 +4573,9 @@ class App:
         self._link_on = on
         self._link_note = note or ''
         self._render_link_region()
+        # 断线可能发生在接收线程里（不在 _drain 的批次内）⇒ 阶段灯要立刻作废，
+        # 不能等下一次 120ms 轮询（否则仪器灯还停在"还没连过"/绿色）。
+        self._render_stage_region()
 
     # ---------- 标签页②：SR430 配置面板 ----------
     def _build_sr430_panel(self, parent):
@@ -5143,6 +5211,7 @@ class App:
             self._mon_ui(False)
             # 有数据才可导出；不足 3 点与时间扫描同口径
             self._exp_mon = 'ok' if len(self.mon_rows) >= 3 else 'insufficient'
+            self._data_avail['mon'] = len(self.mon_rows) >= 3
             self._exp_flash_mon = ''
             self._render_export_region()
 
@@ -5316,6 +5385,12 @@ class App:
         #   这里再过一遍 _meta_from_done 只为**老后端 / 老数据**兜底（缺的才补，
         #   已有的不会被覆盖）。摘要从此不会再出现「步长 0 nm / BWTH 未记录」。
         self.scan_state.meta = self._meta_from_done(dict(ev), ev.get('file'))
+        try:                                   # P3：阶段灯的数据可用性
+            if (ev.get('file') and os.path.exists(ev['file'])
+                    and (ev.get('points') or 0) > 0):
+                self._data_avail['scan'] = True
+        except Exception:                      # noqa: BLE001
+            pass
         # ★ 2026-10-07：把单色仪真实波长同步回「单色仪与光路」页的输入框。
         #   那个框是可编辑字段，扫描不会自动改它 —— 以前扫完 700 nm 它还显示 500 nm，
         #   导致时间扫描页「用当前波长」拿到过期值。
@@ -5414,6 +5489,7 @@ class App:
             # 后端 <3 点会直接删文件 —— 这里必须说清楚"没落盘"，
             # 否则用户以为跑完了却找不到 CSV。
             self.tscan_state.file = None
+            self._data_avail['tscan'] = False
             self._log('时间扫描结束%s：有效点 %s 个（<3），数据不足未生成文件'
                       % (ab, ev.get('points')), 'issue')
             self.var_tscan_state.set('时间扫描结束%s：有效点不足 3 个，未生成数据文件'
@@ -5423,6 +5499,12 @@ class App:
             self._render_export_region()
         else:
             self.tscan_state.file = ev.get('file')
+            try:                               # P3：阶段灯的数据可用性
+                if (ev.get('file') and os.path.exists(ev['file'])
+                        and (ev.get('points') or 0) > 0):
+                    self._data_avail['tscan'] = True
+            except Exception:                  # noqa: BLE001
+                pass
             self._log('时间扫描完成%s：有效 %s 点，用时 %s'
                       % (ab, ev.get('points'), el), 'ok')
             self._log('均值 %.0f cps（CV %.2f%%）；首 %.0f → 末 %.0f cps，'
@@ -6243,6 +6325,7 @@ class App:
             self.peak = 0.0
             self.samples = []
             self.mon_rows = []
+            self._data_avail['mon'] = False
             self._mon_wl = None
             self._mon_csv = None         # 等本次 mon:start 回报新 stem
             self.last_elapsed = None        # 时间计数与采样间隔按"每次监测"重新计
