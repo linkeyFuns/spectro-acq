@@ -544,7 +544,9 @@ def _render_hv_warn(st):
 
     if st.hv_meas is None:
         # ★ 还没读过 ⇒ 不置评。"没数据"不等于"高压是 0 V"，别把未读当成未开。
-        return (u'', C_SUB, None)
+        # ★ 2026-10-23：但不留空行 —— 空标签会在"PMT 高压"区留一条看不见的
+        #   空白，看着像排版坏了。给一句中性事实，同时保持"未读取 ≠ 未开"。
+        return (u'高压状态 —（未读取）', C_SUB, None)
     try:
         v = float(st.hv_meas)
     except (TypeError, ValueError):
@@ -677,6 +679,11 @@ def render_export_region(st):
             'tscan': (st.exp_tscan, st.exp_flash_tscan, u'时间扫描中…'),
             'mon': (st.exp_mon, st.exp_flash_mon, u'监测中…')}
     _sel = _src.get(st.export_src, _src['scan'])
+    _type_note = {
+        'scan': u'波长扫描：主 CSV（9 列）+ 曲线 / 摘要 / Excel 三件',
+        'tscan': u'时间扫描：主 CSV + 曲线 / 摘要 / Excel 三件',
+        'mon': u'光路监测：无主文件；三件由本次监测数据生成，跟后端记录同 stem',
+    }
     return {
         'lbl_export': _render_export_lamp(st.exp_scan, st.exp_flash_scan,
                                           u'扫描中…'),
@@ -689,6 +696,9 @@ def render_export_region(st):
         #   三个页面灯仍保留在表里：页面控件已移除，调用方 getattr 取不到就跳过；
         #   纯函数用例也仍按三个键断言。
         'lbl_export_hub': _render_export_lamp(_sel[0], _sel[1], _sel[2]),
+        'lbl_export_type_note': (_type_note.get(st.export_src,
+                                                _type_note['scan']),
+                                 sem_fg('note'), None),
     }
 
 

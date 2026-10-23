@@ -1446,6 +1446,39 @@ def main():
                    and 'F_CAPTION' in str(w.cget('font'))]
     chk(not _legacy_cap, '没有控件还挂在 F_CAPTION(8pt) 档（原遗留）')
 
+    # ★ 2026-10-23：按钮固定 width 会**把超长中文裁掉** —— 真机上踩过
+    #   「波长标定」只剩"长标定"、hgcheck 的「▶ 执」被切。这里逐颗量：
+    #   请求宽 < 文字宽 + 4 ⇒ 判定裁字（不依赖肉眼）。
+    import tkinter.font as _tkfont
+    _clipped = []
+    for _w in _walk(app.root):
+        if not isinstance(_w, (tk.Button, tk.Checkbutton, tk.Radiobutton)):
+            continue
+        try:
+            _txt = _w.cget('text')
+            if not _txt:
+                continue
+            _f = _tkfont.Font(root=root, font=_w.cget('font'))
+            _need = _f.measure(_txt)
+            if _w.winfo_reqwidth() < _need + 4:
+                _clipped.append((_txt, _w.winfo_reqwidth(), _need))
+        except Exception:                        # noqa: BLE001
+            continue
+    chk(not _clipped,
+        '按钮文字没有被固定宽度裁掉%s'
+        % ('' if not _clipped else ' —— 裁字：%s' % _clipped[:4]))
+    # 判据自检：造一颗"故意太窄"的按钮，必须被同一条判据抓到
+    _bad = tk.Button(root, text=u'波长标定（Hg 253.65）', width=8,
+                     font=_tkfont.Font(root=root, size=9).name)
+    _bad.pack()
+    root.update_idletasks()
+    _bf = _tkfont.Font(root=root, font=_bad.cget('font'))
+    _bneed = _bf.measure(_bad.cget('text'))
+    chk(_bad.winfo_reqwidth() < _bneed + 4,
+        '裁字判据本身有效（合成窄按钮 req=%d < 文字 %d）'
+        % (_bad.winfo_reqwidth(), _bneed))
+    _bad.destroy()
+
     # ---- 9) Local 手动增压：每次采集登记「本次实际高压」（★ 2026-10-10 fun）----
     print('\n9) Local 手动增压：每次采集登记「本次实际高压」…')
     import json as _json
@@ -1618,8 +1651,10 @@ def main():
         # ③ 还没读过（hv_meas=None）⇒ 不置评："没数据"不等于"高压是 0 V"
         _r3 = sp_uistate.render_hv_mode_region(
             sp_uistate.UiState(hv_mode='remote', hv_meas=None))
-        chk10(_r3['lbl_hv_warn'][0] == u'',
-              'Remote 未读回 ⇒ 不置评（不误报未开）｜%r' % (_r3['lbl_hv_warn'][0],))
+        chk10(u'未读取' in _r3['lbl_hv_warn'][0]
+              and u'未开' not in _r3['lbl_hv_warn'][0],
+              'Remote 未读回 ⇒ 中性"—（未读取）"（不误报未开、也不留空行）｜%r'
+              % (_r3['lbl_hv_warn'][0],))
 
         # ④ 校验规则唯一来源（空 / 非数字 / 超限 / 高压恒为负）
         chk10(sp_uistate.hv_field_check('')[0] is False, '校验：空 → 拒')
