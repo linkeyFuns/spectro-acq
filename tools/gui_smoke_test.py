@@ -198,7 +198,7 @@ def main():
     app = sp_gui.App(root)
     print('   ✅ 界面控件全部创建成功（没有异常 = 没有拼错的常量/方法）')
 
-    # ---- 运行时字体检查 ----
+    # ---- 运行时字测试查 ----
     print('\n2) 遍历控件树检查字体 …')
     fonts = []
     walk_fonts(root, fonts)
@@ -1227,7 +1227,7 @@ def main():
         '三个配置按钮分别发 setup:sr430 / setup:mono / setup（实际 %s）' % cap)
     cap[:] = []
     app.do_chain_check()
-    chk(cap == ['chain'], '「触发链路自检」发的是 chain（实际 %s）' % cap)
+    chk(cap == ['chain'], '「触发集成测试」发的是 chain（实际 %s）' % cap)
 
     # 5j-b ★ 2026-10-23（UI/UX S3）：标准配置**按钮入口唯一**（三处收口到连接页一个）
     _MENU = '恢复标准配置…'
@@ -2624,9 +2624,9 @@ def main():
         print('   ✗ 第 10k 节执行异常：%r' % _e)
         _s10k[0] = False
 
-    # ---- 10l) P4 体检口径（check_item / 四维 / 报告 / 阶段灯）----
+    # ---- 10l) P4 测试口径（check_item / 四维 / 报告 / 阶段灯）----
     print()
-    print('10l) 体检口径（check_item / 四维 / 报告 / 阶段灯）…')
+    print('10l) 测试口径（check_item / 四维 / 报告 / 阶段灯）…')
     _s10l = [True]
 
     def chk10l(good, what):
@@ -2642,7 +2642,7 @@ def main():
                'SR430 参数归"控制"维度')
         _hv0 = _ci(u'高压', u'0 V [已归零]', True)
         chk10l(_hv0['ok'] is False and _hv0['severity'] == 'warn',
-               '高压 0 V（后端判安全）⇒ 体检记异常但不阻断')
+               '高压 0 V（后端判安全）⇒ 测试记异常但不阻断')
         _bw = _ci(u'Bin 宽度档', u'14 ← 扫描默认用 14（提速配置）属正常', False)
         chk10l(_bw['ok'] is True and u'默认档' in _bw['note'],
                'BWTH=14（后端注明属正常）⇒ 不记异常')
@@ -2689,26 +2689,26 @@ def main():
         _g0 = _us.render_stage_region(_us.UiState(wl_cal_state=_cal,
                                                   bg_sub='none'))
         chk10l(_g0['lbl_stg_health'] == ('○', _us.C_IDLE, None),
-               '体检没跑过 ⇒ 阶段灯 ○ 灰')
+               '测试没跑过 ⇒ 阶段灯 ○ 灰')
         _g1 = _us.render_stage_region(_us.UiState(
             health_items=[_ci(u'鉴别器阈值', u'-0.002', True)],
             health_ts={'check': '2026-10-23 15:00:00'},
             wl_cal_state=_cal, bg_sub='none'))
         chk10l(_g1['lbl_stg_health'] == ('●', _us.C_OK, None),
-               '体检跑过且全通过 ⇒ 阶段灯 ● 绿')
+               '测试跑过且全通过 ⇒ 阶段灯 ● 绿')
         _g2 = _us.render_stage_region(_us.UiState(
             health_chain={'ok': False, 'n': 2},
             health_ts={'chain': '2026-10-23 15:01:00'},
             wl_cal_state=_cal, bg_sub='none'))
         chk10l(_g2['lbl_stg_health'] == ('⚠', _us.C_WARN, None),
-               '链路自检有异常 ⇒ 阶段灯 ⚠ 橙（不阻断）')
-        # ⑦ 一键体检队列：check → chain 串行
+               '集成测试有异常 ⇒ 阶段灯 ⚠ 橙（不阻断）')
+        # ⑦ 跑前两层队列：check → chain 串行
         _old_send = app.send
         _sent = []
         app.send = _sent.append
         try:
             app._health_start(['check', 'chain'])
-            chk10l(_sent == ['check'], '一键体检先发自检')
+            chk10l(_sent == ['check'], '跑前两层先发自检')
             app._ev_field({'name': u'鉴别器阈值', 'value': u'-0.002',
                            'ok': True})
             app._ev_summary({'ok': True, 'n': 0})
@@ -2717,14 +2717,14 @@ def main():
             chk10l(app._health_chain is not None
                    and app._health_chain['ok'] is True
                    and app._health_active is None,
-                   '链路汇总收下、体检队列结束')
+                   '链路汇总收下、测试队列结束')
             # 链路异常时，App 的阶段灯也要立刻变橙（不只是纯函数）
             app._health_chain = {'ok': False, 'n': 2}
             app._health_ts['chain'] = '2026-10-23 15:02:00'
             app._render_stage_region()
             chk10l(app._stage_region_state.get('lbl_stg_health')
                    == ('⚠', _us.C_WARN, None),
-                   'App 阶段灯：链路异常 ⇒ 体检灯 ⚠ 橙')
+                   'App 阶段灯：链路异常 ⇒ 测试灯 ⚠ 橙')
             app._health_chain = {'ok': True, 'n': 0}
             app._render_stage_region()
         finally:
@@ -2740,8 +2740,8 @@ def main():
         finally:
             app._show_hgcheck = _old_show
         _t = app.txt_health.get('1.0', 'end')
-        chk10l(u'光路快检' in _t and u'8/8' in _t,
-               '快检结果进体检报告（含检出线数）')
+        chk10l(u'系统测试' in _t and u'8/8' in _t,
+               '快检结果进测试报告（含检出线数）')
         # ⑧b 链路异常原因（后端 summary.why）进报告
         _hr2 = _us.render_health_region(_us.UiState(
             health_chain={'ok': False, 'n': 1,
@@ -2749,8 +2749,8 @@ def main():
             health_ts={'chain': '2026-10-23 16:20:00'},
             wl_cal_state=_cal, bg_sub='none'))
         chk10l(u'MCS 忙碌' in _hr2['txt_health'][0],
-               '链路异常原因（MCSS 忙碌）进体检报告')
-        # ⑧b2 参数自检全通 ≠ 链路全通 —— 报告里必须分开写，
+               '链路异常原因（MCSS 忙碌）进测试报告')
+        # ⑧b2 单元测试全通 ≠ 链路全通 —— 报告里必须分开写，
         #     否则读者会看到"全通"和"4 项异常"互相打架（2026-10-23 17:02 现场）
         _hr3 = _us.render_health_region(_us.UiState(
             health_check={'ok': True, 'n': 0},
@@ -2759,25 +2759,26 @@ def main():
                        'chain': '2026-10-23 17:02:00'},
             wl_cal_state=_cal, bg_sub='none'))
         _t3 = _hr3['txt_health'][0]
-        chk10l(u'参数自检（只读）：全通' in _t3 and u'触发链路见【数据】' in _t3,
-               '报告区分"参数自检"与"触发链路"')
+        chk10l(u'单元测试（只读）：全通' in _t3
+               and u'集成测试（触发链路）见【数据】' in _t3,
+               '报告区分"单元测试"与"集成测试（触发链路）"')
         chk10l(u'后端自检' not in _t3,
                '不再用容易误解的"后端自检"字样')
         # ⑧b3 高压按增压方式判（2026-10-23 fun）：Local 不能拿 AUX2 说 0 V
         _hi = _us.check_item(u'高压', u'Local 手动增压 · 未登记（程序读不到）',
                              False, state='local_unregistered')
         chk10l(_hi['ok'] is False and u'未登记' in _hi['note'],
-               '体检：Local 未登记 → 异常且说明原因')
+               '测试：Local 未登记 → 异常且说明原因')
         _hi = _us.check_item(u'高压', u'-0 V [已归零]', True,
                              state='local_registered_ok')
         chk10l(_hi['ok'] is True and u'人工登记' in _hi['note'],
-               '体检：Local 已登记在工作点 → 通过（非在线读取）')
+               '测试：Local 已登记在工作点 → 通过（非在线读取）')
         _hi = _us.check_item(u'高压', u'-0 V [已归零]', True, state='off')
         chk10l(_hi['ok'] is False and u'0 V' in _hi['note'],
-               '体检：Remote 0 V 仍是异常（不阻断）')
+               '测试：Remote 0 V 仍是异常（不阻断）')
         _hi = _us.check_item(u'高压', u'—（AUX2 读失败）', None,
                              state='remote_unreadable')
-        chk10l(_hi['ok'] is None, '体检：Remote 读不到 → 未判定（不冒充 0 V）')
+        chk10l(_hi['ok'] is None, '测试：Remote 读不到 → 未判定（不冒充 0 V）')
 
         # 顶部高压灯：Local 只报登记值，忽略 AUX2
         _lamp = _us._render_hv_lamp(_us.UiState(
@@ -2815,9 +2816,9 @@ def main():
         app._ev_summary({'ok': False, 'n': 1,
                          'why': u'MCS 忙碌/扫描中（解卡失败）'})
         chk10l(u'MCS 忙碌' in app.txt_health.get('1.0', 'end'),
-               'App 收下 summary.why 并显示在体检报告')
+               'App 收下 summary.why 并显示在测试报告')
 
-        # ★ 2026-10-23：链路自检的 ok 是**三态**（True/False/None=未判定）。
+        # ★ 2026-10-23：集成测试的 ok 是**三态**（True/False/None=未判定）。
         #   模式 A（外部 TTL）等不到外部触发时判"未判定" —— 那是"没测到"，
         #   不是"测出坏"。bool(None)=False 会把它变成"异常"，用户去查错方向。
         _ci = _us._chain_item(_us.UiState(
@@ -2825,11 +2826,11 @@ def main():
                           'why': u'未判定：外部触发未到达（请给一次外部触发后重跑）'}))
         chk10l(_ci is not None and _ci['ok'] is None
                and u'未判定' in _ci['actual'],
-               '体检：链路自检未判定 → 显示"未判定"（不折叠成异常）｜%s' % (_ci,))
+               '测试：集成测试未判定 → 显示"未判定"（不折叠成异常）｜%s' % (_ci,))
         _ci2 = _us._chain_item(_us.UiState(
             health_chain={'ok': False, 'n': 2, 'why': u'触发未被接受'}))
         chk10l(_ci2['ok'] is False and u'异常' in _ci2['actual'],
-               '体检：链路自检真异常 → 仍显示"N 项异常"')
+               '测试：集成测试真异常 → 仍显示"N 项异常"')
         _old_hc = app._health_chain
         try:
             app._health_active = 'chain'
@@ -2840,12 +2841,12 @@ def main():
         finally:
             app._health_chain = _old_hc
 
-        # ⑨ 体检不拦：扫描按钮状态前后不变
+        # ⑨ 测试不拦：扫描按钮状态前后不变
         _st0 = str(app.btn_scan.cget('state'))
         app._ev_summary({'ok': False, 'n': 3})
         _st1 = str(app.btn_scan.cget('state'))
         chk10l(_st0 == _st1,
-               '体检结果不改变采集按钮可用态（不拦截）')
+               '测试结果不改变采集按钮可用态（不拦截）')
         app._render_health_region()
         app._render_stage_region()
     except Exception as _e:                            # noqa: BLE001

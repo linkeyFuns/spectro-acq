@@ -160,10 +160,10 @@ LOG_LEVEL_NAMES = tuple(_lv for _lv, _n, _c, _d in LOG_LEVELS)
 
 # ---- 阶段列（★ 2026-10-23 阶段化导航 P1）----
 # 结构：(阶段键, 阶段名, 阶段提示, ((页签名, frame 属性名), ...))
-#   顺序 = **现场操作顺序**：先把仪器调好 → 选接法 → 体检 → 采集 → 导出。
+#   顺序 = **现场操作顺序**：先把仪器调好 → 选接法 → 测试 → 采集 → 导出。
 #   旧的「按用途分三组」把「实验采集」排在「仪器调试」前面，顺序是倒的。
 # ⚠ 加阶段/页签时先问"它在现场流程的哪一步"；答不上来说明它该拆或该并。
-# ⚠ 体检 / 导出两个阶段在建页后插入（P4 / P5）。在那之前**不摆空阶段** ——
+# ⚠ 测试 / 导出两个阶段在建页后插入（P4 / P5）。在那之前**不摆空阶段** ——
 #   导航可以少一行，但不能点进去什么都没有。
 STAGES = (
     ('instruments', u'仪器模块', u'检测与配置各台仪器',
@@ -171,8 +171,8 @@ STAGES = (
       ('SR430 配置', 'tab_sr'))),
     ('workmode', u'工作模式', u'触发源 + 高压控制权 = 联合调整仪器配置',
      (('工作模式', 'tab_mode'),)),
-    ('health', u'体检', u'控制 / 数据 / 光路 / 校准（只提示，不拦）',
-     (('体检', 'tab_health'),)),
+    ('health', u'测试', u'单元 / 集成 / 系统 / 验收（只提示，不拦）',
+     (('测试', 'tab_health'),)),
     ('acquire', u'采集任务', u'波长扫描 / 时间扫描 / 光路监测',
      (('波长扫描', 'tab_scan'), ('时间扫描', 'tab_tscan'),
       ('光路监测', 'tab_mon'))),
@@ -367,7 +367,7 @@ def _hv_meta_text(m):
 
     ★ 2026-10-23（fun）：`hv_manual` 只看登记值，Remote 下恒为 0；
       只拿它写摘要会把"程序在线读到 −1000 V"说成"未登记"。摘要必须与
-      数据头、体检同源：优先 hv_eff + hv_mode。
+      数据头、测试同源：优先 hv_eff + hv_mode。
     """
     _he = m.get('hv_eff')
     _hm = m.get('hv_manual') or 0
@@ -627,7 +627,7 @@ class App:
         self._data_avail = {'scan': False, 'tscan': False, 'mon': False}
         self._active_stage_key = 'instruments'
         self._stage_region_state = {}
-        # ★ P4 体检：检查项 / 各次时间 / 链路 & 快检结果 / 运行状态
+        # ★ P4 测试：检查项 / 各次时间 / 链路 & 快检结果 / 运行状态
         self._chk_items = []
         self._health_ts = {'check': '', 'chain': '', 'hgcheck': ''}
         self._health_check = None
@@ -767,7 +767,7 @@ class App:
         """按阶段显示子页签：先选"现场流程的哪一步"，再选具体页。
 
         与旧「按用途分三组」的区别：组是并列的，阶段是有顺序的 ——
-        现场就是"先调仪器 → 选接法 → 体检 → 采集 → 导出"，顺序不能倒。
+        现场就是"先调仪器 → 选接法 → 测试 → 采集 → 导出"，顺序不能倒。
 
         ★ 切阶段只用 forget/add，**绝不重建页签**：
           页签里的输入框与勾选框状态必须保留，否则切一下就把刚填的
@@ -786,7 +786,7 @@ class App:
         nb.pack(fill='both', expand=True)
         self.nb = nb
         self.tab_mode = tk.Frame(nb, bg=C_BG)     # 工作模式（接线方式登记）
-        self.tab_health = tk.Frame(nb, bg=C_BG)   # 体检（四维）
+        self.tab_health = tk.Frame(nb, bg=C_BG)   # 测试（四维）
         self.tab_scan = tk.Frame(nb, bg=C_BG)
         self.tab_tscan = tk.Frame(nb, bg=C_BG)
         self.tab_mon = tk.Frame(nb, bg=C_BG)      # 采集阶段 · 光路监测
@@ -991,31 +991,45 @@ class App:
         b.pack(side=side, padx=(0, 6))
         return b
 
-    # ---------- 阶段 · 体检（★ 2026-10-23 P4）----------
+    # ---------- 阶段 · 测试（★ 2026-10-23 P4；★ 2026-10-24 借鉴测试四层改名）----------
+    # ⚠ 代码里的标识符仍沿用 health 前缀（tab_health / _health_* / do_health_all）：
+    #   它们牵动后端事件名与大量测试断言，改名成本远大于收益；
+    #   **界面上一律叫「测试」**，读代码时按"health == 测试"理解即可。
     def _build_tab_health(self):
-        """体检：控制 / 数据 / 光路 / 校准 四维，只出报告不拦截。
+        """测试：单元 / 集成 / 系统 / 验收 四层（流程轴）+
+        控制 / 数据 / 光路 / 校准 四维（报告切面，两轴正交）。只出报告不拦截。
 
-        ★ 光路快检单独点：它要扫 3~7 分钟、还会动光栅，不能混进"一键"里。
+        ★ 为什么是四层（借鉴软件测试，但按本系统适配）：
+            L1 单元   = 逐个零件查（仪器参数 / 高压 / 光学件 / 标定状态），秒级；
+            L2 集成   = 拼起来看通不通（AUX1→TRIGGER 回环、SCAN? 增长），约 10 s；
+            L3 系统   = 真扫一遍（Hg/Ar 特征线：峰位 / FWHM / 等效狭缝 / SNR / 饱和），3~7 min；
+            L4 验收   = 这次能不能开工（范围/步长/强度/基线/模式/标定 是否够用），秒级。
+          ⚠ 不是照搬：软件里"验收由客户主导"，这里的"客户"是操作者本人，
+            且越往下的层越慢、越动仪器 ⇒ 一键只跑前两层，L3/L4 单独点。
         ★ 报告正文用只读 Text：可滚动、可复制到实验记录本；每项都带来源。
         """
         box = tk.Frame(self.tab_health, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
-        f_act = self._section(box, '体检')
+        f_act = self._section(box, '测试')
         r1 = self._row(f_act, pady=(6, 0))
-        self._btn(r1, '一键体检', self.do_health_all, primary=True)
-        self._btn(r1, '参数自检', self.do_check)
-        self._btn(r1, '触发链路自检', self.do_chain_check)
-        self._btn(r1, '光路快检（3~7 分钟）', self.do_hgcheck)
+        self._btn(r1, '跑前两层', self.do_health_all, primary=True)
+        self._btn(r1, '单元测试', self.do_check)
+        self._btn(r1, '集成测试', self.do_chain_check)
+        self._btn(r1, '系统测试（3~7 分钟）', self.do_hgcheck)
         r2 = self._row(f_act, pady=(4, 0))
         self.lbl_hlt_last = tk.Label(r2, text='上次：未运行', bg=C_BG,
                                      fg=sem_fg('note'), font=sem_font('note'))
         self.lbl_hlt_last.pack(side='left')
-        self._note(f_act, '一键体检 = 自检（控制/光路静态）+ 链路；'
-                          '光路快检需灯稳定，单独点，约 3~7 分钟。'
-                          '体检只出报告，不阻断采集。')
+        # ★ 四个词对非软件背景的人很陌生 ⇒ 每个词必须跟一句白话（这是"适配性嵌入"
+        #   与"机械照搬"的分界线：改名只是换词，讲清才是让人会用）。
+        self._note(f_act, '单元测试 = 逐个零件查（参数 / 高压 / 光学件对不对）；'
+                          '集成测试 = 拼起来看通不通（触发链路有没有真的采到数）。')
+        self._note(f_act, '「跑前两层」= 单元测试 + 集成测试（秒级到十秒级）；'
+                          '系统测试要真扫一遍（3~7 分钟、会动光栅、需灯稳定）⇒ 单独点；'
+                          '验收测试回答"这次能不能开工"。测试只出报告，不阻断采集。')
 
-        f_res = self._section(box, '体检结果')
+        f_res = self._section(box, '测试结果')
         f_res.pack_configure(fill='both', expand=True)
         r_dims = self._row(f_res, pady=(6, 2))
         r_dims.columnconfigure(0, weight=1)
@@ -1455,7 +1469,7 @@ class App:
                            'lbl_idx_health', 'lbl_idx_acquire',
                            'lbl_idx_export', 'lbl_idx_maintain',
                            'lbl_stage_detail')
-    # P4：体检四维汇总 + 总判定 + 上次运行 + 只读报告
+    # P4：测试四维汇总 + 总判定 + 上次运行 + 只读报告
     _HEALTH_REGION_ORDER = ('lbl_hlt_control', 'lbl_hlt_data',
                             'lbl_hlt_optics', 'lbl_hlt_calibration',
                             'lbl_hlt_sum', 'lbl_hlt_last', 'txt_health')
@@ -1822,7 +1836,7 @@ class App:
                 pass
 
     def _render_health_region(self):
-        """体检页渲染（四维汇总 + 总判定 + 上次运行 + 只读报告，幂等）。
+        """测试页渲染（四维汇总 + 总判定 + 上次运行 + 只读报告，幂等）。
 
         ★ txt_health 是唯一的"多行文本"控件：整块替换，不逐行 configure。
         """
@@ -1830,7 +1844,7 @@ class App:
             want = sp_uistate.render_health_region(self._ui_state())
         except Exception as e:                      # noqa: BLE001
             try:
-                self._log(u'体检区渲染异常：%r' % (e,), 'err')
+                self._log(u'测试区渲染异常：%r' % (e,), 'err')
             except Exception:                       # noqa: BLE001
                 pass
             return
@@ -3839,8 +3853,8 @@ class App:
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
         # ① 连接 —— 本页主操作：只负责"连上"。
-        # ★ 2026-10-23（UI/UX S1）：自检类动作全部收口到「体检」阶段 ——
-        #   自检是"验证仪器对不对"，不是"连上"，两者混在一页正是当初分离体检阶段想拆开的东西。
+        # ★ 2026-10-23（UI/UX S1）：自检类动作全部收口到「测试」阶段 ——
+        #   自检是"验证仪器对不对"，不是"连上"，两者混在一页正是当初分离测试阶段想拆开的东西。
         f1 = self._section(box, '连接')
         bar = self._row(f1, pady=(6, 0))
         # ★ 2026-10-09：下面这些动作都会动仪器（「连接/重连」还会重初始化设备）
@@ -3852,7 +3866,7 @@ class App:
         self._reg_busy_btn(self._btn(bar2, '恢复标准配置…', self.do_setup_menu))
         self._note(f1, '「恢复标准配置」点开后三选一：全套 / 只单色仪 / 只 SR430。'
                        '全套与只单色仪会动狭缝与摆镜，有电机声响属正常。', pady=(2, 0))
-        self._note(f1, '自检（参数自检 / 触发链路自检）请到「体检」阶段。')
+        self._note(f1, '单元测试 / 集成测试请到「测试」阶段。')
 
         # ② PMT 高压 —— 只放"改状态"的动作；状态在顶部常显
         f2 = self._section(box, 'PMT 高压')
@@ -5442,10 +5456,10 @@ class App:
         #   于是界面报"发现 N 项问题"，用户去查错方向。
         _ok = ev.get('ok')
         if _ok is None:
-            self._log('⚠ 自检未判定（%s）—— 不是"测出问题"，是"没测到"'
+            self._log('⚠ 单元测试未判定（%s）—— 不是"测出问题"，是"没测到"'
                       % (ev.get('why') or '见上方说明'), 'issue')
         elif _ok:
-            self._log('✅ 自检全绿，可以开工', 'ok')
+            self._log('✅ 单元测试全绿（零件本身没问题），可以开工', 'ok')
             # ★ 把正常项汇总成一行**绿字**：这样即使明细是dev 级（默认隐藏），
             #   也能一眼看到"哪些项通过了"，与链路自检的观感统一。
             if self._chk_ok:
@@ -5455,7 +5469,7 @@ class App:
             # 异常项是 dev 级、默认隐藏 → 这里自动展开，否则用户只看到
             # "发现 N 项问题"却看不到是哪几项（见异常项就藏在明细里）。
             self._log_show_dev()
-            self._log('⚠ 自检发现 %d 项问题（见上方红字）' % ev['n'], 'issue')
+            self._log('⚠ 单元测试发现 %d 项问题（见上方红字）' % ev['n'], 'issue')
             if self._chk_ok:
                 self._log('✅ 通过 %d 项：%s'
                           % (len(self._chk_ok), '、'.join(self._chk_ok)), 'ok')
@@ -5463,7 +5477,7 @@ class App:
                 self._log('✗ 未通过 %d 项：%s'
                           % (len(self._chk_bad), '、'.join(self._chk_bad)), 'issue')
         self._chk_ok, self._chk_bad = [], []
-        # ★ P4：体检命令的汇总（check / chain 都走这里；用 _health_active 区分）
+        # ★ P4：测试命令的汇总（check / chain 都走这里；用 _health_active 区分）
         _now = time.strftime('%Y-%m-%d %H:%M:%S')
         _done = None
         if self._health_active == 'check':
@@ -5481,7 +5495,7 @@ class App:
         if _done:
             self._health_active = None
         if self._health_active is None and self._health_queue:
-            self._health_next()            # 一键体检：接着跑链路自检
+            self._health_next()            # 跑前两层：接着跑集成测试
         self._render_health_region()
         self._render_stage_region()
 
@@ -5914,7 +5928,7 @@ class App:
             self._log(u'快检数据：%s' % ev['file'], 'scan')
         if ev.get('report'):
             self._log(u'快检报告：%s（与数据同目录）' % ev['report'], 'scan')
-        # ★ P4：把结果收进体检页（光路维度）—— 只存事件带来的事实，不重算
+        # ★ P4：把结果收进测试页（光路维度）—— 只存事件带来的事实，不重算
         try:
             _now = time.strftime('%Y-%m-%d %H:%M:%S')
             self._health_hg = dict(
@@ -6116,14 +6130,14 @@ class App:
         ⚠️ 只在"还没等到完成事件"时才复位 —— 正常结束时 scan_done 先到，
            这里看到的 scan_active 已经是 False，不会重复动。
         """
-        # ★ P4：体检命令如果没等到 summary（前置条件不满足直接 return），
+        # ★ P4：测试命令如果没等到 summary（前置条件不满足直接 return），
         #   别让 _health_active 永远挂着；清掉并接着跑队列里的下一条。
         _head0 = (cmd or '').split(':', 1)[0].strip().lower()
         if self._health_active and _head0 == self._health_active:
             _k = self._health_active
             self._health_active = None
             self._health_ts[_k] = ''
-            self._log(u'★ 体检命令「%s」结束但没有汇总事件 → 本次未完成'
+            self._log(u'★ 测试命令「%s」结束但没有汇总事件 → 本次未完成'
                       u'（原因看日志里的红/橙提示）' % _k, 'warn')
             if self._health_queue:
                 self._health_next()
@@ -6383,11 +6397,15 @@ class App:
         self._health_start('check')
 
     def do_health_all(self):
-        """一键体检：自检（控制/光路静态）+ 触发链路自检（数据），串行发。"""
+        """跑前两层 = 单元测试（控制/光路静态）+ 集成测试（数据链路），串行发。
+
+        ★ 2026-10-24：只跑前两层 —— 系统测试要 3~7 分钟且会动光栅，
+          验收测试是开工前才跑，都不适合塞进"一键"。
+        """
         self._health_start(['check', 'chain'])
 
     def _health_start(self, kinds):
-        """开始一组体检命令（串行）。只重置本次涉及的维度，不擦别的结果。"""
+        """开始一组测试命令（串行）。只重置本次涉及的维度，不擦别的结果。"""
         if isinstance(kinds, str):
             kinds = [kinds]
         self._health_queue = list(kinds)
@@ -6411,7 +6429,7 @@ class App:
                 return
             if _k == 'chain':
                 self._health_active = 'chain'
-                self._log('触发链路自检：读高压与触发参数，再采一次样看 SCAN? 是否增长',
+                self._log('集成测试：读高压与触发参数，再采一次样看 SCAN? 是否增长',
                           'scan')
                 self.send('chain')
                 return
@@ -6487,7 +6505,10 @@ class App:
         return out['v']
 
     def do_chain_check(self):
-        """触发/计数链路自检：判断"为什么一点计数都没有"。"""
+        """集成测试（原"触发链路自检"）：判断"为什么一点计数都没有"。
+
+        对应测试四层里的**集成**层：零件之间的接口（AUX1→TRIGGER 回环）通不通。
+        """
         self._health_start('chain')
 
     def do_hv(self, v):
@@ -6859,7 +6880,7 @@ class App:
         """登记出口手动狭缝的值。
 
         这只狭缝没有电机、没有编码器，Andor SDK 完全读不到——所以值只能人填。
-        登记后：① 自检会把它列为核对项 ② 数据文件头会带上它（保证数据可追溯）。
+        登记后：① 测试会把它列为核对项 ② 数据文件头会带上它（保证数据可追溯）。
         """
         if sp_optics is None:
             messagebox.showerror('不可用', '登记模块（sp_optics.py）未载入，'
@@ -6874,9 +6895,9 @@ class App:
         if v:
             self._log('已登记：出口手动狭缝螺旋刻度 = %s（登记时间 %s）'
                       % (v, sp_optics.load().get('updated') or '?'), 'ok')
-            self._log('  → 自检会核对这一项；之后的数据文件头也会带上它')
+            self._log('  → 测试会核对这一项；之后的数据文件头也会带上它')
         else:
-            self._log('已清空出口手动狭缝的登记值（自检会提示"未登记"）', 'issue')
+            self._log('已清空出口手动狭缝的登记值（测试会提示"未登记"）', 'issue')
         # ★ 2026-10-21（P2）：写盘了 ⇒ 登记时间戳缓存作废，重读一次，
         #   顺带让出口缝提示行（lbl_exit_calc）立刻显示新时间。
         self._refresh_reg_ts()

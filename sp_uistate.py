@@ -96,7 +96,7 @@ class UiState(object):
                  # ---- P3 阶段灯 ----
                  'data_avail', 'scan_active', 'tscan_active', 'mon_on',
                  'active_stage',
-                 # ---- P4 体检 ----
+                 # ---- P4 测试 ----
                  'health_items', 'health_ts', 'health_check', 'health_chain',
                  'health_hg')
 
@@ -173,7 +173,7 @@ class UiState(object):
         self.tscan_active = bool(tscan_active)
         self.mon_on = bool(mon_on)
         self.active_stage = active_stage or 'instruments'
-        # ---- P4 体检 ----
+        # ---- P4 测试 ----
         self.health_items = list(health_items or [])
         self.health_ts = dict(health_ts or {})
         self.health_check = health_check
@@ -327,7 +327,7 @@ def _mode_reg_text(st):
 
 
 def _workmode_line(st):
-    """体检报告的"工作模式"行：说明高压等项的判据来自哪里（在线 / 人工登记）。"""
+    """测试报告的"工作模式"行：说明高压等项的判据来自哪里（在线 / 人工登记）。"""
     if sp_optics is not None:
         _tm = _label_of(getattr(sp_optics, 'TRIG_MODES', ()), st.trig_mode,
                         u'模式 B · 内部自触发（AUX1）')
@@ -587,7 +587,7 @@ def _render_hv_warn(st):
     if st.local:
         if st.hv_disk:
             # 登记值在工作点 ⇒ 只是"人工来源"的说明，不必用告警色；
-            # 不在工作点才需要醒目（与体检高压项的 ok/异常同口径）
+            # 不在工作点才需要醒目（与测试高压项的 ok/异常同口径）
             _st, _ = _wp_state(st.hv_disk)
             return (u'%sLocal（面板手动）：高压以登记值 %.0f V 为准 —— '
                     u'程序读不到实测；面板拧过请先到「工作模式」页改。'
@@ -900,7 +900,7 @@ def _stage_maintain(st):
     return ('none', u'常驻：服务与配置 / 日志与诊断')
 
 
-# ==================== P4 体检：统一检查项结构 ====================
+# ==================== P4 测试：统一检查项结构 ====================
 DIMENSIONS = ('control', 'data', 'optics', 'calibration')
 DIMENSION_LABEL = {
     'control': u'控制',
@@ -980,8 +980,8 @@ def check_item(name, value, ok, source='check', note='', state=None):
         else:
             # 旧后端没有 state：退回文本判据（"未达工作点"含"工作点"，
             # 所以必须连 ✅ 一起看，否则 500 V 会被误判为通过）。
-            # 0 V（已归零）在体检里也算异常 —— 它回答的是"能不能采"，
-            # "安全口径"（后端 field ok=True）不该让体检变绿。
+            # 0 V（已归零）在测试里也算异常 —— 它回答的是"能不能采"，
+            # "安全口径"（后端 field ok=True）不该让测试变绿。
             if not (u'工作点' in value and u'✅' in value):
                 ok = False
                 note = note or u'高压不在工作点（不阻断采集）'
@@ -1079,7 +1079,7 @@ def _chain_item(st):
     else:
         _actual, _sev = u'%d 项异常' % _n, 'warn'
     return CheckItem(
-        'data.chain', 'data', u'触发链路自检', u'全通',
+        'data.chain', 'data', u'集成测试（触发链路）', u'全通',
         _actual, _ok, _sev, _note, 'chain').as_dict()
 
 
@@ -1100,7 +1100,7 @@ def _hg_item(st):
         _note = u'前置条件不满足，结果不可信：' + u'；'.join(str(x) for x in _pre[:2])
     elif _detail:
         _note = u'；'.join(str(x) for x in _detail[:2])
-    return CheckItem('optics.hgcheck', 'optics', u'光路快检', u'光路正常',
+    return CheckItem('optics.hgcheck', 'optics', u'系统测试（光路快检）', u'光路正常',
                      _actual, _good, 'info' if _good else 'warn', _note,
                      'hgcheck').as_dict()
 
@@ -1168,17 +1168,17 @@ def _health_overall(items, ran):
     _bad = [x for x in items if x.get('ok') is False]
     if _bad:
         if not ran:
-            return (u'体检未运行；校准有 %d 项需注意（不阻断）' % len(_bad),
+            return (u'测试未运行；校准有 %d 项需注意（不阻断）' % len(_bad),
                     C_WARN)
-        return (u'体检结论：%d 项异常（不阻断采集，仅提示）' % len(_bad), C_WARN)
+        return (u'测试结论：%d 项异常（不阻断采集，仅提示）' % len(_bad), C_WARN)
     _unk = [x for x in items if x.get('ok') is None]
     if _unk:
         if not ran:
-            return (u'体检未运行；校准有 %d 项未判定' % len(_unk), C_WARN)
-        return (u'体检结论：%d 项未判定（不阻断采集）' % len(_unk), C_WARN)
+            return (u'测试未运行；校准有 %d 项未判定' % len(_unk), C_WARN)
+        return (u'测试结论：%d 项未判定（不阻断采集）' % len(_unk), C_WARN)
     if ran:
-        return (u'体检结论：全通过', C_OK)
-    return (u'体检未运行（点上方「一键体检」）', C_IDLE)
+        return (u'测试结论：全通过', C_OK)
+    return (u'测试未运行（点上方「跑前两层」）', C_IDLE)
 
 
 def _format_report(st, items, rep):
@@ -1187,16 +1187,16 @@ def _format_report(st, items, rep):
     _latest = max(_all) if _all else u'（未运行）'
     _sum_txt, _ = _health_overall(items, _health_ran(st))
     _verdict = _sum_txt
-    if _verdict.startswith(u'体检结论：'):
-        _verdict = _verdict[len(u'体检结论：'):]
-    lines = [u'体检报告  %s' % _latest,
+    if _verdict.startswith(u'测试结论：'):
+        _verdict = _verdict[len(u'测试结论：'):]
+    lines = [u'测试报告  %s' % _latest,
              u'结论：%s' % _verdict,
              _workmode_line(st)]
     _hc = getattr(st, 'health_check', None)
     if _hc:
-        # 只读参数自检 ≠ 触发链路自检：不写清楚，读者会以为"全通"与下面的
+        # 只读单元测试 ≠ 集成测试：不写清楚，读者会以为"全通"与下面的
         # 【数据】异常互相矛盾（2026-10-23 17:02 现场报告即如此）
-        lines.append(u'参数自检（只读）：%s · 触发链路见【数据】'
+        lines.append(u'单元测试（只读）：%s · 集成测试（触发链路）见【数据】'
                      % (u'全通' if _hc.get('ok')
                         else u'%d 项（明细见每项判定）' % int(_hc.get('n') or 0)))
     lines.append(u'')
@@ -1227,16 +1227,16 @@ def _format_report(st, items, rep):
             lines.append(_ln)
         lines.append(u'')
     if not any(it.get('source') == 'hgcheck' for it in items):
-        lines.append(u'注：光路快检未运行（可选，3~7 分钟；点上方「光路快检」）')
-    lines.append(u'体检只出报告，不阻断采集。')
+        lines.append(u'注：系统测试未运行（可选，3~7 分钟；点上方「系统测试」）')
+    lines.append(u'测试只出报告，不阻断采集。')
     return chr(10).join(lines)
 
 
 def render_health_region(st):
-    """体检页 → {控件名: (文本, 前景色, 可用态)}。
+    """测试页 → {控件名: (文本, 前景色, 可用态)}。
 
     ★ 四维汇总 + 总判定 + 上次运行 + 只读报告文本（txt_health 由 GUI 特判写入）。
-    ★ 不改变任何控件的可用态 —— 体检不拦。
+    ★ 不改变任何控件的可用态 —— 测试不拦。
     """
     items = _all_health_items(st)
     ran = _health_ran(st)
@@ -1261,20 +1261,20 @@ def render_health_region(st):
 
 
 def _stage_health(st):
-    """体检阶段灯：有异常 → 橙（不阻断）；跑过且全通过 → 绿；没跑 → 灰。"""
+    """测试阶段灯：有异常 → 橙（不阻断）；跑过且全通过 → 绿；没跑 → 灰。"""
     items = _all_health_items(st)
     ran = _health_ran(st)
     _bad = [x for x in items if x.get('ok') is False]
     if _bad:
         if ran:
-            return ('warn', u'⚠ 体检 %d 项异常（不阻断）' % len(_bad))
-        return ('warn', u'⚠ 体检未运行；校准有 %d 项需注意' % len(_bad))
+            return ('warn', u'⚠ 测试 %d 项异常（不阻断）' % len(_bad))
+        return ('warn', u'⚠ 测试未运行；校准有 %d 项需注意' % len(_bad))
     _unk = [x for x in items if x.get('ok') is None]
     if ran and _unk:
-        return ('warn', u'⚠ 体检 %d 项未判定（不阻断）' % len(_unk))
+        return ('warn', u'⚠ 测试 %d 项未判定（不阻断）' % len(_unk))
     if ran:
-        return ('ok', u'● 体检 全通过')
-    return ('idle', u'○ 体检 未运行')
+        return ('ok', u'● 测试 全通过')
+    return ('idle', u'○ 测试 未运行')
 
 
 _STAGE_FN = (
