@@ -1156,13 +1156,33 @@ def main():
     app._switch_stage(_ACQ)
     app.nb.select(app.tab_scan)
 
-    # ⑬ ★ 基线按钮跟着用它的模块走（fun 要求）
+    # ⑬ ★ 测基线入口唯一（2026-10-23 UI/UX S2 收口；取代 10-07「跟着用它的模块走」）
+    #   测基线是**仪器状态**动作（随高压/增益变）⇒ 收口到「仪器模块 → 连接与高压」页；
+    #   采集页只留"用哪条基线"的参数选择 —— 这两件事职责不同，不能一起搬走。
+    _MEASURE_BG = ('测定波长基线', '测本波段基线')
+    conn_btns = _all_texts(app.tab_conn)
+    chk(all(m in conn_btns for m in _MEASURE_BG),
+        '★ 测基线两个入口都在「连接与高压」页：%s'
+        % [t for t in conn_btns if '基线' in t])
     scan_btns = _all_texts(app.tab_scan)
-    chk(any('本波段基线' in t for t in scan_btns),
-        '★ 逐波长基线按钮在「波长扫描」页：%s' % [t for t in scan_btns if '基线' in t])
+    tscan_btns = _all_texts(app.tab_tscan)
+    chk(not any(m in scan_btns for m in _MEASURE_BG),
+        '★ 波长扫描页已不再放"测基线"按钮（已收口到连接页）：%s'
+        % [t for t in scan_btns if '基线' in t])
+    chk(not any(m in tscan_btns for m in _MEASURE_BG),
+        '★ 时间扫描页已不再放"测基线"按钮（已收口到连接页）：%s'
+        % [t for t in tscan_btns if '基线' in t])
+    # ⚠ 收口最容易被做错的地方：把"用哪条基线"的选择也一起搬走
+    chk(any('扣定波长基线' in t for t in scan_btns)
+        and any('扣扫描基线' in t for t in scan_btns),
+        '★ 波长扫描页仍保留"用哪条基线"的选择：%s'
+        % [t for t in scan_btns if '基线' in t])
+    chk(any('扣定波长基线' in t for t in tscan_btns),
+        '★ 时间扫描页仍保留"用哪条基线"的选择：%s'
+        % [t for t in tscan_btns if '基线' in t])
     cal_btns = _all_texts(app.tab_opt)
-    chk(not any('本波段基线' in t for t in cal_btns),
-        '★ 校准页已不再放逐波长基线按钮（已归位到扫描页）')
+    chk(not any(m in cal_btns for m in _MEASURE_BG),
+        '★ 单色仪与光路页不放测基线按钮：%s' % [t for t in cal_btns if '基线' in t])
 
     # ⑬b ★ 2026-10-23 P5：手动导出入口只在「导出数据」阶段
     _exp_btns = _all_texts(app.tab_export)
@@ -1208,6 +1228,23 @@ def main():
     cap[:] = []
     app.do_chain_check()
     chk(cap == ['chain'], '「触发链路自检」发的是 chain（实际 %s）' % cap)
+
+    # 5j-b ★ 2026-10-23（UI/UX S3）：标准配置**按钮入口唯一**（三处收口到连接页一个）
+    _MENU = '恢复标准配置…'
+    _conn_t = _all_texts(app.tab_conn)
+    chk(_MENU in _conn_t,
+        '★ 标准配置总入口在「连接与高压」页：%s' % [t for t in _conn_t if '标准' in t])
+    _opt_t = _all_texts(app.tab_opt)
+    _sr_t = _all_texts(app.tab_sr)
+    _OLD_SETUP = ('恢复单色仪标准值', '只恢复 SR430 标准值', '标准配置（全套）')
+    chk(not any(t in _OLD_SETUP for t in _opt_t)
+        and not any(t in _OLD_SETUP for t in _sr_t),
+        '★ 单色仪页 / SR430 页已不再摆标准配置按钮（实际 %s / %s）'
+        % ([t for t in _opt_t if '标准' in t], [t for t in _sr_t if '标准' in t]))
+    # ⚠ 收口最容易做错的地方：把 reset_optics 也一起收走 —— 它只改界面输入框，不写仪器
+    chk(any('恢复常用值' in t for t in _opt_t),
+        '★ 单色仪页仍保留「恢复常用值」（只改输入框、不写仪器）：%s'
+        % [t for t in _opt_t if '常用' in t])
 
     # ---- 5k 时间扫描链（2026-09-29 新增第 5 页）----
     print('\n5k) 时间扫描链（参数 / 命令 / 曲线 / 收尾 / 互斥）…')

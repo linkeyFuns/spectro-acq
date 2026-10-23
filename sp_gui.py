@@ -946,8 +946,8 @@ class App:
         f_act = self._section(box, '体检')
         r1 = self._row(f_act, pady=(6, 0))
         self._btn(r1, '一键体检', self.do_health_all, primary=True)
-        self._btn(r1, '仅自检', self.do_check)
-        self._btn(r1, '仅链路', self.do_chain_check)
+        self._btn(r1, '参数自检', self.do_check)
+        self._btn(r1, '触发链路自检', self.do_chain_check)
         self._btn(r1, '光路快检（3~7 分钟）', self.do_hgcheck)
         r2 = self._row(f_act, pady=(4, 0))
         self.lbl_hlt_last = tk.Label(r2, text='上次：未运行', bg=C_BG,
@@ -1075,18 +1075,9 @@ class App:
                            command=self._scan_refresh_estimate
                            ).pack(side='left', padx=(0, 8))
 
-        # ★ 2026-10-23：两个基线入口 + 登记提示拆到**单独一行**。
-        #   阶段列占了 160 px（内容区可用宽从 796 收到 636），原来那一行实测
-        #   730 px 会被右边缘切掉；拆行比缩短按钮名安全（按钮名就是它的用途）。
-        r2d = self._row(pf, pady=(2, 0))
-        # ★ 2026-10-07（fun）：基线测量入口跟着"用它的模块"走。
-        #   逐波长基线只服务波长扫描 ⇒ 按钮就放在这里（暗本底选择下面）。
-        # ★ 2026-10-09：这两个按钮都会独占仪器（逐波长 / 定波长采暗本底）
-        #   ⇒ 登记进"仪器忙时置灰"名单（见 _apply_busy_ui）。
-        self.btn_darkscan = self._btn(r2d, '测本波段基线', self.do_darkscan)
-        self._reg_busy_btn(self.btn_darkscan)
-        self.btn_darkbase = self._btn(r2d, '测定波长基线', self.do_darkbase)
-        self._reg_busy_btn(self.btn_darkbase)
+        # ★ 2026-10-23（UI/UX S2）：「测基线」的两个按钮已收口到「连接与高压」页
+        #   —— 测基线是**仪器状态**动作（随高压/增益变），不是采集参数；
+        #   本页只留"用哪条基线"的选择（var_bg 三档）。测基线请去「仪器模块 → 连接与高压」。
         # ② reg：基线是**上次某个时刻留下来的**实测值、可能过时 ⇒ 归"登记"类，
         #   必须能看到是什么时候记的（措辞也统一成"登记于"，与同类的出口缝刻度一致）
         # ★ 2026-10-23：登记提示**单独一行** —— 它的文字随基线状态变化，
@@ -1095,6 +1086,8 @@ class App:
         self.lbl_bg_note = tk.Label(r2e, text='', bg=C_BG, fg=sem_fg('reg'),
                                  font=sem_font('reg'))
         self.lbl_bg_note.pack(anchor='w')
+        self._note(pf, '测基线请去「仪器模块 → 连接与高压」页的「暗本底测量」区。',
+                   pady=(2, 0))
 
         # ★ 2026-10-10（fun 要求）：波长扫描页的「光栅策略」预设置 —— 两种模式。
         #   ① 不换光栅：全程沿用当前片（= 旧行为）
@@ -2469,10 +2462,9 @@ class App:
                            selectcolor=C_CARD, font=F_BTN,
                            command=self._tscan_refresh_estimate
                            ).pack(side='left', padx=(0, 6))
-        # ★ 基线入口跟着用它的模块走（fun 2026-10-07）：时间扫描波长不动 ⇒ 只需定波长基线
-        self.btn_tdarkbase = self._btn(r2b, '测定波长基线', self.do_darkbase)
-        self._reg_busy_btn(self.btn_tdarkbase)
-        tk.Label(r2b, text='（默认不扣；换高压/光源后重测）',
+        # ★ 2026-10-23（UI/UX S2）：「测基线」按钮已收口到「连接与高压」页的
+        #   「暗本底测量」区（时间扫描波长不动，只需定波长基线，但入口只有那一处）。
+        tk.Label(r2b, text='（默认不扣；换高压/光源后到「连接与高压」页重测）',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
             side='left', padx=(0, 0))
 
@@ -3749,21 +3741,21 @@ class App:
         box = tk.Frame(self.tab_conn, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
-        # ① 连接与例行检查 —— 本页主操作：先连上，再做例行检查
-        f1 = self._section(box, '连接与例行检查')
+        # ① 连接 —— 本页主操作：只负责"连上"。
+        # ★ 2026-10-23（UI/UX S1）：自检类动作全部收口到「体检」阶段 ——
+        #   自检是"验证仪器对不对"，不是"连上"，两者混在一页正是当初分离体检阶段想拆开的东西。
+        f1 = self._section(box, '连接')
         bar = self._row(f1, pady=(6, 0))
-        # ★ 2026-10-09：这五个动作都会动仪器（「连接/重连」还会重初始化设备）
+        # ★ 2026-10-09：下面这些动作都会动仪器（「连接/重连」还会重初始化设备）
         #   ⇒ 长任务跑着时置灰，免得点了只是排到后端队尾、却以为已生效。
         self._reg_busy_btn(self._btn(bar, '连接 / 重连', self.do_connect,
                                      primary=True))
-        self._reg_busy_btn(self._btn(bar, '一键自检', self.do_check))
-        self._reg_busy_btn(self._btn(bar, '触发链路自检', self.do_chain_check))
         bar2 = self._row(f1, pady=(ROW_GAP, 0))
         self._reg_busy_btn(self._btn(bar2, '单次读数', self.do_once))
-        self._reg_busy_btn(self._btn(bar2, '标准配置（全套）', self.do_setup))
-        self._note(f1, '「标准配置」= SR430 + 单色仪（会动狭缝/摆镜，有声响）。'
-                       '只配 SR430 请去「SR430 配置」页。', pady=(2, 0))
-        self._note(f1, '「触发链路自检」采一次样，判断"为什么没计数"；只读，不改仪器。')
+        self._reg_busy_btn(self._btn(bar2, '恢复标准配置…', self.do_setup_menu))
+        self._note(f1, '「恢复标准配置」点开后三选一：全套 / 只单色仪 / 只 SR430。'
+                       '全套与只单色仪会动狭缝与摆镜，有电机声响属正常。', pady=(2, 0))
+        self._note(f1, '自检（参数自检 / 触发链路自检）请到「体检」阶段。')
 
         # ② PMT 高压 —— 只放"改状态"的动作；状态在顶部常显
         f2 = self._section(box, 'PMT 高压')
@@ -3789,6 +3781,19 @@ class App:
         self._note(f2, marked('const', '高压 = −AUX2 × 138.1，工作点 −1000 V。'
                               '增压方式在「工作模式」页登记。'))
         self._sync_hv_mode(save=False)
+
+        # ③ 暗本底测量 —— ★ 2026-10-23（UI/UX S2）：原先「波长扫描」「时间扫描」两页
+        #   各摆一个「测定波长基线」，同一个动作两个入口；统一收口到本页一处。
+        #   ⚠ 收口的是**"测基线"这个动作**；采集页"用哪条基线"是参数选择，留在原页不动。
+        #   ★ 基线随高压/增益变，与高压同属仪器状态 ⇒ 放在高压区正下方。
+        f3 = self._section(box, '暗本底测量')
+        bar4 = self._row(f3, pady=(6, 0))
+        self.btn_darkbase = self._btn(bar4, '测定波长基线', self.do_darkbase)
+        self._reg_busy_btn(self.btn_darkbase)
+        self.btn_darkscan = self._btn(bar4, '测本波段基线', self.do_darkscan)
+        self._reg_busy_btn(self.btn_darkscan)
+        self._note(f3, '必须在当前高压与进光条件下测；换高压或换光源后要重测。'
+                       '「用不用基线、用哪条」是采集参数，在「波长扫描」「时间扫描」页里选。')
 
     def _build_tab_svc(self):
         """常驻服务 + 配置备份（原「统一管理」页的框架③，搬进「说明与维护」阶段）。"""
@@ -4393,11 +4398,10 @@ class App:
         self.btn_wlcal = self._btn(r_cal, '波长标定（Hg 253.65）',
                                    self.do_wlcal)
         self._reg_busy_btn(self.btn_wlcal)
-        self.btn_setup_mono = self._btn(r_cal, '恢复单色仪标准值',
-                                        self.do_setup_mono)
-        self._reg_busy_btn(self.btn_setup_mono)
-        self._note(cal, '基线测量在各扫描页内；波长标定与恢复标准值都会独占仪器，'
-                        '跑完再采集。')
+        # ★ 2026-10-23（UI/UX S3）：「恢复单色仪标准值」已从本页移除 ——
+        #   三处标准配置入口（全套 / 只单色仪 / 只 SR430）收口到「连接与高压」页一个按钮。
+        self._note(cal, '波长标定会独占仪器，跑完再采集。'
+                        '恢复标准配置（含单色仪）在「连接与高压」页。')
         # ---- 汞灯特征峰快检（★ 2026-10-23）----
         # 四档预设：线越多越慢（跨 575 nm 分界还要换一次光栅，+60 s）。
         # 默认 4 线 ≈ 3 分钟 —— "快检"要真的快，全谱扫 3.5 小时不能每次都跑。
@@ -4784,14 +4788,10 @@ class App:
         self.var_dev = tk.StringVar(value='仪器状态：点「读取配置」刷新')
         tk.Label(r_head, textvariable=self.var_dev, bg=C_BG, fg=sem_fg('readout'),
                  font=sem_font('readout')).pack(side='left', padx=10)
-        # 「恢复标准值」单独一行：它和「读取」不是一类动作（一个只读、一个写仪器），
-        # 挤在标题行会把状态字和按钮一起顶到右边缘。
-        r_reset = self._row(head, pady=(2, 0))
-        self.btn_sr_reset = self._btn(r_reset, '只恢复 SR430 标准值',
-                                      self.do_setup_sr430)
-        self._reg_busy_btn(self.btn_sr_reset)
-        tk.Label(r_reset, text='只写 SR430 参数，不动单色仪（不碰狭缝/摆镜）。',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
+        # ★ 2026-10-23（UI/UX S3）：「只恢复 SR430 标准值」按钮已从本页移除 ——
+        #   三处标准配置入口收口到「连接与高压」页一个按钮 + 三选一弹窗。
+        #   ⚠ 本页只有读（读取配置）与写单参数，**不写标准配置**，避免"该点哪个"的困惑。
+        self._note(head, '恢复标准配置（含只 SR430）在「连接与高压」页。', pady=(2, 0))
 
         # 一行小字：列说明 + 「与 SR430 面板对表」的读数
         #   面板上 "Y = .. cnts" 就是光标那根柱子的计数；峰值那根按下 [PEAK] 后 Y 应等于我们的峰值
@@ -6312,17 +6312,73 @@ class App:
         self._health_active = None
         self._render_health_region()
 
-    def do_setup(self):
-        """全套标准配置（SR430 + 单色仪狭缝/摆镜）—— 会动电机。"""
-        self.send('setup')
+    def do_setup_menu(self):
+        """★ 2026-10-23（UI/UX S3）：标准配置的**唯一按钮入口** —— 弹窗三选一再下发。
+
+        原先三个入口分散在三页（连接页「标准配置（全套）」、单色仪页「恢复单色仪
+        标准值」、SR430 页「只恢复 SR430 标准值」），用户难以判断该点哪个。
+        ⚠ 只收口**标准配置**；单色仪页的「恢复常用值」(reset_optics) 改的是界面输入框、
+        不写仪器，与这里不是同一件事，不在收口范围内。
+        """
+        scope = self._ask_setup_scope()
+        if not scope:
+            return
+        self.do_setup(scope)
+
+    def do_setup(self, scope='all'):
+        """下发标准配置：`all`=SR430+单色仪（会动电机）、`mono`=只单色仪、`sr430`=只 SR430。"""
+        self.send('setup' if scope == 'all' else 'setup:%s' % scope)
 
     def do_setup_sr430(self):
         """★ 只写 SR430 参数，**不碰单色仪**（独立配置 SR430 时不该有电机声响）。"""
-        self.send('setup:sr430')
+        self.do_setup('sr430')
 
     def do_setup_mono(self):
         """只写单色仪（入缝 10 µm + 出口摆镜位置 1）—— 会有电机声响，属正常。"""
-        self.send('setup:mono')
+        self.do_setup('mono')
+
+    def _ask_setup_scope(self):
+        """小弹窗：恢复标准配置的范围三选一，返回 'all'/'mono'/'sr430'/None（取消）。
+
+        ★ 2026-10-23（UI/UX S3）新增。字体/颜色一律走 sp_style 常量（check_gui_style 会查）。
+        """
+        win = tk.Toplevel(self.root)
+        win.title('恢复标准配置')
+        win.configure(bg=C_BG)
+        win.transient(self.root)
+        win.resizable(False, False)
+        frm = tk.Frame(win, bg=C_BG)
+        frm.pack(fill='both', expand=True, padx=14, pady=12)
+        tk.Label(frm, text='恢复到哪一层的标准值？', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY, anchor='w', justify='left').pack(anchor='w', pady=(0, 6))
+        var = tk.StringVar(value='all')
+        for val, txt in (('all', '全套（SR430 + 单色仪）'),
+                         ('mono', '只单色仪（入缝 10 µm + 摆镜位置 1）'),
+                         ('sr430', '只 SR430（不碰单色仪）')):
+            tk.Radiobutton(frm, text=txt, value=val, variable=var,
+                           bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                           selectcolor=C_CARD, font=F_BTN, anchor='w',
+                           justify='left').pack(fill='x', anchor='w')
+        self._note(frm, '全套与只单色仪会动狭缝与摆镜，有电机声响属正常；'
+                        '只 SR430 不动任何电机。', wraplength=340)
+        out = {'v': None}
+
+        def _ok():
+            out['v'] = var.get()
+            win.destroy()
+
+        def _cancel():
+            out['v'] = None
+            win.destroy()
+
+        bar = tk.Frame(frm, bg=C_BG)
+        bar.pack(anchor='e', pady=(10, 0))
+        self._btn(bar, '取消', _cancel)
+        self._btn(bar, '确定', _ok, primary=True)
+        win.grab_set()
+        win.focus_force()
+        self.root.wait_window(win)
+        return out['v']
 
     def do_chain_check(self):
         """触发/计数链路自检：判断"为什么一点计数都没有"。"""
