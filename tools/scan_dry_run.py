@@ -5832,6 +5832,7 @@ def main():
     _old_reg52 = sp_optics.get_hv_manual
     _old_log52 = sp_worker.log_to_file
     _old_exit52 = sp_optics.exit_slit_text
+    _old_ams52 = sp_optics.acq_mode_strict
 
     def _check52(reg):
         f = FakeInstrument()
@@ -5843,6 +5844,13 @@ def main():
         sp_optics.get_hv_manual = lambda: reg
         sp_worker.log_to_file = lambda *a, **k: None
         sp_optics.exit_slit_text = lambda: '25'
+        # ★ 2026-10-23（P6）：把"读盘取模式"也钉死。
+        #   do_check 现在没有 @long_task ⇒ mode_locked 生效；但只要哪天给它也贴上
+        #   长任务标签，@long_task 会在进任务时把 mode_locked 清掉 ⇒ _mode_now()
+        #   转去读**光学条件.json**。不钉死的话，这条用例的结果就取决于
+        #   开发机当时登记的是什么模式（本机登记 local 时通过，发布包里没有
+        #   光学条件.json ⇒ 默认 remote ⇒ 失败）—— 那是"跟着机器状态跑"的假绿。
+        sp_optics.acq_mode_strict = lambda: ('B', 'local', [])
         evs = []
         _e = sp_worker.emit
         sp_worker.emit = evs.append
@@ -5874,6 +5882,7 @@ def main():
         sp_optics.get_hv_manual = _old_reg52
         sp_worker.log_to_file = _old_log52
         sp_optics.exit_slit_text = _old_exit52
+        sp_optics.acq_mode_strict = _old_ams52
 
     def _chain52(reg, aux2=0.0, counts=(1234.0, 1656000), inc=1):
         f = FakeInstrument()
@@ -5888,6 +5897,13 @@ def main():
             return counts
         w.read_once = _rc
         sp_optics.get_hv_manual = lambda: reg
+        # ★ 2026-10-23（P6）：do_chain_check **带 @long_task** ⇒ 进任务时
+        #   mode_locked 被清掉 ⇒ _mode_now() 转去读**光学条件.json**。
+        #   不钉死的话，这三条用例的结果取决于开发机当时登记的模式
+        #   （本机登记 local 时通过；发布包里没有 光学条件.json ⇒ 默认 remote
+        #   ⇒ 失败）—— 也就是"跟着机器状态跑"的假绿，搬到别的机器就翻。
+        #   钉成 local 后，用例只跟自己给的 reg 有关。
+        sp_optics.acq_mode_strict = lambda: ('B', 'local', [])
         evs = []
         _e = sp_worker.emit
         sp_worker.emit = evs.append
@@ -5924,6 +5940,7 @@ def main():
               and u'不在工作点' in (_s54.get('why') or ''), _j54[:200])
     finally:
         sp_optics.get_hv_manual = _old_reg52
+        sp_optics.acq_mode_strict = _old_ams52
 
     print()
     print('=' * 64)
