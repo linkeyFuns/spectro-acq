@@ -1008,7 +1008,11 @@ class App:
             且越往下的层越慢、越动仪器 ⇒ 一键只跑前两层，L3/L4 单独点。
         ★ 报告正文用只读 Text：可滚动、可复制到实验记录本；每项都带来源。
         """
-        box = tk.Frame(self.tab_health, bg=C_BG)
+        # ★ 2026-10-24（T3）：本页接管了"系统测试"的档位选择与明细区
+        #   （从「单色仪与光路」页搬来）⇒ 内容自然高会超过页区，套滚动容器。
+        body = self._scroll_region(self.tab_health)
+        self._scroll_inners['health'] = body
+        box = tk.Frame(body, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
         f_act = self._section(box, '测试')
@@ -1028,6 +1032,98 @@ class App:
         self._note(f_act, '「跑前两层」= 单元测试 + 集成测试（秒级到十秒级）；'
                           '系统测试要真扫一遍（3~7 分钟、会动光栅、需灯稳定）⇒ 单独点；'
                           '验收测试回答"这次能不能开工"。测试只出报告，不阻断采集。')
+
+        # ---- 汞灯特征峰快检（★ 2026-10-23）----
+        # 四档预设：线越多越慢（跨 575 nm 分界还要换一次光栅，+60 s）。
+        # 默认 4 线 ≈ 3 分钟 —— "快检"要真的快，全谱扫 3.5 小时不能每次都跑。
+        # ---- 光路快检（汞灯特征峰）----
+        #   与"校准"分开：校准是写配置，快检是拿标准灯验整条光路。
+        hg = self._section(box, '系统测试 · 真扫一遍（汞灯特征峰）')
+        r_hg = self._row(hg, pady=(6, 2))
+        tk.Label(r_hg, text=u'扫特征峰出宽度/强度/信噪比，判断光路是否正常',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
+        self.btn_hgcheck = self._btn(r_hg, u'▶ 执行快检', self.do_hgcheck,
+                                     primary=True, side='right')
+        self._reg_busy_btn(self.btn_hgcheck)
+        # ---- 线组四档（★ 2026-10-23 改成单选组，不再用下拉框）----
+        #   为什么换掉下拉框：Combobox 只能显示一个短标签，宽度一压就截断，
+        #   "红外扩展·Ar" 和 "4 线·UV→可见" 长得完全不一样 ⇒ 选项之间看不出
+        #   包含关系，也看不到每档到底扫哪几条线。fun 明确要求
+        #   「为每个选项明确列出对应的谱线条目、避免只显示部分内容、
+        #   各选项样式一致」。
+        #   改成 Radiobutton 组：四个选项的排版/图标/选中态天然统一，
+        #   每行右侧固定列出该档的全部谱线波长，下面再逐条给名称与用途。
+        #
+        #   第四档「红外扩展·Ar」是 Ar 线不是 Hg 线 ——
+        #   ① Hg 红外强线 1013.98 撞两道墙：PMT(R928) 响应截止 ≈900 nm，
+        #      且 253.65×4 = 1014.61 与它只差 0.63 nm（无阶次滤光片分不清）；
+        #   ② 这盏是汞氩混合灯，763~841 nm 有 4 条实测 12~23σ 的 Ar 线可用；
+        #   ③ 价值在覆盖光栅 2 的闪耀区（850 nm）与 PMT 长波响应 ——
+        #      这是前三个 Hg 档（≤579 nm）完全没验的维度。
+        #   选线口径见 sp_peaks.AR_LINES 注释。
+        self._HG_PRESETS = (
+            {'key': 'hg4', 'label': u'4 线 · UV→可见', 'group': 'hg',
+             'lines': (u'253.652', u'365.015', u'435.833', u'546.074'),
+             'note': u'UV→可见全走一遍，全程不换光栅',
+             'mins': u'约 3 分钟'},
+            {'key': 'hg6', 'label': u'6 线 · 加密', 'group': 'hg',
+             'lines': (u'253.652', u'313.155', u'365.015', u'404.656',
+                       u'435.833', u'546.074'),
+             'note': u'在 4 线基础上加密 UV 段（多 313.16 / 404.66）',
+             'mins': u'约 4.5 分钟'},
+            {'key': 'hg8', 'label': u'8 线 · 含红光', 'group': 'hg',
+             'lines': (u'253.652', u'313.155', u'365.015', u'404.656',
+                       u'435.833', u'546.074', u'576.960', u'579.066'),
+             'note': u'再加红光双线 576.96/579.07（分不开 ⇒ 分辨率不够）',
+             'mins': u'约 7 分钟'},
+            {'key': 'ar4', 'label': u'红外扩展 · Ar', 'group': 'ar',
+             'lines': (u'763.511', u'794.818', u'811.531', u'840.821'),
+             'note': u'验光栅 2 闪耀区(850 nm) + PMT 长波响应；'
+                     u'Ar 线只在汞氩混合灯里有',
+             'mins': u'约 5 分钟'},
+        )
+        self._hg_preset_by_key = dict((p['key'], p) for p in self._HG_PRESETS)
+        self._hg_var = tk.StringVar(value='hg4')
+        # ★ 2026-10-23 P1.5：这两个框架原来挂在 r_hg（横排行）里 ——
+        #   行内空间已被 label/button 占满 ⇒ 它们被挤成窄块、错位。
+        #   挂到 cal（竖排）才能占满整行。
+        f_opts = tk.LabelFrame(hg, text=u' 参考线组 ', bg=C_BG,
+                                font=F_BODY_B)
+        f_opts.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0))
+        for _i, _p in enumerate(self._HG_PRESETS):
+            _rb = tk.Radiobutton(
+                f_opts, text=_p['label'], value=_p['key'],
+                variable=self._hg_var, command=self._on_hg_preset,
+                bg=C_BG, fg=sem_fg('reg'), font=sem_font('reg'),
+                activebackground=C_BG, activeforeground=sem_fg('reg'),
+                indicatoron=True, anchor='w')
+            _rb.grid(row=_i, column=0, sticky='w', padx=(6, 4), pady=1)
+            _rb._hg_key = _p['key']            # noqa: SLF001 （给测试/事件用）
+            tk.Label(f_opts, text=self._hg_preset_summary(_p),
+                     bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+                     anchor='w', justify='left', wraplength=380).grid(
+                row=_i, column=1, sticky='w', padx=(0, 6))
+        # ---- 当前档位明细（逐条列出名称与配置 + 即将下发的指令）----
+        f_det = tk.LabelFrame(hg, text=u' 当前档位 ', bg=C_BG, font=F_BODY_B)
+        f_det.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0))
+        self.txt_hg_detail = tk.Text(
+            f_det, height=6, wrap='none',
+            font=sem_font('readout'), fg=sem_fg('readout'),
+            bg=C_CARD, bd=0, highlightthickness=0,
+            insertwidth=0, state='disabled')
+        self.txt_hg_detail.pack(fill='x', padx=4, pady=3)
+        self._on_hg_preset()             # 初始化明细
+        self._note(hg, '会设入缝 10 µm、出口摆镜位置 1（有电机声响属正常）；不碰 SR430。')
+        # ★ 2026-10-24（测试分层 T3）：进光预检从「波长扫描」页**归位到本层** ——
+        #   它是"真实进光条件下连采 5 次算 CV"，本质是**系统层测试**（验的是
+        #   真实进光下的稳定性），不是采集动作 ⇒ 按"一个功能一个入口"归到测试页。
+        r_pre = self._row(hg, pady=(4, 0))
+        self.btn_precheck = self._btn(r_pre, '进光预检（连采 5 次）',
+                                      self.do_precheck)
+        self._reg_busy_btn(self.btn_precheck)
+        self._note(hg, '进光预检：当前波长连采 5 次算 CV，看进光稳不稳'
+                       '（光纤没固定 / 手持 ⇒ CV 会超标，扫描会白跑一趟）。'
+                       '结论写进扫描页状态行，启动扫描前会拦一次。')
 
         f_res = self._section(box, '测试结果')
         f_res.pack_configure(fill='both', expand=True)
@@ -1240,15 +1336,11 @@ class App:
         #   为什么移走：仪器同时只能一个任务，这三个按钮在扫描页/时间扫描页/
         #   底部各有一份（共 8 个），每条迁移三条实现路径，改一处漏两处。
         #   移走后本页只剩"参数 + 启动"，运行中控制在任何页签都可见可点。
-        self.btn_precheck = self._btn(r3, '进光预检（连采 5 次）',
-                                      self.do_precheck)
-        self._reg_busy_btn(self.btn_precheck)
-        # ★ 2026-10-22（S3，方案 5.2）：预检是**独立短任务**（约 6 s 自己结束），
-        #   不是扫描状态机的一部分 —— 用一句说明把它与「开始扫描」的语义隔开，
-        #   免得看着像"扫描流程的第二步"。（手册 §七之一 有对应段落。）
-        tk.Label(r3, text=u'← 建议先预检：连采 5 次算 CV，挡掉"白跑一趟"',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
-                 side='left', padx=(4, 0))
+        # ★ 2026-10-24（测试分层 T3）：「进光预检」按钮已归位到「测试」阶段的
+        #   **系统测试**层 —— 它是"真实进光下连采 5 次算 CV"，本质是测试不是采集动作，
+        #   按"一个功能一个入口"收口。（结论仍写在本页状态行，启动扫描前照旧拦一次。）
+        self._note(fixed, u'扫描前建议先做「进光预检」——在「测试」阶段的系统测试区'
+                          u'（连采 5 次算 CV，挡掉"白跑一趟"）。')
 
         # ★ 2026-10-13：估算行从按钮行（r3）**移到自己的行**。
         #   起因：建界面时就填充估算（见 _build_modules 末尾）之后，2b 行宽检查
@@ -4521,87 +4613,11 @@ class App:
         #   三处标准配置入口（全套 / 只单色仪 / 只 SR430）收口到「连接与高压」页一个按钮。
         self._note(cal, '波长标定会独占仪器，跑完再采集。'
                         '恢复标准配置（含单色仪）在「连接与高压」页。')
-        # ---- 汞灯特征峰快检（★ 2026-10-23）----
-        # 四档预设：线越多越慢（跨 575 nm 分界还要换一次光栅，+60 s）。
-        # 默认 4 线 ≈ 3 分钟 —— "快检"要真的快，全谱扫 3.5 小时不能每次都跑。
-        # ---- 光路快检（汞灯特征峰）----
-        #   与"校准"分开：校准是写配置，快检是拿标准灯验整条光路。
-        hg = self._section(box, '光路快检（汞灯特征峰）')
-        r_hg = self._row(hg, pady=(6, 2))
-        tk.Label(r_hg, text=u'扫特征峰出宽度/强度/信噪比，判断光路是否正常',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
-        self.btn_hgcheck = self._btn(r_hg, u'▶ 执行快检', self.do_hgcheck,
-                                     primary=True, side='right')
-        self._reg_busy_btn(self.btn_hgcheck)
-        # ---- 线组四档（★ 2026-10-23 改成单选组，不再用下拉框）----
-        #   为什么换掉下拉框：Combobox 只能显示一个短标签，宽度一压就截断，
-        #   "红外扩展·Ar" 和 "4 线·UV→可见" 长得完全不一样 ⇒ 选项之间看不出
-        #   包含关系，也看不到每档到底扫哪几条线。fun 明确要求
-        #   「为每个选项明确列出对应的谱线条目、避免只显示部分内容、
-        #   各选项样式一致」。
-        #   改成 Radiobutton 组：四个选项的排版/图标/选中态天然统一，
-        #   每行右侧固定列出该档的全部谱线波长，下面再逐条给名称与用途。
-        #
-        #   第四档「红外扩展·Ar」是 Ar 线不是 Hg 线 ——
-        #   ① Hg 红外强线 1013.98 撞两道墙：PMT(R928) 响应截止 ≈900 nm，
-        #      且 253.65×4 = 1014.61 与它只差 0.63 nm（无阶次滤光片分不清）；
-        #   ② 这盏是汞氩混合灯，763~841 nm 有 4 条实测 12~23σ 的 Ar 线可用；
-        #   ③ 价值在覆盖光栅 2 的闪耀区（850 nm）与 PMT 长波响应 ——
-        #      这是前三个 Hg 档（≤579 nm）完全没验的维度。
-        #   选线口径见 sp_peaks.AR_LINES 注释。
-        self._HG_PRESETS = (
-            {'key': 'hg4', 'label': u'4 线 · UV→可见', 'group': 'hg',
-             'lines': (u'253.652', u'365.015', u'435.833', u'546.074'),
-             'note': u'UV→可见全走一遍，全程不换光栅',
-             'mins': u'约 3 分钟'},
-            {'key': 'hg6', 'label': u'6 线 · 加密', 'group': 'hg',
-             'lines': (u'253.652', u'313.155', u'365.015', u'404.656',
-                       u'435.833', u'546.074'),
-             'note': u'在 4 线基础上加密 UV 段（多 313.16 / 404.66）',
-             'mins': u'约 4.5 分钟'},
-            {'key': 'hg8', 'label': u'8 线 · 含红光', 'group': 'hg',
-             'lines': (u'253.652', u'313.155', u'365.015', u'404.656',
-                       u'435.833', u'546.074', u'576.960', u'579.066'),
-             'note': u'再加红光双线 576.96/579.07（分不开 ⇒ 分辨率不够）',
-             'mins': u'约 7 分钟'},
-            {'key': 'ar4', 'label': u'红外扩展 · Ar', 'group': 'ar',
-             'lines': (u'763.511', u'794.818', u'811.531', u'840.821'),
-             'note': u'验光栅 2 闪耀区(850 nm) + PMT 长波响应；'
-                     u'Ar 线只在汞氩混合灯里有',
-             'mins': u'约 5 分钟'},
-        )
-        self._hg_preset_by_key = dict((p['key'], p) for p in self._HG_PRESETS)
-        self._hg_var = tk.StringVar(value='hg4')
-        # ★ 2026-10-23 P1.5：这两个框架原来挂在 r_hg（横排行）里 ——
-        #   行内空间已被 label/button 占满 ⇒ 它们被挤成窄块、错位。
-        #   挂到 cal（竖排）才能占满整行。
-        f_opts = tk.LabelFrame(hg, text=u' 参考线组 ', bg=C_BG,
-                                font=F_BODY_B)
-        f_opts.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0))
-        for _i, _p in enumerate(self._HG_PRESETS):
-            _rb = tk.Radiobutton(
-                f_opts, text=_p['label'], value=_p['key'],
-                variable=self._hg_var, command=self._on_hg_preset,
-                bg=C_BG, fg=sem_fg('reg'), font=sem_font('reg'),
-                activebackground=C_BG, activeforeground=sem_fg('reg'),
-                indicatoron=True, anchor='w')
-            _rb.grid(row=_i, column=0, sticky='w', padx=(6, 4), pady=1)
-            _rb._hg_key = _p['key']            # noqa: SLF001 （给测试/事件用）
-            tk.Label(f_opts, text=self._hg_preset_summary(_p),
-                     bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
-                     anchor='w', justify='left', wraplength=380).grid(
-                row=_i, column=1, sticky='w', padx=(0, 6))
-        # ---- 当前档位明细（逐条列出名称与配置 + 即将下发的指令）----
-        f_det = tk.LabelFrame(hg, text=u' 当前档位 ', bg=C_BG, font=F_BODY_B)
-        f_det.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0))
-        self.txt_hg_detail = tk.Text(
-            f_det, height=6, wrap='none',
-            font=sem_font('readout'), fg=sem_fg('readout'),
-            bg=C_CARD, bd=0, highlightthickness=0,
-            insertwidth=0, state='disabled')
-        self.txt_hg_detail.pack(fill='x', padx=4, pady=3)
-        self._on_hg_preset()             # 初始化明细
-        self._note(hg, '会设入缝 10 µm、出口摆镜位置 1（有电机声响属正常）；不碰 SR430。')
+        # ★ 2026-10-24（测试分层 T3）：光路快检（= 系统测试）已收口到「测试」阶段 ——
+        #   它是"真扫一遍验整条光路"，属**系统层测试**，不是仪器配置；
+        #   档位选择 / 每档扫哪几条线 / 执行按钮 整体搬过去了，本页只留交叉引用。
+        self._note(box, '系统测试（汞灯特征峰快检）请到「测试」阶段：'
+                        '那里选档位、看每档扫哪几条线，再执行。')
 
     # ---------- 阶段③ · 光路监测（★ 2026-10-23 P2 从「单色仪与光路」拆出）----------
     def _build_tab_mon(self):

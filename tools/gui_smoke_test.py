@@ -1184,6 +1184,45 @@ def main():
     chk(not any(m in cal_btns for m in _MEASURE_BG),
         '★ 单色仪与光路页不放测基线按钮：%s' % [t for t in cal_btns if '基线' in t])
 
+    # ⑬c ★ 2026-10-24（测试分层 T3）：测试行为入口唯一 —— 系统测试（hgcheck）
+    #   与进光预检都收口到「测试」阶段，采集/光路页只留交叉引用 note。
+    #   ⚠ 收口最容易被做错的地方：按钮搬走但**档位选择**留在原页（那等于入口还有半个）。
+    _test_btns = _all_texts(app.tab_health)
+    chk(any('系统测试（3~7 分钟）' in t for t in _test_btns),
+        '★ 系统测试按钮在「测试」页：%s'
+        % [t for t in _test_btns if '系统测试' in t])
+    chk(any('进光预检（连采 5 次）' in t for t in _test_btns),
+        '★ 进光预检归位到「测试」页系统测试区：%s'
+        % [t for t in _test_btns if '预检' in t])
+
+    def _in(w, tab):
+        """控件是否真挂在某个页签下（按 widget 树判，不按文字判）。
+
+        ★ 为什么不能按文字判：收口后原页会留一句交叉引用 note，
+          note 里提着同一个名字 —— 按文字判会把"按钮没了"误判成"还有"。
+        """
+        while w is not None:
+            if w is tab:
+                return True
+            w = getattr(w, 'master', None)
+        return False
+
+    chk(_in(app.btn_precheck, app.tab_health),
+        '★ 进光预检按钮挂在「测试」页下（widget 树判定）')
+    chk(not _in(app.btn_precheck, app.tab_scan),
+        '★ 波长扫描页已无进光预检按钮（收口到测试页；页内只剩交叉引用 note）')
+    chk(not any('光路快检' in t for t in _all_texts(app.tab_opt)),
+        '★ 单色仪与光路页已无光路快检按钮（收口到测试页）')
+    # 档位选择（4 个 radio：hg4/hg6/hg8/ar4）必须跟着按钮一起搬
+    chk(len(app._HG_PRESETS) == 4
+        and [p['key'] for p in app._HG_PRESETS] == ['hg4', 'hg6', 'hg8', 'ar4']
+        and app._hg_var.get() == 'hg4',
+        '★ 系统测试四档选择已随按钮搬到测试页（默认 hg4）')
+    # 交叉引用还在（按钮没了，人得知道去哪）
+    chk(any('测试' in t and '预检' in t for t in _all_texts(app.tab_scan)),
+        '★ 波长扫描页留有指向测试页的交叉引用：%s'
+        % [t for t in _all_texts(app.tab_scan) if '预检' in t])
+
     # ⑬b ★ 2026-10-23 P5：手动导出入口只在「导出数据」阶段
     _exp_btns = _all_texts(app.tab_export)
     chk(any('导出全套' in t for t in _exp_btns)
