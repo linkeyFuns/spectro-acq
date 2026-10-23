@@ -3088,14 +3088,16 @@ def main():
             # ★ 2026-10-20：25 = 原 24 条 + `mode`（采集模式确认/写入）
             # ★ 2026-10-23：26 = + `hgcheck`（汞灯特征峰快检）
             # ★ 2026-10-24：27 = + `accept`（L4 验收测试，开工前核对）
+            # ★ 2026-10-24（T6）：28 = + `wl:state`（顶栏「当前 nm」轮询源）
             #   这个数字**故意写死**：加命令就要改这里 —— 它钉的是"新命令有没有
             #   真的登记进 COMMANDS"，忘登记的话后端收不到、界面按钮点了没反应。
-            check('26a 命令可枚举（%d 条，含新增 help / mode / hgcheck / accept）'
+            check('26a 命令可枚举（%d 条，含新增 help / mode / hgcheck / accept / wl:state）'
                   % len(_cmds26),
-                  len(_cmds26) == 27 and any(n == 'help' for n, _f in _cmds26)
+                  len(_cmds26) == 28 and any(n == 'help' for n, _f in _cmds26)
                   and any(n == 'mode' for n, _f in _cmds26)
                   and any(n == 'hgcheck' for n, _f in _cmds26)
-                  and any(n == 'accept' for n, _f in _cmds26),
+                  and any(n == 'accept' for n, _f in _cmds26)
+                  and any(n == 'wl:state' for n, _f in _cmds26),
                   str(len(_cmds26)))
             check('26b 名字不重复（匹配取首个命中，重名会让后面的永远不生效）',
                   len(set(n for n, _f in _cmds26)) == len(_cmds26),
@@ -3122,6 +3124,7 @@ def main():
                 ('setup:sr430', 'do_setup', ('sr430',)),
                 ('setup:mono', 'do_setup', ('mono',)),
                 ('mono:state', 'do_mono_state', ()),
+                ('wl:state', 'do_wl_state', ()),
                 ('mon:start', 'mon_start', ()),
                 ('mon:stop', 'mon_stop', ()),
                 ('status', 'send_status', ()),
@@ -5957,6 +5960,72 @@ def main():
           repr(_it_g.get('accept.cal', {}).get('actual')))
     _wlc_sbx.save({'enabled': True, 'updated': '2026-10-23 10:00:00'})
     _wlc_sbx.WLCAL_FILE = _wlc54
+
+    # ---------- 用例 55：wl:state 轮询源（顶栏「当前 nm」，★ 2026-10-24 T6）----------
+    #    顶栏 nm 必须是**仪器实际波长**。Shamrock SDK 是查询式（只有 Get、
+    #    没有回调），外部（控制台/LabVIEW/别的脚本）改了波长界面只能问 ⇒ 2.5 s
+    #    轮询。本组钉四条纪律：
+    #    ① 回报只带 t/wl 两个键 —— 不带 grating/filter ⇒ 不会触发「单色仪与光路」
+    #       页输入框同步（用户正在波长框里打字，每 2.5 s 被冲掉一次）；
+    #    ② 不发 log —— 否则右栏日志被轮询刷爆；
+    #    ③ 未连接时**全静默**（轮询不能每 2.5 s 弹一条 issue）；
+    #    ④ 读失败照发 issue（不静默失败），且任务中可用（只读查询不占命令流）。
+    print('[55] wl:state：顶栏「当前 nm」轮询源（极简回报/未连接静默/读失败报警）')
+
+    def _wl55(sham_ok=True, wl=487.3, boom=False):
+        f = FakeInstrument()
+        f.wl = wl
+        w = make_worker(f, tmp)
+        w.sham_ok = sham_ok
+        if boom:
+            def _bad_get(dev, ref):
+                raise OSError('USB 掉了')
+            w.cif.ShamrockGetWavelength = staticmethod(_bad_get)
+        _evs = []
+        _old = sp_worker.emit
+        sp_worker.emit = lambda obj: _evs.append(obj)
+        try:
+            w.do_wl_state()
+        finally:
+            sp_worker.emit = _old
+        return _evs
+
+    _ev55 = _wl55()
+    _w55 = [e for e in _ev55 if e.get('t') == 'wl']
+    # ⚠ 容差 1e-3：SDK 走 ctypes.c_float（float32），487.3 实际是
+    #   487.29998779296875 —— 顶栏用 %.4g 显示正好把这个精度差藏掉。
+    check('55a 已连接 ⇒ 回报 wl 值',
+          len(_w55) == 1 and abs(_w55[0]['wl'] - 487.3) < 1e-3, repr(_w55))
+    check('55a 回报只有 t/wl 两个键（不触发输入框同步的语义钉死在这里）',
+          len(_w55) == 1 and sorted(_w55[0]) == ['t', 'wl'],
+          repr(sorted(_w55[0]) if _w55 else None))
+    check('55a 不发 log（轮询每 2.5 s 一条会把右栏日志冲爆）',
+          not any(e.get('t') == 'log' for e in _ev55),
+          repr([e.get('t') for e in _ev55]))
+
+    _ev55b = _wl55(sham_ok=False)
+    check('55b 未连接 ⇒ 全静默（不发 issue、不发 wl）',
+          _ev55b == [], repr(_ev55b))
+
+    _ev55c = _wl55(boom=True)
+    check('55c 读失败 ⇒ 照发 issue（不静默失败）',
+          len(_ev55c) == 1 and _ev55c[0].get('t') == 'issue'
+          and u'读波长失败' in _ev55c[0].get('msg', u''),
+          repr(_ev55c))
+
+    _f55d = FakeInstrument()
+    _w55d = make_worker(_f55d, tmp)
+    _w55d.task_running = True
+    _ev55d = []
+    _old55d = sp_worker.emit
+    sp_worker.emit = lambda obj: _ev55d.append(obj)
+    try:
+        _w55d.do_wl_state()
+    finally:
+        sp_worker.emit = _old55d
+    check('55d 任务运行中照样回报（只读查询，不需要 do_accept 那种任务门禁）',
+          any(e.get('t') == 'wl' for e in _ev55d),
+          repr([e.get('t') for e in _ev55d]))
 
     print()
     print('=' * 64)

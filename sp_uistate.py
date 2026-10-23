@@ -675,16 +675,18 @@ def render_topbar_region(st):
     """顶栏读数区 → {控件名: (文本, 前景色, 可用态)}。
 
     ★★ 2026-10-23（UI/UX S4）：顶栏从"4 盏状态灯 + 读数"改成**纯读数**。
-      cps / 峰值 / 窗口 / 活时间是采集时的核心读数，与阶段灯的"就绪状态"是两类
-      信息，顶栏必须保留；4 盏灯删掉（与阶段①同源重复，见 render_sr_state_region）。
-    ★ 高压值从"灯"改成"读数"并**移进读数区**：它是实时读数（现在多少 V），
-      与 cps / 窗口同类；三态判据（未开 / 工作点 / 偏离）在「连接与高压」页，
-      本表只报数值，不复述判据。
+      cps / 峰值是采集时的核心读数，与阶段灯的"就绪状态"是两类信息，
+      顶栏必须保留；4 盏灯删掉（与阶段①同源重复，见 render_sr_state_region）。
+    ★ 2026-10-24（T6）：再瘦身 + 新增「当前 nm」——
+      · 删 lbl_read（物理量小字行：CNTS/单 bin 均峰/窗口/活时间）——那是
+        "换算说明"不是读数，说明书 §5.5 与 CSV 数据头有，顶栏不复述；
+      · 新增 lbl_wl：仪器实际波长（四路喂入见 App._topbar_wl）；
+      · 高压挪到行尾（本表只写 fg 与文案，顺序由 _TOPBAR_REGION_ORDER 定）。
     ★ 服务断开 ⇒ 读数区整行退场（灰字）：补偿删灯后"断开"的显著性下降
       （原来是 12pt 红字一眼可见；现在由"整条读数区退场" + 阶段①序号变红承担）。
       ⚠ 灰用 C_IDLE 而不是 C_DISABLED：C_DISABLED(#eeeeee) 是输入框底色，
         放在白色卡片上当前景色几乎看不见 —— "退场"要看得见是灰，不是看不见。
-    ★ 只写 fg、不动 text：cps/峰值/窗口是实时数值流（命令式写），不进渲染表。
+    ★ 只写 fg、不动 text：cps/峰值/nm 是实时数值流（命令式写），不进渲染表。
     """
     if st.link_on is None:                 # 启动阶段：保持初始文案
         return {}
@@ -693,14 +695,14 @@ def render_topbar_region(st):
             'lbl_hv_read': (u'高压 —（服务已断开，实际值未知）', C_IDLE, None),
             'lbl_cps': (None, C_IDLE, None),
             'lbl_sub': (None, C_IDLE, None),
-            'lbl_read': (None, C_IDLE, None),
+            'lbl_wl': (None, C_IDLE, None),
         }
     _hv_txt, _hv_fg, _ = _render_hv_lamp(st)
     return {
         'lbl_hv_read': (_hv_txt, _hv_fg, None),
         'lbl_cps': (None, sem_fg('readout_big'), None),
         'lbl_sub': (None, C_MUTED, None),
-        'lbl_read': (None, C_SUB, None),
+        'lbl_wl': (None, C_MUTED, None),
     }
 
 

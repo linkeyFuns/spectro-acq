@@ -1568,6 +1568,29 @@ class Worker:
         except Exception as e:                       # noqa: BLE001
             emit({'t': 'issue', 'msg': '读单色仪状态失败：%r' % e})
 
+    def do_wl_state(self):
+        """只读当前波长 —— 顶栏「当前 nm」的轮询源（★ 2026-10-24，T6）。
+
+        与 `do_mono_state` 的分工（为什么不能复用那个）：
+          · mono:state 是全字段同步，回报会刷「单色仪与光路」页的输入框、
+            并发一条 log —— 用户正在波长框里打字时每 2.5 s 被冲掉一次，
+            右栏日志也会被轮询刷爆；
+          · 这个只回报一个数，`{'t':'wl','wl':x}`，GUI 只拿它更新顶栏。
+        三条边界：
+          · **未连接时静默**（轮询不能每 2.5 s 弹一条 issue）；
+          · **任务中也可用**：只读 SDK、不驱动电机、不占 SR430 命令流
+            （与 `do_accept` 那种要读 BWTH?/光栅的不同，那个才需要任务门禁）；
+          · 读失败**照发 issue**（静默失败违反纪律，且那不是每次轮询都会遇到）。
+        """
+        if not self.sham_ok:
+            return
+        try:
+            wl = ctypes.c_float(0)
+            self.cif.ShamrockGetWavelength(0, ctypes.byref(wl))
+            emit({'t': 'wl', 'wl': wl.value})
+        except Exception as e:                       # noqa: BLE001
+            emit({'t': 'issue', 'msg': '读波长失败：%r' % e})
+
     def _chain_idle(self):
         """PAUS + AUX1 0 解卡 → (是否空闲, 之前 MCSS, 之后 MCSS, *STB)。
 
@@ -5789,6 +5812,11 @@ def _c_setup_mono(w, arg):
 @command('mono:state')
 def _c_mono_state(w, arg):
     w.do_mono_state()
+
+
+@command('wl:state')
+def _c_wl_state(w, arg):
+    w.do_wl_state()
 
 
 @command('status')

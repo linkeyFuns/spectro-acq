@@ -213,6 +213,11 @@ RIGHT_PANE_W = 436          # 右栏（日志），可用 drag 调
 CURVE_MIN_H = 180           # 曲线画布**最小**高；实际高度 = 窗口剩余空间（工控机上约 340 px）
                             # ⚠️ 它同时是"固定部分的垂直余量"来源：调到 200 会让 678 窗口只剩
                             #    16 px 余量（R4 加了光栅行之后），180 换回约 36 px 安全垫。
+WL_POLL_MS = 2500           # 顶栏「当前 nm」轮询间隔（★ 2026-10-24 T6）
+                            # Shamrock SDK 是查询式（只有 Get、没有回调），外部改了波长
+                            # （控制台 / LabVIEW / 别的脚本）界面只能问才知道 —— 这就是
+                            # "实时"的物理上限。再快没有意义：单色仪波长不会每毫秒变，
+                            # 而 USB 查询太频会拖累采集热路径。
 
 # ---- 步长档位（nm）----
 # ★ 2026-09-27 简化：扫描只要「范围 + 步长」两个输入，不再列粗扫/精扫的类别预设，
@@ -637,6 +642,11 @@ class App:
         self._link_region_state = None     # 该区渲染结果的差异缓存
         # ★ 2026-10-23（UI/UX S4）：顶栏读数区（高压读数 + 断开时整行退场）的差异缓存
         self._topbar_region_state = None
+        # ★ 2026-10-24（T6）：顶栏「当前 nm」波长轮询链的运行标志。
+        #   False = 链已断（未连接/断开/关闭中）；True = after 链活着。
+        #   不用"停表"显式 cancel：tick 自己检查 _sock_lost/closing 并退出续排，
+        #   重连时 _set_link_state(True) 再拉起（靠本标志防重复启动）。
+        self._wl_poll_on = False
         # P4 导出回执灯区（显示由 render_export_region 决定）：
         self._exp_scan = None          # 扫描页导出灯 None/'run'/'ok'/'insufficient'
         self._exp_flash_scan = ''      # 最近一次导出回执（优先显示，被状态覆盖）
@@ -1597,8 +1607,9 @@ class App:
     #   link_on=None（还没连过）时渲染表返回空表 ⇒ 一个控件都不写。
     _SR_STATE_REGION_ORDER = ('lbl_sr_state',)
     # ★ 2026-10-23（UI/UX S4）新增：顶栏读数区（高压读数 + 断开时整行退场）。
-    #   只写 fg，不动 text —— cps/峰值/窗口是实时数值流，命令式写、不进渲染表。
-    _TOPBAR_REGION_ORDER = ('lbl_hv_read', 'lbl_cps', 'lbl_sub', 'lbl_read')
+    #   只写 fg，不动 text —— cps/峰值/nm 是实时数值流，命令式写、不进渲染表。
+    #   ★ 2026-10-24（T6）：删 lbl_read（物理量小字行）；新增 lbl_wl（当前 nm）。
+    _TOPBAR_REGION_ORDER = ('lbl_cps', 'lbl_sub', 'lbl_wl', 'lbl_hv_read')
     # P4：三页导出回执灯（状态与瞬时回执叠在同一控件，回执优先）。
     # ★ 2026-10-23（UI/UX S6）：删掉 lbl_export / lbl_tscan_export / lbl_mon_export ——
     #   导出收拢到独立页后这三个控件不存在了，留在表里只是死键（调用方 getattr 取不到就跳过）。
@@ -1913,6 +1924,61 @@ class App:
                     w.config(state=stt)
             except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
                 pass
+
+    # ---------- 顶栏「当前 nm」：一个出口、四个入口（★ 2026-10-24 T6） ----------
+    def _topbar_wl(self, nm):
+        """顶栏当前波长的**唯一出口**：只报数，不碰单色仪页输入框。
+
+        四个入口都喂它：
+          ① 波长扫描每点（`_ev_scan_point` 的 log 正则，mt.group(1)）；
+          ② 时间扫描 / 暗本底（sample 事件自带 wl / nm 字段）；
+          ③ 手动设波长（后端"波长 → %g nm"log，`_ev_log` 正则）；
+          ④ 2.5 s 轮询（wl:state → `_ev_wl`）。
+        监测 / 单次读数不喂：它们不换波长，保持上次值即当前值。
+
+        ★ 为什么不像 mono:state 那样同步输入框：那条路是给"脚本/控制台改了
+          仪器、界面输入框要跟上"用的（2026-10-20 的修复）。轮询走它 ⇒ 用户
+          正在波长框里打字，每 2.5 s 被冲掉一次。两件事必须分开。
+        ★ 拿不到合理数值就原样返回（不写"0 nm"这种假数）。
+        """
+        try:
+            v = float(nm)
+        except (TypeError, ValueError):
+            return
+        try:
+            self.lbl_wl.config(text=u'%.4g nm' % v)
+        except Exception:                           # noqa: BLE001  控件已销毁（关窗中）
+            pass
+
+    def _wl_poll_start(self):
+        """拉起波长轮询链（连接成功时调；幂等，重复调用只起一条链）。"""
+        if self._wl_poll_on or self.closing:
+            return
+        self._wl_poll_on = True
+        self.root.after(WL_POLL_MS, self._wl_poll_tick)
+
+    def _wl_poll_tick(self):
+        """轮询一跳：问后端要当前波长 → 顶栏 nm。
+
+        ★ 退出条件自检（不依赖外部停表）：断开 / 关窗 / 未连接时不再续排，
+          链自然断；重连时 `_wl_poll_start()` 重新拉起。
+        ★ 单色仪没连（sham_on 假）时不发命令 —— 后端会静默，但没必要发。
+        ★ 采集中不停：wl:state 是只读查询，不驱动电机、不占 SR430 命令流
+          （与 do_accept 那种要读 BWTH?/光栅的不同，那个才需要任务门禁）。
+        """
+        if self.closing or self._sock_lost or self.sock is None:
+            self._wl_poll_on = False
+            return
+        if getattr(self, '_stat_sham', False):
+            try:
+                self.send('wl:state')
+            except Exception:                       # noqa: BLE001
+                pass
+        self.root.after(WL_POLL_MS, self._wl_poll_tick)
+
+    def _ev_wl(self, ev):
+        """wl:state 回报 → 顶栏当前 nm（本事件的唯一用处）。"""
+        self._topbar_wl(ev.get('wl'))
 
     def _render_export_region(self):
         """按 UiState 快照统一刷新三页导出回执灯（幂等，P4）。
@@ -3942,7 +4008,7 @@ class App:
 
     # ---------- 顶部：全局状态 + 主读数 ----------
     def _build_topbar(self):
-        """一条**常显**读数行：高压 + 主读数 cps + 峰值/采样 + 物理量小字。
+        """一条**常显**读数行：cps + 峰值/当前 nm + 高压。
 
         R2：原来状态灯单独占一行（27 px + 外边距），而工控机只有 678 px 高 ——
         合并成一行后省掉约 37 px。
@@ -3952,36 +4018,40 @@ class App:
           属同一事实两个出口 ⇒ 删。连接事实改由阶段①灯表达（文案更具体：
           含"还没连过"三态、USB 假死提示、指名哪个没连），高压值改为读数区的
           一项（它本来就是实时读数，不是"状态"）。
+        ★★ 2026-10-24（T6）：再瘦身 + 新增「当前 nm」——
+          · 删物理量小字行（CNTS / 单 bin 均峰 / 窗口 / 累计活时间）：那是
+            "换算说明"不是读数，说明书 §5.5 与 CSV 数据头有，顶栏不复述；
+          · 副行删"第 x/n 点 / 扫描中 / 采样 N 点 / 用时"：底部进度条与
+            状态行早有（同一事实三处显示）；
+          · 高压从第一位**挪到行尾**：它变得最慢，是背景信息；
+          · 新增「当前 nm」：**仪器实际波长**（不是界面输入框的值）——
+            波长扫描每点 / 时间扫描 sample.wl / 手动设波长 log / 2.5 s 轮询
+            四路喂同一个 `_topbar_wl()` 收口；监测与单次读数不换波长，不喂
+            （保持上次值即当前值）。
         """
         card = tk.Frame(self.root, bg=C_CARD, bd=1, relief='solid')
         card.pack(fill='x', padx=PAD_X, pady=(4, 2))
         row_cps = tk.Frame(card, bg=C_CARD)
         row_cps.pack(fill='x', padx=10, pady=4)
 
-        # ① readout：高压是**读数**（现在多少 V），与 cps/窗口同类 ⇒ 放在读数区最前。
-        #   ⚠ 高压三态判据（未开 / 工作点 / 偏离）在「连接与高压」页，这里只报数值。
-        self.lbl_hv_read = tk.Label(row_cps, text='高压 —', fg=C_IDLE, bg=C_CARD,
-                                    font=F_BODY)
-        self.lbl_hv_read.pack(side='left', padx=(0, 14))
-
-        # ② readout：仪器读数一律**等宽**（含这颗大数字）—— 非等宽时数字一跳，
+        # ① readout：仪器读数一律**等宽**（含这颗大数字）—— 非等宽时数字一跳，
         #   整行就在左右晃，读数反而更难读。
         self.lbl_cps = tk.Label(row_cps, text='— cps', fg=sem_fg('readout_big'),
                                 bg=C_CARD, font=sem_font('readout_big'))
         self.lbl_cps.pack(side='left', padx=(4, 0))
-        self.lbl_sub = tk.Label(row_cps, text='峰值 —    采样 0 点', fg=C_MUTED, bg=C_CARD,
+        # ② readout：副行两样 —— 信号质量（峰值）+ 位置（当前 nm）。
+        #   峰值判饱和/强度；nm 判"扫到哪了、到没到目标线"。
+        self.lbl_sub = tk.Label(row_cps, text=u'峰值 —', fg=C_MUTED, bg=C_CARD,
                                 font=F_CAPTION)
         self.lbl_sub.pack(side='left', padx=(12, 0), pady=(8, 0))
-        # 物理量小字：
-        # CNTS = 全部 1024 个 bin 的计数总和（= SR430 面板那些柱子的总和）
-        # 单 bin 均/峰 = 面板上一根柱子的平均与最高值（面板 y 轴就是 cnts/Div）
-        # 窗口 = 1024 × 每 bin 宽度 = cps 的分母；换算详见说明书 §5.5
-        self.var_read = tk.StringVar(
-            value='CNTS —  ·  单 bin 均 — / 峰 —  ·  窗口 1.342 s（1024 × 1.31072 ms）'
-                  '  ·  累计活时间 — s')
-        self.lbl_read = tk.Label(row_cps, textvariable=self.var_read, fg=C_SUB,
-                                 bg=C_CARD, font=F_CAPTION)
-        self.lbl_read.pack(side='left', padx=(16, 0), pady=(8, 0))
+        self.lbl_wl = tk.Label(row_cps, text=u'— nm', fg=C_MUTED, bg=C_CARD,
+                               font=F_CAPTION)
+        self.lbl_wl.pack(side='left', padx=(12, 0), pady=(8, 0))
+        # ③ readout：高压挪到行尾（变化最慢）。
+        #   ⚠ 高压三态判据（未开 / 工作点 / 偏离）在「连接与高压」页，这里只报数值。
+        self.lbl_hv_read = tk.Label(row_cps, text=u'高压 —', fg=C_IDLE, bg=C_CARD,
+                                    font=F_BODY)
+        self.lbl_hv_read.pack(side='right', padx=(14, 0))
 
     # ---------- 标签页①：统一管理 ----------
     def _build_tab_conn(self):
@@ -4930,6 +5000,10 @@ class App:
         # ★ 2026-10-23（UI/UX S4）：顶栏读数区随连接态一起走 —— 断开时整行退场
         #   （高压改报"服务已断开，实际值未知"），与阶段①灯同一个触发点。
         self._render_topbar_region()
+        # ★ 2026-10-24（T6）：连上就拉起顶栏「当前 nm」轮询链（幂等）；
+        #   断开时链在下一跳自检退出（_sock_lost），重连再自动拉起。
+        if on:
+            self._wl_poll_start()
         # 断线可能发生在接收线程里（不在 _drain 的批次内）⇒ 阶段灯要立刻作废，
         # 不能等下一次 120ms 轮询（否则仪器灯还停在"还没连过"/绿色）。
         self._render_stage_region()
@@ -5250,6 +5324,9 @@ class App:
         self.sock = None
         # ① 连接灯
         self._set_link_state(False, why or '服务已退出')
+        # ★ 2026-10-24（T6）：停顶栏「当前 nm」轮询链（显式置位，不依赖下一跳
+        #   自检 —— tick 可能正卡在 send 里；重连时 _set_link_state(True) 再拉起）。
+        self._wl_poll_on = False
         # ② 仪器状态全部作废：不再显示服务最后推来的历史值（那是"上次连接时"的）
         #   ★ 2026-10-21（P4）：具体文案由 render_sr_state_region 的断开分支统一出。
         #   ★ 2026-10-23（UI/UX S4）：顶栏那 4 盏灯（服务/SR430/单色仪/高压）已删 ——
@@ -5457,6 +5534,8 @@ class App:
         'hgcheck': '_ev_hgcheck',
         # ★ 2026-10-24：L4 验收测试（开工前核对）
         'accept': '_ev_accept',
+        # ★ 2026-10-24（T6）：wl:state 轮询回报 → 顶栏「当前 nm」
+        'wl': '_ev_wl',
         'status': '_ev_status',
         'cmd_end': '_ev_cmd_end',
         'mono': '_ev_mono',
@@ -5484,7 +5563,13 @@ class App:
 
     def _ev_log(self, ev):
         """后端日志行"""
-        self._log(ev['msg'])
+        msg = ev.get('msg', '')
+        # ★ 2026-10-24（T6）：手动设波长的回报也喂顶栏「当前 nm」—— 不接这条，
+        #   在「单色仪与光路」页改波长后，顶栏要等下一轮轮询才跟上（最多晚 2.5 s）。
+        m = re.match(r'\s*波长 → ([\d.]+) nm', msg)
+        if m:
+            self._topbar_wl(m.group(1))
+        self._log(msg)
 
     def _ev_issue(self, ev):
         """后端告警行（★ 影响正确结果/有危险）"""
@@ -5643,11 +5728,12 @@ class App:
             if nm is not None and raw is not None:
                 self._curve_add(nm, raw, src='darkscan')
                 self.peak = max(self.peak, raw)
-                i, n = ev.get('i'), ev.get('n')
-                pos = (' · 第 %d/%d 点' % (i, n)) if (i and n) else ''
+                # ★ 2026-10-24（T6）：暗本底也逐点喂顶栏「当前 nm」（sample 自带 nm）
+                self._topbar_wl(nm)
                 self.lbl_cps.config(text='%.0f cps' % raw,
                                     fg=C_BAD if raw > 1e7 else C_TEXT2)
-                self.lbl_sub.config(text='测基线中%s · 峰值 %.0f' % (pos, self.peak))
+                # 副行只留峰值 —— "测基线中 / 第 x/n 点"底部进度条与状态行早有
+                self.lbl_sub.config(text=u'峰值 %.0f' % self.peak)
             self.var_scan_state.set('测暗本底基线：%s' % ev.get('msg', ''))
             return
         # ★ 时间扫描：后端每点发一个带 kind='tscan' 的 sample。
@@ -5658,14 +5744,18 @@ class App:
                 net = cps
             self._curve_add(el, net, src='tscan')
             self.peak = max(self.peak, cps)
-            i, n = ev.get('i'), ev.get('n')
-            pos = (' · 第 %d 点' % i) if i is not None else ''
+            # ★ 2026-10-24（T6）：时间扫描每点带 wl 字段 → 喂顶栏「当前 nm」
+            self._topbar_wl(ev.get('wl'))
             self.lbl_cps.config(text='%.0f cps' % cps,
                                 fg=C_BAD if cps > 1e7 else C_TEXT2)
-            self.lbl_sub.config(text='时间扫描中%s · 峰值 %.0f' % (pos, self.peak))
+            # 副行只留峰值（进度/状态在底部进度条与 var_tscan_state）
+            self.lbl_sub.config(text=u'峰值 %.0f' % self.peak)
+            # tscan 页自己的状态行保留进度（那是页面内信息，与顶栏不重复）
+            _i, _n = ev.get('i'), ev.get('n')
+            _pos = (' · 第 %d 点' % _i) if _i is not None else ''
             self.var_tscan_state.set(
                 '时间扫描中：%.1f s · %s nm · %.0f cps%s'
-                % (el, ev.get('wl'), net, pos))
+                % (el, ev.get('wl'), net, _pos))
             return
         # 进光预检：把单次读数依次喂进去（连采 N 次后出 CV 结论）
         if self.pre['on']:
@@ -5698,31 +5788,23 @@ class App:
                 self.rec_window = BWTH_WINDOW[self.cur_bwth]
         except (TypeError, ValueError):
             pass
-        _win = self.rec_window
-        # 采样节奏：时间计数 + 采样点数 + 采样间隔/采样率 + 累计活时间
+        # 采样节奏：监测时看"间隔/采样率"（采集质量判据，别处没有，保留）；
+        # 点数/用时删（底部进度条与监测页状态行早有）。
         if self.monitoring:
             if self.last_elapsed is not None and el > self.last_elapsed:
                 self.intervals.append(el - self.last_elapsed)
             self.last_elapsed = el
-            n = len(self.samples)
-            sub = '峰值 %.0f · 采样 %d 点 · 用时 %.0f s' % (self.peak, n, el)
+            sub = u'峰值 %.0f' % self.peak
             if self.intervals:
                 iv = sum(self.intervals) / len(self.intervals)
-                sub += ' · 间隔 %.1f s（%.2f 点/s）' % (iv, 1.0 / iv if iv else 0)
+                sub += u' · 间隔 %.1f s（%.2f 点/s）' % (iv, 1.0 / iv if iv else 0)
             self.lbl_sub.config(text=sub)
         else:
-            self.lbl_sub.config(text='单次读数 · 峰值 %.0f · 采样 %d 点'
-                                     % (self.peak, len(self.samples)))
-        tot = ev.get('total', 0)
+            self.lbl_sub.config(text=u'峰值 %.0f' % self.peak)
         self.last_peak_bin = ev.get('peak_bin', self.last_peak_bin)
         self.last_peak_idx = ev.get('peak_bin_idx', self.last_peak_idx)
-        n = len(self.samples)
-        self.var_read.set(
-            'CNTS %d  ·  单 bin 均 %.3f / 峰 %d  ·  窗口 %.3f s（1024 × %.5f ms，BWTH=%d）'
-            '  ·  累计活时间 %.1f s（%d × %.3f s）'
-            % (tot, tot / float(NBINS), self.last_peak_bin,
-               _win, _win * 1000.0 / NBINS, self.cur_bwth,
-               n * _win, n, _win))
+        # ★ 2026-10-24（T6）：物理量小字行（CNTS/单 bin 均峰/窗口/累计活时间）已从
+        #   顶栏删除 —— 它是"换算说明"不是读数，说明书 §5.5 与 CSV 数据头有。
         self.var_panel.set('　｜　面板对表：Y(光标 bin) = %s　峰值 bin #%s = %d cnts'
                            % (self.cursor_txt,
                               self.last_peak_idx or '?', self.last_peak_bin))
@@ -5752,11 +5834,14 @@ class App:
             #   结果扫描全程顶部 cps 停在 0，只有曲线在动 —— 2026-09-27 现场发现）。
             show = raw if raw is not None else cps
             self.peak = max(self.peak, show)
+            # ★ 2026-10-24（T6）：扫描每点 nm 喂顶栏「当前 nm」收口
+            self._topbar_wl(nm)
             i, n = ev.get('i'), ev.get('n')
             pos = (' · 第 %d/%d 点' % (i, n)) if (i is not None and n is not None) else ''
             self.lbl_cps.config(text='%.0f cps' % show,
                                 fg=C_BAD if show > 1e7 else C_TEXT2)
-            self.lbl_sub.config(text='扫描中%s · 峰值 %.0f' % (pos, self.peak))
+            # 副行只留峰值（"扫描中 x/N"底部进度条与 var_scan_state 早有）
+            self.lbl_sub.config(text=u'峰值 %.0f' % self.peak)
         self.var_scan_state.set('扫描中：%s' % ev.get('msg', ''))
 
     def _ev_scan_paused(self, ev):

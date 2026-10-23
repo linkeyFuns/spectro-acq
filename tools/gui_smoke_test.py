@@ -554,29 +554,28 @@ def main():
     ev = {'t': 'sample', 'elapsed': 1.0, 'cps': 21000, 'total': 28200,
           'peak_bin': 31, 'peak_bin_idx': 47, 'bwth': 16}
     app._handle(ev)
-    line = app.var_read.get()
     print('   大数字：%s' % app.lbl_cps.cget('text'))
-    print('   读数行：%s' % line)
     print('   副行　：%s' % app.lbl_sub.cget('text'))
     print('   对表行：%s' % app.var_panel.get().strip('　｜ '))
-    checks = [('CNTS 28200' in line, 'CNTS 与 total 一致'),
-              ('峰 31' in line, '单 bin 峰值显示出来了'),
-              ('1.342' in line, '窗口秒数正确'),
-              ('1.31072' in line, '每 bin 宽度正确'),
-              ('21000' in app.lbl_cps.cget('text'), 'cps 大数字正确'),
-              ('峰值 bin #47' in app.var_panel.get(), '峰值 bin 号显示出来了（可对面板）')]
+    print('   采集窗：%.5f s（BWTH=%d）' % (app.rec_window, app.cur_bwth))
+    checks = [('21000' in app.lbl_cps.cget('text'), 'cps 大数字正确'),
+              (u'峰值 21000' in app.lbl_sub.cget('text'), '副行显示峰值（大数字=本轮峰值）'),
+              ('峰值 bin #47' in app.var_panel.get(), '峰值 bin 号显示出来了（可对面板）'),
+              (abs(app.rec_window - 1.34218) < 1e-4,
+               'BWTH=16 → 采集窗 1.34218 s')]
     ok = layout_ok and struct_ok
     for good, what in checks:
         print('   %s %s' % ('✅' if good else '✗', what))
         ok &= good
     # ★ 2026-10-20：再灌一个默认档（14）的 sample，证明窗口跟着**事件里的档位**变
     #   （以前是常量，永远显示 1.342 s —— 与默认档差 4 倍，还会被抄进实验记录）。
+    #   ★ 2026-10-24（T6）：物理量小字行已从顶栏删除，回归点移到 app.rec_window
+    #   （窗口仍按事件档位算，只是不再常驻顶栏）。
     app._handle({'t': 'sample', 'elapsed': 1.0, 'cps': 21000, 'total': 28200,
                  'peak_bin': 31, 'peak_bin_idx': 47, 'bwth': 14})
-    line14 = app.var_read.get()
-    for good, what in [('0.336' in line14, 'BWTH=14 时窗口按真实档位算（0.336 s）'),
-                       ('BWTH=14' in line14, '读数行标出当前档位'),
-                       ('0.32768' in line14, 'BWTH=14 时每 bin 宽度正确')]:
+    for good, what in [(abs(app.rec_window - 0.33554) < 1e-4,
+                        'BWTH=14 时窗口按真实档位算（0.336 s）'),
+                       (app.cur_bwth == 14, '当前档位记为 14')]:
         print('   %s %s' % ('✅' if good else '✗', what))
         ok &= good
 
@@ -602,23 +601,21 @@ def main():
     print('   自洽性：cps×窗口 = %.0f，实际 CNTS = 28200（差 %+.1f%%）'
           % (expect, (28200 - expect) / expect * 100))
 
-    # ---- 监测态：时间计数 / 采样间隔（采样率）/ 累计活时间 ----
-    print('\n3b) 进入监测态，灌 3 个带时间计数的采样，检查采样率与活时间 …')
+    # ---- 监测态：采样间隔（采样率）----
+    print('\n3b) 进入监测态，灌 3 个带时间计数的采样，检查采样率 …')
     app.monitoring = True
     app.peak, app.samples, app.last_elapsed, app.intervals = 0.0, [], None, []
     seq = [(3.4, 1000, 1370), (6.7, 1100, 1507), (10.1, 1200, 1645)]
     for el, cps, tot in seq:
         app._handle({'t': 'sample', 'elapsed': el, 'cps': cps, 'total': tot,
                      'peak_bin': 3, 'peak_bin_idx': 5, 'bwth': 16})
-    sub, rd = app.lbl_sub.cget('text'), app.var_read.get()
+    sub = app.lbl_sub.cget('text')
     print('   副行　：%s' % sub)
-    print('   读数行：%s' % rd)
-    for good, what in [('用时 10 s' in sub, '时间计数（elapsed）显示出来了'),
-                       ('采样 3 点' in sub, '采样点数'),
-                       ('间隔' in sub and 's' in sub, '采样间隔（=> 采样率）'),
-                       ('点/s' in sub, '采样率'),
-                       ('累计活时间 4.0 s' in rd, '累计活时间 = 点数 × 窗口'),
-                       ('3 × 1.342 s' in rd, '活时间算式可见')]:
+    # ★ 2026-10-24（T6）：副行删了"用时/采样 N 点"（底部进度条早有），
+    #   保留"间隔/采样率"——采集节奏判据，别处没有。
+    for good, what in [(u'峰值 1200' in sub, '峰值随采样刷新'),
+                       ('间隔' in sub and 's' in sub, '采样间隔'),
+                       ('点/s' in sub, '采样率')]:
         print('   %s %s' % ('✅' if good else '✗', what))
         ok &= good
     app.monitoring = False
@@ -1393,7 +1390,8 @@ def main():
     chk(u'服务已断开' in app.lbl_hv_read.cget('text'),
         '高压读数不再显示历史值：%s' % app.lbl_hv_read.cget('text'))
     chk(app.lbl_cps.cget('fg') == _us6k.C_IDLE
-        and app.lbl_read.cget('fg') == _us6k.C_IDLE,
+        and app.lbl_sub.cget('fg') == _us6k.C_IDLE
+        and app.lbl_wl.cget('fg') == _us6k.C_IDLE,
         '读数区整行退场（断开时置灰，不冒充有效读数）')
     chk(app.scan_active is False and str(app.btn_scan.cget('state')) == 'normal',
         '正在"扫描中"的界面被复位（否则点「终止」也没有真任务可终止）')
@@ -2049,8 +2047,10 @@ def main():
               '断开 → 高压读数不显示历史值｜%s' % (_offt['lbl_hv_read'][0],))
         chk10(_offt['lbl_cps'][1] == _us.C_IDLE
               and _offt['lbl_sub'][1] == _us.C_IDLE
-              and _offt['lbl_read'][1] == _us.C_IDLE,
+              and _offt['lbl_wl'][1] == _us.C_IDLE,
               '断开 → 读数区整行退场（灰字），不冒充有效读数')
+        chk10('lbl_read' not in _offt,
+              '断开表里没有已删除的 lbl_read（不留死键）')
         # ⑥ SR430 同步灯三态
         _dy = _rl(_us.UiState(link_on=True, sr_dirty=True, sr_synced=True))
         chk10(_dy['lbl_sr_state'][0] == '● 有改动（未应用）'
@@ -2528,6 +2528,44 @@ def main():
     except Exception as _e:                            # noqa: BLE001
         print('   ✗ 第 10i2 节执行异常：%r' % _e)
         _s10i2[0] = False
+
+    # ---- 10i3：顶栏「当前 nm」四路收口（★ 2026-10-24 T6）----
+    #     顶栏 nm 必须是**仪器实际波长**（不是界面输入框的值）。钉四件事：
+    #     ① 时间扫描 sample.wl / 手动设波长 log / wl:state 轮询回报都更新它；
+    #     ② 这些回报**不碰**「单色仪与光路」页输入框（轮询会每 2.5 s 来一次，
+    #        用户正在波长框里打字，被冲掉一次就罢了）；
+    #     ③ 拿不到合理数值时不写假数（None/'' 原样返回）；
+    #     ④ 格式 %.4g（487.3 nm，不是 487.30000001 nm）。
+    print('\n10i3) 顶栏当前 nm：四路喂入 + 不碰输入框 + 不写假数')
+    _s10i3 = [True]
+
+    def chk10i3(cond, msg):
+        print('   %s %s' % ('✅' if cond else '❌', msg))
+        if not cond:
+            _s10i3[0] = False
+    try:
+        app.var_wl.set('500')              # 输入框里的旧值（等着被冲的受害者）
+        app._handle({'t': 'sample', 'kind': 'tscan', 'elapsed': 1.0, 'i': 1,
+                     'n': 5, 'wl': 487.3, 'cps': 1000, 'cps_net': 900,
+                     'total': 1370, 'bwth': 14})
+        chk10i3(app.lbl_wl.cget('text') == u'487.3 nm',
+                '时间扫描 sample.wl → 顶栏 nm｜%s' % app.lbl_wl.cget('text'))
+        chk10i3(app.var_wl.get() == '500',
+                '采样回报不碰单色仪页波长输入框（用户打字不被冲）')
+        app._handle({'t': 'log', 'msg': u'波长 → 253.7 nm'})
+        chk10i3(app.lbl_wl.cget('text') == u'253.7 nm',
+                '手动设波长 log → 顶栏 nm（不等下一轮轮询）')
+        app._handle({'t': 'wl', 'wl': 700.5})
+        chk10i3(app.lbl_wl.cget('text') == u'700.5 nm',
+                'wl:state 轮询回报 → 顶栏 nm｜%s' % app.lbl_wl.cget('text'))
+        chk10i3(app.var_wl.get() == '500',
+                '轮询回报同样不碰输入框')
+        app._handle({'t': 'wl', 'wl': None})
+        chk10i3(app.lbl_wl.cget('text') == u'700.5 nm',
+                '拿不到数值时保持上次值（不写 0 nm 假数）')
+    except Exception as _e:                            # noqa: BLE001
+        print('   ✗ 第 10i3 节执行异常：%r' % _e)
+        _s10i3[0] = False
 
     # ---- 10j：hgcheck 红外扩展档（★ 2026-10-23 fun：增线到红外区）----
     #     预置第四档是 Ar I 线（763.511/794.818/811.531/840.821），不是 Hg 线。
@@ -3010,7 +3048,7 @@ def main():
         print('   ✗ 第 10l 节执行异常：%r' % _e)
         _s10l[0] = False
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10j[0] and _s10k[0] and _s10l[0]
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1
