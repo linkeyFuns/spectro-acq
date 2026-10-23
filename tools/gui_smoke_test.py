@@ -2682,6 +2682,54 @@ def main():
                '报告区分"参数自检"与"触发链路"')
         chk10l(u'后端自检' not in _t3,
                '不再用容易误解的"后端自检"字样')
+        # ⑧b3 高压按增压方式判（2026-10-23 fun）：Local 不能拿 AUX2 说 0 V
+        _hi = _us.check_item(u'高压', u'Local 手动增压 · 未登记（程序读不到）',
+                             False, state='local_unregistered')
+        chk10l(_hi['ok'] is False and u'未登记' in _hi['note'],
+               '体检：Local 未登记 → 异常且说明原因')
+        _hi = _us.check_item(u'高压', u'-0 V [已归零]', True,
+                             state='local_registered_ok')
+        chk10l(_hi['ok'] is True and u'人工登记' in _hi['note'],
+               '体检：Local 已登记在工作点 → 通过（非在线读取）')
+        _hi = _us.check_item(u'高压', u'-0 V [已归零]', True, state='off')
+        chk10l(_hi['ok'] is False and u'0 V' in _hi['note'],
+               '体检：Remote 0 V 仍是异常（不阻断）')
+        _hi = _us.check_item(u'高压', u'—（AUX2 读失败）', None,
+                             state='remote_unreadable')
+        chk10l(_hi['ok'] is None, '体检：Remote 读不到 → 未判定（不冒充 0 V）')
+
+        # 顶部高压灯：Local 只报登记值，忽略 AUX2
+        _lamp = _us._render_hv_lamp(_us.UiState(
+            hv_mode='local', hv_disk=-1005, hv_live=0.0, hv_known=True))
+        chk10l(u'手动' in _lamp[0] and u'登记 -1005 V' in _lamp[0]
+               and u'非在线' in _lamp[0],
+               '顶部灯：Local 报登记值（忽略 AUX2 的 0 V）｜%s' % (_lamp[0],))
+        _lamp = _us._render_hv_lamp(_us.UiState(hv_mode='local', hv_disk=None))
+        chk10l(u'未登记' in _lamp[0], '顶部灯：Local 未登记 → 明说未登记')
+
+        # 报告头：工作模式一行（高压来源可追溯）
+        _hr4 = _us.render_health_region(_us.UiState(
+            hv_mode='local', hv_disk=-1005, trig_mode='B',
+            health_ts={'check': '2026-10-23 18:00:00'},
+            wl_cal_state=_cal, bg_sub='none'))
+        _t4 = _hr4['txt_health'][0]
+        chk10l(u'工作模式' in _t4 and u'Local' in _t4 and u'人工输入' in _t4,
+               '报告头说明工作模式与高压来源')
+
+        # 一键自检：未判定项（ok=None）不进红/绿
+        _old_ok, _old_bad = app._chk_ok, app._chk_bad
+        app._chk_ok, app._chk_bad, app._chk_items = [], [], []
+        app._health_active = 'check'
+        try:
+            app._ev_field({'name': u'高压', 'value': u'—（AUX2 读失败）',
+                           'ok': None, 'state': 'remote_unreadable'})
+        finally:
+            app._health_active = None
+            app._chk_ok, app._chk_bad = _old_ok, _old_bad
+        chk10l(len(app._chk_items) == 1
+               and app._chk_items[0]['ok'] is None
+               and not app._chk_bad,
+               '一键自检：未判定项既不算通过也不算异常')
         app._health_active = 'chain'
         app._ev_summary({'ok': False, 'n': 1,
                          'why': u'MCS 忙碌/扫描中（解卡失败）'})

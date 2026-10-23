@@ -316,11 +316,31 @@ def _mode_reg_text(st):
     _hvbit = u''
     if st.local:
         # ★ Local 时把**登记的实际高压**一并显示 —— 它是数据头 HV 的来源，
-        #   藏在别处就等于没登记。
+        #   藏在别处就等于没登记。来源必须写明：人工输入，不是在线读数。
         _hvbit = u'　|　实际高压 = %s' % (
-            (u'%.0f V' % st.hv_disk) if st.hv_disk else u'未登记')
+            (u'%.0f V（人工输入，非在线读取）' % st.hv_disk) if st.hv_disk
+            else u'未登记（程序读不到）')
     return (u'触发 = %s　|　增压 = %s%s　（登记于 %s）'
             % (_tm, _hm, _hvbit, st.reg_ts or u'—'))
+
+
+def _workmode_line(st):
+    """体检报告的"工作模式"行：说明高压等项的判据来自哪里（在线 / 人工登记）。"""
+    if sp_optics is not None:
+        _tm = _label_of(getattr(sp_optics, 'TRIG_MODES', ()), st.trig_mode,
+                        u'模式 B · 内部自触发（AUX1）')
+        _hm = _label_of(getattr(sp_optics, 'HV_MODES', ()), st.hv_mode,
+                        u'Remote · 程序控压（AUX2）')
+    else:
+        _tm = (u'模式 B · 内部自触发（AUX1）' if st.trig_mode == 'B'
+               else u'模式 A · 外部 TTL 边沿触发')
+        _hm = (u'Remote · 程序控压（AUX2）' if st.hv_mode == 'remote'
+               else u'Local · 面板电位器手动')
+    _extra = u''
+    if st.local:
+        _extra = (u'；实际高压 = %.0f V（人工输入，非在线读取）' % st.hv_disk
+                  if st.hv_disk else u'；实际高压未登记（程序读不到）')
+    return u'工作模式：%s｜%s%s' % (_tm, _hm, _extra)
 
 
 def _mode_note_text(st):
@@ -558,9 +578,13 @@ def _render_hv_warn(st):
     """高压提醒。Local 下**不能按 AUX2 判工作点**（那时 AUX2 与高压无关）。"""
     if st.local:
         if st.hv_disk:
-            return (u'★ Local（面板手动）：高压以登记值 %.0f V 为准 —— '
-                    u'程序读不到实测；面板拧过请先到「工作模式」页改。' % st.hv_disk,
-                    C_WARN, None)
+            # 登记值在工作点 ⇒ 只是"人工来源"的说明，不必用告警色；
+            # 不在工作点才需要醒目（与体检高压项的 ok/异常同口径）
+            _st, _ = _wp_state(st.hv_disk)
+            return (u'%sLocal（面板手动）：高压以登记值 %.0f V 为准 —— '
+                    u'程序读不到实测；面板拧过请先到「工作模式」页改。'
+                    % (u'★ ' if _st != 'ok' else u'', st.hv_disk),
+                    C_WARN if _st != 'ok' else C_SUB, None)
         return (u'★ Local（面板手动）：尚未登记实际高压 → 数据头里的 HV 不可信。'
                 u'请到「工作模式」页填面板读数后点「确认默认值」。', C_BAD, None)
 
@@ -665,7 +689,14 @@ def _render_hv_lamp(st):
       这里只报"现在高压是多少"这一个事实，判据只有 |hv|<20 算已归零。
     ★ 2026-10-22：hv_known=True 而 hv_live=None = 后端报告过但 AUX2? 读失败
       ⇒ 显示"—（读数失败）"（黄色）。绝不能显示"已归零"：读不到 ≠ 归零。
+    ★ 2026-10-23（fun）：Local（面板手动）下高压不是读来的 —— 顶部灯只报
+      登记值并注明"非在线"，未登记就报"未登记"；绝不按 AUX2 说"已归零"。
     """
+    if st.local:
+        if st.hv_disk:
+            return (u'高压 手动 · 登记 %.0f V（非在线）' % st.hv_disk,
+                    C_TEXT2, None)
+        return (u'高压 手动 · 未登记', C_WARN, None)
     if st.hv_live is None:
         if st.hv_known:
             return (u'高压 —（AUX2? 读数失败）', C_WARN, None)
@@ -882,24 +913,56 @@ class CheckItem(object):
         return dict((k, getattr(self, k)) for k in self.__slots__)
 
 
-def check_item(name, value, ok, source='check', note=''):
+def check_item(name, value, ok, source='check', note='', state=None):
     """后端 check 的一条 field → 统一 CheckItem（dict）。
 
     ★ 期望值后端**没有发**（field 事件只有 name/value/ok）⇒ expect 留空，
       报告里显示“—（后端未提供）”，不伪造期望值。
-    ★ 高压：后端把“已归零”也算 ok（安全口径）；体检要回答“能不能采”，
-      所以 0 V / 未达工作点 / 偏离 一律记异常（warn，不阻断）。
+    ★ 高压（2026-10-23 fun）：必须按**增压方式**判 ——
+      Remote 是 AUX2 在线读回；Local 是人工登记值（程序读不到）。
+      后端在 field 事件里带 `state` 说明来源，这里直接按它定 ok，
+      不再从显示文本里猜。Local 未登记 = 数据头不可信（warn），
+      而不是"高压 0 V"（那是拿 AUX2 残留值冒充实际值）。
     ★ BWTH=14 是扫描默认档，后端 value 里自带“属正常”说明 ⇒ 不记异常。
     """
     name = name or ''
     value = value or ''
     dim = ('optics' if name.startswith(_OPTICS_FIELDS) else 'control')
-    sev = 'warn' if ok is False else 'info'
     note = note or ''
-    if name == u'高压' and u'工作点' not in value:
-        ok = False
-        sev = 'warn'
-        note = note or u'高压不在工作点（不阻断采集）'
+    if name == u'高压':
+        _src = state or ''
+        if _src == 'local_registered_ok':
+            ok = True
+            note = note or u'Local 手动增压：程序读不到，按人工登记值判定（非在线读取）'
+        elif _src == 'local_registered_bad':
+            ok = False
+            note = note or u'Local 手动增压：人工登记值不在工作点（不阻断采集）'
+        elif _src == 'local_unregistered':
+            ok = False
+            note = note or (u'Local 手动增压未登记实际高压 → 数据头 HV 不可信；'
+                            u'请到「工作模式」页登记面板读数')
+        elif _src == 'remote_unreadable':
+            ok = None
+            note = note or u'AUX2 在线读数失败 → 高压未知（“读不到”≠“没高压”）'
+        elif _src == 'ok':
+            ok = True
+            note = note or u'来源：AUX2 在线读回'
+        elif _src in ('off', 'low', 'off_point'):
+            ok = False
+            note = note or {
+                'off': u'高压 0 V（已归零）—— PMT 无增益，计数无意义（不阻断采集）',
+                'low': u'高压未达工作点 —— PMT 增益不足（不阻断采集）',
+                'off_point': u'高压偏离工作点 —— 计数率与其他次不可比（不阻断采集）',
+            }[_src]
+        else:
+            # 旧后端没有 state：退回文本判据（"未达工作点"含"工作点"，
+            # 所以必须连 ✅ 一起看，否则 500 V 会被误判为通过）。
+            # 0 V（已归零）在体检里也算异常 —— 它回答的是"能不能采"，
+            # "安全口径"（后端 field ok=True）不该让体检变绿。
+            if not (u'工作点' in value and u'✅' in value):
+                ok = False
+                note = note or u'高压不在工作点（不阻断采集）'
+    sev = 'warn' if ok is False else 'info'
     if name == u'Bin 宽度档' and u'属正常' in value:
         ok = True
         sev = 'info'
@@ -1092,7 +1155,8 @@ def _format_report(st, items, rep):
     if _verdict.startswith(u'体检结论：'):
         _verdict = _verdict[len(u'体检结论：'):]
     lines = [u'体检报告  %s' % _latest,
-             u'结论：%s' % _verdict]
+             u'结论：%s' % _verdict,
+             _workmode_line(st)]
     _hc = getattr(st, 'health_check', None)
     if _hc:
         # 只读参数自检 ≠ 触发链路自检：不写清楚，读者会以为"全通"与下面的

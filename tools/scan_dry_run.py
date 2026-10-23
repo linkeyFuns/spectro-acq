@@ -1303,8 +1303,8 @@ def main():
             j12 = ' | '.join(msgs12)
             check('12i 高压未加不计入链路异常（避免与【控制】高压重复）',
                   s12.get('ok') is True and s12.get('n') == 0, str(s12))
-            check('12i 结论写明"链路通（高压未加）"',
-                  u'链路通' in j12 and u'高压未加' in j12, j12[-160:])
+            check('12i 结论写明"链路通（高压不在工作点）"',
+                  u'链路通' in j12 and u'高压不在工作点' in j12, j12[-160:])
 
             # 12j 高压未加 + 0 计数 → 不许归因光路 / PMT
             f13 = FakeInstrument()
@@ -1315,8 +1315,9 @@ def main():
                 return 0.0, 0
             w13, msgs13, s13 = run_chain(f13, _rc_zero2)
             j13 = ' | '.join(msgs13)
-            check('12j 高压未加 + 0 计数 → 不归因光路，标注不作为结论',
-                  u'问题在光路' not in j13 and u'不作为结论' in j13, j13[-200:])
+            check('12j 高压不在工作点 + 0 计数 → 不归因光路，标注不作为结论',
+                  u'问题在光路' not in j13 and u'不作为结论' in j13
+                  and u'高压不在工作点' in j13, j13[-200:])
             check('12j summary 仍判链路通（ok=True，n=0）',
                   s13.get('ok') is True and s13.get('n') == 0, str(s13))
 
@@ -5787,13 +5788,150 @@ def main():
           'def _chain_idle' in _sw and "self.wr('PAUS')" in _sw
           and '_chain_idle()' in _sw and 'MCSS?' in _sw)
 
+    # ---------------------------------------------------------------
+    # [52] 高压取数口径（2026-10-23 fun）：
+    #      Remote = AUX2 在线读回；Local = 面板读数的人工登记。
+    #      Local 下 AUX2 与实际高压无关 —— 自检 / 体检 / 顶部灯都不能拿它判。
+    #      ⚠ 这一段在沙箱撤销之后跑：do_check 的日志写入与出口缝读取必须打桩，
+    #        否则会碰真实 日志/ 与 光学条件.json（自测纪律）。
+    # ---------------------------------------------------------------
+    print()
+    print('[52] 高压取数口径：Remote 在线 / Local 人工登记')
+    _r52a = sp_optics.hv_effective('remote', '7.24', None)
+    check('52a Remote：AUX2 7.24 V → −1000 V，来源 remote_aux2',
+          abs(_r52a[0] + 7.24 * sp_optics.HV_SCALE) < 1e-6
+          and _r52a[1] == 'remote_aux2', str(_r52a))
+    check('52b Remote：AUX2 读失败 → 未知（None），不是 0 V',
+          sp_optics.hv_effective('remote', None, None)
+          == (None, 'remote_unreadable'))
+    check('52c Local：登记 −1005 → 取登记值（不碰 AUX2）',
+          sp_optics.hv_effective('local', '7.24', '-1005')
+          == (-1005.0, 'local_registered'))
+    check('52d Local：未登记 → 未知（None），不是 0 V',
+          sp_optics.hv_effective('local', 0.0, '')
+          == (None, 'local_unregistered'))
+
+    def _mode_lines52(reg):
+        _ld = sp_optics.load
+        sp_optics.load = lambda: {'trig_mode': 'B', 'hv_mode': 'local',
+                                  'exit_slit_manual': '25', 'updated': '',
+                                  'hv_manual': reg}
+        try:
+            return sp_optics.acq_mode_lines()
+        finally:
+            sp_optics.load = _ld
+    _l52a = _mode_lines52('-1005')
+    _l52b = _mode_lines52('')
+    check('52e Local 已登记 → CSV 头写明"HV = 人工登记值（非在线读取）"，'
+          '不再笼统说"不可信"',
+          any(u'人工登记值' in x and u'非在线读取' in x for x in _l52a)
+          and not any(u'且未登记' in x for x in _l52a))
+    check('52f Local 未登记 → CSV 头明确写"不可信"',
+          any(u'且未登记' in x and u'不可信' in x for x in _l52b))
+
+    _old_reg52 = sp_optics.get_hv_manual
+    _old_log52 = sp_worker.log_to_file
+    _old_exit52 = sp_optics.exit_slit_text
+
+    def _check52(reg):
+        f = FakeInstrument()
+        f.aux2 = 0.0            # 故意给个残留值：Local 下不该被用
+        w = make_worker(f, tmp)
+        w.mode_locked = True
+        w.hv_mode = 'local'
+        w.trig_mode = 'B'
+        sp_optics.get_hv_manual = lambda: reg
+        sp_worker.log_to_file = lambda *a, **k: None
+        sp_optics.exit_slit_text = lambda: '25'
+        evs = []
+        _e = sp_worker.emit
+        sp_worker.emit = evs.append
+        try:
+            w.do_check()
+        finally:
+            sp_worker.emit = _e
+        return evs
+
+    try:
+        _ev52 = _check52(-1000)
+        _hv52 = [e for e in _ev52 if e.get('t') == 'field'
+                 and e.get('name') == u'高压'][0]
+        check('52g 一键自检 Local 已登记 → 高压项通过，写明"人工登记"',
+              _hv52.get('ok') is True and u'人工登记' in (_hv52.get('value') or ''),
+              str(_hv52))
+        _ev53 = _check52(None)
+        _hv53 = [e for e in _ev53 if e.get('t') == 'field'
+                 and e.get('name') == u'高压'][0]
+        check('52h Local 未登记 → 高压项不通过，且不显示"−0 V"',
+              _hv53.get('ok') is False
+              and u'未登记' in (_hv53.get('value') or '')
+              and u'-0 V' not in (_hv53.get('value') or ''), str(_hv53))
+        check('52h Local 未登记进入 issues（会被明确报出来）',
+              any(u'未登记实际高压' in (e.get('msg') or '')
+                  for e in _ev53 if e.get('t') == 'issue'),
+              str([e.get('msg') for e in _ev53 if e.get('t') == 'issue'][:3]))
+    finally:
+        sp_optics.get_hv_manual = _old_reg52
+        sp_worker.log_to_file = _old_log52
+        sp_optics.exit_slit_text = _old_exit52
+
+    def _chain52(reg, aux2=0.0, counts=(1234.0, 1656000), inc=1):
+        f = FakeInstrument()
+        f.aux2 = aux2
+        w = make_worker(f, tmp)
+        w.mode_locked = True
+        w.hv_mode = 'local'
+        w.trig_mode = 'B'
+
+        def _rc(**kw):
+            f.scan_count += inc
+            return counts
+        w.read_once = _rc
+        sp_optics.get_hv_manual = lambda: reg
+        evs = []
+        _e = sp_worker.emit
+        sp_worker.emit = evs.append
+        try:
+            w.do_chain_check()
+        finally:
+            sp_worker.emit = _e
+        return evs
+
+    try:
+        _e52 = _chain52(-1000)
+        _j52 = ' | '.join(e.get('msg') or '' for e in _e52 if e.get('t') == 'log')
+        _s52 = [e for e in _e52 if e.get('t') == 'summary'][-1]
+        check('52i 链路自检 Local 已登记 → 用登记值判工作点，不读 AUX2 说"未加高压"',
+              u'Local 人工登记' in _j52 and u'工作点' in _j52
+              and u'未加高压' not in _j52, _j52[:200])
+        check('52i Local 登记 −1000 + 触发成功 → 链路全通',
+              _s52.get('ok') is True and _s52.get('why') == u'全通', str(_s52))
+
+        _e53 = _chain52(None, counts=(0.0, 0))
+        _j53 = ' | '.join(e.get('msg') or '' for e in _e53 if e.get('t') == 'log')
+        _s53 = [e for e in _e53 if e.get('t') == 'summary'][-1]
+        check('52j Local 未登记 → ① 写"不判定"，0 计数不归因光路',
+              u'未登记' in _j53 and u'不判定' in _j53
+              and u'问题在光路' not in _j53, _j53[:200])
+        check('52j summary 写"高压未知"（不冒充"未加高压"）',
+              u'高压未知' in (_s53.get('why') or ''), str(_s53))
+
+        _e54 = _chain52(-500, counts=(0.0, 0))
+        _j54 = ' | '.join(e.get('msg') or '' for e in _e54 if e.get('t') == 'log')
+        _s54 = [e for e in _e54 if e.get('t') == 'summary'][-1]
+        check('52k Local 登记值未达工作点 → 结论写"不在工作点"，不归因光路',
+              u'未达工作点' in _j54 and u'问题在光路' not in _j54
+              and u'不在工作点' in (_s54.get('why') or ''), _j54[:200])
+    finally:
+        sp_optics.get_hv_manual = _old_reg52
+
     print()
     print('=' * 64)
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
         return 1
-    print(' ✓ 全部通过（49 组用例）')
+    print(' ✓ 全部通过（50 组用例）')
     print('=' * 64)
     return 0
 

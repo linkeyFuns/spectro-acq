@@ -1327,38 +1327,78 @@ class Worker:
             pass
 
     def send_status(self):
-        hv = None
+        hv, _src = None, None
+        try:
+            _t, _h = self._mode_now()
+        except Exception:                            # noqa: BLE001
+            _h = sp_optics.HV_DEFAULT
         if self.gpib_ok:
-            a = self.fv('AUX2?')
-            if a is None:
-                # ★ 2026-10-22：AUX2? 读失败时**不能推 0** —— 那会让顶部高压灯
-                #   显示"已归零"（假信息：实际是"未知"，仪器可能刚被关掉）。
-                #   推 None ⇒ GUI 显示"—"；keepalive 的 *IDN? 探针会在 20 s 内
-                #   给出"在线/掉线"的结论。
-                emit({'t': 'issue',
-                      'msg': u'AUX2? 读数失败 → 高压值未知（顶部高压灯显示"—"）；'
-                             u'若仪器已被关闭，走「连接 / 重连」重新建立'})
+            if _h == 'local':
+                # Local：AUX2 与实际高压无关，**根本不去读**（读出来只会误导）；
+                # 以人工登记值为准，未登记就是 None（未知）。
+                _reg = None
+                if getattr(self, 'mode_locked', False):
+                    _reg = self._hv_manual_eff() or None
+                if _reg is None:
+                    try:
+                        _reg = sp_optics.get_hv_manual()
+                    except Exception:                # noqa: BLE001
+                        _reg = None
+                hv, _src = sp_optics.hv_effective(_h, None, _reg)
             else:
-                hv = -abs(a) * HV_SCALE
+                a = self.fv('AUX2?')
+                if a is None:
+                    # ★ 2026-10-22：AUX2? 读失败时**不能推 0** —— 那会让顶部高压灯
+                    #   显示"已归零"（假信息：实际是"未知"，仪器可能刚被关掉）。
+                    #   推 None ⇒ GUI 显示"—"；keepalive 的 *IDN? 探针会在 20 s 内
+                    #   给出"在线/掉线"的结论。
+                    emit({'t': 'issue',
+                          'msg': u'AUX2? 读数失败 → 高压值未知（顶部高压灯显示"—"）；'
+                                 u'若仪器已被关闭，走「连接 / 重连」重新建立'})
+                hv, _src = sp_optics.hv_effective(_h, a, None)
         emit({'t': 'status', 'sr430': self.gpib_ok, 'sham': self.sham_ok, 'hv': hv,
-              'sham_err': self.sham_err})
+              'hv_src': _src, 'hv_mode': _h, 'sham_err': self.sham_err})
 
     def do_check(self):
         issues = []
         emit({'t': 'log', 'msg': '=== 一键自检（只读） ==='})
         if self.gpib_ok:
-            a = self.fv('AUX2?')
-            if a is None:
-                issues.append('AUX2 读失败')
+            # ★ 2026-10-23（fun）：高压按**增压方式**取数 ——
+            #   Remote 才读 AUX2；Local 只认人工登记值，未登记就是"未知"，
+            #   绝不能把 AUX2 的 0 V / 残留值当成实际高压。
+            hv, _hsrc = self._hv_known()
+            if _hsrc == 'local_unregistered':
+                issues.append(u'Local 手动增压未登记实际高压 → 数据头 HV 不可信')
+                emit({'t': 'field', 'name': '高压',
+                      'value': u'Local 手动增压 · 未登记（程序读不到）',
+                      'ok': False, 'state': 'local_unregistered'})
+            elif _hsrc == 'remote_unreadable':
+                issues.append('AUX2 读失败（Remote 模式读不到高压）')
+                emit({'t': 'field', 'name': '高压', 'value': u'—（AUX2 读失败）',
+                      'ok': None, 'state': 'remote_unreadable'})
             else:
-                hv = -abs(a) * HV_SCALE
-                # ★ 2026-10-20：判据与文案统一走 sp_optics.hv_workpoint_state
-                #   （界面同名函数同源，避免"界面绿灯、后端红字"）
+                # ★ 判据与文案统一走 sp_optics.hv_workpoint_state（界面同源）
                 _st, _txt = sp_optics.hv_workpoint_state(hv)
-                tag = {'off': '已归零', 'ok': '工作点 ✅',
-                       'low': '未达工作点', 'off_point': '偏离工作点'}[_st]
-                emit({'t': 'field', 'name': '高压', 'value': '%.0f V [%s]' % (hv, tag),
-                      'ok': '工作点' in tag or '归零' in tag})
+                tag = {'off': u'已归零', 'ok': u'工作点 ✅',
+                       'low': u'未达工作点', 'off_point': u'偏离工作点'}[_st]
+                if _hsrc == 'local_registered':
+                    _ok_f = (_st == 'ok')
+                    emit({'t': 'field', 'name': '高压',
+                          'value': u'%.0f V [人工登记 · %s]' % (hv, tag),
+                          'ok': _ok_f,
+                          'state': ('local_registered_ok' if _ok_f
+                                    else 'local_registered_bad')})
+                    if not _ok_f:
+                        issues.append(u'Local 登记高压 %.0f V 不在工作点' % hv)
+                else:
+                    # ★ 旧判据用 '工作点' in tag —— "未达工作点"也含这三个字，
+                    #   500 V 会被误判为通过。这里按 state 精确判。
+                    _ok_f = (_st in ('ok', 'off'))   # off=已归零（安全口径，体检再提醒）
+                    emit({'t': 'field', 'name': '高压',
+                          'value': u'%.0f V [%s]（AUX2 在线）' % (hv, tag),
+                          'ok': _ok_f, 'state': _st})
+                    if _st in ('low', 'off_point'):
+                        issues.append(u'高压 %.0f V 未达工作点' % hv)
             # ★ 期望值 = **手册标准档**。第 4 个字段是"非标准但可用"的说明文案（可为空）：
             #   非空时该差异不算故障，只在提示里带上原因，避免把它误判成仪器问题。
             #   ⚠️ BWTH 为什么会有这条：2026-09-26 提速后**扫描默认用 14**（窗口 0.336 s，
@@ -1586,17 +1626,32 @@ class Worker:
         emit({'t': 'log', 'msg': u'MCS 空闲（MCSS?=0，*STB?=%s）'
                                  % (_stb or '?')})
 
-        # ---------- ① PMT 高压 ----------
-        a = self.fv('AUX2?')
-        hv = -abs(a) * HV_SCALE if a is not None else 0.0
-        # ★ 2026-10-20：唯一判据 sp_optics.hv_workpoint_state（与界面同源）
-        _st_hv = sp_optics.hv_workpoint_state(hv)[0]
-        hv_ok = (_st_hv == 'ok')
-        _sfx_hv = {'off': '⚠ 未加高压 → 先「升到 −1000 V」',
-                   'low': '⚠ 未达工作点（<800 V）→ 先「升到 −1000 V」',
-                   'ok': '✅ 工作点',
-                   'off_point': '⚠ 偏离工作点（−1000 V ±120）→ 计数率与其他次不可比'}[_st_hv]
-        emit({'t': 'log', 'msg': '① PMT 高压 = %.0f V %s' % (hv, _sfx_hv)})
+        # ---------- ① PMT 高压（按增压方式取数）----------
+        # ★ 2026-10-23（fun）：Local（面板电位器手动）下程序读不到高压，
+        #   AUX2 与实际值无关 —— 只认人工登记值；未登记就是"未知"（hv_ok=None），
+        #   不冒充"未加高压"，也不据此把 0 计数归因到光路。
+        hv, _hsrc = self._hv_known()
+        if _hsrc == 'local_unregistered':
+            hv_ok = None
+            emit({'t': 'log', 'msg': u'① PMT 高压：Local（面板手动）程序读不到，'
+                                     u'且未登记实际高压 → 本项不判定'
+                                     u'（先去「工作模式」页登记面板读数）'})
+        elif _hsrc == 'remote_unreadable':
+            hv_ok = None
+            emit({'t': 'log', 'msg': u'① PMT 高压：AUX2? 读失败 → 未知'
+                                     u'（"读不到"不等于"没高压"）'})
+        else:
+            # ★ 唯一判据 sp_optics.hv_workpoint_state（与界面同源）
+            _st_hv = sp_optics.hv_workpoint_state(hv)[0]
+            hv_ok = (_st_hv == 'ok')
+            _sfx_hv = {'off': '⚠ 未加高压 → 先「升到 −1000 V」',
+                       'low': '⚠ 未达工作点（<800 V）→ 先「升到 −1000 V」',
+                       'ok': '✅ 工作点',
+                       'off_point': '⚠ 偏离工作点（−1000 V ±120）→ 计数率与其他次不可比'}[_st_hv]
+            _src_hv = u'（Local 人工登记，非在线读取）' if _hsrc == 'local_registered' \
+                else u'（AUX2 在线）'
+            emit({'t': 'log', 'msg': '%s PMT 高压 = %.0f V%s %s'
+                                     % (u'①', hv, _src_hv, _sfx_hv)})
         # ★ 2026-10-23：高压不算"链路异常" —— 它是【控制】维度的独立体检项，
         #   在这里再计一次会让报告把同一件事报成两处异常。这里只作为
         #   计数结论的前提条件（没高压 ⇒ 0 计数没有意义）。
@@ -1747,9 +1802,12 @@ class Worker:
             elif tot > 0:
                 emit({'t': 'log', 'msg': '⑤ 计到 %d cnts（%.1f cps）✅ —— 计数链路通'
                       % (tot, cps)})
+            elif trig_ok and hv_ok is None:
+                emit({'t': 'log', 'msg': '⑤ 本次 0 计数「不作为结论」 —— 高压状态未知'
+                                         '（Local 未登记 / AUX2 读失败），先确认高压'})
             elif trig_ok and not hv_ok:
-                emit({'t': 'log', 'msg': '⑤ 本次 0 计数「不作为结论」 —— 高压未加'
-                                         '（先「升到 −1000 V」再看）'})
+                emit({'t': 'log', 'msg': '⑤ 本次 0 计数「不作为结论」 —— 高压不在工作点'
+                                         '（先升到 −1000 V，或更正人工登记值）'})
             elif trig_ok:
                 emit({'t': 'issue',
                       'msg': '⑤ 触发正常但一个计数都没有 ⇒ 问题在光路 / 探头一侧：'
@@ -1763,15 +1821,19 @@ class Worker:
 
         if bad:
             _why = u'触发未被接受' if not trig_ok else u'有异常'
+        elif hv_ok is None:
+            _why = u'链路通；高压未知（计数无法判定）'
         elif not hv_ok:
-            _why = u'链路通；高压未加（计数无意义，见【控制】高压）'
+            _why = u'链路通；高压不在工作点（计数无意义，见【控制】高压）'
         else:
             _why = u'全通'
         emit({'t': 'summary', 'ok': bad == 0, 'n': bad, 'why': _why})
-        if bad == 0 and hv_ok:
+        if bad == 0 and hv_ok is True:
             _concl = u'全通 ✅'
+        elif bad == 0 and hv_ok is None:
+            _concl = u'链路通（高压未知，计数无法判定）'
         elif bad == 0:
-            _concl = u'链路通（高压未加，计数无意义）'
+            _concl = u'链路通（高压不在工作点，计数无意义）'
         else:
             _concl = u'有 %d 项异常（见上）' % bad
         emit({'t': 'log', 'msg': '链路自检结论：%s' % _concl})
@@ -1900,11 +1962,26 @@ class Worker:
                 cursor_cnts = self.last_bins[cw - 1]
         except (TypeError, ValueError):
             pass
+        # ★ 2026-10-23（fun）：这里报的"高压"同样按增压方式取数 ——
+        #   Local 下 AUX2 只是残留值，不能当实际高压显示/推送。
         try:
-            a2 = float(vals.get('AUX2') or 0)
+            _a2s = (vals.get('AUX2') or '').strip()
+            a2 = float(_a2s) if _a2s else None
         except (TypeError, ValueError):
-            a2 = 0.0
-        emit({'t': 'sr430cfg', 'vals': vals, 'hv': -abs(a2) * HV_SCALE,
+            a2 = None
+        try:
+            _t, _h = self._mode_now()
+        except Exception:                            # noqa: BLE001
+            _h = sp_optics.HV_DEFAULT
+        _reg = None
+        if _h == 'local':
+            try:
+                _reg = sp_optics.get_hv_manual()
+            except Exception:                        # noqa: BLE001
+                _reg = None
+        _hv_eff, _hsrc = sp_optics.hv_effective(_h, a2, _reg)
+        emit({'t': 'sr430cfg', 'vals': vals, 'hv': _hv_eff,
+              'hv_src': _hsrc, 'hv_mode': _h,
               'aux2_max': AUX2_MAX_V, 'hv_scale': HV_SCALE,
               'cursor_cnts': cursor_cnts,
               'peak_bin': self.last_peak_bin, 'peak_bin_idx': self.last_peak_idx})
@@ -2765,6 +2842,37 @@ class Worker:
                                      u'只是别拿它和带高压的数据放一起比）'})
             return (False, hv)
         return (True, hv)
+
+    def _hv_known(self):
+        """按当前增压方式取"高压是多少" → (V 或 None, 来源)。
+
+        ★ 2026-10-23（fun）：自检 / 体检也得按模式取数。
+          Local（面板电位器手动）下 AUX2 与实际高压无关 —— 旧自检照读 AUX2，
+          把面板 −1000 V 报成"−0 V 未加高压"；反过来残留值也可能被当成真的。
+          Remote 下才读 AUX2；Local 下只认人工登记值，未登记就是 None（未知）。
+        """
+        try:
+            _t, h = self._mode_now()
+        except Exception:                            # noqa: BLE001
+            h = sp_optics.HV_DEFAULT
+        if h == 'local':
+            # 任务内优先用本次登记（hv_manual 快照），任务外读盘
+            reg = None
+            if getattr(self, 'mode_locked', False):
+                reg = self._hv_manual_eff() or None
+            if reg is None:
+                try:
+                    reg = sp_optics.get_hv_manual()
+                except Exception:                    # noqa: BLE001
+                    reg = None
+            return sp_optics.hv_effective(h, None, reg)
+        a = None
+        if self.gpib_ok:
+            try:
+                a = self.fv('AUX2?')
+            except Exception:                        # noqa: BLE001
+                a = None
+        return sp_optics.hv_effective(h, a, None)
 
     def _hv_manual_eff(self):
         """本次**生效**的人工登记高压（V，负值）；0.0 = 没有可用登记值。
@@ -4330,6 +4438,10 @@ class Worker:
                 'wl_end': wl_end, 'gr_end': gr_end,
                 'gr_switch': gr_sw, 'gr_switches': sw_count,
                 'points_total': n_tasks, 'hv_manual': self._hv_manual_eff(),
+                # ★ 2026-10-23（fun）：生效高压 + 增压方式也进凭证 ——
+                #   摘要要写清"这个 HV 是在线读的还是人工登记的"，不能只靠
+                #   hv_manual=0 猜（Remote 下它恒为 0）。
+                'hv_eff': _hv_eff, 'hv_mode': self.hv_mode,
                 'bg_mode': bg_mode, 'note': _note,
                 'stamp': os.path.splitext(os.path.basename(csv_path))[0],
             })
@@ -4357,6 +4469,8 @@ class Worker:
               'points_total': n_tasks,
               # ★ 2026-10-10：回传本次登记的实际高压（0 = 未登记/Remote 模式）
               'hv_manual': self._hv_manual_eff(),
+              # ★ 2026-10-23：生效高压 + 来源 —— 摘要据此写「在线读回 / 人工登记」
+              'hv_eff': _hv_eff, 'hv_mode': self.hv_mode,
               'bins_file': bins_path})
         log_to_file('波长扫描 %.1f→%.1f nm 步长 %.3f：成功 %d 点，峰位 %s，用时 %.1f 分钟'
                     % (start, stop, step, ok_pts,
@@ -4749,7 +4863,8 @@ class Worker:
                   'terminated': terminated,
                   'discarded': True, 'mean': None, 'cv': None, 'slope': None,
                   'drift_pct': None, 'first': None, 'last': None,
-                  'hv_manual': self._hv_manual_eff()})
+                  'hv_manual': self._hv_manual_eff(),
+                  'hv_eff': _hv_eff, 'hv_mode': self.hv_mode})
             emit({'t': 'issue', 'msg': '有效点不足 3 个，未生成数据文件'
                                        + ('（已终止）' if terminated
                                           else ('（已中止）' if aborted else ''))})
@@ -4789,6 +4904,7 @@ class Worker:
               'terminated': terminated,
               'discarded': False,
               'hv_manual': self._hv_manual_eff(),
+              'hv_eff': _hv_eff, 'hv_mode': self.hv_mode,
               'mean': mean, 'std': std, 'cv': cv,
               'min': min(ys), 'max': max(ys),
               'first': first, 'last': last,

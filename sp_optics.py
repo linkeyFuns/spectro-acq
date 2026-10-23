@@ -72,6 +72,35 @@ def hv_workpoint_state(hv):
         return 'ok', '高压在工作点 ✅（−1000 V）'
     return 'off_point', '高压 %.0f V 偏离工作点 −1000 V —— 计数率与其他次不可比' % v
 
+
+def hv_effective(hv_mode, aux2, registered):
+    """按增压方式给出生效高压 → (V 或 None, 来源)。
+
+    来源 ∈ 'remote_aux2' | 'remote_unreadable' | 'local_registered' | 'local_unregistered'
+
+    ★ 这是"高压到底是多少"的唯一取数口径（2026-10-23 fun）：
+      Remote → AUX2 在线换算；Local → 面板读数的人工登记值。
+      Local 下 **AUX2 与实际高压无关**，绝不能拿它当高压用（会把面板 −1000 V
+      显示成 0 V，或拿一个残留值当真实值）。读不到就返回 None —— "未知"≠"0 V"。
+    """
+    h = (hv_mode or '').strip().lower()
+    if h == 'local':
+        try:
+            v = float(registered) if registered not in (None, '') else 0.0
+        except (TypeError, ValueError):
+            v = 0.0
+        if v:
+            return (-abs(v), 'local_registered')
+        return (None, 'local_unregistered')
+    try:
+        a = float(aux2) if aux2 not in (None, '') else None
+    except (TypeError, ValueError):
+        a = None
+    if a is None:
+        return (None, 'remote_unreadable')
+    return (-abs(a) * HV_SCALE, 'remote_aux2')
+
+
 # 可读写参数。依据 2026-09-22 GPIB 实测：下列查询形式均有响应。
 # 实测无响应、不可加入的：GATE? CONF? DSPL? SCL? CRST? MSKD? NEWC? SSCN?(查询) AUXV?(全部形式)
 # 字段：(命令, 中文名, 类型, 最小, 最大, 说明)
@@ -674,7 +703,15 @@ def acq_mode_lines():
     if t == 'B':
         out.append('# 时间轴口径: 模式 B 无物理零点，只能比较相对时间，不能据此下寿命结论')
     if h == 'local':
-        out.append('# 高压口径: Local 手动增压，程序读不到实际高压，本文件头里的 HV 不可信')
+        _v = get_hv_manual()
+        if _v:
+            # ★ 2026-10-23：登记值就是"本次实际高压"，不能再笼统写"HV 不可信"
+            #   （数据头的 HV 写的就是这个登记值，两句话会互相打架）
+            out.append('# 高压口径: Local 手动增压，程序读不到实际高压；'
+                       '本文件头的 HV = 人工登记值 %.0f V（非在线读取）' % _v)
+        else:
+            out.append('# 高压口径: Local 手动增压，程序读不到实际高压，'
+                       '且未登记 → 本文件头里的 HV 不可信')
     return out
 
 

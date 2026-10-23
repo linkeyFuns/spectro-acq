@@ -362,6 +362,31 @@ def _fmt_dur(sec):
     return '%.1f 分钟' % m if m < 60 else '%.1f 小时' % (m / 60.0)
 
 
+def _hv_meta_text(m):
+    """任务 meta → 高压显示口径（来源写清楚：在线读回 / 人工登记 / 未记录）。
+
+    ★ 2026-10-23（fun）：`hv_manual` 只看登记值，Remote 下恒为 0；
+      只拿它写摘要会把"程序在线读到 −1000 V"说成"未登记"。摘要必须与
+      数据头、体检同源：优先 hv_eff + hv_mode。
+    """
+    _he = m.get('hv_eff')
+    _hm = m.get('hv_manual') or 0
+    _mode = (m.get('hv_mode') or '').strip()
+    if _he is not None:
+        try:
+            _hev = float(_he)
+        except (TypeError, ValueError):
+            _hev = 0.0
+        if _hm:
+            return u'%.0f V（人工登记，Local 手动增压）' % _hev
+        return u'%.0f V（AUX2 在线读回）' % _hev
+    if _hm:
+        return u'%.0f V（人工登记）' % float(_hm)
+    if _mode == 'local':
+        return u'未登记（Local 手动增压，程序读不到）'
+    return u'未记录（见 CSV 头 HV=…）'
+
+
 def hgcheck_cmd(lines, span=0.8, step=0.05, nrec=1, hv_manual=None):
     """拼 `hgcheck` 命令串（抽成纯函数是为了能单测，见 gui_smoke）。
 
@@ -3516,6 +3541,7 @@ class App:
             '有效点数：%s' % m.get('points', '?'),
             '用时    ：%s' % _fmt_dur(m.get('elapsed_s', 0) or 0),
             '暗本底  ：%.0f cps' % (m.get('bg') or 0),
+            '高压    ：%s' % _hv_meta_text(m),
             '',
             '— 稳定性结果 —',
             '均值    ：%.0f cps' % (m.get('mean') or 0),
@@ -3565,8 +3591,7 @@ class App:
             _pk = u'（扣暗本底后）'
             _bgline = u'暗本底  ：%.0f cps（bg_mode=%s）' % (bg, bg_mode or '?')
         # 采集条件：拿到什么写什么，缺项写"未记录"（不猜、不写假数）
-        _hv = m.get('hv_manual') or 0
-        _hvline = (u'%.0f V（人工登记）' % _hv) if _hv else u'未登记'
+        _hvline = _hv_meta_text(m)
         if (m.get('gr_switch') or 0) > 0:
             _grline = u'按波长自动换（分界 %.1f nm，本次切换 %s 次）' % (
                 m['gr_switch'], m.get('gr_switches', 0))
@@ -5257,16 +5282,20 @@ class App:
         #   同一个界面里两种自检、两种颜色，看着像"一键自检没结果"。
         #   现在统一：**正常项=绿、异常项=红**，与链路自检一致。
         #   这些是仪器参数明细 → 仍归dev 级（默认隐藏，有异常时自动展开）。
-        self._log('  %-8s %s  %s' % (name, val, '✅' if ok else '← 异常'),
-                  'dev' if ok else 'issue')
+        # ★ 2026-10-23：ok=None = 未判定（例如 Local 手动增压读不到高压、
+        #   AUX2 读失败）—— 既不是绿也不是红，别把"不知道"说成"异常"。
+        _mark = '✅' if ok is True else ('← 未判定' if ok is None else '← 异常')
+        self._log('  %-8s %s  %s' % (name, val, _mark),
+                  'dev' if ok is not False else 'issue')
         # 非 dev 级：把所有 field 的成败汇总成一行，绿/红一目了然
-        if not ok:
+        if ok is False:
             self._chk_bad.append(name)
-        else:
+        elif ok is True:
             self._chk_ok.append(name)
         if self._health_active == 'check':
             try:
-                self._chk_items.append(sp_uistate.check_item(name, val, ok))
+                self._chk_items.append(sp_uistate.check_item(
+                    name, val, ok, state=ev.get('state')))
                 if len(self._chk_items) > 200:
                     self._chk_items = self._chk_items[-200:]
             except Exception:                   # noqa: BLE001
