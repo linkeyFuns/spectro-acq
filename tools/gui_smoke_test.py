@@ -3110,7 +3110,46 @@ def main():
             else:
                 app.sr_shown['TRLV'] = _oldsh11
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok
+    # ---- 12) P1（2026-10-24）：导出路径收口 ----
+    print('\n12) P1：done.json 里的路径必须在数据目录内 …')
+    _p1_ok = True
+
+    def chk12(good, what):
+        nonlocal _p1_ok
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _p1_ok &= good
+
+    _old_csv12 = sp_gui.CSV_DIR
+    _tmp12 = _tempfile.mkdtemp(prefix='gui_smoke_p1_')
+    _outside12 = None
+    sp_gui.CSV_DIR = _tmp12
+    try:
+        _outside12 = os.path.join(os.path.dirname(_tmp12), 'outside_should_not_read.csv')
+        with open(_outside12, 'w', encoding='utf-8') as f:
+            f.write('wavelength_nm,cps\n500,1\n')
+        _inside12 = os.path.join(_tmp12, 'spectrum_500-500.1nm_step0.1nm_20260101_000000.csv')
+        with open(_inside12, 'w', encoding='utf-8') as f:
+            f.write('wavelength_nm,cps\n500,1\n')
+        with open(os.path.join(_tmp12, 'a_done.json'), 'w', encoding='utf-8') as f:
+            json.dump({'file': _outside12, 'written_at': '2026-01-01 00:00:00'}, f)
+        _bad12 = app._load_latest_done()
+        chk12(_bad12 == (None, {}) and sp_gui._is_within(_outside12, _tmp12) is False,
+              '指向数据目录外的凭证被忽略')
+        with open(os.path.join(_tmp12, 'b_done.json'), 'w', encoding='utf-8') as f:
+            json.dump({'file': _inside12, 'written_at': '2026-01-01 00:00:01'}, f)
+        _good12 = app._load_latest_done()
+        chk12(_good12 and os.path.abspath(_good12[0]) == os.path.abspath(_inside12)
+              and sp_gui._is_within(_inside12, _tmp12) is True,
+              '数据目录内的凭证正常识别')
+    finally:
+        sp_gui.CSV_DIR = _old_csv12
+        try:
+            if _outside12 and os.path.isfile(_outside12):
+                os.remove(_outside12)
+        except OSError:
+            pass
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

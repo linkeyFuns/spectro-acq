@@ -164,6 +164,21 @@ LOG_LEVEL_NAMES = tuple(_lv for _lv, _n, _c, _d in LOG_LEVELS)
 # 这里只做"是不是一个数"的类型检查 —— 数值范围仍由后端 SR430_PARAMS 单一来源判。
 NUM_TEXT_RE = re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$')
 
+
+def _is_within(path, base):
+    """path 是否落在 base 目录内（规范化后比较，防 `..`/拼接越界）。
+
+    ★ 2026-10-24（P1）：`*_done.json` 是普通文本，可能被手改；里面的
+      `file` 以前直接拿来读/建目录 ⇒ 可以指向任意位置。所有"从凭证/
+      网络事件拿到的路径"在落盘前都要过这一关。
+    """
+    try:
+        p = os.path.normcase(os.path.abspath(str(path)))
+        b = os.path.normcase(os.path.abspath(str(base)))
+        return os.path.commonpath([p, b]) == b
+    except (TypeError, ValueError):
+        return False
+
 # ---- 阶段列（★ 2026-10-23 阶段化导航 P1）----
 # 结构：(阶段键, 阶段名, 阶段提示, ((页签名, frame 属性名), ...))
 #   顺序 = **现场操作顺序**：先把仪器调好 → 选接法 → 测试 → 采集 → 导出。
@@ -3311,6 +3326,9 @@ class App:
             fpath = d.get('file') or ''
             if not fpath or not os.path.exists(fpath):
                 continue
+            # ★ 2026-10-24（P1）：只认数据目录内的主文件。
+            if not _is_within(fpath, CSV_DIR):
+                continue
             key = str(d.get('written_at') or d.get('stamp') or '')
             if key > best_key:
                 best_key, best = key, (fpath, d)
@@ -3557,13 +3575,19 @@ class App:
                 self._log('导出全套：后端没回报监测文件名，无法与原始记录同 stem'
                           '（可先用「另存数据」手动导）', 'warn')
                 return
-            stem = self._mon_csv
-            outdir = os.path.dirname(stem)
+            # ★ 2026-10-24（P1）：文件名来自后端事件，但目录一律钉在 CSV_DIR，
+            #   只取 basename —— 事件里塞个 `..\..\Windows` 也写不出去。
+            stem = os.path.join(CSV_DIR, os.path.basename(self._mon_csv))
+            outdir = CSV_DIR
         else:
             f = ctx['file']
             if not f or not os.path.exists(f):
                 self._log('导出全套：还没有完整跑完一次%s'
                           % self._BUNDLE_WHAT.get(src, u'扫描'), 'warn')
+                return
+            # ★ 2026-10-24（P1）：主文件必须落在数据目录内（凭证可能被伪造）。
+            if not _is_within(f, CSV_DIR):
+                self._log('导出全套：主数据不在数据目录内，已拒绝：%s' % f, 'err')
                 return
             stem = os.path.splitext(f)[0]
             outdir = os.path.dirname(f)
@@ -3637,6 +3661,14 @@ class App:
                     _lines.append('%.1f,%d,%d,%d' % (_el, _cps, _tot, _pb))
                 data = ('\n'.join(_lines) + '\n').encode('utf-8')
             else:
+                # ★ 2026-10-24（P1）：路径收口 + 大小上限。
+                #   以前整份 read() 进内存 —— 指向一个几 GB 的文件就能把界面拖死。
+                if not _is_within(ctx['file'], CSV_DIR):
+                    raise ValueError(u'主文件不在数据目录内')
+                _sz = os.path.getsize(ctx['file'])
+                if _sz > 200 * 1024 * 1024:
+                    raise ValueError(u'主文件 %.0f MB，超过 200 MB 上限'
+                                     u'（拒绝整份读入内存）' % (_sz / 1048576.0))
                 with open(ctx['file'], 'rb') as fh:
                     data = fh.read()
             if not data.startswith(b'\xef\xbb\xbf'):
