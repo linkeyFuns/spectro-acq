@@ -3215,6 +3215,8 @@ def main():
 
     chk13('SO_SNDTIMEO' in inspect.getsource(sp_gui.App._tcp_connect),
           '连接设置了发送超时（接收线程不受影响）')
+    chk13('auth:' in inspect.getsource(sp_gui.App._connect_daemon_inner),
+          '连上后会携带会话 token（P3，默认不强制）')
 
     ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok
     root.destroy()

@@ -27,6 +27,8 @@ import socket
 import sys
 import time
 
+import sp_lock  # 同目录：会话凭据（P3）
+
 HOST = '127.0.0.1'
 PORT = 47653
 
@@ -55,6 +57,16 @@ def main():
         print('先启动：py32\\python.exe -u py32\\spectro_daemon.py')
         sys.exit(2)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    # ★ 2026-10-24（P3）：daemon 写了会话凭据就先发 auth（默认不强制）。
+    try:
+        _sess = sp_lock.read_session()
+    except Exception:                              # noqa: BLE001
+        _sess = None
+    if _sess and _sess.get('token'):
+        try:
+            s.sendall(('auth:%s\n' % _sess['token']).encode('utf-8'))
+        except OSError:
+            pass
     s.settimeout(0.5)          # 带超时的读：这样"静默 3 秒即结束"才真的会生效
                               # （用 makefile + 永久阻塞的读，会在读完响应后一直挂住）
 

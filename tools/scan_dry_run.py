@@ -886,7 +886,8 @@ def main():
             try:
                 r = subprocess.run([sys.executable, os.path.join(BASE, 'tools',
                                    'find_plot_python.py')],
-                                   capture_output=True, text=True, timeout=90)
+                                   capture_output=True, text=True,
+                                   encoding='utf-8', errors='replace', timeout=90)
                 plot_py = r.stdout.strip() or None
             except Exception:
                 plot_py = None
@@ -894,8 +895,9 @@ def main():
                 print('  ⚠ 跳过：本机找不到带 numpy 的解释器')
             else:
                 r2 = subprocess.run([plot_py, '-c', code],
-                                    capture_output=True, text=True, timeout=180,
-                                    cwd=BASE)
+                                    capture_output=True, text=True,
+                                    encoding='utf-8', errors='replace',
+                                    timeout=180, cwd=BASE)
                 if r2.returncode != 0:
                     check('出图子进程成功', False, r2.stderr.strip().splitlines()[-1:][0]
                           if r2.stderr.strip() else 'rc=%d' % r2.returncode)
@@ -910,12 +912,43 @@ def main():
                           len(parts) >= 6 and parts[5] == '1',
                           '输出 %s' % r2.stdout.strip())
                 # 真出一张图，确认 end-to-end 能落 PNG
+                # ★ 2026-10-24（P3）：显式 UTF-8 解码子进程输出（否则中文输出在
+                #   GBK 控制台会让 subprocess 读线程抛 UnicodeDecodeError）；
+                #   同时把 warnings 全开，专门检查"中文 + 数学符号混排缺字形"。
+                _env8 = dict(os.environ)
+                _env8['PYTHONWARNINGS'] = 'always'
+                _env8['PYTHONIOENCODING'] = 'utf-8'
                 r3 = subprocess.run([plot_py, os.path.join(BASE, 'tools', 'plot_spectrum.py'),
                                      os.path.join(tmp, csvs[0]), png],
-                                    capture_output=True, text=True, timeout=180, cwd=BASE)
+                                    capture_output=True, text=True,
+                                    encoding='utf-8', errors='replace',
+                                    env=_env8, timeout=180, cwd=BASE)
                 check('端到端出 PNG', r3.returncode == 0 and os.path.exists(png)
                       and os.path.getsize(png) > 5000,
                       (r3.stderr.strip().splitlines()[-1:] or ['rc=%d' % r3.returncode])[0])
+                check('出图无缺字形警告（中文 + ±/σ/λ 混排）',
+                      'does not have a glyph' not in (r3.stderr or ''),
+                      (r3.stderr or '')[-300:])
+
+                # ★ 2026-10-24（P3）：--latest 必须按 mtime，不是文件名字典序。
+                #   造两个文件：旧的时间戳 + "看起来更大"的文件名，新的是 200-201。
+                _old8 = os.path.join(tmp, 'spectrum_999-1000nm_step1nm_20200101_000000.csv')
+                _new8 = os.path.join(tmp, 'spectrum_200-201nm_step1nm_20260101_000000.csv')
+                for _p8 in (_old8, _new8):
+                    with io.open(_p8, 'w', encoding='utf-8') as _f8:
+                        _f8.write(u'wavelength_nm,cps\n200.0,1.0\n')
+                os.utime(_old8, (1.6e9, 1.6e9))
+                os.utime(_new8, (1.8e9, 1.8e9))
+                _code8 = ('import sys; sys.path.insert(0, %r);\n'
+                          'import plot_spectrum as P;\n'
+                          'print(P.latest_spectrum(%r))\n'
+                          % (os.path.join(BASE, 'tools'), tmp))
+                r4 = subprocess.run([plot_py, '-c', _code8], capture_output=True,
+                                    text=True, encoding='utf-8', errors='replace',
+                                    timeout=120, cwd=BASE)
+                check('--latest 按 mtime 选最新（不按文件名字典序）',
+                      r4.returncode == 0 and os.path.basename(_new8) in (r4.stdout or ''),
+                      (r4.stdout or r4.stderr or '').strip()[:120])
 
             # ---------- 用例 9：耗时模型与现场实测一致（防止文档数字被改坏）----------
             print()
@@ -6401,6 +6434,70 @@ def main():
     _src58g = _insp.getsource(sp_worker.Worker.mon_stop)
     check('58g mon_stop 改为"线程结束后关文件"',
           'is_alive()' in _src58g and '_csv_stop' in _src58g)
+
+    # ================================================================
+    # 用例 59（2026-10-24 P3）：daemon 会话 token（opt-in 强制认证）
+    # ================================================================
+    print('[59] P3：daemon 会话 token（默认不强制，set SPECTRO_REQUIRE_TOKEN=1 才强制）')
+
+    _w59 = make_worker(FakeInstrument(), tmp)
+    _hub59 = _dm57.Hub(_w59, token='tok-abc', require_token=True)
+    _ev59 = []
+    _hub59.emit = _ev59.append
+    _hub59.add_client = lambda *a: None
+    _hub59.drop_client = lambda *a: None
+    _hub59.request_shutdown = lambda: None
+    _s1_59, _s2_59 = socket.socketpair()
+    _th59 = threading.Thread(target=_dm57.client_thread, args=(_hub59, _s1_59),
+                             daemon=True)
+    _th59.start()
+    _s2_59.sendall(b'ping\n')                  # 未认证
+    _s2_59.sendall(b'auth:wrong\nping\n')      # 错 token
+    _s2_59.sendall(b'auth:tok-abc\nping\n')    # 正确
+    _s2_59.close()
+    _th59.join(5)
+    check('59a 未认证/错 token 被拒，正确 auth 后放行',
+          _hub59.pending == ['ping']
+          and sum(1 for e in _ev59 if u'未认证' in e.get('msg', '')) == 2
+          and sum(1 for e in _ev59 if u'认证失败' in e.get('msg', '')) == 1,
+          'pending=%r ev=%r' % (_hub59.pending,
+                                [e.get('msg', '')[:30] for e in _ev59]))
+
+    _hub59b = _dm57.Hub(make_worker(FakeInstrument(), tmp), token='tok-abc',
+                        require_token=False)
+    _ev59b = []
+    _hub59b.emit = _ev59b.append
+    _hub59b.add_client = lambda *a: None
+    _hub59b.drop_client = lambda *a: None
+    _hub59b.request_shutdown = lambda: None
+    _s1_59b, _s2_59b = socket.socketpair()
+    _th59b = threading.Thread(target=_dm57.client_thread, args=(_hub59b, _s1_59b),
+                              daemon=True)
+    _th59b.start()
+    _s2_59b.sendall(b'ping\n')
+    _s2_59b.close()
+    _th59b.join(5)
+    check('59b 默认不强制 → 旧脚本不带 auth 仍可用',
+          _hub59b.pending == ['ping'], repr(_hub59b.pending))
+
+    _lk59 = _lk_sbx
+    _old_sess59 = _lk59.SESSION
+    _lk59.SESSION = os.path.join(tmp, '.spectro_session.json')
+    try:
+        with io.open(_lk59.SESSION, 'w', encoding='utf-8') as f:
+            json.dump({'token': 't', 'require_token': True}, f)
+        _s59 = _lk59.read_session()
+        check('59c 会话凭据可读（token/强制开关）',
+              _s59 and _s59.get('token') == 't'
+              and _s59.get('require_token') is True, str(_s59))
+    finally:
+        _lk59.SESSION = _old_sess59
+
+    _c59 = io.open(os.path.join(BASE, 'py32', 'sp_client.py'), encoding='utf-8').read()
+    _d59 = io.open(os.path.join(BASE, 'py32', 'sp_daemon_stop.py'),
+                   encoding='utf-8').read()
+    check('59d 客户端与停止脚本都会先发 auth',
+          'auth:' in _c59 and 'auth:' in _d59)
 
     print()
     print('=' * 64)

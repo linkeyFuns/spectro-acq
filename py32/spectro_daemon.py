@@ -18,8 +18,10 @@
 """
 import argparse
 import datetime
+import hmac
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -49,11 +51,38 @@ MAX_CMD_LEN = 4096        # 现有最长命令（含参数）不到 500 字符
 MAX_PENDING = 200         # 待执行命令上限（防单客户端刷屏把队列撑爆）
 
 
+def _write_session(token, port, require):
+    """写会话凭据（token/pid/port）→ True/False。token 本身不写日志。"""
+    d = {'token': token, 'pid': os.getpid(), 'port': int(port),
+         'require_token': bool(require),
+         'started': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+    try:
+        tmp = sp_lock.SESSION + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(d, f, ensure_ascii=False)
+        os.replace(tmp, sp_lock.SESSION)
+        return True
+    except OSError:
+        return False
+
+
+def _remove_session(token):
+    """退出时只删**自己的**会话文件（不误删新 daemon 的）。"""
+    try:
+        d = sp_lock.read_session()
+        if d and d.get('token') == token:
+            os.remove(sp_lock.SESSION)
+    except OSError:
+        pass
+
+
 class Hub:
     """事件广播 + 命令执行"""
 
-    def __init__(self, w):
+    def __init__(self, w, token='', require_token=False):
         self.w = w
+        self.token = token or ''
+        self.require_token = bool(require_token) and bool(self.token)
         self.clients = []              # [sock, ...]
         self.lock = threading.Lock()
         self.q_lock = threading.Lock()      # ★ P1：pending 的"检查 + 追加"必须原子
@@ -266,6 +295,9 @@ class Hub:
 def client_thread(hub, conn):
     f = conn.makefile('r', encoding='utf-8', errors='replace')
     hub.add_client(conn, f)
+    # ★ 2026-10-24（P3）：token 认证。客户端可先发一行 `auth:<token>`；
+    #   默认**不强制**（兼容旧脚本），设 SPECTRO_REQUIRE_TOKEN=1 后未认证命令一律拒绝。
+    authed = not hub.require_token
     try:
         while True:
             # ★ 2026-10-24（P1）：单行长度上限。超长行**整行丢弃**，不做截断后
@@ -282,6 +314,21 @@ def client_thread(hub, conn):
                 continue
             cmd = raw.strip()
             if not cmd:
+                continue
+            if cmd.startswith('auth:'):
+                # ★ 非强制模式：忽略 auth 行（保持放行）—— 否则旧 daemon 的残留
+                #   token 或写错的 token 会把本来不需要认证的客户端挡在外面。
+                if hub.require_token:
+                    _tok = cmd[5:].strip()
+                    authed = bool(_tok) and bool(hub.token) and hmac.compare_digest(
+                        _tok, hub.token)
+                    if not authed:
+                        hub.emit({'t': 'issue',
+                                  'msg': '客户端认证失败（token 不匹配）'})
+                continue
+            if not authed:
+                hub.emit({'t': 'issue',
+                          'msg': '客户端未认证 → 命令已拒绝：%s' % cmd[:40]})
                 continue
             if cmd in ('quit', 'exit'):
                 break                      # 客户端主动断开（服务继续运行）
@@ -350,7 +397,11 @@ def main():
         print('日志清理：删除 %d 个超过 %d 天的旧日志（保留 %d 个）'
               % (_del, sp_log.KEEP_DAYS, _kept), flush=True)
 
-    hub = Hub(sw.Worker())
+    # ★ 2026-10-24（P3）：会话 token（每次启动新生成）。强制开关默认**关**
+    #   （设 SPECTRO_REQUIRE_TOKEN=1 才强制），避免旧脚本/外部客户端连不上。
+    _token = secrets.token_hex(16)
+    _require = os.environ.get('SPECTRO_REQUIRE_TOKEN') == '1'
+    hub = Hub(sw.Worker(), token=_token, require_token=_require)
     sw.emit = hub.emit        # worker 内部所有事件改为广播给客户端
     w = hub.w
 
@@ -383,6 +434,16 @@ def main():
         time.sleep(3)
         sys.exit(4)
     srv.listen(8)
+
+    # ★ 2026-10-24（P3）：把会话凭据写下来（GUI/客户端连上后先发 auth）。
+    #   token 本身**不进日志**；这里只说强制开关状态。
+    if _write_session(_token, args.port, _require):
+        hub.emit({'t': 'log', 'msg': '会话 token 已生成（强制认证=%s）'
+                                     % ('开' if _require else '关')})
+    else:
+        hub.emit({'t': 'issue',
+                  'msg': '会话凭据写盘失败 —— 客户端无法自动认证；'
+                         '若开了强制认证会连不上'})
 
     hub.emit({'t': 'ready'})
     hub.emit({'t': 'log', 'msg': '常驻服务启动：%s 端口 %d（心跳 %d 秒）'
@@ -435,6 +496,7 @@ def main():
         pass
     finally:
         hub.emit({'t': 'log', 'msg': '服务退出：归零高压并释放连接'})
+        _remove_session(_token)
         try:
             w.quit()
         except Exception:

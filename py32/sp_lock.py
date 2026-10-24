@@ -17,6 +17,20 @@ import sys
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCK = os.path.join(BASE, '.spectro_lock.json')
+# ★ 2026-10-24（P3）：daemon 每次启动写一份会话凭据（token/pid/port）。
+#   客户端连上后先发 `auth:<token>`；是否**强制**认证由 daemon 的
+#   SPECTRO_REQUIRE_TOKEN=1 决定（默认不强制，保持旧脚本兼容）。
+SESSION = os.path.join(BASE, '.spectro_session.json')
+
+
+def read_session():
+    """读 daemon 写下的会话凭据 → dict 或 None（没有/损坏都当没有）。"""
+    try:
+        with open(SESSION, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
 
 
 def lock_path(name=None):

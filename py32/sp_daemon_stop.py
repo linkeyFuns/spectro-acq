@@ -177,6 +177,15 @@ def main():
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(5)
         s.connect((HOST, PORT))
+        # ★ 2026-10-24（P3）：若开了强制认证，shutdown 前必须先 auth。
+        try:
+            with open(os.path.join(BASE, '.spectro_session.json'),
+                      'r', encoding='utf-8') as _sf:
+                _sess_stop = json.load(_sf)
+        except (OSError, ValueError):
+            _sess_stop = None
+        if _sess_stop and _sess_stop.get('token'):
+            s.sendall(('auth:%s\n' % _sess_stop['token']).encode('utf-8'))
         s.sendall(b'shutdown\n')
         s.settimeout(1.0)
         try:

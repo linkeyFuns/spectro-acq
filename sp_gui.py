@@ -5088,6 +5088,15 @@ class App:
                 '看到"常驻服务启动"后再打开本程序。')
             return
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        # ★ 2026-10-24（P3）：daemon 写了会话凭据就先发 `auth:<token>`。
+        #   默认不强制（旧脚本兼容）；开了强制认证才必须。发送失败不拦连接 ——
+        #   旧 daemon 不认 auth 也只是多一行"未知命令"，不影响后续命令。
+        try:
+            _sess_auth = sp_lock.read_session() if sp_lock else None
+            if _sess_auth and _sess_auth.get('token'):
+                self.sock.sendall(('auth:%s\n' % _sess_auth['token']).encode('utf-8'))
+        except Exception:
+            pass
         # ★ 2026-10-08：连接成功要把"失联"状态清干净，并留住接收线程句柄
         #   （_drain 靠它做兜底存活探测，见 _disconnected）。
         self._sock_lost = False
