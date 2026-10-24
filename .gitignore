@@ -80,3 +80,23 @@ __pycache__/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# ---- 一次性分析/截图产物（2026-10-24 P3）----
+#   _tmp_merge 只入库「手册分块 00~03 + 拼装脚本」；其余 txt/png/pages 和
+#   一次性分析 py 都是每次运行的检查输出或临时脚本，不入库 ——
+#   否则 git status 永远挂着几十条噪声，真正的改动反而看不见。
+/.qoder-credits/
+/gui_prefs.json
+/.spectro_session.json
+/_tmp_merge/*.txt
+/_tmp_merge/*.png
+/_tmp_merge/pages/
+/_tmp_merge/*.py
+!/_tmp_merge/assemble.py
+!/_tmp_merge/build_html.py
+!/_tmp_merge/figures.py
+!/_tmp_merge/merge_parts.py
+!/_tmp_merge/prefix_spec.py
+!/_tmp_merge/resync_blocks.py
+/*_summary.txt
+/*_summary.csv

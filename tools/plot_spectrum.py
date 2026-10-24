@@ -56,6 +56,19 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), 'py32'))
 import sp_paths  # noqa: E402
 
+
+def latest_spectrum(folder=None):
+    """目录里最新的一份主数据谱线（按 mtime，不按文件名）。
+
+    ★ 2026-10-24（P3）：以前按文件名字典序取最后一个 —— 文件名以
+      `spectrum_<start>-<stop>nm...` 开头，字典序大的是"起始波长更大"，
+      不是"更晚"：600-700 的旧文件会压过 200-800 的新文件。
+    """
+    d = folder or SNAP_DIR
+    cands = [c for c in glob.glob(os.path.join(d, 'spectrum_*.csv'))
+             if not sp_paths.is_derived(c)]
+    return max(cands, key=os.path.getmtime) if cands else None
+
 # ============================================================================
 #  学术排版（2026-10-19 起改 Nature 取向，fun 要求"Arial + Nature 作图规范"）
 #
@@ -415,12 +428,10 @@ def main():
 
     path = args.csv
     if args.latest or not path:
-        cands = sorted(glob.glob(os.path.join(SNAP_DIR, 'spectrum_*.csv')))
-        cands = [c for c in cands if not sp_paths.is_derived(c)]
-        if not cands:
+        path = latest_spectrum()
+        if not path:
             print('[x] 没找到 spectrum_*.csv（在 %s）' % SNAP_DIR)
             return 1
-        path = cands[-1]
         print('自动选择: %s' % path)
 
     if not os.path.exists(path):
@@ -477,7 +488,7 @@ def main():
         if args.log:
             lo = np.where(lo > 0, lo, np.nan)      # 对数轴下界不能 ≤0
         ax1.fill_between(wls, lo, hi, color='#1f6feb', alpha=0.28,
-                         lw=0, zorder=1, label=r'$\pm 1\sigma$（计数统计）')
+                         lw=0, zorder=1, label=u'±1σ（计数统计）')
     if peak_ok:
         ax1.axvline(peak_nm, color='#d1242f', ls='--', lw=1, alpha=0.7)
         ax1.plot([peak_nm], [peak_v], 'v', color='#d1242f', ms=8, zorder=5)
@@ -493,7 +504,10 @@ def main():
                      ha='left' if _right else 'right',
                      arrowprops=dict(arrowstyle='->', color='#d1242f', lw=0.8,
                                      shrinkA=0, shrinkB=2))
-    ax1.set_ylabel(u'计数率 (counts s$^{-1}$)')
+    # ★ 2026-10-24（P3）：**含 $...$ 的字符串里中文会缺字形** —— matplotlib 把
+    #   整条带数学定界符的文本交给数学字体（DejaVu），CJK 不在其中，图上是方框。
+    #   这些标签改用 Unicode 符号（± σ λ），走 font.family 的中文回退，0 警告。
+    ax1.set_ylabel(u'计数率 (counts/s)')
     if args.log:
         ax1.set_yscale('log')
     ax1.legend(frameon=False, loc='best')
@@ -509,7 +523,7 @@ def main():
 
     # ---- 下联：单 bin 峰值 ----
     ax2.plot(wls, pk, '-', lw=1.3, color='#8250df')
-    ax2.set_xlabel(u'波长 $\\lambda$ (nm)')
+    ax2.set_xlabel(u'波长 λ (nm)')
     ax2.set_ylabel(u'单 bin 峰值 (counts)')
     if args.log:
         ax2.set_yscale('log')
