@@ -59,6 +59,10 @@ def main():
                               # （用 makefile + 永久阻塞的读，会在读完响应后一直挂住）
 
     _buf = bytearray()
+    # ★ 2026-10-24（P1）：单行缓冲上限。服务端若被替换成一个"只发数据不发换行"
+    #   的对端，旧实现会把内存吃光。1 MB 远超正常事件（最长的是 1024 bin 数值，
+    #   实际按行分开，单行 < 10 KB）。
+    _MAX_BUF = 1 << 20
 
     def read_line():
         """返回一行（不含换行）；'' 表示这 0.5 秒没有数据；None 表示连接已关闭。"""
@@ -83,6 +87,9 @@ def main():
             if not chunk:
                 return None
             _buf.extend(chunk)
+            if len(_buf) > _MAX_BUF:
+                print('✗ 服务端输出超过 1 MB 仍没有换行 → 协议异常，断开')
+                return None
 
     cmd = ' '.join(args.cmd)
     # ★ 2026-10-24（P0）：协议一行一条命令 —— 带换行会被拆成两条，

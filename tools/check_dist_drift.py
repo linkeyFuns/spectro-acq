@@ -153,9 +153,16 @@ def main():
         return 1
 
     listed = read_manifest(man)
+    # ★ 2026-10-24（P1）：二进制清单（python.exe / *.pyd / *.dll）。
+    #   它们没有开发版对照，只能查"包内文件是否与构建时一致"—— 防的是
+    #   发布后被人替换 DLL/pyd 而无人察觉。
+    _bin_man = os.path.join(PKG, 'BINARY_MANIFEST.sha256')
+    bin_listed = read_manifest(_bin_man) if os.path.isfile(_bin_man) else {}
     ver, commit = read_build_info(os.path.join(PKG, 'BUILD_INFO.txt'))
     print(u'  版本     : %s   （git %s）' % (ver, commit))
     print(u'  清单源码 : %d 个 .py' % len(listed))
+    print(u'  清单二进制: %d 个 .exe/.dll/.pyd%s'
+          % (len(bin_listed), u'' if bin_listed else u'（★ 缺清单，无法核对）'))
     print(u'  比对基准 : %s' % (u'包内文件 + 开发版源码' if MODE == 'dev'
                                 else u'包内文件自身'))
     print()
@@ -168,6 +175,15 @@ def main():
             pkg_missing.append(rel)
         elif sha256(p) != expect.lower():
             pkg_changed.append(rel)
+
+    # ---- ①b 包内二进制 vs 二进制清单 ----
+    bin_changed, bin_missing = [], []
+    for rel, expect in bin_listed.items():
+        p = pkg_path(rel)
+        if not os.path.isfile(p):
+            bin_missing.append(rel)
+        elif sha256(p) != expect.lower():
+            bin_changed.append(rel)
 
     # ---- ② 开发版源码 vs 清单：抓「源码改了但没重新打包」----
     src_changed, src_missing = [], []
@@ -188,7 +204,8 @@ def main():
                 leaked.append(name)
 
     bad = (len(pkg_changed) + len(pkg_missing) + len(src_changed)
-           + len(src_missing) + len(leaked))
+           + len(src_missing) + len(leaked)
+           + len(bin_changed) + len(bin_missing) + (0 if bin_listed else 1))
 
     if pkg_changed:
         print(u'✗ 包内文件与构建清单不符（%d 个）—— 包被手改过，或打进去的就是旧版：'
@@ -200,6 +217,24 @@ def main():
     if pkg_missing:
         print(u'✗ 清单列了、包里却没有（%d 个）：' % len(pkg_missing))
         for r in sorted(pkg_missing):
+            print(u'    %s' % r)
+        print()
+
+    if not bin_listed:
+        print(u'✗ 包里没有 BINARY_MANIFEST.sha256 —— DLL/pyd/exe 是否被替换无法核对。')
+        print(u'   回开发机重新打包：py32\\python.exe tools\\build_dist.py')
+        print()
+
+    if bin_changed:
+        print(u'✗ 包内二进制与构建清单不符（%d 个）—— 被替换过，或打进去的就是旧版：'
+              % len(bin_changed))
+        for r in sorted(bin_changed):
+            print(u'    %s' % r)
+        print()
+
+    if bin_missing:
+        print(u'✗ 二进制清单列了、包里却没有（%d 个）：' % len(bin_missing))
+        for r in sorted(bin_missing):
             print(u'    %s' % r)
         print()
 
@@ -234,11 +269,12 @@ def main():
 
     if bad == 0:
         if MODE == 'dev':
-            print(u'✅ 发布包与开发版完全一致（%d 个源码文件逐一核对）' % len(listed))
+            print(u'✅ 发布包与开发版完全一致（%d 个源码文件 + %d 个二进制逐一核对）'
+                  % (len(listed), len(bin_listed)))
             print(u'   版本 %s（git %s）可以直接交付。' % (ver, commit))
         else:
-            print(u'✅ 包内 %d 个源码文件与构建清单一致，没有被动过手脚。'
-                  % len(listed))
+            print(u'✅ 包内 %d 个源码文件 + %d 个二进制与构建清单一致，没有被动过手脚。'
+                  % (len(listed), len(bin_listed)))
             print(u'   版本 %s（git %s）。' % (ver, commit))
         return 0
 

@@ -132,7 +132,11 @@ def acquire(owner, name=None):
     h = holder(name)
     if h:
         return False, h
-    info = {'pid': os.getpid(), 'owner': owner, 'ppid': os.getppid()}
+    info = {'pid': os.getpid(), 'owner': owner, 'ppid': os.getppid(),
+            # ★ 2026-10-24（P1）：记录"是哪个可执行文件持的锁"。停止脚本强杀前
+            #   据此核对 PID 身份 —— Windows 会复用 PID，旧锁残留时盲杀会打到
+            #   无关进程（曾经可能杀掉 LabVIEW / 资源管理器）。
+            'exe': sys.executable}
     path = lock_path(name)
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)

@@ -42,6 +42,12 @@ KEEPALIVE_S = 20          # 心跳间隔：20 秒（2026-10-22 从 60 降下来 
                           # 实测代价 = 每 20 s 一次毫秒级查询，采集期间整轮让路）
 IDLE_HV_OFF_S = 8         # 无客户端后多久把高压归零
 
+# ★ 2026-10-24（P1）：本机命令通道的硬上界。
+#   `for line in makefile` 不限单行长度 ⇒ 一个客户端发一行 1 GB 的"命令"就能
+#   把 daemon 内存撑爆（仪器服务一死，高压就没人看管了）。
+MAX_CMD_LEN = 4096        # 现有最长命令（含参数）不到 500 字符
+MAX_PENDING = 200         # 待执行命令上限（防单客户端刷屏把队列撑爆）
+
 
 class Hub:
     """事件广播 + 命令执行"""
@@ -50,6 +56,7 @@ class Hub:
         self.w = w
         self.clients = []              # [sock, ...]
         self.lock = threading.Lock()
+        self.q_lock = threading.Lock()      # ★ P1：pending 的"检查 + 追加"必须原子
         self.cmd_q = threading.Semaphore(0)
         self.pending = []
         self.last_client_gone = None
@@ -166,13 +173,25 @@ class Hub:
 
     # ---- 命令队列（唯一执行线程，保证串行） ----
     def push(self, cmd):
-        self.pending.append(cmd)
-        self.cmd_q.release()
+        # ★ 2026-10-24（P1）：队列有上限。客户端连刷命令时，参数是**串行**
+        #   执行的 —— 无限排队等于把后面的操作拖到几小时后，而且占内存。
+        with self.q_lock:
+            if len(self.pending) >= MAX_PENDING:
+                dropped = True
+            else:
+                self.pending.append(cmd)
+                self.cmd_q.release()
+                dropped = False
+        if dropped:
+            self.emit({'t': 'issue',
+                       'msg': '命令队列已满（%d 条）→ 丢弃：%s'
+                              % (MAX_PENDING, cmd[:60])})
 
     def runner(self):
         while True:
             self.cmd_q.acquire()
-            cmd = self.pending.pop(0)
+            with self.q_lock:
+                cmd = self.pending.pop(0)
             try:
                 if cmd == 'ping':
                     self.emit({'t': 'log', 'msg': 'pong'})
@@ -248,8 +267,20 @@ def client_thread(hub, conn):
     f = conn.makefile('r', encoding='utf-8', errors='replace')
     hub.add_client(conn, f)
     try:
-        for line in f:
-            cmd = line.strip()
+        while True:
+            # ★ 2026-10-24（P1）：单行长度上限。超长行**整行丢弃**，不做截断后
+            #   执行 —— 截断可能把一条恶意命令变成一条合法命令。
+            raw = f.readline(MAX_CMD_LEN + 1)
+            if not raw:
+                break
+            if len(raw) > MAX_CMD_LEN:
+                hub.emit({'t': 'issue',
+                          'msg': '客户端命令超过 %d 字符 → 已丢弃（本连接继续）'
+                                 % MAX_CMD_LEN})
+                while raw and not raw.endswith('\n'):
+                    raw = f.readline(MAX_CMD_LEN + 1)
+                continue
+            cmd = raw.strip()
             if not cmd:
                 continue
             if cmd in ('quit', 'exit'):

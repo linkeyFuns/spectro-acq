@@ -853,6 +853,21 @@ def write_build_info():
             entries.append((rel, _sha256(full)))
     entries.sort()
 
+    # ★ 2026-10-24（P1）：二进制清单。源码清单只管 .py —— 而 py32\ 下的
+    #   python.exe / *.pyd / *.dll 与 dll\ 下的厂商 DLL 是**整包拷贝**进来的，
+    #   以前被替换也照样报"一致"。这里把可执行/可加载文件的 SHA256 也钉住，
+    #   check_dist_drift 会逐条复核（这类文件没有开发版对照，只查"包内是否被换过"）。
+    BIN_EXT = ('.exe', '.dll', '.pyd')
+    bin_entries = []
+    for root, dirs, files in os.walk(DIST):
+        for fn in sorted(files):
+            if os.path.splitext(fn)[1].lower() not in BIN_EXT:
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, DIST).replace('\\', '/')
+            bin_entries.append((rel, _sha256(full)))
+    bin_entries.sort()
+
     body = [
         u'HiPIMS 光谱采集系统 —— 构建凭据',
         u'=' * 46,
@@ -869,6 +884,8 @@ def write_build_info():
         u'列出多出来的、少了的、内容不一致的，并给出结论。',
         u'',
         u'源码清单（SHA256）见同目录 MANIFEST.sha256，共 %d 个 .py' % len(entries),
+        u'二进制清单（SHA256）见同目录 BINARY_MANIFEST.sha256，'
+        u'共 %d 个 .exe/.dll/.pyd' % len(bin_entries),
     ]
     with io.open(os.path.join(DIST, 'BUILD_INFO.txt'), 'w',
                  encoding='utf-8', newline='\r\n') as f:
@@ -879,9 +896,15 @@ def write_build_info():
         for rel, dig in entries:
             f.write(u'%s  %s\n' % (dig, rel))
 
-    print('  + BUILD_INFO.txt  版本 %s / 提交 %s / 源码 %d 个'
-          % (ver, short, len(entries)))
+    with io.open(os.path.join(DIST, 'BINARY_MANIFEST.sha256'), 'w',
+                 encoding='utf-8', newline='\r\n') as f:
+        for rel, dig in bin_entries:
+            f.write(u'%s  %s\n' % (dig, rel))
+
+    print('  + BUILD_INFO.txt  版本 %s / 提交 %s / 源码 %d 个 / 二进制 %d 个'
+          % (ver, short, len(entries), len(bin_entries)))
     print('  + MANIFEST.sha256')
+    print('  + BINARY_MANIFEST.sha256')
     return ver, short, len(entries)
 
 

@@ -18,10 +18,12 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import inspect
 import tempfile
+import threading
 import time
 import types
 
@@ -34,6 +36,8 @@ import sp_worker  # noqa: E402
 import sp_log     # noqa: E402  统一日志落盘（用例 30）
 import sp_optics  # noqa: E402  人工登记项（出口缝刻度 + 采集模式，用例 29 / 34）
 import sp_paths   # noqa: E402  命名规范/派生件白名单（用例 1/2/15/27 定位文件用）
+import sp_peaks   # noqa: E402  谱线指标（用例 57 NaN 网关）
+import wl_cal     # noqa: E402  波长标定表（用例 57 NaN 网关）
 
 FAILS = []
 
@@ -6187,6 +6191,119 @@ def main():
             os.remove(_lp56)
         except OSError:
             pass
+
+    # ================================================================
+    # 用例 57（2026-10-24 P1）：基线留底/标可疑、NaN 网关、停止身份、daemon 边界
+    # ================================================================
+    print('[57] P1 加固：基线 .bak/标可疑 + NaN 网关 + 停止身份 + daemon 行长/队列')
+
+    # 57a 暗本底覆盖前留 .bak；HV 不可信时标 hv_ok=false
+    _bp57 = os.path.join(sp_worker.BASE, '暗本底基线.json')
+    with io.open(_bp57, 'w', encoding='utf-8') as f:
+        json.dump({'mean': 100.0, 'std': 5.0, 'cv': 5.0, 'n': 3,
+                   'ts': '2026-01-01 00:00:00', 'cond': {}}, f)
+    _f57 = FakeInstrument()
+    _f57.aux2 = 0.0                     # ← 模拟"没加高压"（_hv_preflight 判不可信）
+    _w57 = make_worker(_f57, tmp)
+    _ev57 = []
+    sp_worker.emit = _ev57.append
+    _w57.do_darkbase(n=3)
+    _d57 = json.load(io.open(_bp57, encoding='utf-8'))
+    check('57a 高压不可信时基线标 hv_ok=false', _d57.get('hv_ok') is False,
+          'hv_ok=%r' % (_d57.get('hv_ok'),))
+    _bak57 = _bp57 + '.bak'
+    check('57a 覆盖前留了上一版 .bak（旧 mean=100 还在）',
+          os.path.isfile(_bak57)
+          and abs(float(json.load(io.open(_bak57, encoding='utf-8'))['mean']) - 100.0) < 1e-9)
+    check('57a 基线收尾有"高压"提醒',
+          any(e.get('t') == 'issue' and u'高压' in e.get('msg', '') for e in _ev57),
+          str([e.get('msg', '')[:40] for e in _ev57 if e.get('t') == 'issue'][:1]))
+
+    # 57a2 扫描启动时对"标了 hv_ok=false 的基线"点名提醒（只提醒不拦）
+    _ev57b = []
+    sp_worker.emit = _ev57b.append
+    _w57b = make_worker(FakeInstrument(), tmp)
+    _w57b.do_scan({'start': 500, 'stop': 500.1, 'step': 0.1, 'nrec': 1,
+                   'bg_sub': 'fixed'})
+    check('57a2 用"高压不可信"的基线 → 扫描启动点名提醒（不拦）',
+          any(e.get('t') == 'issue' and u'高压不可信' in e.get('msg', '')
+              for e in _ev57b),
+          str([e.get('msg', '')[:50] for e in _ev57b if e.get('t') == 'issue'][:2]))
+
+    # 57b NaN/Inf 网关
+    _ok57, _v57, _m57 = sp_optics.set_hv_manual('nan')
+    check('57b 登记高压 nan → 拒绝', _ok57 is False and _v57 is None, _m57)
+    _fok57, _fv57, _fm57 = sp_optics.filter_validate('nan')
+    check('57b 滤光片 nan → 返回 (False, None)，不抛异常',
+          _fok57 is False and _fv57 is None, _fm57)
+
+    # ⚠ 用例 44 会把 WLCAL_FILE 还原成真路径 ⇒ 这里必须自己再指一次 tmp
+    _wlc57 = os.path.join(tmp, 'wlcal57.json')
+    wl_cal.WLCAL_FILE = _wlc57
+    with io.open(_wlc57, 'w', encoding='utf-8') as f:
+        json.dump({'enabled': True, 'auto_update': True,
+                   'grating1': [[253.65, 0.0], [365.0, float('nan')],
+                                [546.07, 0.05]],
+                   'grating2': [[576.96, 0.09]]}, f)
+    _wld57 = wl_cal.load()
+    _dl57 = wl_cal.delta_for(253.65)
+    check('57b 标定表里的 NaN 点被剔除（不污染整段插值）',
+          len(_wld57['grating1']) == 2 and 0.0 <= _dl57 < 1.0,
+          'pts=%d delta=%r bad=%r'
+          % (len(_wld57['grating1']), _dl57, wl_cal.LAST_LOAD_BAD))
+
+    _lm57 = sp_peaks.line_metrics([500.0, 500.1, 500.2, 500.3, 500.4],
+                                  [10.0, float('nan'), 30.0, 12.0, 10.0],
+                                  bg=0.0)
+    check('57b 谱线指标遇 NaN → 判不可计算（不输出 nan FWHM）',
+          _lm57.get('fwhm_nm') is None and _lm57.get('detected') is False
+          and any(u'NaN' in i for i in _lm57.get('issues', [])),
+          str(_lm57.get('issues')))
+
+    # 57c 停止脚本：强杀前核对 PID 身份
+    import sp_daemon_stop as _stop57
+    _img57 = _stop57.process_image(os.getpid())
+    check('57c 能查到当前进程的映像路径',
+          bool(_img57) and os.path.basename(_img57).lower().startswith('python'),
+          str(_img57))
+    check('57c 映像不符（notepad）→ 拒绝强杀',
+          _stop57.kill_target_ok(os.getpid(), r'C:\Windows\notepad.exe') is False)
+    check('57c 映像一致（本解释器）→ 允许',
+          _stop57.kill_target_ok(os.getpid(), sys.executable) is True)
+
+    # 57d daemon：单行长度上限 + 待执行队列上限
+    import spectro_daemon as _dm57
+    _hub57 = _dm57.Hub(make_worker(FakeInstrument(), tmp))
+    _ev57d = []
+    _hub57.emit = _ev57d.append
+    _hub57.add_client = lambda *a: None
+    _hub57.drop_client = lambda *a: None
+    _hub57.request_shutdown = lambda: None
+    _s1_57, _s2_57 = socket.socketpair()
+    _th57 = threading.Thread(target=_dm57.client_thread, args=(_hub57, _s1_57),
+                             daemon=True)
+    _th57.start()
+    _s2_57.sendall(b'ping\n')
+    _s2_57.sendall(b'x' * (_dm57.MAX_CMD_LEN + 50) + b'\n')
+    _s2_57.sendall(b'hv:0\n')
+    _s2_57.close()
+    _th57.join(5)
+    check('57d 超长命令被整行丢弃，前后正常命令照常入队',
+          _hub57.pending == ['ping', 'hv:0'],
+          repr(_hub57.pending))
+    check('57d 丢弃超长行时明确报 issue',
+          any(u'超过' in e.get('msg', '') for e in _ev57d),
+          str([e.get('msg', '')[:40] for e in _ev57d][:2]))
+
+    _hub57b = _dm57.Hub(make_worker(FakeInstrument(), tmp))
+    _ev57e = []
+    _hub57b.emit = _ev57e.append
+    for _i57 in range(_dm57.MAX_PENDING + 5):
+        _hub57b.push('ping')
+    check('57d 待执行队列到上限后拒绝继续排队',
+          len(_hub57b.pending) == _dm57.MAX_PENDING
+          and any(u'队列已满' in e.get('msg', '') for e in _ev57e),
+          'pending=%d' % len(_hub57b.pending))
 
     print()
     print('=' * 64)

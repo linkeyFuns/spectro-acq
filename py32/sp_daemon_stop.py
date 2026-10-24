@@ -62,7 +62,50 @@ def pid_alive(pid):
     return True
 
 
-def kill_pid(pid):
+def process_image(pid):
+    """PID → 可执行文件完整路径；查不到返回 None。"""
+    k = ctypes.WinDLL('kernel32.dll')
+    k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    k.OpenProcess.restype = w.HANDLE
+    k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR,
+                                             ctypes.POINTER(w.DWORD)]
+    k.QueryFullProcessImageNameW.restype = w.BOOL
+    k.CloseHandle.argtypes = [w.HANDLE]
+    h = k.OpenProcess(0x1000, False, pid)      # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        n = w.DWORD(len(buf))
+        if k.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)):
+            return buf.value
+        return None
+    finally:
+        k.CloseHandle(h)
+
+
+def kill_target_ok(pid, expected_exe):
+    """杀之前确认 PID 身份（Windows 会复用 PID）→ True/False。
+
+    有锁里记的 exe ⇒ 必须**完整路径一致**；
+    老锁没有 exe ⇒ 退一步只接受 python*.exe（绝不杀 explorer / LabVIEW）；
+    查不到映像 ⇒ 拒绝（宁可让用户去任务管理器，也不盲杀）。
+    """
+    img = process_image(pid)
+    if not img:
+        return False
+    if expected_exe:
+        return (os.path.normcase(os.path.abspath(img))
+                == os.path.normcase(os.path.abspath(str(expected_exe))))
+    return os.path.basename(img).lower().startswith('python')
+
+
+def kill_pid(pid, expected_exe=None):
+    # ★ 2026-10-24（P1）：强杀前先核对身份，不再盲杀锁文件里的 PID。
+    if not kill_target_ok(pid, expected_exe):
+        out('  ✗ 拒绝强杀：pid=%s 的映像与锁记录不一致（PID 可能已被系统复用）。'
+            '请用任务管理器确认后再手动结束。' % pid)
+        return False
     k = ctypes.WinDLL('kernel32.dll')
     k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
     k.OpenProcess.restype = w.HANDLE
@@ -88,6 +131,7 @@ def main():
     lock = read_lock()
     pid = lock.get('pid') if lock else None
     owner = lock.get('owner') if lock else None
+    _exe = lock.get('exe') if lock else None
 
     out('=' * 58)
     alive_port = port_alive()
@@ -108,7 +152,7 @@ def main():
 
     if args.force:
         out('  --force：跳过优雅停止，直接强杀 pid=%s' % pid)
-        if pid and kill_pid(pid):
+        if pid and kill_pid(pid, _exe):
             out('  已强杀。')
             out('  ⚠ 若之前挂着高压，可能未归零 —— 下次连上后请先「一键自检」确认。')
         try:
@@ -120,7 +164,7 @@ def main():
     # ---- 优雅停止 ----
     if not alive_port:
         out('  端口无响应，但进程还在 → 直接强杀 pid=%s' % pid)
-        if pid and kill_pid(pid):
+        if pid and kill_pid(pid, _exe):
             out('  已强杀。')
         try:
             os.remove(LOCK)
@@ -146,7 +190,7 @@ def main():
             pass
     except OSError as e:
         out('  发送停止请求失败：%r → 改用强杀' % e)
-        if pid and kill_pid(pid):
+        if pid and kill_pid(pid, _exe):
             out('  已强杀 pid=%s' % pid)
         try:
             os.remove(LOCK)
@@ -184,7 +228,7 @@ def main():
         # 锁已经没了 ⇒ 仪器其实已经交出来（见上面循环里的顺序说明），
         # 只是进程还没退干净。这时强杀的危害小，但不要说"高压可能未归零"吓人。
         out('  （但锁已释放 → 仪器连接已交出；归零动作已执行，仍请以面板表头为准）')
-    if pid and kill_pid(pid):
+    if pid and kill_pid(pid, _exe):
         out('  已强杀 pid=%s' % pid)
         out('  ⚠ 高压可能未归零 —— 下次连上后请先「一键自检」确认。')
     else:
