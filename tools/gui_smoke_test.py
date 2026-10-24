@@ -3692,7 +3692,79 @@ def main():
     app.scan_state.highlight = None
     app._curve_redraw('scan')
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok
+    # ---- 19) rc51：框选放大 ----
+    print('\n19) rc51：曲线框选放大（横轴缩放 / 纵轴自适应 / 复位）…')
+    _p8_ok = True
+
+    def chk19(good, what):
+        nonlocal _p8_ok
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _p8_ok &= good
+
+    class _E19:
+        def __init__(self, x, y):
+            self.x, self.y = x, y
+
+    app.scan_state.view = None
+    app._curve_title_update('scan')
+    app._curve_redraw('scan')
+    root.update_idletasks()
+    _L19 = app._curve_layout(src='scan')
+    _x19a = int(round(_L19['sx'](415.0)))
+    _x19b = int(round(_L19['sx'](455.0)))
+    _y19 = int((_L19['y0'] + _L19['y1']) // 2)
+
+    app._zoom_press(_E19(_x19a, _y19), 'scan')
+    app._zoom_drag(_E19(_x19b, _y19), 'scan')
+    _rects19 = [i for i in app.curve_canvas.find_all()
+                if app.curve_canvas.type(i) == 'rectangle']
+    chk19(len(_rects19) >= 1, '拖动时出现框选竖带（%d 个）' % len(_rects19))
+    app._zoom_release(_E19(_x19b, _y19), 'scan')
+    _v19 = app.scan_state.view
+    chk19(_v19 is not None and abs(_v19[0] - 415.0) < 1.0
+          and abs(_v19[1] - 455.0) < 1.0,
+          '松开后视野 ≈ 415–455 nm（%r）' % (_v19,))
+    chk19(u'双击复位' in app.curve_box.cget('text'),
+          '曲线标题写明放大范围与复位方式（%s）'
+          % app.curve_box.cget('text').strip())
+    _L19b = app._curve_layout(src='scan')
+    chk19(abs(_L19b['nm0'] - 415.0) < 1.0
+          and abs(_L19b['nm1'] - 455.0) < 1.0
+          and 2 <= len(_L19b['pts']) < len(app.scan_state.pts),
+          '几何只含视野内点（%d / %d）'
+          % (len(_L19b['pts']), len(app.scan_state.pts)))
+    chk19(_L19b['vtop'] < _L19['vtop'],
+          '纵轴按可见数据重算（%g < %g）' % (_L19b['vtop'], _L19['vtop']))
+    _rects19 = [i for i in app.curve_canvas.find_all()
+                if app.curve_canvas.type(i) == 'rectangle']
+    chk19(not _rects19, '松开后框选竖带消失')
+
+    app._zoom_reset(None, 'scan')
+    chk19(app.scan_state.view is None
+          and u'双击复位' not in app.curve_box.cget('text'),
+          '双击 / 右键复位 → 回到全范围')
+
+    app._zoom_press(_E19(_x19a, _y19), 'scan')
+    app._zoom_drag(_E19(_x19a + 5, _y19), 'scan')
+    app._zoom_release(_E19(_x19a + 5, _y19), 'scan')
+    chk19(app.scan_state.view is None, '拖动 <12 px 不放大（按误触处理）')
+
+    # 亮峰表选视野外的峰 → 自动回全范围，保证高亮看得见
+    app._open_peak_table()
+    root.update_idletasks()
+    app._zoom_press(_E19(_x19a, _y19), 'scan')
+    app._zoom_drag(_E19(_x19b, _y19), 'scan')
+    app._zoom_release(_E19(_x19b, _y19), 'scan')
+    app._peak_select(0)              # 第 1 行 = 410 nm（在 415–455 视野外）
+    chk19(app.scan_state.view is None and app.scan_state.highlight is not None,
+          '表格选视野外的峰 → 自动回全范围并高亮')
+    app._close_peak_table()
+    app.scan_state.highlight = None
+    app.scan_state.view = None
+    app._curve_title_update('scan')
+    app._curve_redraw('scan')
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok and _p8_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

@@ -630,6 +630,9 @@ class App:
         self._peak_rows = []
         self._peak_sel = None
         self._peak_sig = None
+        # ★ rc51：框选放大（每源独立视野，见 CurveState.view）
+        self._zoom = None
+        self._curve_base_title = {}
         self._mon_wl = None          # 停止时后端回报的波长（摘要用；None=未知）
         # ★ 2026-10-22：后端 monitor_*.csv 的 stem（去扩展名）——「导出全套」
         #   的 mon 分支用它取同 stem，GUI 三件与后端原始记录天然成组。
@@ -1501,6 +1504,13 @@ class App:
         cv.bind('<Configure>', lambda _e, s=src: self._curve_configured(s))
         cv.bind('<Motion>', lambda e, s=src: self._curve_motion(e, s))
         cv.bind('<Leave>', lambda _e, s=src: self._curve_hover_off(s))
+        # ★ rc51：框选放大（左键拖出波段 → 只缩横轴，纵轴随可见数据重算）
+        self._curve_base_title[src] = title
+        cv.bind('<ButtonPress-1>', lambda e, s=src: self._zoom_press(e, s))
+        cv.bind('<B1-Motion>', lambda e, s=src: self._zoom_drag(e, s))
+        cv.bind('<ButtonRelease-1>', lambda e, s=src: self._zoom_release(e, s))
+        cv.bind('<Double-Button-1>', lambda e, s=src: self._zoom_reset(e, s))
+        cv.bind('<Button-3>', lambda e, s=src: self._zoom_reset(e, s))
 
         var_info = tk.StringVar(value=info0)
         # ① readout：这一行是**实测值**（最近点 / 峰值 / 已画点数）⇒ 等宽 + 主文字色，
@@ -3213,8 +3223,11 @@ class App:
         st.range = (float(x0), float(x1))
         st.rendered = -1
         st.highlight = None              # 新任务：亮峰表的选中高亮作废
+        st.view = None                   # 新任务：框选放大复位
         if src == 'scan':
             self._peak_sel = None
+        self._zoom = None
+        self._curve_title_update(src)
         self._curve_hover_off(src)
         self._curve_redraw(src)
 
@@ -3264,15 +3277,28 @@ class App:
             w = max(cv.winfo_width(), 200)
         if h is None:
             h = max(cv.winfo_height(), 100)
-        nm0, nm1 = S['rng']
-        _vals = [v for _n, v in S['pts']]
+        st = self._curve_state(src)
+        _view = getattr(st, 'view', None)
+        nm0, nm1 = _view if _view else S['rng']
+        _pts = S['pts']
+        if _view and len(_pts) >= 2:
+            # rc51：只把视野内的点交给几何 —— 纵轴（asinh/贴底/收顶）随之
+            # 按可见数据重算，放大后弱线细节才真正铺满画布。
+            _in_view = [p for p in _pts if nm0 - 1e-9 <= p[0] <= nm1 + 1e-9]
+            if len(_in_view) >= 2:
+                _pts = _in_view
+            else:
+                nm0, nm1 = S['rng']
+        elif _view:
+            nm0, nm1 = S['rng']
+        _vals = [v for _n, v in _pts]
         vmax = max(_vals, default=0.0)
         vmin = min(_vals, default=0.0)      # ★ 2026-10-13：允许负值（扣本底可能为负）
         g = sp_curve.curve_geom(w, h, nm0, nm1, vmax, S['xlabel'], vmin,
                                 vals=_vals)
         # ★ 2026-10-13：相邻点像素间距决定 marker 画法 —— 太密就只高亮当前点。
-        _gap = (g['x1'] - g['x0']) / max(len(S['pts']) - 1, 1)
-        g.update(pts=S['pts'], cv=cv, xfmt=S['xfmt'], src=src,
+        _gap = (g['x1'] - g['x0']) / max(len(_pts) - 1, 1)
+        g.update(pts=_pts, cv=cv, xfmt=S['xfmt'], src=src,
                  dense=_gap < sp_curve.CURVE_MARKER_MIN_GAP)
         return g
 
@@ -3379,14 +3405,18 @@ class App:
         self._curve_info(src, L)
 
     def _curve_info(self, src='scan', L=None):
-        """曲线下方那行：最近点 / 峰值 / 进度（+ 纵轴口径说明）。"""
+        """曲线下方那行：最近点 / 峰值 / 进度（+ 纵轴口径说明）。
+
+        ★ rc51：放大时只报**视野内**的最近点/峰值/点数 —— 曲线显示的是
+          400~500 nm，底部却报全谱峰值会让人以为看到的是全谱。
+        """
         S = self._curve_src(src)
-        pts = S['pts']
-        if not pts:
+        if not S['pts']:
             return
         try:
             if L is None:
                 L = self._curve_layout(src=src)
+            pts = L.get('pts') or S['pts']
             S['info'].set(sp_curve.info_line(pts, S['xfmt'],
                                              sp_curve.y_window_note(L)))
         except Exception:                    # noqa: BLE001
@@ -3566,6 +3596,11 @@ class App:
             self._peak_sel = row
             _rank, x, v, _p = self._peak_rows[row]
             self.scan_state.highlight = (x, v)
+            # 选中的峰在放大视野外 ⇒ 先回到全范围，否则高亮看不见。
+            _v = getattr(self.scan_state, 'view', None)
+            if _v and not (_v[0] - 1e-9 <= x <= _v[1] + 1e-9):
+                self.scan_state.view = None
+                self._curve_title_update('scan')
         self._peak_tag()
         self._curve_redraw('scan')
 
@@ -3624,12 +3659,16 @@ class App:
 
     def _curve_motion(self, ev, src='scan'):
         """鼠标悬停：找最近的数据点，画一根竖线 + 数值。"""
+        # 框选拖动期间不画悬停十字线（否则和框一起闪）。
+        _z = getattr(self, '_zoom', None)
+        if _z and _z.get('src') == src:
+            return
         S = self._curve_src(src)
-        pts = S['pts']
-        if not pts or S['cv'] is None:
+        if not S['pts'] or S['cv'] is None:
             return
         L = self._curve_layout(src=src)
-        best = sp_curve.nearest_point(pts, L, ev.x)
+        # 放大后只在可见点里找最近点（不把视野外的点吸出来）。
+        best = sp_curve.nearest_point(L['pts'], L, ev.x)
         if best is None:
             self._curve_hover_off(src)
             return
@@ -3653,6 +3692,111 @@ class App:
         for i in S['st'].hover_ids:
             cv.delete(i)
         S['st'].hover_ids = ()
+
+    # ---------- 框选放大（rc51）----------
+    def _zoom_press(self, ev, src='scan'):
+        """左键按在绘图区内 → 起一个框选（只取横轴范围）。"""
+        S = self._curve_src(src)
+        if not S['pts'] or S['cv'] is None:
+            return
+        if getattr(self, '_zoom', None):
+            self._zoom = None
+        L = self._curve_layout(src=src)
+        if not (L['x0'] <= ev.x <= L['x1'] and L['y0'] <= ev.y <= L['y1']):
+            return
+        self._zoom = {'src': src, 'x0': ev.x, 'x': ev.x,
+                      'L': L, 'rect': None}
+        self._curve_hover_off(src)
+
+    def _zoom_drag(self, ev, src='scan'):
+        z = getattr(self, '_zoom', None)
+        if not z or z.get('src') != src:
+            return
+        L = z['L']
+        S = self._curve_src(src)
+        x = min(max(ev.x, L['x0']), L['x1'])
+        z['x'] = x
+        cv = S['cv']
+        if z['rect']:
+            cv.delete(z['rect'])
+            z['rect'] = None
+        if abs(x - z['x0']) < 3:
+            return
+        # 竖带而不是任意矩形：横轴放大，纵轴交给自适应
+        z['rect'] = cv.create_rectangle(
+            min(z['x0'], x), L['y0'], max(z['x0'], x), L['y1'],
+            outline=C_WARN, dash=(4, 2), width=1)
+
+    def _zoom_release(self, ev, src='scan'):
+        z = getattr(self, '_zoom', None)
+        self._zoom = None
+        if not z or z.get('src') != src:
+            return
+        L = z['L']
+        S = self._curve_src(src)
+        cv = S['cv']
+        if z['rect']:
+            try:
+                cv.delete(z['rect'])
+            except Exception:                # noqa: BLE001
+                pass
+        xa, xb = sorted((z['x0'], z['x']))
+        if xb - xa < 12:                     # 误触/太小：不放大
+            return
+        _px_span = float(L['x1'] - L['x0'])
+        _d_span = float(L['nm1'] - L['nm0'])
+        if _px_span <= 0:
+            return
+        a = L['nm0'] + (xa - L['x0']) / _px_span * _d_span
+        b = L['nm0'] + (xb - L['x0']) / _px_span * _d_span
+        lo, hi = min(a, b), max(a, b)
+        st = self._curve_state(src)
+        _n = sum(1 for _x, _v in st.pts if lo - 1e-9 <= _x <= hi + 1e-9)
+        if _n < 3:
+            self._log(u'框选范围太窄（不足 3 个点）—— 未放大', 'warn')
+            return
+        st.view = (lo, hi)
+        self._curve_title_update(src)
+        self._curve_redraw(src)
+
+    def _zoom_reset(self, ev=None, src='scan'):
+        """双击 / 右键 → 回到全范围。"""
+        z = getattr(self, '_zoom', None)
+        self._zoom = None
+        if z and z.get('rect'):
+            S = self._curve_src(z.get('src') or src)
+            try:
+                S['cv'].delete(z['rect'])
+            except Exception:                # noqa: BLE001
+                pass
+        st = self._curve_state(src)
+        if not getattr(st, 'view', None):
+            return
+        st.view = None
+        self._curve_hover_off(src)
+        self._curve_title_update(src)
+        self._curve_redraw(src)
+
+    def _curve_title_update(self, src='scan'):
+        """分区标题：放大时写明范围 + 双击复位；复位后恢复原标题。"""
+        base = getattr(self, '_curve_base_title', {}).get(src)
+        _box = {'scan': getattr(self, 'curve_box', None),
+                'tscan': getattr(self, 'tscan_box', None),
+                'mon': getattr(self, 'mon_box', None)}.get(src)
+        if not base or _box is None:
+            return
+        st = self._curve_state(src)
+        _v = getattr(st, 'view', None)
+        if _v:
+            _unit = 'nm' if src == 'scan' else 's'
+            _txt = ' %s · %.4g–%.4g %s（双击复位） ' % (
+                base.strip(), _v[0], _v[1], _unit)
+        else:
+            _txt = base
+        try:
+            _box.config(text=_txt)
+        except Exception:                    # noqa: BLE001
+            pass
 
     def _curve_plot_svg(self, w=900, h=420, src='scan'):
         """把当前曲线画成独立 SVG（矢量，可直接插进报告 / 浏览器打印成 PDF）。
