@@ -739,8 +739,14 @@ def main():
                     for k in range(2000)]
     app._curve_redraw('scan')
     _ov = _ovals()
-    chk(len(_ov) == 2, '密集(2000 点)只画 2 个圆：当前点 + 峰值圈（实际 %d）' % len(_ov))
-    _cur = [i for i in _ov if app.curve_canvas.itemcget(i, 'fill') == sp_gui.C_TEXT]
+    # rc49：亮峰自动标注会在峰顶加 r=2 的小圆点；这里只数 r=3 的
+    # "当前点 + 峰值圈"（bbox 宽 ≥5 px），避免把亮峰标记算进来。
+    _ov_big = [i for i in _ov
+               if (app.curve_canvas.coords(i)[2] - app.curve_canvas.coords(i)[0]) >= 5]
+    chk(len(_ov_big) == 2,
+        '密集(2000 点)只画 2 个大圆：当前点 + 峰值圈（实际 %d）' % len(_ov_big))
+    _cur = [i for i in _ov_big
+            if app.curve_canvas.itemcget(i, 'fill') == sp_gui.C_TEXT]
     chk(len(_cur) == 1, '当前点用深色实心圆高亮（实际 %d）' % len(_cur))
     _neg = [app.curve_canvas.itemcget(i, 'text')
             for i in app.curve_canvas.find_all()

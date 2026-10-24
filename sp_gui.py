@@ -3247,7 +3247,8 @@ class App:
         _vals = [v for _n, v in S['pts']]
         vmax = max(_vals, default=0.0)
         vmin = min(_vals, default=0.0)      # ★ 2026-10-13：允许负值（扣本底可能为负）
-        g = sp_curve.curve_geom(w, h, nm0, nm1, vmax, S['xlabel'], vmin)
+        g = sp_curve.curve_geom(w, h, nm0, nm1, vmax, S['xlabel'], vmin,
+                                vals=_vals)
         # ★ 2026-10-13：相邻点像素间距决定 marker 画法 —— 太密就只高亮当前点。
         _gap = (g['x1'] - g['x0']) / max(len(S['pts']) - 1, 1)
         g.update(pts=S['pts'], cv=cv, xfmt=S['xfmt'], src=src,
@@ -3325,17 +3326,36 @@ class App:
             cv.create_oval(x - 3, y - 3, x + 3, y + 3, outline=C_ERR, width=2)
             cv.create_text(x + 6, y - 6, anchor='sw', fill=C_ERR, font=F_CAPTION,
                            text='峰 ' + L['xfmt'] % pnm + '\n%.0f cps' % pv)
+            # ★ 2026-10-24（fun："尽量能展示好图谱形状"）：纵轴按高分位收顶后，
+            #   被挡在窗口外的孤立尖峰在顶部画一个到顶三角（C_WARN 提醒色）。
+            #   只改显示，pts 与落盘 CSV 的数值一个都不动。
+            for _cx, _cv in sp_curve.clipped_points(pts, L):
+                cv.create_polygon(_cx - 4, L['y0'] + 9, _cx + 4, L['y0'] + 9,
+                                  _cx, L['y0'], fill=C_WARN, outline=C_WARN)
+            # ★ rc49（fun）：自动标亮峰 —— 小圆点 + 波长；最大峰已在上方单独标 cps，
+            #   相距 <30 px 的不重复标。规则见 sp_curve.bright_peaks 文件头常量。
+            for _px, _py, _ty, _txt, _anc in sp_curve.peak_labels(
+                    pts, L, max_pt=(pnm, pv)):
+                cv.create_oval(_px - 2, _py - 2, _px + 2, _py + 2,
+                               fill=C_ERR, outline=C_ERR)
+                cv.create_text(_px, _ty, anchor=_anc, text=_txt,
+                               fill=C_ERR, font=F_CAPTION)
+            # ★ rc49：纵轴口径用短词（asinh / 起点 xxx / n 点收顶）放回信息行；
+            #   不再画在图内左上角 —— 那里会和顶部亮峰标签打架。
         S['st'].rendered = len(pts)
-        self._curve_info(src)
+        self._curve_info(src, L)
 
-    def _curve_info(self, src='scan'):
-        """曲线下方那行：最近点 / 峰值 / 进度。"""
+    def _curve_info(self, src='scan', L=None):
+        """曲线下方那行：最近点 / 峰值 / 进度（+ 纵轴口径说明）。"""
         S = self._curve_src(src)
         pts = S['pts']
         if not pts:
             return
         try:
-            S['info'].set(sp_curve.info_line(pts, S['xfmt']))
+            if L is None:
+                L = self._curve_layout(src=src)
+            S['info'].set(sp_curve.info_line(pts, S['xfmt'],
+                                             sp_curve.y_window_note(L)))
         except Exception:                    # noqa: BLE001
             pass
 
@@ -3421,6 +3441,26 @@ class App:
             o.append('<text x="%.1f" y="%.1f" font-size="12" fill="%s">'
                      '峰 %s / %.0f cps</text>'
                      % (x + 8, y - 8, C_ERR, L['xfmt'] % pnm, pv))
+            # ★ rc49：与屏幕同一份亮峰规则（自动标注）
+            for _px, _py, _ty, _txt, _anc in sp_curve.peak_labels(
+                    pts, L, max_pt=(pnm, pv)):
+                o.append('<circle cx="%.2f" cy="%.2f" r="2" fill="%s"/>'
+                         % (_px, _py, C_ERR))
+                _ta = {'s': 'middle', 'sw': 'start', 'se': 'end',
+                       'n': 'middle', 'nw': 'start', 'ne': 'end'}[_anc]
+                _yb = _ty + (8.0 if _anc in ('n', 'nw', 'ne') else 0.0)
+                o.append('<text x="%.1f" y="%.1f" font-size="11" fill="%s" '
+                         'text-anchor="%s">%s</text>'
+                         % (_px, _yb, C_ERR, _ta, _txt))
+            # ★ 2026-10-24：与屏幕同一口径 —— 被收顶挡在外面的尖峰画到顶三角
+            for _cx, _cv in sp_curve.clipped_points(pts, L):
+                o.append('<polygon points="%.1f,%.1f %.1f,%.1f %.1f,%.1f" '
+                         'fill="%s"/>' % (_cx, L['y0'], _cx - 5, L['y0'] + 10,
+                                          _cx + 5, L['y0'] + 10, C_WARN))
+        _note = sp_curve.y_window_note(L).lstrip(u'　|｜ ')
+        if _note:
+            o.append('<text x="%.1f" y="%.1f" font-size="11" fill="%s">%s</text>'
+                     % (L['x0'] + 6, L['y0'] + 12, C_WARN, _note))
         o.append('</svg>')
         return '\n'.join(o)
 
