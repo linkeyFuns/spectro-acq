@@ -1089,6 +1089,11 @@ class App:
           ⚠ 不是照搬：软件里"验收由客户主导"，这里的"客户"是操作者本人，
             且越往下的层越慢、越动仪器 ⇒ 一键只跑前两层，L3/L4 单独点。
         ★ 报告正文用只读 Text：可滚动、可复制到实验记录本；每项都带来源。
+        ★ rc45 排版：只保留三个分区 ——
+            ① 快速测试（单元 / 集成 / 验收，秒级，动作按钮左对齐）
+            ② 测试结果（紧跟动作，点完即见）
+            ③ 系统测试（参考线组 → 当前档位 → 执行快检 / 进光预检）
+          "系统测试"不再在顶部重复出现一个入口。
         """
         # ★ 2026-10-24（T3）：本页接管了"系统测试"的档位选择与明细区
         #   （从「单色仪与光路」页搬来）⇒ 内容自然高会超过页区，套滚动容器。
@@ -1097,7 +1102,11 @@ class App:
         box = tk.Frame(body, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
-        f_act = self._section(box, '测试')
+        # ---- ① 快速测试：单元 / 集成 / 验收（都是"秒级、不动仪器"）----
+        #   ★ 2026-10-24 rc45：把原来单独的「验收测试」区并进这一行。
+        #     它是 L4，但耗时与 L1/L2 同一量级 ⇒ 按**操作代价**分组，
+        #     不再为它单开一个只有一行按钮的分区。
+        f_act = self._section(box, '快速测试 · 秒级，只出报告')
         r1 = self._row(f_act, pady=(6, 0))
         self.btn_health_all = self._btn(r1, '跑前两层', self.do_health_all,
                                         primary=True)
@@ -1106,49 +1115,65 @@ class App:
         self._reg_busy_btn(self.btn_check, gate=self._need_sr430)
         self.btn_chain = self._btn(r1, '集成测试', self.do_chain_check)
         self._reg_busy_btn(self.btn_chain, gate=self._need_sr430)
-        self.btn_sys = self._btn(r1, '系统测试（3~7 分钟）', self.do_hgcheck)
-        self._reg_busy_btn(self.btn_sys, gate=self._need_both)
+        self.btn_accept = self._btn(r1, '▶ 验收测试', self.do_accept)
+        self._reg_busy_btn(self.btn_accept)
         r2 = self._row(f_act, pady=(4, 0))
         self.lbl_hlt_last = tk.Label(r2, text='上次：未运行', bg=C_BG,
                                      fg=sem_fg('note'), font=sem_font('note'))
         self.lbl_hlt_last.pack(side='left')
-        # ★ 四个词对非软件背景的人很陌生 ⇒ 每个词必须跟一句白话（这是"适配性嵌入"
-        #   与"机械照搬"的分界线：改名只是换词，讲清才是让人会用）。
-        self._note(f_act, '单元测试 = 逐个零件查（参数 / 高压 / 光学件对不对）；'
-                          '集成测试 = 拼起来看通不通（触发链路有没有真的采到数）。')
-        self._note(f_act, '「跑前两层」= 单元测试 + 集成测试（秒级到十秒级）；'
-                          '系统测试要真扫一遍（3~7 分钟、会动光栅、需灯稳定）⇒ 单独点；'
-                          '验收测试回答"这次能不能开工"。测试只出报告，不阻断采集。')
+        # ★ 四个词对非软件背景的人很陌生 ⇒ 每个词必须跟一句白话。
+        self._note(f_act, '单元 = 查零件；集成 = 查链路；验收 = 查这次设置'
+                          '（设备/量程/PMT/步长/强度/基线/模式/标定 8 项）。'
+                          '「跑前两层」= 单元 + 集成；只出报告，不阻断。')
 
-        # ---- L4 验收测试（★ 2026-10-24）：这次能不能开工 ----
-        #   放在系统测试后面、结果区前面：它是"开扫前最后一道核对"，
-        #   按顺序读就是 先验仪器（L1/L2）→ 再验设置（L4）→ 真跑（L3）。
-        acc = self._section(box, u'验收测试 · 这次能不能开工')
-        r_acc = self._row(acc, pady=(6, 2))
-        tk.Label(r_acc, text=u'按当前输入框的设置核对：够不够达到这次的目的',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
-        self.btn_accept = self._btn(r_acc, u'▶ 验收测试', self.do_accept,
-                                    primary=True, side='right')
-        self._reg_busy_btn(self.btn_accept)
-        self._note(acc, u'核对六件事：扫描波段会不会跨光栅分界 / 步长比谱线宽度细不细 / '
-                         u'强度会不会饱和或太弱 / 暗本底是不是同一条件测的 / '
-                         u'采集模式登没登记 / 波长标定有没有效。')
-        self._note(acc, u'只读、不动仪器（秒级）。给一句结论："可以开工"或'
-                         u'"先改这 N 项" —— 仍然不拦开始按钮，但结论要明确。')
+        # ---- ② 测试结果：放在动作正下方，点完就能看到 ----
+        #   ★ rc45：原先在整页最底部，快速测试点完还得滚过大半页才能看结果。
+        f_res = self._section(box, '测试结果')
+        f_res.pack_configure(fill='both', expand=True)
+        r_dims = self._row(f_res, pady=(6, 2))
+        r_dims.columnconfigure(0, weight=1)
+        r_dims.columnconfigure(1, weight=1)
+        self.lbl_hlt_control = tk.Label(r_dims, text='', bg=C_BG,
+                                        font=F_BODY, anchor='w')
+        self.lbl_hlt_data = tk.Label(r_dims, text='', bg=C_BG,
+                                     font=F_BODY, anchor='w')
+        self.lbl_hlt_optics = tk.Label(r_dims, text='', bg=C_BG,
+                                       font=F_BODY, anchor='w')
+        self.lbl_hlt_calibration = tk.Label(r_dims, text='', bg=C_BG,
+                                            font=F_BODY, anchor='w')
+        self.lbl_hlt_control.grid(row=0, column=0, sticky='w', pady=1)
+        self.lbl_hlt_data.grid(row=0, column=1, sticky='w', pady=1)
+        self.lbl_hlt_optics.grid(row=1, column=0, sticky='w', pady=1)
+        self.lbl_hlt_calibration.grid(row=1, column=1, sticky='w', pady=1)
+        # ★ 2026-10-24（T2）：层进度（L1 单元 / L2 集成 / L3 系统 / L4 验收）——
+        #   它是**流程轴**：一眼看出测到哪一层、哪层没跑或没过；
+        #   上面按维度（控制/数据/光路/校准）的四格回答"哪一类有问题"，两者互补。
+        self.lbl_hlt_layers = tk.Label(f_res, text='', bg=C_BG, font=F_BODY,
+                                       anchor='w')
+        self.lbl_hlt_layers.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0))
+        self.lbl_hlt_sum = tk.Label(f_res, text='', bg=C_BG, font=F_BODY_B,
+                                    anchor='w')
+        self.lbl_hlt_sum.pack(fill='x', padx=SEC_PAD_X, pady=(2, 2))
+        tf = tk.Frame(f_res, bg=C_BG)
+        tf.pack(fill='both', expand=True, padx=SEC_PAD_X, pady=(2, SEC_PAD_Y))
+        self.txt_health = tk.Text(tf, height=10, wrap='word', font=F_MONO,
+                                  bg=C_CARD, fg=C_TEXT, bd=1, relief='solid',
+                                  state='disabled')
+        sb = ttk.Scrollbar(tf, command=self.txt_health.yview)
+        self.txt_health.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.txt_health.pack(side='left', fill='both', expand=True)
+        self._render_health_region()
 
-        # ---- 汞灯特征峰快检（★ 2026-10-23）----
+        # ---- ③ 系统测试：真扫一遍（3~7 分钟，会动光栅）----
         # 四档预设：线越多越慢（跨 575 nm 分界还要换一次光栅，+60 s）。
         # 默认 4 线 ≈ 3 分钟 —— "快检"要真的快，全谱扫 3.5 小时不能每次都跑。
         # ★ 2026-10-24（测试分层 T3）：本区从「单色仪与光路」页归位「测试」阶段
         #   （= 系统测试）—— 拿标准灯验整条光路是测试行为，不是光路设置；
         #   与"校准"（写配置）分开，档位选择与当前档位明细一起搬了过来。
-        hg = self._section(box, '系统测试 · 真扫一遍（汞灯特征峰）')
-        r_hg = self._row(hg, pady=(6, 2))
-        tk.Label(r_hg, text=u'扫特征峰出宽度/强度/信噪比，判断光路是否正常',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
-        self.btn_hgcheck = self._btn(r_hg, u'▶ 执行快检', self.do_hgcheck,
-                                     primary=True, side='right')
-        self._reg_busy_btn(self.btn_hgcheck, gate=self._need_both)
+        # ★ rc45：动作行移到参数/明细**之后**，与其它页"参数 → 动作 → 说明"
+        #   同一顺序；按钮不再右对齐（全站仅此两处右对齐，视觉上像另一个系统）。
+        hg = self._section(box, '系统测试 · 汞灯特征峰（3~7 分钟）')
         # ---- 线组四档（★ 2026-10-23 改成单选组，不再用下拉框）----
         #   为什么换掉下拉框：Combobox 只能显示一个短标签，宽度一压就截断，
         #   "红外扩展·Ar" 和 "4 线·UV→可见" 长得完全不一样 ⇒ 选项之间看不出
@@ -1188,9 +1213,8 @@ class App:
         )
         self._hg_preset_by_key = dict((p['key'], p) for p in self._HG_PRESETS)
         self._hg_var = tk.StringVar(value='hg4')
-        # ★ 2026-10-23 P1.5：这两个框架原来挂在 r_hg（横排行）里 ——
-        #   行内空间已被 label/button 占满 ⇒ 它们被挤成窄块、错位。
-        #   挂到 cal（竖排）才能占满整行。
+        # ★ rc45：参考线组 / 当前档位是**竖排**的整宽子区 —— 不要塞进横排
+        #   动作行，否则会被挤成窄块、错位（2026-10-23 现场踩过）。
         f_opts = tk.LabelFrame(hg, text=u' 参考线组 ', bg=C_BG,
                                 font=F_BODY_B)
         f_opts.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0))
@@ -1205,7 +1229,7 @@ class App:
             _rb._hg_key = _p['key']            # noqa: SLF001 （给测试/事件用）
             tk.Label(f_opts, text=self._hg_preset_summary(_p),
                      bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
-                     anchor='w', justify='left', wraplength=380).grid(
+                     anchor='w', justify='left', wraplength=430).grid(
                 row=_i, column=1, sticky='w', padx=(0, 6))
         # ---- 当前档位明细（逐条列出名称与配置 + 即将下发的指令）----
         f_det = tk.LabelFrame(hg, text=u' 当前档位 ', bg=C_BG, font=F_BODY_B)
@@ -1216,55 +1240,24 @@ class App:
             bg=C_CARD, bd=0, highlightthickness=0,
             insertwidth=0, state='disabled')
         self.txt_hg_detail.pack(fill='x', padx=4, pady=3)
-        self._on_hg_preset()             # 初始化明细
-        self._note(hg, '会设入缝 10 µm、出口摆镜位置 1（有电机声响属正常）；不碰 SR430。')
-        # ★ 2026-10-24（测试分层 T3）：进光预检从「波长扫描」页**归位到本层** ——
-        #   它是"真实进光条件下连采 5 次算 CV"，本质是**系统层测试**（验的是
-        #   真实进光下的稳定性），不是采集动作 ⇒ 按"一个功能一个入口"归到测试页。
-        r_pre = self._row(hg, pady=(4, 0))
-        self.btn_precheck = self._btn(r_pre, '进光预检（连采 5 次）',
+        # ---- 动作行：参数（线组 / 明细）在上，动作在下 ----
+        # ★ 2026-10-24（测试分层 T3）：进光预检从「波长扫描」页归位到本层 ——
+        #   它是"真实进光条件下连采 5 次算 CV"，本质是系统层测试，不是采集动作。
+        r_hg = self._row(hg, pady=(6, 0))
+        self.btn_hgcheck = self._btn(r_hg, u'▶ 执行快检', self.do_hgcheck,
+                                     primary=True)
+        self._reg_busy_btn(self.btn_hgcheck, gate=self._need_both)
+        self.btn_precheck = self._btn(r_hg, '进光预检（连采 5 次）',
                                       self.do_precheck)
         self._reg_busy_btn(self.btn_precheck, gate=self._need_sr430)
-        self._note(hg, '进光预检：当前波长连采 5 次算 CV，看进光稳不稳'
-                       '（光纤没固定 / 手持 ⇒ CV 会超标，扫描会白跑一趟）。'
-                       '结论写进扫描页状态行，启动扫描前会拦一次。')
+        # ★ 必须在按钮建好之后再初始化：_on_hg_preset 会写明细 + **按档位改按钮文案**。
+        #   放在按钮之前 ⇒ 按钮文案停在「▶ 执行快检」，切档时宽度还会跳一下。
+        self._on_hg_preset()
+        self._note(hg, '快检：扫特征峰出峰位/宽度/强度/信噪比；会动狭缝与摆镜'
+                       '（有声响），不碰 SR430。结果见上方「测试结果」。')
+        self._note(hg, '进光预检：同一波长连采 5 次算 CV；光纤没固定 / 手持会超标，'
+                       '结论写到扫描页。')
 
-        f_res = self._section(box, '测试结果')
-        f_res.pack_configure(fill='both', expand=True)
-        r_dims = self._row(f_res, pady=(6, 2))
-        r_dims.columnconfigure(0, weight=1)
-        r_dims.columnconfigure(1, weight=1)
-        self.lbl_hlt_control = tk.Label(r_dims, text='', bg=C_BG,
-                                        font=F_BODY, anchor='w')
-        self.lbl_hlt_data = tk.Label(r_dims, text='', bg=C_BG,
-                                     font=F_BODY, anchor='w')
-        self.lbl_hlt_optics = tk.Label(r_dims, text='', bg=C_BG,
-                                       font=F_BODY, anchor='w')
-        self.lbl_hlt_calibration = tk.Label(r_dims, text='', bg=C_BG,
-                                            font=F_BODY, anchor='w')
-        self.lbl_hlt_control.grid(row=0, column=0, sticky='w', pady=1)
-        self.lbl_hlt_data.grid(row=0, column=1, sticky='w', pady=1)
-        self.lbl_hlt_optics.grid(row=1, column=0, sticky='w', pady=1)
-        self.lbl_hlt_calibration.grid(row=1, column=1, sticky='w', pady=1)
-        # ★ 2026-10-24（T2）：层进度（L1 单元 / L2 集成 / L3 系统 / L4 验收）——
-        #   它是**流程轴**：一眼看出测到哪一层、哪层没跑或没过；
-        #   上面按维度（控制/数据/光路/校准）的四格回答"哪一类有问题"，两者互补。
-        self.lbl_hlt_layers = tk.Label(f_res, text='', bg=C_BG, font=F_BODY,
-                                       anchor='w')
-        self.lbl_hlt_layers.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0))
-        self.lbl_hlt_sum = tk.Label(f_res, text='', bg=C_BG, font=F_BODY_B,
-                                    anchor='w')
-        self.lbl_hlt_sum.pack(fill='x', padx=SEC_PAD_X, pady=(2, 2))
-        tf = tk.Frame(f_res, bg=C_BG)
-        tf.pack(fill='both', expand=True, padx=SEC_PAD_X, pady=(2, SEC_PAD_Y))
-        self.txt_health = tk.Text(tf, height=10, wrap='word', font=F_MONO,
-                                  bg=C_CARD, fg=C_TEXT, bd=1, relief='solid',
-                                  state='disabled')
-        sb = ttk.Scrollbar(tf, command=self.txt_health.yview)
-        self.txt_health.configure(yscrollcommand=sb.set)
-        sb.pack(side='right', fill='y')
-        self.txt_health.pack(side='left', fill='both', expand=True)
-        self._render_health_region()
 
     # ---------- 标签页④：波长扫描（★ 2026-10-07 原名「扫描模式」）----------
     def _build_tab_scan(self):

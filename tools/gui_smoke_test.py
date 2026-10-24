@@ -1187,9 +1187,12 @@ def main():
     #   与进光预检都收口到「测试」阶段，采集/光路页只留交叉引用 note。
     #   ⚠ 收口最容易被做错的地方：按钮搬走但**档位选择**留在原页（那等于入口还有半个）。
     _test_btns = _all_texts(app.tab_health)
-    chk(any('系统测试（3~7 分钟）' in t for t in _test_btns),
-        '★ 系统测试按钮在「测试」页：%s'
-        % [t for t in _test_btns if '系统测试' in t])
+    # ★ rc45：顶部重复的「系统测试（3~7 分钟）」按钮已删，唯一执行入口是
+    #   系统测试区里的「▶ 执行快检（N 条 …）」。
+    chk(any(t.startswith(u'▶ 执行快检') for t in _test_btns)
+        and not any(t.startswith(u'系统测试（') for t in _test_btns),
+        '★ 系统测试按钮在「测试」页且只有一个执行入口：%s'
+        % [t for t in _test_btns if '快检' in t or '系统测试' in t])
     chk(any('进光预检（连采 5 次）' in t for t in _test_btns),
         '★ 进光预检归位到「测试」页系统测试区：%s'
         % [t for t in _test_btns if '预检' in t])
@@ -3352,7 +3355,7 @@ def main():
     chk15(all(_st15(w) == 'disabled' for w in
               (app.btn_once, app.btn_scan, app.btn_tscan, app.btn_precheck,
                app.btn_darkbase, app.btn_darkscan, app.btn_mon, app.btn_optics,
-               app.btn_wlcal, app.btn_hgcheck, app.btn_sys, app.btn_setup)),
+               app.btn_wlcal, app.btn_hgcheck, app.btn_setup)),
           '两台都未连接 → 计数/扫描/预检/暗/监测/光学/标定/检查/标准配置 全部置灰')
     chk15(_st15(app.btn_retry) == 'disabled' and _st15(app.chk_instr) == 'normal',
           '两台都未连接 → 「重试缺失」不亮（该用开关）；开关仍可点（用来连接）')
@@ -3366,8 +3369,8 @@ def main():
           '仅 SR430 → 单次/监测/暗本底/预检/健康检查/SR430 参数 可用')
     chk15(all(_st15(w) == 'disabled' for w in
               (app.btn_scan, app.btn_tscan, app.btn_wlcal, app.btn_optics,
-               app.btn_hgcheck, app.btn_sys)),
-          '仅 SR430 → 波长/时间扫描、标定、光学、汞氩检查、系统测试 置灰')
+               app.btn_hgcheck)),
+          '仅 SR430 → 波长/时间扫描、标定、光学、汞氩检查 置灰')
     chk15(_st15(app.btn_retry) == 'normal'
           and u'部分连接' in app.lbl_instr_state.cget('text'),
           '仅 SR430 → 「重试缺失」可点；状态行写"部分连接"（%s）'
@@ -3404,7 +3407,7 @@ def main():
     _set_conn(True, True)
     chk15(all(_st15(w) == 'normal' for w in
               (app.btn_once, app.btn_scan, app.btn_tscan, app.btn_wlcal,
-               app.btn_optics, app.btn_hgcheck, app.btn_sys)),
+               app.btn_optics, app.btn_hgcheck)),
           '双设备在线 → 扫描/标定/光学/检查 全部可用')
     chk15(_st15(app.btn_retry) == 'disabled'
           and u'已连接' in app.lbl_instr_state.cget('text'),
@@ -3441,7 +3444,83 @@ def main():
     chk15(u'无响应' in _txt15 and u'未枚举到设备' in _txt15,
           '两台都未连 → 分别给出 SR430 / 单色仪的失败原因（%s）' % _txt15)
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok
+    # ---- 16) rc45：测试页排版收口 + 五个动作真的能发出命令 ----
+    print('\n16) rc45：测试页排版（快速 → 结果 → 系统）与动作接线…')
+    _p4_ok = True
+
+    def chk16(good, what):
+        nonlocal _p4_ok
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _p4_ok &= good
+
+    _box16 = app._scroll_inners['health'].winfo_children()[0]
+    _titles16 = [str(w.cget('text')).strip() for w in _box16.pack_slaves()
+                 if w.winfo_class() == 'Labelframe']
+    chk16(len(_titles16) == 3 and _titles16[0].startswith(u'快速测试')
+          and _titles16[1] == u'测试结果'
+          and _titles16[2].startswith(u'系统测试'),
+          '分区顺序：快速测试 → 测试结果 → 系统测试（%s）' % _titles16)
+    chk16(not hasattr(app, 'btn_sys'),
+          '“系统测试”只有一个入口（顶部重复按钮已删）')
+    _p16 = app._hg_preset_by_key.get(app._hg_var.get()) or {}
+    _n16 = len(_p16.get('lines') or ())
+    _grp16 = u'Ar 线' if _p16.get('group') == 'ar' else u'Hg 线'
+    chk16((u'%d 条' % _n16) in app.btn_hgcheck.cget('text')
+          and _grp16 in app.btn_hgcheck.cget('text'),
+          '快检按钮建好时就按当前档位显示条数（初始化顺序）：%s'
+          % app.btn_hgcheck.cget('text'))
+    _sides16 = [str(getattr(app, n).pack_info().get('side'))
+                for n in ('btn_health_all', 'btn_accept',
+                          'btn_hgcheck', 'btn_precheck')]
+    chk16(all(s == 'left' for s in _sides16),
+          '动作按钮一律左对齐（不再混用右对齐）：%r' % (_sides16,))
+
+    # 五个动作逐个 invoke，确认命令真的发得出去（不依赖真仪器）
+    # ★ 计数类按钮按能力门禁：先标两台在线，否则按钮是 disabled、invoke 不触发
+    _set_conn(True, True)
+    _reset_all()
+    app._health_queue, app._health_active = [], None
+    _old16 = app.send
+    _sent16 = []
+    app.send = _sent16.append
+    try:
+        app.btn_health_all.invoke()
+        chk16(_sent16 == ['check'] and app._health_queue == ['chain'],
+              '「跑前两层」→ 先发 check，chain 排队（%r）' % (_sent16,))
+        app._health_queue, app._health_active = [], None
+        _sent16[:] = []
+        app.btn_check.invoke()
+        chk16(_sent16 == ['check'], '「单元测试」→ check（%r）' % (_sent16,))
+        _sent16[:] = []
+        app.btn_chain.invoke()
+        chk16(_sent16 == ['chain'], '「集成测试」→ chain（%r）' % (_sent16,))
+        _sent16[:] = []
+        app.btn_accept.invoke()
+        chk16(len(_sent16) == 1 and _sent16[0].startswith('accept'),
+              '「验收测试」→ accept 命令（%r）' % (_sent16,))
+        _sent16[:] = []
+        app.btn_hgcheck.invoke()
+        chk16(len(_sent16) == 1 and _sent16[0].startswith('hgcheck'),
+              '「执行快检」→ hgcheck 命令（%r）' % (_sent16,))
+        app.aux_task = None
+        _sent16[:] = []
+        app.btn_precheck.invoke()
+        chk16(_sent16 == ['once'] and app.pre.get('on') is True,
+              '「进光预检」→ 发 once 并进入预检态（%r）' % (_sent16,))
+    finally:
+        app.send = _old16
+        app.pre = {'on': False, 'left': 0, 'vals': []}
+        app.aux_task = None
+        app._health_queue, app._health_active = [], None
+
+    # 验收测试是"离线也要能跑"的：两台都没连仍应可点
+    _set_conn(False, False)
+    app._busy_ui_state = None
+    app._apply_busy_ui()
+    chk16(_st15(app.btn_accept) == 'normal',
+          '两台都未连接 → 「验收测试」仍可点（按设置核对，不依赖仪器）')
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1
