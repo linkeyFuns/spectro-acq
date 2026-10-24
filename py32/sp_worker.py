@@ -449,6 +449,8 @@ class Worker:
         # ★ 2026-10-24（连接开关 P1）：connecting = 正在阻塞式连接仪器；
         #   _hv_at_disconnect = 断开瞬间的高压快照（断开**不归零**，界面要持续提醒）。
         self.connecting = False
+        self.connect_stage = None          # 'sr430' / 'mono' / None（当前在等哪台）
+        self.sr430_err = None              # no_adapter / no_response / lost
         self._hv_at_disconnect = None
         self._ever_disconnected = False   # 是否发生过"断开/掉线"（区分启动即 OFF）
         self._hv_last = None              # 最后一次读到的有效高压（掉线时留证）
@@ -592,6 +594,7 @@ class Worker:
         try:
             g = ctypes.WinDLL(r'C:\Windows\SysWOW64\gpib-32.dll')
         except OSError:
+            self.sr430_err = 'no_adapter'
             return False
         for fn in ('ThreadIbsta', 'ThreadIberr', 'ThreadIbcntl'):
             getattr(g, fn).restype = ctypes.c_int
@@ -609,6 +612,7 @@ class Worker:
         ud = g.ibdev(0, 8, 0, 11, 1, 0)
         if ud & 0x8000:
             self.gpib_ok = False
+            self.sr430_err = 'no_adapter'
             return False
         self.g, self.ud = g, ud
         g.ibtmo(ud, 11)                    # 3 s 超时
@@ -635,9 +639,11 @@ class Worker:
                     time.sleep(0.4)
         self.gpib_ok = bool(idn and idn.strip())
         if self.gpib_ok:
+            self.sr430_err = None
             with self.io_lock:
                 self.drain_gpib()          # 收尾：清掉可能残留的尾巴
         else:
+            self.sr430_err = 'no_response'
             emit({'t': 'log', 'msg': 'GPIB 已打开但 SR430 无响应（*IDN? 空）→ 可试拔插 GPIB-USB-HS'})
         return self.gpib_ok
 
@@ -815,6 +821,7 @@ class Worker:
                 self.g = None
                 self.ud = 0
                 self.gpib_ok = False
+                self.sr430_err = None        # 主动断开：不是故障
 
     def close_shamrock(self):
         """无条件释放本进程持有的 SDK 句柄（重复连接前必须先做，
@@ -842,6 +849,11 @@ class Worker:
         实测（2026-09-22）：设备偶发挂起时**任何**访问都会超时，但通常 1~4 分钟
         自行解除；挂起期间立刻做软复位反而会延长恢复。所以先等一等再探，
         最后才用软复位。
+
+        ★ 2026-10-24（rc43）：**没枚举到设备 ≠ 设备挂起**。
+          后者（D2XX 能看到设备但 SDK 无响应）才值得安静等 120 秒自愈；
+          前者（USB 没插 / 控制器没电）等多久都不会出现 —— 现在直接快速失败，
+          不再白等 2 分多钟、也不再误报成 "timeout"。
         """
         self.close_shamrock()        # ★ 先释放自己的句柄，避免自锁
         occ = self.ftdi_busy()
@@ -850,6 +862,14 @@ class Worker:
             self.sham_ok = False
             emit({'t': 'issue', 'msg': '单色仪被占用：另一个程序正在使用（是否还开着另一个窗口/'
                                        '控制台？）→ 关掉多余程序后打开「仪器连接」开关（不要拔线）'})
+            return False
+        # ★ rc43：预检直接判"根本没设备" → 1~2 秒失败，不进重试/软复位
+        if (not occ.get('ok')) and occ.get('err') == 'no_device':
+            self.sham_err = 'no_device'
+            self.sham_ok = False
+            emit({'t': 'issue',
+                  'msg': u'单色仪未枚举到设备（USB 没插 / 控制器没电）→ 不进入重试。'
+                         u'检查电源与 USB 线后，再打开「仪器连接」开关。'})
             return False
         for i in range(1, tries + 1):
             if i == 1:
@@ -864,6 +884,25 @@ class Worker:
                 self.sham_err = None
                 return self._open_shamrock_handle()
             emit({'t': 'log', 'msg': '  第 %d 次探测失败（%s）' % (i, pr.get('err'))})
+            # ★ rc44：永久错误不再等 120 秒 —— 没设备 / DLL 缺失 / SDK 初始化失败 /
+            #   探测输出异常，等多久都不会自己好。只有 timeout / no_output 才继续自愈。
+            _err = str(pr.get('err') or '')
+            if (_err == 'no_device' or _err.startswith('dll:')
+                    or _err.startswith('init rc=') or _err == 'bad_output'):
+                if _err == 'no_device':
+                    _code, _msg = 'no_device', u'单色仪未枚举到设备（USB 没插 / 控制器没电）'
+                elif _err.startswith('dll:'):
+                    _code, _msg = 'dll', u'单色仪 SDK（ShamrockCIF.dll）加载失败'
+                elif _err.startswith('init rc='):
+                    _code, _msg = 'init', u'单色仪 SDK 初始化失败（%s）' % _err
+                else:
+                    _code, _msg = 'bad_output', u'单色仪探测输出异常（驱动/版本问题）'
+                self.sham_err = _code
+                self.sham_ok = False
+                emit({'t': 'issue',
+                      'msg': u'★ %s → 停止重试。检查驱动/电源/USB 后，'
+                             u'重新打开「仪器连接」开关。' % _msg})
+                return False
             if i >= tries:
                 break
             if i == 1:
@@ -1042,6 +1081,7 @@ class Worker:
                             self._hv_at_disconnect = getattr(self, '_hv_last', None)
                             self._ever_disconnected = True
                             self.gpib_ok = False
+                            self.sr430_err = 'lost'
                             try:
                                 with self.io_lock:
                                     self.send_status()
@@ -1334,46 +1374,79 @@ class Worker:
         return tot / self.rec_window, tot
 
     # ---------- 动作 ----------
-    def do_connect(self):
+    def do_connect(self, parts=None):
         """连接仪器（界面开关 ON / 命令 `connect` / `instr:on`）。
 
-        ★ 2026-10-24（连接开关 P1）：`connecting` 标志让界面显示"连接中…"。
-          SDK 连接是**阻塞**的（冷态可达数分钟），期间 daemon 的命令线程被占用；
-          界面不能再发"断开"（本方法也会拒绝重入）。
+        `parts`：要尝试的设备，默认两台都试；`connect:sr430` / `connect:mono`
+        只重试缺的那台（不动已连好的）。每次连接都置 `connecting` + `connect_stage`，
+        界面据此显示"连接中：SR430 / 单色仪"。
+
+        ★ 2026-10-24（连接开关 P1）：SDK 连接是**阻塞**的（冷态可达数分钟），
+          期间 daemon 的命令线程被占用；界面不能再发"断开"（本方法拒绝重入）。
         """
+        parts = tuple(parts or ('sr430', 'mono'))
         if self.connecting:
             emit({'t': 'log', 'msg': '连接已在进行中（请等它结束）'})
             return
+        if self.mon.get('on'):
+            emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再连接'
+                                       '（两者都要独占 SR430）'})
+            return
         self.connecting = True
-        # ★ P2：立刻推一次 status —— 界面要在**开始等之前**就显示"连接中…"，
-        #   否则 open_gpib/单色仪那几秒到几分钟里界面还停在"未连接"。
+        self.connect_stage = 'sr430' if 'sr430' in parts else 'mono'
+        # ★ 立刻推一次 status —— 界面要在**开始等之前**就显示"连接中…"。
         self.send_status()
         try:
-            emit({'t': 'log', 'msg': '正在连接仪器…'})
-            g = self.open_gpib()
-            if not g and self.gpib_ok:
-                self.gpib_ok = False
-            emit({'t': 'log', 'msg': 'SR430: %s' % ('已连接' if g else '未连接（没开机？）')})
-            self.send_status()
-            emit({'t': 'log', 'msg': '正在探测单色仪 USB（热态约 8 秒 / 冷态可达 65 秒；失败会自动软复位重试）…'})
-            s = self.open_shamrock()
-            if s:
-                emit({'t': 'log', 'msg': '单色仪: 已连接'})
-            elif self.sham_err == 'timeout':
-                emit({'t': 'issue', 'msg': '单色仪 USB 假死（控制器不响应）→ 请拔掉 USB 线重插，'
-                                           '再打开「仪器连接」开关'})
-                emit({'t': 'log', 'msg': '  ⚠ 重插后务必检查"出口摆镜"是否为位置 1'})
-            elif self.sham_err == 'no_device':
-                emit({'t': 'issue', 'msg': '单色仪未枚举到设备 → 检查控制器电源与 USB 线'})
-            else:
-                emit({'t': 'issue', 'msg': '单色仪连接失败（%s）→ 重插 USB 后重试' % self.sham_err})
-            # ★ 2026-10-09：心跳原来只在**单色仪**打开成功后才启动（open_shamrock 末尾），
-            #   ⇒ "只连上 SR430、单色仪没连上"时心跳根本不跑，SR430 掉线也就没人发现。
-            #   这里按"任一设备连上"统一启动一次（start_keepalive 内部幂等：活着就直接返回）。
+            if 'sr430' in parts:
+                if self.gpib_ok and self.g is not None:
+                    # ★ rc44：已经连着就跳过 —— 再 ibdev 一次会多出一个句柄，
+                    #   旧句柄没人释放。真掉线由 keepalive 置 gpib_ok=False。
+                    emit({'t': 'log', 'msg': 'SR430 已连接 → 跳过重连'})
+                else:
+                    self.connect_stage = 'sr430'
+                    self.send_status()
+                    emit({'t': 'log', 'msg': '正在连接 SR430（GPIB）…'})
+                    g = self.open_gpib()
+                    if not g and self.gpib_ok:
+                        self.gpib_ok = False
+                    emit({'t': 'log', 'msg': 'SR430: %s'
+                          % ('已连接' if g else '未连接（没开机？）')})
+                    self.send_status()
+            if 'mono' in parts:
+                if self.sham_ok and self.cif is not None:
+                    emit({'t': 'log', 'msg': '单色仪已连接 → 跳过重连'})
+                else:
+                    self.connect_stage = 'mono'
+                    self.send_status()
+                    emit({'t': 'log', 'msg': '正在探测单色仪 USB（热态约 8 秒 / 冷态可达 65 秒；'
+                                             '没接/没电会快速失败）…'})
+                    s = self.open_shamrock()
+                    if s:
+                        emit({'t': 'log', 'msg': '单色仪: 已连接'})
+                    elif self.sham_err == 'timeout':
+                        emit({'t': 'issue', 'msg': '单色仪 USB 假死（控制器不响应）→ 请拔掉 USB 线重插，'
+                                                   '再打开「仪器连接」开关'})
+                        emit({'t': 'log', 'msg': '  ⚠ 重插后务必检查"出口摆镜"是否为位置 1'})
+                    elif self.sham_err == 'no_device':
+                        emit({'t': 'issue', 'msg': '单色仪未枚举到设备 → 检查控制器电源与 USB 线'})
+                    elif self.sham_err == 'busy':
+                        emit({'t': 'issue', 'msg': '单色仪被另一个程序占用 → 关掉多余窗口/'
+                                                   '控制台后重试（不要拔线）'})
+                    elif self.sham_err == 'keepalive':
+                        emit({'t': 'issue', 'msg': '单色仪保活已失败（连接掉了）→ 检查 USB 后'
+                                                   '重试；必要时运行 fix_mono_usb_admin.bat'})
+                    elif self.sham_err in ('dll', 'init', 'bad_output'):
+                        emit({'t': 'issue', 'msg': '单色仪 SDK 初始化失败（%s）→ 检查驱动/USB，'
+                                                   '必要时重插后重试' % self.sham_err})
+                    else:
+                        emit({'t': 'issue', 'msg': '单色仪连接失败（%s）→ 重插 USB 后重试'
+                                                   % self.sham_err})
+            # ★ 2026-10-09：按"任一设备连上"统一启动一次心跳（幂等）。
             if self.gpib_ok or self.sham_ok:
                 self.start_keepalive()
         finally:
             self.connecting = False
+            self.connect_stage = None
             if self.gpib_ok:
                 # 重新拿到 GPIB ⇒ 高压重新可读，"断开未归零"的旧快照作废
                 self._hv_at_disconnect = None
@@ -1463,6 +1536,7 @@ class Worker:
         self._hv_at_disconnect = getattr(self, '_hv_last', None)
         self._ever_disconnected = True
         self.gpib_ok = False
+        self.sr430_err = 'lost'
         emit({'t': 'issue',
               'msg': u'SR430 已判为「已掉线」（%s）：顶部状态已置"未连接"。'
                      u'请检查 SR430 电源与 GPIB 线，再打开「仪器连接」开关。' % where})
@@ -1510,6 +1584,8 @@ class Worker:
               'hv_src': _src, 'hv_mode': _h, 'sham_err': self.sham_err,
               # ★ P1：连接中状态 + 断开前高压快照（断开不归零，界面持续提醒）
               'connecting': bool(getattr(self, 'connecting', False)),
+              'connect_stage': getattr(self, 'connect_stage', None),
+              'sr430_err': getattr(self, 'sr430_err', None),
               'hv_at_disconnect': getattr(self, '_hv_at_disconnect', None),
               'disconnected': bool(getattr(self, '_ever_disconnected', False))})
 
@@ -4195,6 +4271,21 @@ class Worker:
                           'severity': sev, 'note': note,
                           'source': 'accept', 'layer': 'acceptance'})
 
+        # ★ rc44：设备连接先入账 —— 缺设备时下面的量程/强度/标定只能判"未判定"，
+        #   不能因为"读不到"就当作"通过"。
+        if self.gpib_ok and self.sham_ok:
+            _item('accept.conn', 'control', u'设备连接', u'SR430 + 单色仪 在线',
+                  u'两台都在线', True, 'info', u'')
+        else:
+            _miss = []
+            if not self.gpib_ok:
+                _miss.append(u'SR430（%s）' % (self.sr430_err or u'未连接'))
+            if not self.sham_ok:
+                _miss.append(u'单色仪（%s）' % (self.sham_err or u'未连接'))
+            _item('accept.conn', 'control', u'设备连接', u'SR430 + 单色仪 在线',
+                  u'缺少：' + u'、'.join(_miss), None, 'warn',
+                  u'设备不在线时，下面的量程/强度/标定结论只能判"未判定"')
+
         def _num(v):
             try:
                 return float(v)
@@ -6266,6 +6357,18 @@ def _c_connect(w, arg):
 def _c_instr_on(w, arg):
     """仪器连接开关 ON（与 `connect` 等价；界面开关用这个入口）。"""
     w.do_connect()
+
+
+@command('connect:sr430')
+def _c_connect_sr430(w, arg):
+    """只重连 SR430（不动已连好的单色仪）。"""
+    w.do_connect(('sr430',))
+
+
+@command('connect:mono')
+def _c_connect_mono(w, arg):
+    """只重连单色仪（不动已连好的 SR430）。"""
+    w.do_connect(('mono',))
 
 
 @command('disconnect')
