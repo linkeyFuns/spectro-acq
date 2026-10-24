@@ -85,6 +85,11 @@ def main():
             _buf.extend(chunk)
 
     cmd = ' '.join(args.cmd)
+    # ★ 2026-10-24（P0）：协议一行一条命令 —— 带换行会被拆成两条，
+    #   第二条绕过调用方本来的意图（可直接是 terminate / shutdown）。
+    if '\n' in cmd or '\r' in cmd:
+        print('命令含换行，已拒绝发送（协议是单行命令）')
+        sys.exit(2)
     silent = False
     if cmd.startswith('watch'):
         parts = cmd.split()

@@ -165,7 +165,10 @@ def main():
         _lock_gone = not os.path.exists(LOCK)
         if _lock_gone or not (pid and pid_alive(pid)):
             out('  服务已优雅退出（耗时 %.1f 秒）✅' % (time.time() - t0))
-            out('  仪器连接已释放，高压已归零。')
+            # ★ 2026-10-24（P0）：停止脚本看不到 daemon 的 AUX2 回读结果，
+            #   不能替它宣称"已归零"（写失败时 daemon 会发 issue）。
+            out('  仪器连接已释放；归零动作已执行 —— 高压以「面板表头」为准'
+                '（Local 模式程序关不掉真实高压）。')
             try:
                 os.remove(LOCK)
             except OSError:
@@ -180,7 +183,7 @@ def main():
     if not os.path.exists(LOCK):
         # 锁已经没了 ⇒ 仪器其实已经交出来（见上面循环里的顺序说明），
         # 只是进程还没退干净。这时强杀的危害小，但不要说"高压可能未归零"吓人。
-        out('  （但锁已释放 → 仪器连接已交出，高压已按收尾流程归零）')
+        out('  （但锁已释放 → 仪器连接已交出；归零动作已执行，仍请以面板表头为准）')
     if pid and kill_pid(pid):
         out('  已强杀 pid=%s' % pid)
         out('  ⚠ 高压可能未归零 —— 下次连上后请先「一键自检」确认。')

@@ -158,6 +158,12 @@ LOG_LEVELS = (
 LOG_MAX_LINES = 3000        # 超过就丢最旧的，防长时间运行后内存/滚动卡顿
 LOG_LEVEL_NAMES = tuple(_lv for _lv, _n, _c, _d in LOG_LEVELS)
 
+# ---- 写入 SR430 的输入值白名单（★ 2026-10-24 P0）----
+# 协议是**按行**的：值里带换行 = 一条命令变两条，第二条能直接是 terminate/shutdown，
+# 绕过所有界面闸门；逗号则会拆出额外的 参数=值，越权写别的参数。
+# 这里只做"是不是一个数"的类型检查 —— 数值范围仍由后端 SR430_PARAMS 单一来源判。
+NUM_TEXT_RE = re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$')
+
 # ---- 阶段列（★ 2026-10-23 阶段化导航 P1）----
 # 结构：(阶段键, 阶段名, 阶段提示, ((页签名, frame 属性名), ...))
 #   顺序 = **现场操作顺序**：先把仪器调好 → 选接法 → 测试 → 采集 → 导出。
@@ -5165,6 +5171,14 @@ class App:
             v = var.get().strip()
             if not v or v == (self.sr_shown.get(k) or '').strip():
                 continue                      # 空 或 与仪器一致 → 不用写
+            # ★ 2026-10-24（P0）：输入框可以粘贴，值里可能带换行/逗号 ——
+            #   换行会拼出**第二条命令**（可直接是 terminate/shutdown），
+            #   逗号会拆出额外的 参数=值。这里先按"纯数字"挡住；
+            #   数值范围不在这里重复判（单一来源 = 后端 SR430_PARAMS）。
+            if not NUM_TEXT_RE.match(v):
+                self._log(u'%s 的值 %r 不是纯数字 → 整批不写入（协议按行，'
+                          u'换行/逗号会变成额外命令）' % (k, v), 'err')
+                return
             parts.append('%s=%s' % (k, v))
         if not parts:
             self._log('没有需要写入的改动（各项与仪器当前值一致）')
@@ -5390,6 +5404,12 @@ class App:
                     '回「统一管理」页点「连接 / 重连」（会自动把服务拉起来），\n'
                     '或直接重开本程序。')
             self._log('命令未发出（常驻服务未连接）：%s' % cmd, 'warn')
+            return False
+        # ★ 2026-10-24（P0）：协议是**一行一条命令**。命令里带换行 = 两条，
+        #   第二条绕过本界面所有闸门（可直接是 terminate / shutdown）。
+        #   这里兜底拒绝，避免任何输入框/粘贴把协议行拆开。
+        if '\n' in cmd or '\r' in cmd:
+            self._log(u'命令含换行，已拒绝发送（协议是单行命令）：%r' % cmd, 'err')
             return False
         try:
             self.sock.sendall((cmd + '\n').encode('utf-8'))

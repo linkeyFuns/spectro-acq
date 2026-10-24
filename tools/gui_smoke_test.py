@@ -3048,7 +3048,69 @@ def main():
         print('   ✗ 第 10l 节执行异常：%r' % _e)
         _s10l[0] = False
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0]
+    # ---- 11) P0（2026-10-24）：命令单行化 + SR430 值白名单 ----
+    print('\n11) P0：命令单行化 + SR430 值白名单 …')
+    _p0_ok = True
+
+    def chk11(good, what):
+        nonlocal _p0_ok
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _p0_ok &= good
+
+    chk11(not sp_gui.NUM_TEXT_RE.match('1\nhv:0')
+          and not sp_gui.NUM_TEXT_RE.match('1,DCLV=5')
+          and not sp_gui.NUM_TEXT_RE.match('1 2')
+          and bool(sp_gui.NUM_TEXT_RE.match('-1.5e-3')),
+          'SR430 值白名单：换行/逗号/空格拒绝，科学计数法接受')
+
+    class _CapSock:
+        def __init__(self):
+            self.lines = []
+
+        def sendall(self, b):
+            self.lines.append(b)
+
+    _old_sock11 = app.sock
+    _old_warn11 = app._send_warned
+    _cap11 = _CapSock()
+    app.sock = _cap11
+    app._send_warned = False
+    try:
+        # ★ 前面的用例可能把 app.send 换成了桩，这里直接调用**真方法**
+        _real_send11 = sp_gui.App.send
+        _bad11 = _real_send11(app, 'sr430:set:TRLV=1\nhv:0')
+        _crlf11 = _real_send11(app, 'ping\r\nshutdown')
+        _good11 = _real_send11(app, 'ping')
+        chk11(_bad11 is False and _crlf11 is False and _good11 is True,
+              'send() 拒绝换行命令，正常命令照发')
+        chk11(_cap11.lines == [b'ping\n'],
+              '被拒命令一个字节都没发出去（实际 %r）' % (_cap11.lines,))
+    finally:
+        app.sock = _old_sock11
+        app._send_warned = _old_warn11
+
+    # SR430 面板：非纯数字（逗号注入）→ 整批不写入
+    _sv11 = app.sr_vars.get('TRLV')
+    if _sv11 is not None:
+        _oldv11 = _sv11.get()
+        _oldsh11 = app.sr_shown.get('TRLV')
+        _old_send11 = app.send
+        _sent11 = []
+        app.send = _sent11.append
+        try:
+            _sv11.set('1,hv:0')
+            app.sr_shown['TRLV'] = '0'
+            app.do_sr430_set()
+            chk11(not _sent11, 'SR430 非纯数字值 → 不发送任何命令')
+        finally:
+            app.send = _old_send11
+            _sv11.set(_oldv11)
+            if _oldsh11 is None:
+                app.sr_shown.pop('TRLV', None)
+            else:
+                app.sr_shown['TRLV'] = _oldsh11
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1
