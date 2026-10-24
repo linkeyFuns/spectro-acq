@@ -164,6 +164,12 @@ LOG_LEVEL_NAMES = tuple(_lv for _lv, _n, _c, _d in LOG_LEVELS)
 # 这里只做"是不是一个数"的类型检查 —— 数值范围仍由后端 SR430_PARAMS 单一来源判。
 NUM_TEXT_RE = re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$')
 
+# ★ 2026-10-24（P2）：界面侧上限（与后端 MAX_NREC / MAX_SCAN_POINTS 同口径）。
+#   后端仍会再判一次（脚本直连也得挡）；界面先拦是为了"不发脏命令"。
+MAX_NREC_GUI = 100
+MAX_SCAN_POINTS_GUI = 100000
+MAX_TSCAN_DUR_GUI = 7 * 86400
+
 
 def _is_within(path, base):
     """path 是否落在 base 目录内（规范化后比较，防 `..`/拼接越界）。
@@ -605,6 +611,11 @@ class App:
         #   与曲线**同一份数据**（导出 CSV/摘要都从它生成，保证"看到的=导出的"）。
         #   后端另有一份逐点原始记录 monitor_*.csv（输出目录里），两者一致。
         self.mon_rows = []
+        # ★ 2026-10-24（P2）：曲线重画限频（每源 4 Hz）。监测 1 Hz 起步、跑一夜
+        #   会累积上万点，逐点整幅重画是 O(N²)，界面越跑越卡。
+        self._curve_last_draw = {}
+        self._curve_draw_pending = {}
+        self._curve_flush_scheduled = {}
         self._mon_wl = None          # 停止时后端回报的波长（摘要用；None=未知）
         # ★ 2026-10-22：后端 monitor_*.csv 的 stem（去扩展名）——「导出全套」
         #   的 mon 分支用它取同 stem，GUI 三件与后端原始记录天然成组。
@@ -2193,8 +2204,10 @@ class App:
             step = float(self.var_step.get())
             nrec = int(float(self.var_nrec.get()))
             bwth = int(float(self.var_bwth.get()))
-        except (ValueError, tk.TclError):
+        except (ValueError, OverflowError, tk.TclError):
             return None, '参数必须都是数字'
+        if not all(math.isfinite(x) for x in (start, stop, step, nrec, bwth)):
+            return None, '参数必须是有限数字（nan/inf 不接受）'
         if step <= 0:
             return None, '步长必须 > 0'
         if stop <= start:
@@ -2206,11 +2219,19 @@ class App:
             return None, '起止波长必须在 %g~%g nm（单色仪量程）' % (WL_MIN, WL_MAX)
         if nrec < 1:
             return None, 'nrec 必须 ≥ 1'
+        if nrec > MAX_NREC_GUI:
+            return None, 'nrec 不能超过上限 %d（单点耗时与它成正比）' % MAX_NREC_GUI
         if not (-1 <= bwth <= 19):
             return None, 'BWTH 必须在 0~19（-1 = 自动选档）'
-        n = int(round((stop - start) / step)) + 1
+        try:
+            n = int(round((stop - start) / step)) + 1
+        except (OverflowError, ValueError):
+            return None, '步长太小，点数无法计算'
         if n < 2:
             return None, '点数太少（检查起止与步长）'
+        if n > MAX_SCAN_POINTS_GUI:
+            return None, '点数 %d 超过上限 %d（步长太小或范围太大）' % (
+                n, MAX_SCAN_POINTS_GUI)
         # ★ 2026-10-07：暗本底模式也在这里读，随扫描一起下发
         try:
             bg_sub = str(self.var_bg.get() or 'none')
@@ -2856,8 +2877,10 @@ class App:
             interval = float(self.var_tinterval.get())
             nrec = int(float(self.var_tnrec.get()))
             bwth = int(float(self.var_tbwth.get()))
-        except (ValueError, tk.TclError):
+        except (ValueError, OverflowError, tk.TclError):
             return None, '参数必须都是数字'
+        if not all(math.isfinite(x) for x in (n, dur, interval, nrec, bwth)):
+            return None, '参数必须是有限数字（nan/inf 不接受）'
         wl = self.var_twl.get().strip()
         if wl.lower() not in ('cur', 'current', ''):
             try:
@@ -2871,8 +2894,14 @@ class App:
             return None, '必须给停止条件：点数 n>0 或 时长>0'
         if n < 0 or dur < 0 or interval < 0:
             return None, '点数 / 时长 / 间隔都不能为负'
+        if n > MAX_SCAN_POINTS_GUI:
+            return None, '点数不能超过上限 %d' % MAX_SCAN_POINTS_GUI
+        if dur > MAX_TSCAN_DUR_GUI:
+            return None, '时长不能超过上限 7 天'
         if nrec < 1:
             return None, 'nrec 必须 ≥ 1'
+        if nrec > MAX_NREC_GUI:
+            return None, 'nrec 不能超过上限 %d（单点耗时与它成正比）' % MAX_NREC_GUI
         if not (-1 <= bwth <= 19):
             return None, 'BWTH 必须在 0~19（-1 = 自动选档）'
         return dict(wl=wl or 'cur', n=n, dur=dur, interval=interval,
@@ -3091,7 +3120,25 @@ class App:
             pass
         else:
             pts.append((x, float(cps)))
-        self._curve_redraw(src)
+        # ★ 2026-10-24（P2）：最多 4 Hz 重画。被限掉的那一帧用 after 补上，
+        #   保证最后一个点最终一定画出来（不是"最后一个点永远不显示"）。
+        now = time.time()
+        if now - self._curve_last_draw.get(src, 0.0) >= 0.25:
+            self._curve_last_draw[src] = now
+            self._curve_redraw(src)
+            return
+        self._curve_draw_pending[src] = True
+        if not self._curve_flush_scheduled.get(src):
+            self._curve_flush_scheduled[src] = True
+            self.root.after(260, lambda s=src: self._curve_flush(s))
+
+    def _curve_flush(self, src='scan'):
+        self._curve_flush_scheduled[src] = False
+        if self.closing:
+            return
+        if self._curve_draw_pending.pop(src, False):
+            self._curve_last_draw[src] = time.time()
+            self._curve_redraw(src)
 
     def _curve_layout(self, w=None, h=None, src='scan'):
         """算一次绘图几何：画布尺寸 + 数据→像素映射 + 刻度间隔。
@@ -3171,7 +3218,8 @@ class App:
                        fill=C_SUB, font=F_CAPTION, text=L['xlabel'])
         # 折线 + 数据点
         if pts:
-            flat = sp_curve.flat_polyline(pts, L)
+            # ★ 2026-10-24（P2）：绘制抽稀（保峰），屏幕与 SVG 共用同一份。
+            flat = sp_curve.flat_polyline(sp_curve.decimate_minmax(pts), L)
             if len(flat) >= 4:
                 cv.create_line(*flat, fill=C_PRIMARY, width=2, smooth=False)
             # ★ 2026-10-13（fun："步长小的时候曲线上的点太密集"）：
@@ -3277,7 +3325,8 @@ class App:
         if pts:
             o.append('<polyline fill="none" stroke="%s" stroke-width="1.8" '
                      'points="%s"/>' % (C_PRIMARY,
-                                        sp_curve.polyline_points_svg(pts, L)))
+                                        sp_curve.polyline_points_svg(
+                                            sp_curve.decimate_minmax(pts), L)))
             pnm, pv = sp_curve.peak_point(pts)
             x, y = L['sx'](pnm), L['sy'](pv)
             o.append('<circle cx="%.2f" cy="%.2f" r="4" fill="none" stroke="%s" '
@@ -4979,9 +5028,27 @@ class App:
                 pass
             raise
         s.settimeout(None)
+        # ★ 2026-10-24（P2）：只设**发送**超时（Windows 的 SO_SNDTIMEO，单位 ms）。
+        #   不能用 settimeout —— 那根 socket 同时被接收线程做阻塞读，收到一半
+        #   超时会误判断线。后端真卡住时 sendall 最多等 2 s 就抛错，界面不冻结。
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO,
+                         (2000).to_bytes(4, 'little'))
+        except OSError:
+            pass
         return s
 
     def _connect_daemon(self):
+        """连接/拉起常驻服务（重入保护：连接期间再次点按钮直接忽略）。"""
+        if getattr(self, '_connecting', False):
+            return
+        self._connecting = True
+        try:
+            self._connect_daemon_inner()
+        finally:
+            self._connecting = False
+
+    def _connect_daemon_inner(self):
         for attempt in (0, 1):
             try:
                 self.sock = self._tcp_connect()
@@ -5002,7 +5069,12 @@ class App:
                     return
                 t0 = time.time()
                 while time.time() - t0 < 30:      # 首次启动要连仪器，给足时间
-                    time.sleep(0.5)
+                    if self.closing:
+                        return
+                    # ★ 2026-10-24（P2）：等待期间泵一次 Tk 事件循环 ——
+                    #   以前这里纯 sleep(0.5) 30 s，窗口白屏、看起来像卡死。
+                    self.root.update()
+                    time.sleep(0.1)
                     try:
                         self.sock = self._tcp_connect()
                         break
@@ -5552,6 +5624,11 @@ class App:
             if not self._log_started:
                 self._log_started = True
                 sp_log.write('gui', '===== 会话开始 =====')
+            # ★ 2026-10-24（P2）：sample / tick 是高频数据事件（监测 1 Hz、扫描每点），
+            #   原始值已经在数据 CSV 里；再逐条同步写盘 = 整夜几万次 open/write/close。
+            #   诊断日志只留"发生了什么"（连接 / 命令 / 告警 / 结果）。
+            if ev.get('t') in ('sample', 'tick'):
+                return
             sp_log.write('gui', json.dumps(ev, ensure_ascii=False))
         except Exception as e:          # json 里混进不可序列化对象时别让界面挂
             sp_log.write('gui', '日志序列化失败：%s' % type(e).__name__)

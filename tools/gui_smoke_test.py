@@ -13,6 +13,7 @@ r"""图形界面冒烟测试（真的建一次界面，但不连仪器、不启�
     C:\Users\15418\AppData\Local\Programs\Python\Python313\python.exe tools\gui_smoke_test.py
 """
 import json
+import inspect
 import os
 import re
 import sys
@@ -719,6 +720,7 @@ def main():
     app._curve_reset(600.0, 700.0)
     for k in range(20):
         app._curve_add(600.0 + k, 1000.0 + k * 50)
+    app._curve_redraw('scan')          # ★ P2 限频后：测试里显式补一帧
     chk(len(app.scan_state.pts) == 20, '曲线累计 %d 点' % len(app.scan_state.pts))
     chk(app.scan_state.rendered == 20, '重画标记同步（%d）' % app.scan_state.rendered)
     app._curve_add(619.0, 55555.0)
@@ -3149,7 +3151,72 @@ def main():
         except OSError:
             pass
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok
+    # ---- 13) P2（2026-10-24）：输入上限 / 日志降噪 / 抽稀 / 写超时 ----
+    print('\n13) P2：输入上限 / 日志降噪 / 折线抽稀 …')
+    _p2_ok = True
+
+    def chk13(good, what):
+        nonlocal _p2_ok
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _p2_ok &= good
+
+    _set('600', '700', '2', '101', '14')
+    _p, _e = app._scan_params()
+    chk13(_p is None and 'nrec' in (_e or ''), '扫描 nrec>100 → 界面先拒')
+    _set('600', '700', 'nan', '1', '14')
+    _p, _e = app._scan_params()
+    chk13(_p is None, '步长 nan → 拒绝（不崩在 round(nan)）')
+    _set('600', '700', '1e-320', '1', '14')
+    _p, _e = app._scan_params()
+    chk13(_p is None, '步长小到点数溢出 → 拒绝')
+    _set('600', '700', '0.000001', '1', '14')
+    _p, _e = app._scan_params()
+    chk13(_p is None and '上限' in (_e or ''), '点数超上限 → 界面先拒')
+    _set('600', '700', '2', '1', '14')          # 恢复合法基线
+
+    app.var_tn.set('100001')
+    _p, _e = app._tscan_params()
+    chk13(_p is None and '上限' in (_e or ''), '时间扫描点数超上限 → 拒绝')
+    app.var_tn.set('10')
+    app.var_tdur.set('1e999')
+    _p, _e = app._tscan_params()
+    chk13(_p is None, '时长 inf → 拒绝')
+    app.var_tdur.set('0')
+
+    _old_write13 = sp_gui.sp_log.write
+    _old_started13 = app._log_started
+    _w13 = []
+    sp_gui.sp_log.write = lambda tag, msg, **kw: _w13.append(msg)
+    app._log_started = True
+    try:
+        app._session_log({'t': 'sample', 'elapsed': 1.0, 'cps': 10})
+        app._session_log({'t': 'tick', 'i': 1})
+        app._session_log({'t': 'log', 'msg': 'keep me'})
+    finally:
+        sp_gui.sp_log.write = _old_write13
+        app._log_started = _old_started13
+    chk13(len(_w13) == 1 and 'keep me' in _w13[0],
+          'sample/tick 不写会话日志，普通事件照写（%d 条）' % len(_w13))
+
+    _pts13 = [(float(i), float(i % 13)) for i in range(20000)]
+    _ds13 = sp_gui.sp_curve.decimate_minmax(_pts13, 4000)
+    chk13(len(_ds13) <= 4002 and _ds13[0] == _pts13[0] and _ds13[-1] == _pts13[-1],
+          '折线抽稀有上限且保留首末点（%d → %d）' % (len(_pts13), len(_ds13)))
+
+    app._curve_reset(600.0, 700.0)
+    app._curve_last_draw['scan'] = 1e18          # 强制进入限频分支（确定性）
+    app._curve_add(600.0, 1.0)
+    app._curve_add(601.0, 2.0)
+    chk13(app._curve_draw_pending.get('scan') is True,
+          '快速连追两点 → 第二帧进入待画队列（限频生效）')
+    app._curve_flush('scan')
+    chk13(app.scan_state.rendered == 2,
+          '补帧后末点画出来（rendered=%s）' % app.scan_state.rendered)
+
+    chk13('SO_SNDTIMEO' in inspect.getsource(sp_gui.App._tcp_connect),
+          '连接设置了发送超时（接收线程不受影响）')
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

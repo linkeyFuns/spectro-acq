@@ -190,6 +190,37 @@ def flat_polyline(pts, L):
     return flat
 
 
+# ★ 2026-10-24（P2）：显示/导出最多画这么多点。监测跑一夜是 1 Hz × 几小时，
+#   逐点整幅重画是 O(N²)；而画布宽度只有几百像素，超过这个数肉眼已分不出。
+CURVE_MAX_DRAW_PTS = 4000
+
+
+def decimate_minmax(pts, max_points=CURVE_MAX_DRAW_PTS):
+    """按 x 分桶、每桶保留最小值与最大值 → 抽稀但**不丢峰**。
+
+    只用于绘制（屏幕 Canvas 与 SVG 导出共用同一份），不改变原始数据；
+    点数不超过 max_points 时原样返回。
+    """
+    n = len(pts)
+    if n <= max_points or max_points < 4:
+        return pts
+    buckets = max(1, max_points // 2)
+    size = (n + buckets - 1) // buckets
+    out = [pts[0]]
+    for i in range(0, n, size):
+        chunk = pts[i:i + size]
+        if not chunk:
+            continue
+        lo = min(chunk, key=lambda p: p[1])
+        hi = max(chunk, key=lambda p: p[1])
+        for p in ((lo, hi) if lo[0] <= hi[0] else (hi, lo)):
+            if p is not out[-1]:
+                out.append(p)
+    if out[-1] is not pts[-1]:
+        out.append(pts[-1])
+    return out
+
+
 def marker_circles(pts, L, dense):
     """要画的数据点圆 [(x0,y0,x1,y1), …]（Canvas 用 create_oval 的包围盒）。
 

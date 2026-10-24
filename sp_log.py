@@ -49,6 +49,9 @@ LOG_DIRNAME = '日志'
 # 60 天会把"上一次来测时发生了什么"直接删掉；而日志体积很小
 # （实测活跃日约 0.8 MB/天，半年也就几十 MB），不差这点空间。
 KEEP_DAYS = 180
+# ★ 2026-10-24（P2）：单日文件超过这个大小就切到 `<文件>.1`（只留一代）。
+#   按天分文件仍是主轮转；这里防的是"某一天事件暴涨"把单个文件写到几 GB。
+LOG_MAX_BYTES = 64 * 1024 * 1024
 
 _ERR_ONCE = []              # 写入失败只喊一次，避免刷屏
 
@@ -71,7 +74,14 @@ def write(tag, msg, base=None, when=None):
     """
     try:
         os.makedirs(log_dir(base), exist_ok=True)
-        with open(log_path(tag, base, when), 'a', encoding='utf-8') as f:
+        p = log_path(tag, base, when)
+        # ★ 2026-10-24（P2）：超限先切到 .1（覆盖上一代轮转件）。
+        try:
+            if os.path.getsize(p) > LOG_MAX_BYTES:
+                os.replace(p, p + '.1')
+        except OSError:
+            pass
+        with open(p, 'a', encoding='utf-8') as f:
             f.write('%s  %s\n' % (datetime.datetime.now().strftime('%H:%M:%S'), msg))
         return True
     except (OSError, UnicodeError) as e:
@@ -102,10 +112,13 @@ def prune(base=None, keep_days=KEEP_DAYS, today=None):
     deleted = kept = 0
     for name in sorted(os.listdir(d)):
         p = os.path.join(d, name)
-        if not (os.path.isfile(p) and name.endswith('.log')):
+        # ★ 2026-10-24（P2）：轮转件 `<tag>_YYYYMMDD.log.1` 与主文件用同一条
+        #   日期判据（否则轮转件会被当"不认得"永久保留）。
+        core = name[:-2] if name.endswith('.log.1') else name
+        if not (os.path.isfile(p) and core.endswith('.log')):
             kept += 1
             continue
-        stamp = name.rsplit('_', 1)[-1][:-4]        # '..._20261008.log' → '20261008'
+        stamp = core.rsplit('_', 1)[-1][:-4]        # '..._20261008.log' → '20261008'
         if len(stamp) != 8 or not stamp.isdigit():
             kept += 1
             continue
