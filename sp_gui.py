@@ -672,6 +672,8 @@ class App:
         self._stat_sham_err = ''       # 未连原因（timeout = USB 假死）
         # ★ 2026-10-24（连接开关 P2）：连接中 / 断开瞬间高压 / 是否手动断开
         self._stat_connecting = False
+        self._stat_connect_stage = None
+        self._stat_sr430_err = None
         self._stat_hv_at_disconnect = None
         self._stat_disconnected = False
         self._instr_switch_state = None    # 开关区渲染结果的差异缓存
@@ -1097,10 +1099,15 @@ class App:
 
         f_act = self._section(box, '测试')
         r1 = self._row(f_act, pady=(6, 0))
-        self._btn(r1, '跑前两层', self.do_health_all, primary=True)
-        self._btn(r1, '单元测试', self.do_check)
-        self._btn(r1, '集成测试', self.do_chain_check)
-        self._btn(r1, '系统测试（3~7 分钟）', self.do_hgcheck)
+        self.btn_health_all = self._btn(r1, '跑前两层', self.do_health_all,
+                                        primary=True)
+        self._reg_busy_btn(self.btn_health_all, gate=self._need_sr430)
+        self.btn_check = self._btn(r1, '单元测试', self.do_check)
+        self._reg_busy_btn(self.btn_check, gate=self._need_sr430)
+        self.btn_chain = self._btn(r1, '集成测试', self.do_chain_check)
+        self._reg_busy_btn(self.btn_chain, gate=self._need_sr430)
+        self.btn_sys = self._btn(r1, '系统测试（3~7 分钟）', self.do_hgcheck)
+        self._reg_busy_btn(self.btn_sys, gate=self._need_both)
         r2 = self._row(f_act, pady=(4, 0))
         self.lbl_hlt_last = tk.Label(r2, text='上次：未运行', bg=C_BG,
                                      fg=sem_fg('note'), font=sem_font('note'))
@@ -1141,7 +1148,7 @@ class App:
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
         self.btn_hgcheck = self._btn(r_hg, u'▶ 执行快检', self.do_hgcheck,
                                      primary=True, side='right')
-        self._reg_busy_btn(self.btn_hgcheck)
+        self._reg_busy_btn(self.btn_hgcheck, gate=self._need_both)
         # ---- 线组四档（★ 2026-10-23 改成单选组，不再用下拉框）----
         #   为什么换掉下拉框：Combobox 只能显示一个短标签，宽度一压就截断，
         #   "红外扩展·Ar" 和 "4 线·UV→可见" 长得完全不一样 ⇒ 选项之间看不出
@@ -1217,7 +1224,7 @@ class App:
         r_pre = self._row(hg, pady=(4, 0))
         self.btn_precheck = self._btn(r_pre, '进光预检（连采 5 次）',
                                       self.do_precheck)
-        self._reg_busy_btn(self.btn_precheck)
+        self._reg_busy_btn(self.btn_precheck, gate=self._need_sr430)
         self._note(hg, '进光预检：当前波长连采 5 次算 CV，看进光稳不稳'
                        '（光纤没固定 / 手持 ⇒ CV 会超标，扫描会白跑一趟）。'
                        '结论写进扫描页状态行，启动扫描前会拦一次。')
@@ -1426,7 +1433,7 @@ class App:
         r3 = self._row(fixed, pady=(6, 0))
         self.btn_scan = self._btn(r3, '▶ 开始扫描', self.do_scan_start,
                                   primary=True)
-        self._reg_busy_btn(self.btn_scan)      # 开始键：任何任务忙就置灰（_apply_busy_ui）
+        self._reg_busy_btn(self.btn_scan, gate=self._need_both)      # 开始键：任何任务忙/缺设备就置灰
         # ★ 2026-10-22（S2，方案《状态控制入口收口方案_20261022》）：暂停/中止/
         #   终止三个运行中控制按钮**移出本页**—— 底部状态栏是唯一入口
         #   （_task_control 唯一分派 + _apply_task_controls 管态与文案）。
@@ -1772,6 +1779,8 @@ class App:
             sr_dirty=getattr(self, 'sr_dirty', False),
             sr_synced=getattr(self, '_sr_synced', False),
             connecting=getattr(self, '_stat_connecting', False),
+            connect_stage=getattr(self, '_stat_connect_stage', None),
+            sr430_err=getattr(self, '_stat_sr430_err', None),
             hv_at_disconnect=getattr(self, '_stat_hv_at_disconnect', None),
             disconnected=getattr(self, '_stat_disconnected', False),
             exp_scan=getattr(self, '_exp_scan', None),
@@ -2489,7 +2498,8 @@ class App:
     # ---------- 单一占用者 + 唯一控制入口（★ 2026-10-22，方案《状态控制入口收口方案_20261022》）----------
     #: 占用者中文名（_instr_busy 的提示与 _render_task_controls 共用，别再各写一份）
     _ACQUIRER_NAMES = {'scan': u'波长扫描', 'tscan': u'时间扫描',
-                       'pre': u'进光预检', 'mon': u'光路监测'}
+                       'pre': u'进光预检', 'mon': u'光路监测',
+                       'connecting': u'正在连接仪器'}
 
     def _acquirer(self):
         """当前占用仪器的任务 → 'idle'/'pre'/'scan'/'tscan'/'mon'/'aux'。
@@ -2503,7 +2513,9 @@ class App:
         （异常路径/兜底），按 scan > tscan > mon > pre > aux 取**并打 issue**，
         不允许静默选错。
         """
-        if self.scan_active:
+        if self._stat_connecting:
+            who = 'connecting'
+        elif self.scan_active:
             who = 'scan'
         elif self.tscan_active:
             who = 'tscan'
@@ -2516,7 +2528,8 @@ class App:
         else:
             return 'idle'
         # 双真检测：占用者之外还有别的标志立着 ⇒ 打 issue（不改变取值，优先级已定）
-        _others = [n for n, flag in (('scan', self.scan_active),
+        _others = [n for n, flag in (('connecting', self._stat_connecting),
+                                     ('scan', self.scan_active),
                                      ('tscan', self.tscan_active),
                                      ('mon', self.monitoring),
                                      ('pre', self.pre.get('on')),
@@ -2578,6 +2591,33 @@ class App:
         # 提示要说出"具体哪个辅助任务"，不能只说"aux"。
         return (True, self.aux_task if who == 'aux'
                 else self._ACQUIRER_NAMES.get(who, who))
+
+    def _need_sr430(self):
+        """缺少 SR430（或服务断开）→ True（gate 语义：True = 置灰）。"""
+        return (self._link_on is not True) or (not self._stat_sr430)
+
+    def _need_mono(self):
+        return (self._link_on is not True) or (not self._stat_sham)
+
+    def _need_both(self):
+        return ((self._link_on is not True)
+                or not (self._stat_sr430 and self._stat_sham))
+
+    def _need_any(self):
+        return ((self._link_on is not True)
+                or not (self._stat_sr430 or self._stat_sham))
+
+    def _partial(self):
+        """正好缺一台（用于「重试缺失」按钮）。"""
+        return (self._link_on is True and not self._stat_connecting
+                and bool(self._stat_sr430) != bool(self._stat_sham))
+
+    def _hv_gate(self):
+        """高压键：Local（不控压）或 SR430 不在 → 置灰。"""
+        try:
+            return self._hv_buttons_gated() or self._need_sr430()
+        except Exception:                       # noqa: BLE001
+            return True
 
     def _reg_busy_btn(self, btn, normal='normal', own=None, gate=None):
         """登记一个"仪器忙时该置灰"的按钮（各页构建时调用一次）。
@@ -2889,7 +2929,7 @@ class App:
         r3 = self._row(fixed, pady=(0, 0))
         self.btn_tscan = self._btn(r3, '▶ 开始时间扫描', self.do_tscan_start,
                                    primary=True)
-        self._reg_busy_btn(self.btn_tscan)
+        self._reg_busy_btn(self.btn_tscan, gate=self._need_both)
         # ★ 2026-10-22（S2）：暂停/中止/终止移出本页 —— 底部状态栏唯一入口。
         r3b = self._row(fixed, pady=(3, 0))
         # ⑤ derived：与波长扫描页同一类（点数 / 耗时是算出来的）⇒ 同一副样子
@@ -4238,6 +4278,9 @@ class App:
         self.lbl_instr_state = tk.Label(bar, text=u'—', bg=C_CARD,
                                         fg=C_MUTED, font=F_CAPTION)
         self.lbl_instr_state.pack(side='left', pady=(2, 0))
+        # ★ rc44：部分连接时只重连缺的那台（不动已连好的）
+        self.btn_retry = self._btn(bar, u'重试缺失', self._on_retry_missing)
+        self._reg_busy_btn(self.btn_retry, gate=lambda: not self._partial())
         self._reg_busy_btn(self.chk_instr,
                            gate=lambda: bool(self._stat_connecting))
         # 断开前高压提示：只在"双设备都未连接且手动断开过"时出现（渲染表决定）
@@ -4248,10 +4291,13 @@ class App:
         self._note(f1, '打开 = 开始连接（冷态可能需要数分钟）；关闭 = 释放 GPIB 与'
                        '单色仪句柄，不改高压。断开前请确认面板高压已按需归零。')
         bar2 = self._row(f1, pady=(ROW_GAP, 0))
-        self._reg_busy_btn(self._btn(bar2, '单次读数', self.do_once))
-        self._reg_busy_btn(self._btn(bar2, '恢复标准配置…', self.do_setup_menu))
-        self._note(f1, '「恢复标准配置」点开后三选一：全套 / 只单色仪 / 只 SR430。'
-                       '全套与只单色仪会动狭缝与摆镜，有电机声响属正常。', pady=(2, 0))
+        self.btn_once = self._btn(bar2, '单次读数', self.do_once)
+        self._reg_busy_btn(self.btn_once, gate=self._need_sr430)
+        self.btn_setup = self._btn(bar2, '恢复标准配置…', self.do_setup_menu)
+        self._reg_busy_btn(self.btn_setup, gate=self._need_any)
+        self._note(f1, '「恢复标准配置」点开后按「当前已连接设备」列出可执行范围'
+                       '（全套 / 只单色仪 / 只 SR430）。单色仪范围会动狭缝与摆镜，'
+                       '有电机声响属正常。', pady=(2, 0))
         self._note(f1, '单元测试 / 集成测试请到「测试」阶段。')
 
         # ② PMT 高压 —— 只放"改状态"的动作；状态在顶部常显
@@ -4265,7 +4311,7 @@ class App:
                          ('高压归零', lambda: self.do_hv(0))):
             _b = self._btn(bar3, text, cb)
             self._hv_btns.append(_b)
-            self._reg_busy_btn(_b, gate=self._hv_buttons_gated)
+            self._reg_busy_btn(_b, gate=self._hv_gate)
         # 三态状态行（未开高压 / 工作点 / 偏离）与"增压方式后果"紧跟按钮，
         # 不再留空行 —— 未知时渲染表会给中性的"—（未读取）"。
         self.lbl_hv_warn = tk.Label(f2, text='', bg=C_BG, fg=C_BAD,
@@ -4286,9 +4332,9 @@ class App:
         f3 = self._section(box, '暗本底测量')
         bar4 = self._row(f3, pady=(6, 0))
         self.btn_darkbase = self._btn(bar4, '测定波长基线', self.do_darkbase)
-        self._reg_busy_btn(self.btn_darkbase)
+        self._reg_busy_btn(self.btn_darkbase, gate=self._need_sr430)
         self.btn_darkscan = self._btn(bar4, '测本波段基线', self.do_darkscan)
-        self._reg_busy_btn(self.btn_darkscan)
+        self._reg_busy_btn(self.btn_darkscan, gate=self._need_both)
         self._note(f3, '必须在当前高压与进光条件下测；换高压或换光源后要重测。'
                        '「用不用基线、用哪条」是采集参数，在「波长扫描」「时间扫描」页里选。')
 
@@ -4838,7 +4884,7 @@ class App:
         r_btn = self._row(opt, pady=(4, 0))
         self.btn_optics = self._btn(r_btn, '应用光学参数', self.do_optics,
                                     primary=True)
-        self._reg_busy_btn(self.btn_optics)
+        self._reg_busy_btn(self.btn_optics, gate=self._need_mono)
         self._btn(r_btn, '恢复常用值', self.reset_optics)
         # ★ 2026-10-23（UI/UX S5 ·M2）：这条是**安全提示**（切光栅耗时的超时判据），
         #   需要紧邻按钮 ⇒ 放在按钮下方**独立一行**，不再与按钮挤在一行
@@ -4894,7 +4940,7 @@ class App:
         r_cal = self._row(cal, pady=(6, 0))
         self.btn_wlcal = self._btn(r_cal, '波长标定（Hg 253.65）',
                                    self.do_wlcal)
-        self._reg_busy_btn(self.btn_wlcal)
+        self._reg_busy_btn(self.btn_wlcal, gate=self._need_both)
         # ★ 2026-10-23（UI/UX S3）：「恢复单色仪标准值」已从本页移除 ——
         #   三处标准配置入口（全套 / 只单色仪 / 只 SR430）收口到「连接与高压」页一个按钮。
         self._note(cal, '波长标定会独占仪器，跑完再采集。'
@@ -4923,7 +4969,7 @@ class App:
         self.btn_mon = self._btn(r_mon, '▶ 光路监测', self.toggle_monitor,
                                  primary=True)
         # own='mon'：监测自己跑着时要保持可点（否则"停止监测"被自己灰掉，成死锁）
-        self._reg_busy_btn(self.btn_mon, own='mon')
+        self._reg_busy_btn(self.btn_mon, own='mon', gate=self._need_sr430)
         tk.Label(r_mon, text='连续采样看稳定性，再点一次停止。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
         self._note(f_mon, '导出请到「导出数据」阶段。')
@@ -5201,6 +5247,14 @@ class App:
         """
         self._link_on = on
         self._link_note = note or ''
+        if not on:
+            # 服务断开：设备连接事实全部作废（否则按钮会按上次的状态继续可用）
+            self._stat_sr430 = False
+            self._stat_sham = False
+            self._stat_connecting = False
+            self._stat_connect_stage = None
+            self._stat_sham_err = ''
+            self._stat_sr430_err = None
         self._render_sr_state_region()
         # ★ 2026-10-23（UI/UX S4）：顶栏读数区随连接态一起走 —— 断开时整行退场
         #   （高压改报"服务已断开，实际值未知"），与阶段①灯同一个触发点。
@@ -5241,7 +5295,7 @@ class App:
         r_head = self._row(head, pady=(6, 0))
         self.btn_sr_read = self._btn(r_head, '读取配置', self.do_sr430_read,
                                      primary=True)
-        self._reg_busy_btn(self.btn_sr_read)
+        self._reg_busy_btn(self.btn_sr_read, gate=self._need_sr430)
         self.lbl_sr_state = tk.Label(r_head, text='● 未读取', fg=C_IDLE, bg=C_BG,
                                      font=F_BODY_B)
         self.lbl_sr_state.pack(side='left')
@@ -5355,7 +5409,7 @@ class App:
         self.btn_sr_apply = self._btn(
             r_foot, '应用修改（写后自动读回核对）', self.do_sr430_set,
             primary=True, side='right')
-        self._reg_busy_btn(self.btn_sr_apply)
+        self._reg_busy_btn(self.btn_sr_apply, gate=self._need_sr430)
 
     def _sr_mark_dirty(self):
         """SR430 面板有改动（★ 2026-10-21 P4：只置位 + 触发渲染，文案在渲染表）。"""
@@ -6460,6 +6514,8 @@ class App:
         self._stat_sham_err = '' if ev.get('sham') else (ev.get('sham_err') or '')
         # ★ 2026-10-24（连接开关 P2）：连接中 / 断开前高压 / 是否手动断开
         self._stat_connecting = bool(ev.get('connecting'))
+        self._stat_connect_stage = ev.get('connect_stage')
+        self._stat_sr430_err = ev.get('sr430_err')
         self._stat_hv_at_disconnect = ev.get('hv_at_disconnect')
         self._stat_disconnected = bool(ev.get('disconnected'))
         # ★ 2026-10-22：hv 可能是 None（AUX2? 读失败）—— 原样存，不再默认 0；
@@ -6792,6 +6848,20 @@ class App:
                 return
         self.send('disconnect')
 
+    def _on_retry_missing(self):
+        """部分连接：只重连缺的那台，不动已连好的。"""
+        if self._link_on is not True:
+            self.do_connect()
+            return
+        if self._stat_sr430 and not self._stat_sham:
+            self._log(u'只重连单色仪（SR430 保持连接）…', 'scan')
+            self.send('connect:mono')
+        elif self._stat_sham and not self._stat_sr430:
+            self._log(u'只重连 SR430（单色仪保持连接）…', 'scan')
+            self.send('connect:sr430')
+        else:
+            self._log(u'两台都已连接或都未连接 —— 不需要「重试缺失」', 'warn')
+
     def _sync_instr_switch(self):
         """把开关变量同步成**实际**连接态（连接失败/取消时纠偏）。"""
         _on = bool(getattr(self, '_stat_sr430', False)
@@ -6898,7 +6968,7 @@ class App:
         self._render_health_region()
 
     def do_setup_menu(self):
-        """★ 2026-10-23（UI/UX S3）：标准配置的**唯一按钮入口** —— 弹窗三选一再下发。
+        """★ 2026-10-23（UI/UX S3）：标准配置的**唯一按钮入口** —— 弹窗选范围再下发。
 
         原先三个入口分散在三页（连接页「标准配置（全套）」、单色仪页「恢复单色仪
         标准值」、SR430 页「只恢复 SR430 标准值」），用户难以判断该点哪个。
@@ -6923,9 +6993,11 @@ class App:
         self.do_setup('mono')
 
     def _ask_setup_scope(self):
-        """小弹窗：恢复标准配置的范围三选一，返回 'all'/'mono'/'sr430'/None（取消）。
+        """小弹窗：恢复标准配置的范围（按已连接设备列出可执行项），
+        返回 'all'/'mono'/'sr430'/None（取消）。
 
         ★ 2026-10-23（UI/UX S3）新增。字体/颜色一律走 sp_style 常量（check_gui_style 会查）。
+        ★ rc44：部分连接时只列能执行的范围。
         """
         win = tk.Toplevel(self.root)
         win.title('恢复标准配置')
@@ -6936,16 +7008,33 @@ class App:
         frm.pack(fill='both', expand=True, padx=14, pady=12)
         tk.Label(frm, text='恢复到哪一层的标准值？', bg=C_BG, fg=C_TEXT,
                  font=F_BODY, anchor='w', justify='left').pack(anchor='w', pady=(0, 6))
-        var = tk.StringVar(value='all')
-        for val, txt in (('all', '全套（SR430 + 单色仪）'),
-                         ('mono', '只单色仪（入缝 10 µm + 摆镜位置 1）'),
-                         ('sr430', '只 SR430（不碰单色仪）')):
+        # ★ rc44：只列出**当前连着的设备**能执行的范围 —— 部分连接时给
+        #   "全套 / 只单色仪"只会让人点了失败（能力门禁要贯穿到子弹窗）。
+        _choices = []
+        if self._stat_sr430 and self._stat_sham:
+            _choices.append(('all', '全套（SR430 + 单色仪）'))
+        if self._stat_sham:
+            _choices.append(('mono', '只单色仪（入缝 10 µm + 摆镜位置 1）'))
+        if self._stat_sr430:
+            _choices.append(('sr430', '只 SR430（不碰单色仪）'))
+        if not _choices:                      # 按钮本该已置灰，兜底不弹空窗
+            self._log('没有已连接的设备 → 无法恢复标准配置', 'warn')
+            win.destroy()
+            return None
+        var = tk.StringVar(value=_choices[0][0])
+        for val, txt in _choices:
             tk.Radiobutton(frm, text=txt, value=val, variable=var,
                            bg=C_BG, fg=C_TEXT, activebackground=C_BG,
                            selectcolor=C_CARD, font=F_BTN, anchor='w',
                            justify='left').pack(fill='x', anchor='w')
-        self._note(frm, '全套与只单色仪会动狭缝与摆镜，有电机声响属正常；'
-                        '只 SR430 不动任何电机。', wraplength=340)
+        _notes = []
+        if self._stat_sham:
+            _notes.append('单色仪范围会动狭缝与摆镜，有电机声响属正常')
+        if self._stat_sr430:
+            _notes.append('只 SR430 不动任何电机')
+        if not (self._stat_sr430 and self._stat_sham):
+            _notes.append('另一台设备未连接 → 已略去需要它的范围')
+        self._note(frm, '；'.join(_notes) + '。', wraplength=340)
         out = {'v': None}
 
         def _ok():

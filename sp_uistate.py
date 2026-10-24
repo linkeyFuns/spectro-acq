@@ -91,7 +91,8 @@ class UiState(object):
                  'link_on', 'link_note', 'sr430_on', 'sham_on', 'sham_err',
                  'hv_live', 'hv_known', 'sr_dirty', 'sr_synced',
                  # ---- 2026-10-24 连接开关（P2）----
-                 'connecting', 'hv_at_disconnect', 'disconnected',
+                 'connecting', 'connect_stage', 'sr430_err',
+                 'hv_at_disconnect', 'disconnected',
                  # ---- P4 三页导出回执灯 ----
                  'exp_scan', 'exp_flash_scan', 'exp_tscan', 'exp_flash_tscan',
                  'exp_mon', 'exp_flash_mon', 'export_src',
@@ -112,7 +113,8 @@ class UiState(object):
                  link_on=None, link_note='', sr430_on=False, sham_on=False,
                  sham_err='', hv_live=None, hv_known=False,
                  sr_dirty=False, sr_synced=False,
-                 connecting=False, hv_at_disconnect=None, disconnected=False,
+                 connecting=False, connect_stage=None, sr430_err=None,
+                 hv_at_disconnect=None, disconnected=False,
                  exp_scan=None, exp_flash_scan='',
                  exp_tscan=None, exp_flash_tscan='',
                  exp_mon=None, exp_flash_mon='', export_src='scan',
@@ -161,6 +163,8 @@ class UiState(object):
         self.sr_synced = bool(sr_synced)    # 已读取过并与仪器同步（否则"未读取"）
         # ---- 2026-10-24：仪器连接开关（P2）----
         self.connecting = bool(connecting)          # 后端正在阻塞式连接
+        self.connect_stage = connect_stage          # 'sr430' / 'mono' / None
+        self.sr430_err = sr430_err                  # no_adapter/no_response/lost
         self.hv_at_disconnect = hv_at_disconnect    # 断开瞬间的高压（None=未知）
         self.disconnected = bool(disconnected)      # 是否发生过"手动断开"
         # ---- P4 导出回执灯 ----
@@ -678,43 +682,75 @@ def render_sr_state_region(st):
     return {'lbl_sr_state': _render_sr_state(st)}
 
 
+_SR430_ERR_TEXT = {
+    'no_adapter': u'GPIB 适配器未找到',
+    'no_response': u'无响应（未开机 / 线松）',
+    'lost': u'运行中掉线',
+}
+_MONO_ERR_TEXT = {
+    'busy': u'被其他程序占用',
+    'timeout': u'USB 假死',
+    'no_device': u'未枚举到设备',
+    'dll': u'SDK 加载失败',
+    'init': u'SDK 初始化失败',
+    'bad_output': u'探测输出异常',
+    'keepalive': u'运行中掉线',
+}
+
+
+def _err_text(err, table):
+    if not err:
+        return u''
+    return table.get(err, str(err))
+
+
 def render_instr_switch(st):
     """「仪器连接」开关 + 状态行 + 断开高压提示。
 
     返回 {控件名: (文本, 前景色, 可用态)}，另含特殊键 `var_instr_on`（bool）。
     ★ 开关 ON/OFF **由实际连接态推导**，不单独存"用户意愿" —— 否则连接失败时
       开关会骗人。connecting 期间 ON；部分连接也算 ON（有一台连着）。
-    ★ 控件可用态不在这里写（None）：仪器忙/连接中由 `_apply_busy_ui` 的 gate 统一管，
-      否则两套写入会互相覆盖。
+    ★ 控件可用态不在这里写（None）：仪器忙/连接中由 `_apply_busy_ui` 的 gate 统一管。
+    ★ rc44：分别给出 SR430 / 单色仪的失败原因；连接中显示当前在等哪台。
     """
     if st.link_on is None:
         return {}
     if not st.link_on:
-        # 服务未连接：开关仍可点（打开会先拉起服务），状态明确写"服务未连接"
         return {'chk_instr': (u'仪器连接', C_IDLE, None),
                 'lbl_instr_state': (u'服务未连接 —— 打开开关会先拉起服务',
                                     C_BAD, None),
                 'lbl_instr_hv_note': (u'', C_BAD, None),
                 'var_instr_on': False}
     if st.connecting:
+        if st.connect_stage == 'mono':
+            _txt = u'连接中：单色仪 USB（冷态可能需要数分钟，请等它结束）'
+        elif st.connect_stage == 'sr430':
+            _txt = u'连接中：SR430（GPIB）…'
+        else:
+            _txt = u'连接中…（请等它结束）'
         return {'chk_instr': (u'仪器连接', C_TEXT, None),
-                'lbl_instr_state': (u'连接中…（冷态可能需要数分钟，请等它结束）',
-                                    C_WARN, None),
+                'lbl_instr_state': (_txt, C_WARN, None),
                 'lbl_instr_hv_note': (u'', C_BAD, None),
                 'var_instr_on': True}
+    _sr_why = _err_text(st.sr430_err, _SR430_ERR_TEXT)
+    _mo_why = _err_text(st.sham_err, _MONO_ERR_TEXT)
     if st.sr430_on and st.sham_on:
         txt, fg, on = u'已连接（SR430 + 单色仪）', C_OK, True
     elif st.sr430_on or st.sham_on:
-        _p = [u'SR430 ' + (u'✓' if st.sr430_on else u'✗'),
-              u'单色仪 ' + (u'✓' if st.sham_on else u'✗')]
-        txt = u'部分连接：' + u' / '.join(_p)
-        if not st.sham_on and st.sham_err == 'timeout':
-            txt += u'（USB 假死，重插后重试）'
-        elif not st.sham_on and st.sham_err:
-            txt += u'（%s）' % st.sham_err
-        fg, on = C_WARN, True
+        _sr_txt = u'SR430 ✓' if st.sr430_on else (
+            u'SR430 ✗' + (u'（%s）' % _sr_why if _sr_why else u''))
+        _mo_txt = u'单色仪 ✓' if st.sham_on else (
+            u'单色仪 ✗' + (u'（%s）' % _mo_why if _mo_why else u''))
+        txt, fg, on = (u'部分连接：' + _sr_txt + u' / ' + _mo_txt), C_WARN, True
     else:
         txt, fg, on = u'未连接', C_MUTED, False
+        _whys = []
+        if _sr_why:
+            _whys.append(u'SR430：' + _sr_why)
+        if _mo_why:
+            _whys.append(u'单色仪：' + _mo_why)
+        if _whys:
+            txt += u'（' + u'；'.join(_whys) + u'）'
     note = u''
     if not st.sr430_on and not st.sham_on and st.disconnected:
         if st.hv_at_disconnect is None:
