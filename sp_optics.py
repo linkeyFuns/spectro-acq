@@ -15,6 +15,7 @@ Andor SDK 完全读不到它。但它是实验条件的一部分（和电动入�
 """
 import datetime
 import json
+import math
 import os
 import time
 
@@ -89,12 +90,16 @@ def hv_effective(hv_mode, aux2, registered):
             v = float(registered) if registered not in (None, '') else 0.0
         except (TypeError, ValueError):
             v = 0.0
+        if not math.isfinite(v):
+            v = 0.0
         if v:
             return (-abs(v), 'local_registered')
         return (None, 'local_unregistered')
     try:
         a = float(aux2) if aux2 not in (None, '') else None
     except (TypeError, ValueError):
+        a = None
+    if a is not None and not math.isfinite(a):
         a = None
     if a is None:
         return (None, 'remote_unreadable')
@@ -326,6 +331,8 @@ def exit_slot_validate(text):
         n = float(s)
     except (TypeError, ValueError):
         return 'text', '自由文本登记（非纯刻度值）'
+    if not math.isfinite(n):
+        return 'text', '自由文本登记（非纯刻度值）'
     if n < 0 or n > EXIT_SLOT_FULL_SCALE:
         return 'out', '刻度 %g 超出满量程 %d 格，请核对旋钮读数' % (n, EXIT_SLOT_FULL_SCALE)
     if abs(n - round(n)) > 1e-9:
@@ -444,11 +451,17 @@ WL_MAX = 2000.0
 
 
 def _num(text):
-    """字符串 → float；不是数字（含空串 / None）返回 None。"""
+    """字符串 → float；不是数字（含空串 / None / NaN / Inf）返回 None。
+
+    ★ 2026-10-24（P1）：`float('nan')` / `float('inf')` 能被 float() 接受，
+      而所有范围比较对 NaN 都为 False ⇒ 校验器会"放行" NaN，随后
+      int(round(nan)) 抛异常（界面回调直接崩）。这里统一挡掉。
+    """
     try:
-        return float(str(text).strip())
+        v = float(str(text).strip())
     except (TypeError, ValueError):
         return None
+    return v if math.isfinite(v) else None
 
 
 def filter_validate(text):
@@ -696,6 +709,10 @@ def get_hv_manual():
         v = float(str(raw).strip())
     except (TypeError, ValueError):
         return None
+    # ★ 2026-10-24（P1）：NaN/Inf 不是"登记过的真实高压"（旧实现会让 abs(nan)>1250
+    #   为 False 而放行，数据头/基线从此写成 nan）。
+    if not math.isfinite(v):
+        return None
     if not v or abs(v) > PMT_V_MAX:
         return None
     return -abs(v)
@@ -715,6 +732,8 @@ def set_hv_manual(v):
         f = float(s)
     except (TypeError, ValueError):
         return False, None, [u'实际高压 %r 不是数字（应写成 -1000）' % (v,)]
+    if not math.isfinite(f):
+        return False, None, [u'实际高压 %r 不是有限数字' % (v,)]
     if abs(f) > PMT_V_MAX:
         return False, None, [u'实际高压 %.0f V 超出 PMT 上限 %.0f V'
                              % (f, PMT_V_MAX)]

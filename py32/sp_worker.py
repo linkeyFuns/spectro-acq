@@ -12,8 +12,10 @@ import datetime
 import functools
 import io
 import json
+import math
 import os
 import re
+import shutil
 import statistics
 import subprocess
 import sys
@@ -318,6 +320,24 @@ def _stamp():
       这里保留 `_stamp` 名字是为了不动既有调用点与测试。
     """
     return sp_paths.stamp()
+
+
+def _backup_before_overwrite(path):
+    """覆盖正式数据文件前，把上一版留成 `<文件>.bak`（只留一代）。
+
+    ★ 2026-10-24（P1）：基线是固定名，下一次测量直接覆盖。以前覆盖后旧基线
+      就没了 —— 新基线若测错（高压不对/遮光不严），连回退对照都没有。
+      先 copy 再原子写 ⇒ 任何时刻至少有一份完整文件。
+    返回 True=已备份 / False=没有旧文件 / None=备份失败（已发 issue）。
+    """
+    try:
+        if not os.path.exists(path):
+            return False
+        shutil.copy2(path, path + '.bak')
+        return True
+    except OSError as e:
+        emit({'t': 'issue', 'msg': '旧文件备份失败（仍会写新文件）：%r' % (e,)})
+        return None
 
 
 def unique_path(path):
@@ -2297,11 +2317,23 @@ class Worker:
         try:
             with open(p, 'r', encoding='utf-8') as f:
                 d = json.load(f)
-            if not d.get('mean'):
+            if not isinstance(d, dict):
+                return None
+            # ★ 2026-10-24（P1）：非有限/负数均值一律当"没有基线"。
+            #   JSON 允许 NaN/Infinity，旧代码 `if not d.get('mean')` 会放行，
+            #   随后 bg_at 把整条谱扣成 NaN（下游全程不报错）。
+            try:
+                mean = float(d.get('mean'))
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(mean) or mean <= 0:
                 return None
             out = dict(d)
+            out['mean'] = mean
             out['kind'] = 'fixed'
             out['age_h'] = self._age_h(d.get('ts'))
+            # True/False = 明确标过；None = 旧文件没这个字段（按"未知"处理，不冤枉）
+            out['hv_ok'] = d.get('hv_ok') if isinstance(d.get('hv_ok'), bool) else None
             return out
         except (OSError, ValueError):
             return None
@@ -2342,7 +2374,14 @@ class Worker:
                         continue
                     a = line.split(',')
                     if len(a) >= 2:
-                        pts.append((float(a[0]), float(a[1])))
+                        try:
+                            w, c = float(a[0]), float(a[1])
+                        except ValueError:
+                            continue
+                        # ★ 2026-10-24（P1）：NaN/Inf/负数一律剔除（见定波长基线的说明）。
+                        if not (math.isfinite(w) and math.isfinite(c)) or c < 0:
+                            continue
+                        pts.append((w, c))
             if len(pts) < 3:
                 return None
             hv = hdr.get('hv')
@@ -2350,12 +2389,19 @@ class Worker:
                 hv = float(hv)
             except (TypeError, ValueError):
                 hv = None
+            # ★ 2026-10-24（P1）：None = 旧文件没标过；False = 测的时候高压不可信。
+            _hvok_raw = hdr.get('hv_ok')
+            if _hvok_raw is None:
+                hv_ok = None
+            else:
+                hv_ok = str(_hvok_raw).strip().lower() not in ('0', 'false', 'no', '')
             cond = _parse_cond_text('  '.join(head))
             if hv is not None and 'hv' not in cond:
                 cond['hv'] = hv
             return {'kind': 'scan', 'pts': pts, 'n': len(pts),
                     'ts': hdr.get('ts', ''), 'wl_min': pts[0][0], 'wl_max': pts[-1][0],
-                    'hv': hv, 'cond': cond, 'age_h': self._age_h(hdr.get('ts'))}
+                    'hv': hv, 'hv_ok': hv_ok, 'cond': cond,
+                    'age_h': self._age_h(hdr.get('ts'))}
         except (OSError, ValueError):
             return None
 
@@ -2536,6 +2582,10 @@ class Worker:
         # ★ 记录测基线时的高压（fun 2026-10-07）：PMT 增益随高压变，
         #   不同高压下测的两条基线**不能直接相减**。存下来供扫描时校验。
         res['hv'] = self.current_hv()
+        # ★ 2026-10-24（P1）：把"高压是否可信"一起存档。策略照旧只提醒不拦
+        #   （fun 的规矩），但读侧能据此点名"这份基线不可比"，而不是只靠
+        #   HV 数值间接猜（HV=未知 与 HV=0 在旧文件里长得一样）。
+        res['hv_ok'] = bool(_hv_ok)
         # ★ 2026-10-08（fun 要求）：把**完整测量条件**一并存进基线，
         #   扫描启动时才能核对"这份基线是不是在当前条件下测的"。
         #   含人工登记的**出口缝螺旋刻度** —— 它 SDK 读不到、只能人工登记，
@@ -2544,8 +2594,13 @@ class Worker:
         # ★ 2026-10-20：原子写。直接 open('w') 是"先截断再写"，写一半崩溃
         #   （掉电/被杀/磁盘满）⇒ 半截 JSON；而读侧 `except: return None` 静默吞
         #   ⇒ 扫描照跑、基线不扣、无人报错。见 sp_optics.atomic_write_text。
+        # ★ 2026-10-24（P1）：覆盖前先留上一版 .bak。
+        _bp_fixed = os.path.join(BASE, '暗本底基线.json')
+        if _backup_before_overwrite(_bp_fixed):
+            emit({'t': 'log', 'msg': '上一版定波长基线已留底：%s.bak'
+                                     % os.path.basename(_bp_fixed)})
         sp_optics.atomic_write_text(
-            os.path.join(BASE, '暗本底基线.json'),
+            _bp_fixed,
             json.dumps(res, ensure_ascii=False, indent=1))
         _cd = res['cond']
         emit({'t': 'log', 'msg': '已连测量条件一起存档（HV=%s V 光栅=%s 入缝=%sμm 滤光片=%s '
@@ -2775,6 +2830,8 @@ class Worker:
                 out.write('# hv=%.0f\n' % _hv_base)
             if tag:
                 out.write('# tag=%s\n' % tag)
+            # ★ 2026-10-24（P1）：高压是否可信，跟数据一起走（旧文件没有这一行 = 未知）。
+            out.write('# hv_ok=%d\n' % (1 if _hv_ok else 0))
             out.write('# 文件角色=%s\n' % role)
             out.write('# ★ 配合 scan:bg_sub=scan 使用：扫描时按波长插值取此表做扣减\n')
             out.write('wavelength_nm,cps\n')
@@ -2785,6 +2842,10 @@ class Worker:
         # ① 正式基线：固定名（扫描扣减按这个名字取）。**会被下一次 darkscan 覆盖**，
         #    这是有意为之 —— 它表达的是"当前条件下该扣的那张表"。
         csv_path = os.path.join(BASE, '暗本底扫描基线.csv')
+        # ★ 2026-10-24（P1）：覆盖前先留上一版 .bak。
+        if _backup_before_overwrite(csv_path):
+            emit({'t': 'log', 'msg': '上一版扫描基线已留底：%s.bak'
+                                     % os.path.basename(csv_path)})
         _write_csv(csv_path, '正式基线（固定名，会被下一次 darkscan 覆盖）')
         # ② 归档副本：秒级时间戳 + tag，`unique_path` 兜底，**绝不覆盖**。
         #    排查时长任务要连跑多遍（换高压/狭缝/参数），靠它留证。
@@ -4580,6 +4641,15 @@ class Worker:
                 #   高压/狭缝/光栅/出口缝刻度，那些不会随时间自动变化，只是没人记。
                 #   条件不同的两套数据**不可相减**，必须当场喊出来。
                 if b:
+                    # ★ 2026-10-24（P1）：基线文件自己标了"测的时候高压不可信"
+                    #   就点名提醒。仍然只提醒不拦（fun 的规矩），但不再靠
+                    #   HV 数值间接猜（HV=0 与 HV=未知 在旧文件里长得一样）。
+                    if b.get('hv_ok') is False:
+                        emit({'t': 'issue',
+                              'msg': '★ 这份暗本底是在「高压不可信」的条件下测的'
+                                     '（测基线时没有确认到工作点高压）—— '
+                                     '扣减结果与有高压的数据不可直接比较；'
+                                     '建议在当前高压下重测基线。本次仍按你的选择扣减。'})
                     self.check_baseline_cond('scan' if bg_mode == 'scan' else 'fixed', b)
                 if bg_mode == 'scan':
                     emit({'t': 'log', 'msg': '逐波长插值扣减（暗计数随 λ 变，逐点扣才物理）'})

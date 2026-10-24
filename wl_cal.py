@@ -21,6 +21,7 @@
 import io
 import copy
 import json
+import math
 import os
 import time
 
@@ -28,6 +29,9 @@ import sp_optics  # noqa: E402  原子写唯一实现（同目录、纯标准库
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 WLCAL_FILE = os.path.join(BASE, '波长标定.json')
+# ★ 2026-10-24（P1）：单个偏差点允许的绝对值上限。实测五点都在 0.1 nm 量级；
+#   超过 5 nm 的点只可能是坏数据（手改/错列/单位错），保留它会把整段波长轴带偏。
+MAX_DELTA_NM = 5.0
 
 # 内置默认表 = 2026-10-19 五点首标结果（配置文件缺失/损坏时的兜底）
 DEFAULT = {
@@ -86,9 +90,18 @@ def load():
             try:
                 if not isinstance(p, (list, tuple)) or len(p) < 2:
                     raise TypeError('点不是 [波长, Δ] 二元组')
-                good.append([float(p[0]), float(p[1])])
+                a, b = float(p[0]), float(p[1])
             except (TypeError, ValueError):
                 dropped += 1
+                continue
+            # ★ 2026-10-24（P1）：JSON 允许 NaN/Infinity；一个 NaN 点会让整段
+            #   插值结果变成 nan（随后 ShamrockSetWavelength(nan)），且不报错。
+            if (not (math.isfinite(a) and math.isfinite(b))
+                    or not (sp_optics.WL_MIN <= a <= sp_optics.WL_MAX)
+                    or abs(b) > MAX_DELTA_NM):
+                dropped += 1
+                continue
+            good.append([a, b])
         if not good:
             bad.append('%s %d 个点全部读不了 → 整段用内置默认表' % (k, len(pts)))
             good = [list(p) for p in DEFAULT[k]]
@@ -112,8 +125,15 @@ def save(d):
     d = dict(d)
     d['updated'] = time.strftime('%Y-%m-%d %H:%M')
     for k in ('grating1', 'grating2'):
-        d[k] = sorted([[float(a), float(b)] for a, b in d.get(k, DEFAULT[k])],
-                      key=lambda p: p[0])
+        clean = []
+        for a, b in d.get(k, DEFAULT[k]):
+            a, b = float(a), float(b)
+            # ★ 2026-10-24（P1）：宁可在写盘前抛错（dispatch 会报"命令异常"），
+            #   也不要把 nan 写进标定表 —— 读侧虽然也会挡，但现场很难看出是哪一步坏的。
+            if not (math.isfinite(a) and math.isfinite(b)) or abs(b) > MAX_DELTA_NM:
+                raise ValueError('标定点含非有限/超限值：%r' % ((a, b),))
+            clean.append([a, b])
+        d[k] = sorted(clean, key=lambda p: p[0])
     sp_optics.atomic_write_text(WLCAL_FILE, json.dumps(d, ensure_ascii=False, indent=1))
     return d
 

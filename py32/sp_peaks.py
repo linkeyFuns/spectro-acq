@@ -165,6 +165,9 @@ def fwhm_nm(wls, counts, bg=0.0):
     n = len(y)
     if n < 5:
         return None
+    if (not all(math.isfinite(v) for v in y)
+            or not all(math.isfinite(float(w)) for w in wls)):
+        return None
     i = max(range(len(y)), key=lambda k: y[k])
     if i == 0 or i == n - 1:
         return None
@@ -299,6 +302,18 @@ def line_metrics(wls, counts, bg=None, nominal=None, window_s=0.335544,
                            (wls[len(wls) // 2] if n else 0))}
     if n < 5:
         out['issues'].append(u'有效点不足（%d 点，至少要 5 点）' % n)
+        return out
+    # ★ 2026-10-24（P1）：NaN/Inf 一旦进来，所有大小比较都为 False，
+    #   指标会"看起来算出来了"（FWHM=nan 既不判过宽也不判过窄）。
+    #   宁可明确报不可计算，也不输出 nan。
+    try:
+        _finite = (all(math.isfinite(float(c)) for c in counts)
+                   and all(math.isfinite(float(w)) for w in wls)
+                   and (bg is None or math.isfinite(float(bg))))
+    except (TypeError, ValueError):
+        _finite = False
+    if not _finite:
+        out['issues'].append(u'输入含 NaN/Inf —— 指标不可计算（请检查采集链路）')
         return out
     if step is None:
         step = abs(wls[1] - wls[0]) if n > 1 else 0.0
