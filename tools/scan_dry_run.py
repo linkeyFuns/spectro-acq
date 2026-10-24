@@ -465,7 +465,8 @@ ANCHOR_FILES = sorted({f for _c, f, _w in ANCHORS})
 #   排除项（都不是测试写的）：
 #     · .git / __pycache__ —— git 与解释器自己的事
 #     · 日志/ —— GUI 进程同时在写；且 sp_log.BASE 已单独沙箱（见 main()）
-#     · .spectro_* 锁文件 —— GUI/daemon 是外部进程，会自行更新
+#     · .spectro_* 锁文件 / .spectro_session.json —— GUI/daemon 是外部进程，
+#       会自行创建/更新/删除（会话凭据随 daemon 启停变化）
 #     · gui_heartbeat.txt —— daemon 运行时心跳（2026-10-22 补：夜间扫描结束后
 #      daemon 未收尾仍在跑，心跳每几秒改一次，与"被测代码写脏数据"无关）
 # ⚠ 2026-10-20 第二次修订：豁免范围**聚焦到"仪器/程序会写的东西"**。
@@ -476,6 +477,7 @@ ANCHOR_FILES = sorted({f for _c, f, _w in ANCHORS})
 #     也就是"程序和仪器真正会动"的那一类。
 _ROOT_SKIP_DIRS = {'.git', '__pycache__', u'日志', 'docs', '.workbuddy'}
 _ROOT_SKIP_FILES = ('.spectro_lock.json', '.spectro_gui_lock.json',
+                    '.spectro_session.json',     # ★ P3：daemon 会话凭据（外部进程写/删）
                     'gui_heartbeat.txt')
 _ROOT_SKIP_ROOT_FILES = ('VERSION', 'CHANGELOG.md', 'README.md', 'SELFTEST.bat')
 
@@ -3190,13 +3192,19 @@ def main():
             # ★ 2026-10-24（T6）：28 = + `wl:state`（顶栏「当前 nm」轮询源）
             #   这个数字**故意写死**：加命令就要改这里 —— 它钉的是"新命令有没有
             #   真的登记进 COMMANDS"，忘登记的话后端收不到、界面按钮点了没反应。
-            check('26a 命令可枚举（%d 条，含新增 help / mode / hgcheck / accept / wl:state）'
+            # ★ 2026-10-24（P1）：31 = + `instr:on` / `disconnect` / `instr:off`
+            #   （仪器连接开关；connect 是原有命令）
+            check('26a 命令可枚举（%d 条，含新增 help / mode / hgcheck / accept / '
+                  'wl:state / instr:on / disconnect / instr:off）'
                   % len(_cmds26),
-                  len(_cmds26) == 28 and any(n == 'help' for n, _f in _cmds26)
+                  len(_cmds26) == 31 and any(n == 'help' for n, _f in _cmds26)
                   and any(n == 'mode' for n, _f in _cmds26)
                   and any(n == 'hgcheck' for n, _f in _cmds26)
                   and any(n == 'accept' for n, _f in _cmds26)
-                  and any(n == 'wl:state' for n, _f in _cmds26),
+                  and any(n == 'wl:state' for n, _f in _cmds26)
+                  and any(n == 'instr:on' for n, _f in _cmds26)
+                  and any(n == 'disconnect' for n, _f in _cmds26)
+                  and any(n == 'instr:off' for n, _f in _cmds26),
                   str(len(_cmds26)))
             check('26b 名字不重复（匹配取首个命中，重名会让后面的永远不生效）',
                   len(set(n for n, _f in _cmds26)) == len(_cmds26),
@@ -6498,6 +6506,162 @@ def main():
                    encoding='utf-8').read()
     check('59d 客户端与停止脚本都会先发 auth',
           'auth:' in _c59 and 'auth:' in _d59)
+
+    # ================================================================
+    # 用例 60（2026-10-24 P1）：仪器连接开关后端
+    # ================================================================
+    print('[60] 仪器连接开关：默认不自连 + 连接中状态 + 断开不写高压')
+
+    _src_d60 = io.open(os.path.join(BASE, 'py32', 'spectro_daemon.py'),
+                       encoding='utf-8').read()
+    _src_w60 = io.open(os.path.join(BASE, 'py32', 'sp_worker.py'),
+                       encoding='utf-8').read()
+    check('60a daemon 启动不再自动 connect',
+          "hub.push('connect')" not in _src_d60 and 'def bootstrap' not in _src_d60)
+    check('60i 命令注册：connect / instr:on / disconnect / instr:off',
+          all(x in _src_w60 for x in ("@command('connect')", "@command('instr:on')",
+                                      "@command('disconnect')", "@command('instr:off')")))
+
+    # 60j 意外掉线 → 最后一次高压留证（界面要能提示"可能未归零"）
+    _f60j = FakeInstrument()
+    _w60j = make_worker(_f60j, tmp)
+    _w60j.gpib_ok = True
+    _ev60j = []
+    sp_worker.emit = _ev60j.append
+    _w60j.send_status()                 # 读到 AUX2 7.24 → 约 -1000 V，记进 _hv_last
+    _w60j._mark_sr430_down(u'测试掉线')
+    _st60j = [e for e in _ev60j if e.get('t') == 'status'][-1]
+    check('60j 意外掉线 → 记录掉线前高压并推给界面',
+          abs((_w60j._hv_last or 0) + 1000) < 1
+          and abs((_st60j.get('hv_at_disconnect') or 0) + 1000) < 1
+          and _st60j.get('disconnected') is True,
+          str(_st60j))
+
+    # 60b do_connect 期间 connecting=True，结束复位
+    _w60b = make_worker(FakeInstrument(), tmp)
+    _w60b.send_status = lambda: None
+    _w60b.start_keepalive = lambda: None
+    _seen60b = []
+    _w60b.open_gpib = lambda: (_seen60b.append(_w60b.connecting), True)[1]
+    _w60b.open_shamrock = lambda: (_seen60b.append(_w60b.connecting), True)[1]
+    _w60b.do_connect()
+    check('60b 连接中 connecting=True，结束后复位 False',
+          _seen60b == [True, True] and _w60b.connecting is False, repr(_seen60b))
+
+    # 60c 任务/监测中拒绝断开
+    _w60c = make_worker(FakeInstrument(), tmp)
+    _ev60c = []
+    sp_worker.emit = _ev60c.append
+    _closed60c = []
+    _w60c.close_gpib = lambda: _closed60c.append('gpib')
+    _w60c.close_shamrock = lambda: _closed60c.append('sham')
+    _w60c.task_running = True
+    _w60c.do_disconnect()
+    check('60c 任务进行中拒绝断开',
+          any(u'先停止' in e.get('msg', '') for e in _ev60c) and not _closed60c,
+          str([e.get('msg', '')[:30] for e in _ev60c]))
+    _w60c.task_running = False
+    _w60c.mon['on'] = True
+    _ev60c.clear()
+    _w60c.do_disconnect()
+    check('60c 监测中拒绝断开',
+          any(u'先停止' in e.get('msg', '') for e in _ev60c) and not _closed60c)
+    _w60c.mon['on'] = False
+
+    # 60d 正常断开：先 GPIB 后单色仪、停保活、不写任何电压、记录高压
+    _f60d = FakeInstrument()
+    _w60d = make_worker(_f60d, tmp)
+    _w60d.gpib_ok = True
+    _w60d.sham_ok = True
+    _w60d.keepalive_stop.clear()
+    _ev60d = []
+    sp_worker.emit = _ev60d.append
+    _closed60d = []
+    _w60d.close_gpib = lambda: (_closed60d.append('gpib'),
+                                setattr(_w60d, 'gpib_ok', False))[0]
+    _w60d.close_shamrock = lambda: (_closed60d.append('sham'),
+                                    setattr(_w60d, 'sham_ok', False))[0]
+    _w60d.do_disconnect()
+    check('60d 断开顺序：先 GPIB 后单色仪、停保活',
+          _closed60d == ['gpib', 'sham'] and _w60d.keepalive_stop.is_set(),
+          repr(_closed60d))
+    check('60d 断开不写 AUX2（高压保持）',
+          not any(c.startswith('AUX2') for c in _f60d.wr_log),
+          repr(_f60d.wr_log[:5]))
+    check('60d 记录断开前高压并红字提醒',
+          _w60d._hv_at_disconnect is not None
+          and abs(_w60d._hv_at_disconnect + 1000) < 1
+          and any(u'高压未改动' in e.get('msg', '') for e in _ev60d),
+          'hv_at_disconnect=%r' % (_w60d._hv_at_disconnect,))
+
+    # 60d2 断开前高压未知 → 明确报"未知"，不能沉默
+    _f60d2 = FakeInstrument()
+    _f60d2.aux2 = None
+    _w60d2 = make_worker(_f60d2, tmp)
+    _w60d2.gpib_ok = True
+    _w60d2.sham_ok = True
+    _w60d2.close_gpib = lambda: setattr(_w60d2, 'gpib_ok', False)
+    _w60d2.close_shamrock = lambda: setattr(_w60d2, 'sham_ok', False)
+    _ev60d2 = []
+    sp_worker.emit = _ev60d2.append
+    _w60d2.do_disconnect()
+    check('60d2 断开前高压未知 → 明确红字提醒',
+          _w60d2._hv_at_disconnect is None
+          and any(u'高压未知' in e.get('msg', '') for e in _ev60d2),
+          str([e.get('msg', '')[:40] for e in _ev60d2 if e.get('t') == 'issue'][:1]))
+
+    # 60e status 带 connecting / hv_at_disconnect
+    _ev60e = []
+    sp_worker.emit = _ev60e.append
+    _w60e = make_worker(FakeInstrument(), tmp)
+    _w60e.connecting = True
+    _w60e._hv_at_disconnect = -1000.0
+    _w60e._ever_disconnected = True
+    _w60e.gpib_ok = False
+    _w60e.send_status()
+    _st60e = [e for e in _ev60e if e.get('t') == 'status'][-1]
+    check('60e status 带 connecting / hv_at_disconnect / disconnected',
+          _st60e.get('connecting') is True
+          and _st60e.get('hv_at_disconnect') == -1000.0
+          and _st60e.get('disconnected') is True, str(_st60e))
+
+    # 60f close_gpib 调 ibonl(ud,0) 并清句柄
+    class _G60:
+        def __init__(self):
+            self.calls = []
+
+        def ibonl(self, ud, mode):
+            self.calls.append((ud, mode))
+
+    _g60 = _G60()
+    _w60f = make_worker(FakeInstrument(), tmp)
+    _w60f.g, _w60f.ud, _w60f.gpib_ok = _g60, 5, True
+    _w60f.close_gpib()
+    check('60f close_gpib 调用 ibonl(ud,0) 并清句柄',
+          _g60.calls == [(5, 0)] and _w60f.g is None and _w60f.ud == 0
+          and _w60f.gpib_ok is False, repr(_g60.calls))
+
+    # 60g 已断开时再断开 → 幂等
+    _w60g = make_worker(FakeInstrument(), tmp)
+    _w60g.gpib_ok = False
+    _w60g.sham_ok = False
+    _w60g.g = None
+    _w60g.cif = None
+    _ev60g = []
+    sp_worker.emit = _ev60g.append
+    _w60g.do_disconnect()
+    check('60g 已断开时再断开 → 幂等',
+          any(u'已经是断开状态' in e.get('msg', '') for e in _ev60g))
+
+    # 60h 连接进行中拒绝断开
+    _w60h = make_worker(FakeInstrument(), tmp)
+    _w60h.connecting = True
+    _ev60h = []
+    sp_worker.emit = _ev60h.append
+    _w60h.do_disconnect()
+    check('60h 连接进行中拒绝断开',
+          any(u'正在连接' in e.get('msg', '') for e in _ev60h))
+    _w60h.connecting = False
 
     print()
     print('=' * 64)

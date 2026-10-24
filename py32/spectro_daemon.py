@@ -463,20 +463,18 @@ def main():
         pass
     print('', flush=True)
     print('  常驻服务运行中 —— 这个窗口可以最小化，但不要关闭。', flush=True)
-    print('  它一直握着仪器；关掉界面也不会断开，仪器保持连接。', flush=True)
+    print('  仪器连接由界面/客户端的「仪器连接」开关控制（默认关闭，不自动连）。', flush=True)
     print('  要停止：在本窗口按 Ctrl+C。', flush=True)
     print('', flush=True)
 
     threading.Thread(target=hub.runner, daemon=True).start()
     threading.Thread(target=hub.watchdog, daemon=True).start()
 
-    # 启动即连接仪器（失败也无妨，客户端可再点"连接/重连"）
-    def bootstrap():
-        time.sleep(0.5)
-        hub.push('connect')
-        # 心跳：每 KEEPALIVE_S 秒轻触设备（保活由 Worker.start_keepalive 负责）
-    threading.Thread(target=bootstrap, daemon=True).start()
-
+    # ★ 2026-10-24（连接开关 P1）：**不再自动连接仪器**。
+    #   以前启动 0.5 s 后自动 push('connect')：仪器断电重启期间，这一轮连接
+    #   会卡在探测/软复位里，人再点一次"重连"就叠成两轮，等得更久。
+    #   现在默认 OFF，由客户端显式发 `connect` / `instr:on`（界面开关）决定
+    #   "什么时候开始等"。daemon 仍常驻、仍持有仪器锁，只是不碰仪器。
     srv.settimeout(1.0)          # 每秒醒一次，检查是否有停止请求
     try:
         while not hub.shutdown_event.is_set():

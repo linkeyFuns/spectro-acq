@@ -446,6 +446,12 @@ class Worker:
         self.g = None
         self.ud = 0
         self.cif = None
+        # ★ 2026-10-24（连接开关 P1）：connecting = 正在阻塞式连接仪器；
+        #   _hv_at_disconnect = 断开瞬间的高压快照（断开**不归零**，界面要持续提醒）。
+        self.connecting = False
+        self._hv_at_disconnect = None
+        self._ever_disconnected = False   # 是否发生过"断开/掉线"（区分启动即 OFF）
+        self._hv_last = None              # 最后一次读到的有效高压（掉线时留证）
         # ★ 2026-10-10（fun）：**本次实际高压**（人工登记，V）。
         #   为什么需要：增压方式登记为 Local（面板电位器手动）时，程序既设不动也读不到
         #   高压 —— 数据头里那个 HV 只是 AUX2 的**残留值**。而 PMT 增益直接随高压变，
@@ -597,6 +603,9 @@ class Worker:
         g.ibrd.restype = ctypes.c_int
         g.ibclr.argtypes = [ctypes.c_int]
         g.ibtmo.argtypes = [ctypes.c_int, ctypes.c_int]
+        # ★ P1：断开时用 ibonl(ud,0) 显式释放 GPIB 句柄
+        g.ibonl.argtypes = [ctypes.c_int, ctypes.c_int]
+        g.ibonl.restype = ctypes.c_int
         ud = g.ibdev(0, 8, 0, 11, 1, 0)
         if ud & 0x8000:
             self.gpib_ok = False
@@ -789,6 +798,24 @@ class Worker:
         except Exception:
             return {'busy': False, 'ok': False}
 
+    def close_gpib(self):
+        """释放 GPIB 句柄（`ibonl ud,0`）—— **不写任何仪器状态**。
+
+        ★ 2026-10-24（连接开关 P1）：这是"断开仪器"的一半。必须显式释放，
+          否则 daemon 长期活着时句柄一直占着；反复开关会泄漏句柄。
+          注意：**不碰 AUX2**（fun 定：断开不归零），高压保持硬件最后设定值。
+        """
+        with self.io_lock:
+            try:
+                if self.g is not None and self.ud:
+                    self.g.ibonl(self.ud, 0)
+            except Exception:                    # noqa: BLE001
+                pass
+            finally:
+                self.g = None
+                self.ud = 0
+                self.gpib_ok = False
+
     def close_shamrock(self):
         """无条件释放本进程持有的 SDK 句柄（重复连接前必须先做，
         否则会把自己判成"设备被占用"，导致越连越连不上）。
@@ -822,7 +849,7 @@ class Worker:
             self.sham_err = 'busy'
             self.sham_ok = False
             emit({'t': 'issue', 'msg': '单色仪被占用：另一个程序正在使用（是否还开着另一个窗口/'
-                                       '控制台？）→ 关掉多余程序后点"连接/重连"（不要拔线）'})
+                                       '控制台？）→ 关掉多余程序后打开「仪器连接」开关（不要拔线）'})
             return False
         for i in range(1, tries + 1):
             if i == 1:
@@ -968,8 +995,8 @@ class Worker:
                     if rc != SHAMROCK_OK:
                         fail_s += 1
                         if fail_s >= 2:
-                            emit({'t': 'issue', 'msg': '单色仪保活失败（连续 %d 次）→ 建议点'
-                                                       '"连接/重连"，或运行 fix_mono_usb_admin.bat'
+                            emit({'t': 'issue', 'msg': '单色仪保活失败（连续 %d 次）→ 建议打开'
+                                                       '「仪器连接」开关，或运行 fix_mono_usb_admin.bat'
                                                        % fail_s})
                             self.sham_ok = False
                             self.sham_err = 'keepalive'
@@ -1010,7 +1037,10 @@ class Worker:
                             emit({'t': 'issue', 'msg': 'SR430 探活连续 %d 次无响应 → '
                                                        '已判为「已掉线」（顶部状态已置'
                                                        '"未连接"）。请检查 SR430 电源与 GPIB 线，'
-                                                       '再点"连接 / 重连"。' % fail_g})
+                                                       '再打开「仪器连接」开关。' % fail_g})
+                            # ★ P2 安全：掉线前最后一次高压留证（界面红字提醒）
+                            self._hv_at_disconnect = getattr(self, '_hv_last', None)
+                            self._ever_disconnected = True
                             self.gpib_ok = False
                             try:
                                 with self.io_lock:
@@ -1305,30 +1335,98 @@ class Worker:
 
     # ---------- 动作 ----------
     def do_connect(self):
-        emit({'t': 'log', 'msg': '正在连接仪器…'})
-        g = self.open_gpib()
-        if not g and self.gpib_ok:
-            self.gpib_ok = False
-        emit({'t': 'log', 'msg': 'SR430: %s' % ('已连接' if g else '未连接（没开机？）')})
+        """连接仪器（界面开关 ON / 命令 `connect` / `instr:on`）。
+
+        ★ 2026-10-24（连接开关 P1）：`connecting` 标志让界面显示"连接中…"。
+          SDK 连接是**阻塞**的（冷态可达数分钟），期间 daemon 的命令线程被占用；
+          界面不能再发"断开"（本方法也会拒绝重入）。
+        """
+        if self.connecting:
+            emit({'t': 'log', 'msg': '连接已在进行中（请等它结束）'})
+            return
+        self.connecting = True
+        # ★ P2：立刻推一次 status —— 界面要在**开始等之前**就显示"连接中…"，
+        #   否则 open_gpib/单色仪那几秒到几分钟里界面还停在"未连接"。
         self.send_status()
-        emit({'t': 'log', 'msg': '正在探测单色仪 USB（热态约 8 秒 / 冷态可达 65 秒；失败会自动软复位重试）…'})
-        s = self.open_shamrock()
-        if s:
-            emit({'t': 'log', 'msg': '单色仪: 已连接'})
-        elif self.sham_err == 'timeout':
-            emit({'t': 'issue', 'msg': '单色仪 USB 假死（控制器不响应）→ 请拔掉 USB 线重插，'
-                                       '再用"连接/重连"'})
-            emit({'t': 'log', 'msg': '  ⚠ 重插后务必检查"出口摆镜"是否为位置 1'})
-        elif self.sham_err == 'no_device':
-            emit({'t': 'issue', 'msg': '单色仪未枚举到设备 → 检查控制器电源与 USB 线'})
+        try:
+            emit({'t': 'log', 'msg': '正在连接仪器…'})
+            g = self.open_gpib()
+            if not g and self.gpib_ok:
+                self.gpib_ok = False
+            emit({'t': 'log', 'msg': 'SR430: %s' % ('已连接' if g else '未连接（没开机？）')})
+            self.send_status()
+            emit({'t': 'log', 'msg': '正在探测单色仪 USB（热态约 8 秒 / 冷态可达 65 秒；失败会自动软复位重试）…'})
+            s = self.open_shamrock()
+            if s:
+                emit({'t': 'log', 'msg': '单色仪: 已连接'})
+            elif self.sham_err == 'timeout':
+                emit({'t': 'issue', 'msg': '单色仪 USB 假死（控制器不响应）→ 请拔掉 USB 线重插，'
+                                           '再打开「仪器连接」开关'})
+                emit({'t': 'log', 'msg': '  ⚠ 重插后务必检查"出口摆镜"是否为位置 1'})
+            elif self.sham_err == 'no_device':
+                emit({'t': 'issue', 'msg': '单色仪未枚举到设备 → 检查控制器电源与 USB 线'})
+            else:
+                emit({'t': 'issue', 'msg': '单色仪连接失败（%s）→ 重插 USB 后重试' % self.sham_err})
+            # ★ 2026-10-09：心跳原来只在**单色仪**打开成功后才启动（open_shamrock 末尾），
+            #   ⇒ "只连上 SR430、单色仪没连上"时心跳根本不跑，SR430 掉线也就没人发现。
+            #   这里按"任一设备连上"统一启动一次（start_keepalive 内部幂等：活着就直接返回）。
+            if self.gpib_ok or self.sham_ok:
+                self.start_keepalive()
+        finally:
+            self.connecting = False
+            if self.gpib_ok:
+                # 重新拿到 GPIB ⇒ 高压重新可读，"断开未归零"的旧快照作废
+                self._hv_at_disconnect = None
+            self.send_status()
+
+    def do_disconnect(self):
+        """断开仪器（界面开关 OFF / 命令 `disconnect` / `instr:off`）。
+
+        ★ 2026-10-24（连接开关 P1，fun 定）：
+          · **不动高压**：不写 AUX2 / AUX1，只释放句柄；断开前的高压存进
+            `_hv_at_disconnect`，界面持续红字提醒"高压未归零"。
+          · **不停止 daemon、不释放仪器锁**：只是把仪器连接交出去。
+          · 任务/监测/连接进行中一律拒绝 —— 不能把正在用的仪器从脚下抽走。
+        """
+        if self.connecting:
+            emit({'t': 'issue', 'msg': '正在连接仪器 → 等连接结束再断开'
+                                       '（SDK 连接是阻塞的，中途无法取消）'})
+            return
+        if self.task_running or self.mon.get('on'):
+            emit({'t': 'issue', 'msg': '有任务/监测正在使用仪器 → 先停止再断开'})
+            return
+        if not (self.gpib_ok or self.sham_ok
+                or self.g is not None or self.cif is not None):
+            emit({'t': 'log', 'msg': '仪器已经是断开状态'})
+            self.send_status()
+            return
+        # 断开前先记高压（Remote 读 AUX2；Local 读登记值；未知就 None）
+        try:
+            _hv = self.current_hv()
+        except Exception:                        # noqa: BLE001
+            _hv = None
+        self._hv_at_disconnect = _hv
+        self._ever_disconnected = True
+        self.stop_keepalive()
+        self.close_gpib()
+        self.close_shamrock()
+        self.gpib_ok = False
+        self.sham_ok = False
+        self.send_status()
+        if _hv is None:
+            emit({'t': 'issue',
+                  'msg': u'★ 仪器已断开，但「断开前高压未知」（Local 未登记 / AUX2 读失败）。'
+                         u'程序已不再持有 GPIB，请人工确认面板高压表并按需归零。'})
+            log_to_file('仪器断开（断开前高压未知，未归零）')
+        elif abs(_hv) > sp_optics.HV_LOW_V:
+            emit({'t': 'issue',
+                  'msg': u'★ 仪器已断开，但「高压未改动」：断开前约 %.0f V。'
+                         u'程序已不再持有 GPIB，无法再归零 —— 请按面板/电源确认并人工归零。'
+                         % _hv})
+            log_to_file('仪器断开（高压保持 %.0f V，未归零）' % _hv)
         else:
-            emit({'t': 'issue', 'msg': '单色仪连接失败（%s）→ 重插 USB 后重试' % self.sham_err})
-        self.send_status()
-        # ★ 2026-10-09：心跳原来只在**单色仪**打开成功后才启动（open_shamrock 末尾），
-        #   ⇒ "只连上 SR430、单色仪没连上"时心跳根本不跑，SR430 掉线也就没人发现。
-        #   这里按"任一设备连上"统一启动一次（start_keepalive 内部幂等：活着就直接返回）。
-        if self.gpib_ok or self.sham_ok:
-            self.start_keepalive()
+            emit({'t': 'log', 'msg': '仪器已断开（高压未改动）'})
+            log_to_file('仪器断开')
 
     def _probe_sr430(self):
         """SR430 在线探针：一次带短超时的 `*IDN?`，返回 True=在线。
@@ -1361,10 +1459,13 @@ class Worker:
         """
         if not self.gpib_ok:
             return
+        # ★ P2 安全：掉线前最后一次高压留证（掉电/拔线时 PMT 可能仍在高压下）
+        self._hv_at_disconnect = getattr(self, '_hv_last', None)
+        self._ever_disconnected = True
         self.gpib_ok = False
         emit({'t': 'issue',
               'msg': u'SR430 已判为「已掉线」（%s）：顶部状态已置"未连接"。'
-                     u'请检查 SR430 电源与 GPIB 线，再点"连接 / 重连"。' % where})
+                     u'请检查 SR430 电源与 GPIB 线，再打开「仪器连接」开关。' % where})
         try:
             with self.io_lock:
                 self.send_status()
@@ -1399,10 +1500,18 @@ class Worker:
                     #   给出"在线/掉线"的结论。
                     emit({'t': 'issue',
                           'msg': u'AUX2? 读数失败 → 高压值未知（顶部高压灯显示"—"）；'
-                                 u'若仪器已被关闭，走「连接 / 重连」重新建立'})
+                                 u'若仪器已被关闭，打开「仪器连接」开关重新建立'})
                 hv, _src = sp_optics.hv_effective(_h, a, None)
+        # ★ P2 安全：记住最后一次有效高压 —— 意外掉线（断电/拔线）时，
+        #   界面要能显示"掉线前 -1000 V，可能未归零"，不能只说"未连接"。
+        if hv is not None:
+            self._hv_last = hv
         emit({'t': 'status', 'sr430': self.gpib_ok, 'sham': self.sham_ok, 'hv': hv,
-              'hv_src': _src, 'hv_mode': _h, 'sham_err': self.sham_err})
+              'hv_src': _src, 'hv_mode': _h, 'sham_err': self.sham_err,
+              # ★ P1：连接中状态 + 断开前高压快照（断开不归零，界面持续提醒）
+              'connecting': bool(getattr(self, 'connecting', False)),
+              'hv_at_disconnect': getattr(self, '_hv_at_disconnect', None),
+              'disconnected': bool(getattr(self, '_ever_disconnected', False))})
 
     def do_check(self):
         issues = []
@@ -1701,7 +1810,7 @@ class Worker:
         _is_a = (_tg == 'A')
 
         if not self.gpib_ok:
-            emit({'t': 'issue', 'msg': '① SR430 未连接 —— 先「连接 / 重连」'})
+            emit({'t': 'issue', 'msg': '① SR430 未连接 —— 先打开「仪器连接」开关'})
             emit({'t': 'summary', 'ok': False, 'n': 1,
                   'why': u'SR430 未连接'})
             return
@@ -2031,7 +2140,7 @@ class Worker:
         if self._monitor_guard(u'做 AUX1 电平测试'):
             return
         if not self.gpib_ok:
-            emit({'t': 'issue', 'msg': 'SR430 未连接 —— 先「连接 / 重连」'})
+            emit({'t': 'issue', 'msg': 'SR430 未连接 —— 先打开「仪器连接」开关'})
             return
         n = max(2, int(secs / (hold + 0.2)))
         emit({'t': 'issue', 'msg': '=== AUX1 电平测试：把万用表打到 DC 20 V 档，'
@@ -3671,7 +3780,7 @@ class Worker:
             return
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能做特征峰快检'
-                                       '（先「连接 / 重连」）'})
+                                       '（先打开「仪器连接」开关）'})
             return
         # 模式闸门（同 do_scan：不硬拒高压，只把登记值带进报告）
         if not self._task_mode_begin(u'汞灯特征峰快检'):
@@ -4463,7 +4572,7 @@ class Worker:
             self.hv_manual = 0.0
 
         if not (self.gpib_ok and self.sham_ok):
-            emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能扫描（先「连接 / 重连」）'})
+            emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能扫描（先打开「仪器连接」开关）'})
             return
         # ★ 2026-10-20：统一模式闸门 —— 确认并校验模式、拍下本次快照后，才准往下走。
         #   放在设备检查之后、任何光学/高压判据之前：判据要按快照口径说话。
@@ -5386,7 +5495,7 @@ class Worker:
         interval = max(0.0, float(c['interval']))
 
         if not (self.gpib_ok and self.sham_ok):
-            emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能扫描（先「连接 / 重连」）'})
+            emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能扫描（先打开「仪器连接」开关）'})
             return
         # ★ 2026-10-20：统一模式闸门（与 do_scan 同一道）。
         #   时间扫描是**最依赖触发方式**的任务 —— 模式 B 下它只能看相对漂移，
@@ -6151,6 +6260,23 @@ def describe_commands():
 @command('connect')
 def _c_connect(w, arg):
     w.do_connect()
+
+
+@command('instr:on')
+def _c_instr_on(w, arg):
+    """仪器连接开关 ON（与 `connect` 等价；界面开关用这个入口）。"""
+    w.do_connect()
+
+
+@command('disconnect')
+def _c_disconnect(w, arg):
+    """仪器连接开关 OFF：释放 GPIB/单色仪句柄，**不改高压**、不停 daemon。"""
+    w.do_disconnect()
+
+
+@command('instr:off')
+def _c_instr_off(w, arg):
+    w.do_disconnect()
 
 
 @command('check')
