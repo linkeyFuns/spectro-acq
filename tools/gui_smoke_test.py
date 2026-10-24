@@ -2550,20 +2550,20 @@ def main():
         app._handle({'t': 'sample', 'kind': 'tscan', 'elapsed': 1.0, 'i': 1,
                      'n': 5, 'wl': 487.3, 'cps': 1000, 'cps_net': 900,
                      'total': 1370, 'bwth': 14})
-        chk10i3(app.lbl_wl.cget('text') == u'487.3 nm',
+        chk10i3(app.lbl_wl.cget('text') == u'当前 487.3 nm',
                 '时间扫描 sample.wl → 顶栏 nm｜%s' % app.lbl_wl.cget('text'))
         chk10i3(app.var_wl.get() == '500',
                 '采样回报不碰单色仪页波长输入框（用户打字不被冲）')
         app._handle({'t': 'log', 'msg': u'波长 → 253.7 nm'})
-        chk10i3(app.lbl_wl.cget('text') == u'253.7 nm',
+        chk10i3(app.lbl_wl.cget('text') == u'当前 253.7 nm',
                 '手动设波长 log → 顶栏 nm（不等下一轮轮询）')
         app._handle({'t': 'wl', 'wl': 700.5})
-        chk10i3(app.lbl_wl.cget('text') == u'700.5 nm',
+        chk10i3(app.lbl_wl.cget('text') == u'当前 700.5 nm',
                 'wl:state 轮询回报 → 顶栏 nm｜%s' % app.lbl_wl.cget('text'))
         chk10i3(app.var_wl.get() == '500',
                 '轮询回报同样不碰输入框')
         app._handle({'t': 'wl', 'wl': None})
-        chk10i3(app.lbl_wl.cget('text') == u'700.5 nm',
+        chk10i3(app.lbl_wl.cget('text') == u'当前 700.5 nm',
                 '拿不到数值时保持上次值（不写 0 nm 假数）')
     except Exception as _e:                            # noqa: BLE001
         print('   ✗ 第 10i3 节执行异常：%r' % _e)
@@ -3217,6 +3217,35 @@ def main():
           '连接设置了发送超时（接收线程不受影响）')
     chk13('auth:' in inspect.getsource(sp_gui.App._connect_daemon_inner),
           '连上后会携带会话 token（P3，默认不强制）')
+
+    # ★ rc41：峰值必须带"它出现的波长"，且与"当前波长"语义分开
+    app._curve_reset(600.0, 700.0)
+    app.peak = 0.0
+    app.peak_nm = None
+    app._topbar_wl_val = None
+    app._handle({'t': 'tick', 'i': 1, 'n': 3, 'nm': 546.07, 'cps': 352.0,
+                 'cps_net': 350.0, 'msg': '1/3'})
+    _sub_peak1 = app.lbl_sub.cget('text')
+    _wl_cur1 = app.lbl_wl.cget('text')
+    app._handle({'t': 'tick', 'i': 2, 'n': 3, 'nm': 600.0, 'cps': 200.0,
+                 'cps_net': 198.0, 'msg': '2/3'})
+    _sub_peak2 = app.lbl_sub.cget('text')
+    _wl_cur2 = app.lbl_wl.cget('text')
+    chk13(_sub_peak1 == u'峰值 352 cps @ 546.1 nm'
+          and _wl_cur1 == u'当前 546.1 nm',
+          '峰值带出现波长（%s ｜ %s）' % (_sub_peak1, _wl_cur1))
+    chk13(_sub_peak2 == _sub_peak1 and _wl_cur2 == u'当前 600 nm',
+          '当前波长变、峰值波长不变（%s ｜ %s）' % (_sub_peak2, _wl_cur2))
+
+    # ★ rc41：四组之间应有 3 个 | 分隔（强度 | 峰值/峰位 | 当前位置 | 高压）
+    _seps = []
+    for _w in app.lbl_cps.master.winfo_children():
+        try:
+            if str(_w.cget('text')) == '|':
+                _seps.append(_w)
+        except Exception:                       # noqa: BLE001
+            pass
+    chk13(len(_seps) == 3, '顶栏四组用 | 分隔（%d 个）' % len(_seps))
 
     ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok
     root.destroy()

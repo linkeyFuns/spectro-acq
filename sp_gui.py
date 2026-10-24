@@ -574,6 +574,10 @@ class App:
         self._mon_pending = False
         self.samples = []
         self.peak = 0.0
+        # ★ 2026-10-24（rc41）：峰值对应的**波长**（原始 cps 最大值首次出现的位置）。
+        #   与「当前波长」是两个事实：峰值波长在一次任务里基本不动，当前波长逐点变。
+        self.peak_nm = None
+        self._topbar_wl_val = None      # 最近一次已知的仪器波长（喂峰位兜底用）
         # ★ 2026-10-20：当前真实采集窗（秒）与档位。默认档 14 的窗口是 0.33554 s，
         #   不是 REC_WINDOW（1.34218 s）—— 显示必须用这个，见 _handle 的 sample 分支。
         self.cur_bwth = DEFAULT_BWTH
@@ -1958,6 +1962,36 @@ class App:
                 pass
 
     # ---------- 顶栏「当前 nm」：一个出口、四个入口（★ 2026-10-24 T6） ----------
+    # ---------- 顶栏「峰值 + 峰位」与「当前 nm」 ----------
+    def _peak_update(self, cps, nm=None):
+        """更新本次任务的峰值（**原始 cps**）及其波长（首次达到该值的点）。
+
+        ★ 与曲线口径的区别要记住：曲线画的是**扣本底后**的 cps_net，
+          而顶栏「峰值」一直用原始 cps（判饱和/强度）—— 所以峰位取的是
+          "原始 cps 最大点"的波长，不一定等于肉眼看到的那条净峰的最高点。
+        ★ 没给 nm 时退回最近一次已知波长（监测时波长固定，这样是对的）；
+          仍未知就把峰位清空，**绝不拿上一个峰的波长冒充**。
+        """
+        try:
+            c = float(cps)
+        except (TypeError, ValueError):
+            return
+        if c > self.peak:
+            self.peak = c
+            _nm = nm if nm is not None else self._topbar_wl_val
+            try:
+                self.peak_nm = float(_nm) if _nm is not None else None
+            except (TypeError, ValueError):
+                self.peak_nm = None
+
+    def _peak_text(self):
+        """顶栏「峰值」文案：值 + 它出现的波长。波长未知时不编。"""
+        if not self.peak:
+            return u'峰值 —'
+        if self.peak_nm is None:
+            return u'峰值 %.0f cps' % self.peak
+        return u'峰值 %.0f cps @ %.4g nm' % (self.peak, self.peak_nm)
+
     def _topbar_wl(self, nm):
         """顶栏当前波长的**唯一出口**：只报数，不碰单色仪页输入框。
 
@@ -1977,8 +2011,11 @@ class App:
             v = float(nm)
         except (TypeError, ValueError):
             return
+        self._topbar_wl_val = v
         try:
-            self.lbl_wl.config(text=u'%.4g nm' % v)
+            # ★ rc41：明确标「当前」—— 顶栏同时有"峰值出现的波长"，
+            #   两个 nm 不加限定就会被读成同一件事。
+            self.lbl_wl.config(text=u'当前 %.4g nm' % v)
         except Exception:                           # noqa: BLE001  控件已销毁（关窗中）
             pass
 
@@ -2691,6 +2728,7 @@ class App:
                    p.get('gr_switch', 0.0), _hvman, p['bg_sub'], p['save_bins'], _note))
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0          # ★ 扫描峰值按"本次扫描"重新计（否则会带进扫描前单次读数/监测的旧峰值）
+        self.peak_nm = None      # ★ rc41：峰位与峰值同生命周期
         self.scan_active = True
         self.scan_paused = False
         self._scan_busy(True)
@@ -3029,6 +3067,7 @@ class App:
                    _hvman, p['bg_sub'], tag))
         self._curve_reset(0.0, max(span, 1.0), src='tscan')
         self.peak = 0.0
+        self.peak_nm = None
         self.tscan_active = True
         self._data_avail['tscan'] = False   # 旧 tscan 上下文已重置，成功后再说
         self._tscan_busy(True)
@@ -4126,19 +4165,33 @@ class App:
         self.lbl_cps = tk.Label(row_cps, text='— cps', fg=sem_fg('readout_big'),
                                 bg=C_CARD, font=sem_font('readout_big'))
         self.lbl_cps.pack(side='left', padx=(4, 0))
-        # ② readout：副行两样 —— 信号质量（峰值）+ 位置（当前 nm）。
+        # ★ rc41：四组之间用 `|` 分隔（强度 → 峰值/峰位 → 当前位置 → 高压）。
+        #   分隔符只做视觉分组，不承载读数；用 note 档语义样式，不新增裸色/字号。
+        self._topbar_seps = []
+
+        def _sep():
+            lb = tk.Label(row_cps, text='|', fg=sem_fg('note'), bg=C_CARD,
+                          font=sem_font('note'))
+            self._topbar_seps.append(lb)
+            return lb
+
+        _sep().pack(side='left', padx=(10, 0), pady=(8, 0))
+        # ② readout：副行两样 —— 信号质量（峰值 + 峰位）+ 位置（当前 nm）。
         #   峰值判饱和/强度；nm 判"扫到哪了、到没到目标线"。
         self.lbl_sub = tk.Label(row_cps, text=u'峰值 —', fg=C_MUTED, bg=C_CARD,
                                 font=F_CAPTION)
-        self.lbl_sub.pack(side='left', padx=(12, 0), pady=(8, 0))
-        self.lbl_wl = tk.Label(row_cps, text=u'— nm', fg=C_MUTED, bg=C_CARD,
+        self.lbl_sub.pack(side='left', padx=(8, 0), pady=(8, 0))
+        _sep().pack(side='left', padx=(10, 0), pady=(8, 0))
+        self.lbl_wl = tk.Label(row_cps, text=u'当前 — nm', fg=C_MUTED, bg=C_CARD,
                                font=F_CAPTION)
-        self.lbl_wl.pack(side='left', padx=(12, 0), pady=(8, 0))
+        self.lbl_wl.pack(side='left', padx=(8, 0), pady=(8, 0))
         # ③ readout：高压挪到行尾（变化最慢）。
         #   ⚠ 高压三态判据（未开 / 工作点 / 偏离）在「连接与高压」页，这里只报数值。
         self.lbl_hv_read = tk.Label(row_cps, text=u'高压 —', fg=C_IDLE, bg=C_CARD,
                                     font=F_BODY)
-        self.lbl_hv_read.pack(side='right', padx=(14, 0))
+        self.lbl_hv_read.pack(side='right', padx=(10, 0))
+        # side='right' 先打包的在最右，后打包的贴到它左边 ⇒ 这条 | 落在高压前面。
+        _sep().pack(side='right', padx=(10, 0), pady=(8, 0))
 
     # ---------- 标签页①：统一管理 ----------
     def _build_tab_conn(self):
@@ -5865,13 +5918,13 @@ class App:
             nm, raw = ev.get('nm'), ev.get('cps')
             if nm is not None and raw is not None:
                 self._curve_add(nm, raw, src='darkscan')
-                self.peak = max(self.peak, raw)
+                self._peak_update(raw, nm)
                 # ★ 2026-10-24（T6）：暗本底也逐点喂顶栏「当前 nm」（sample 自带 nm）
                 self._topbar_wl(nm)
                 self.lbl_cps.config(text='%.0f cps' % raw,
                                     fg=C_BAD if raw > 1e7 else C_TEXT2)
                 # 副行只留峰值 —— "测基线中 / 第 x/n 点"底部进度条与状态行早有
-                self.lbl_sub.config(text=u'峰值 %.0f' % self.peak)
+                self.lbl_sub.config(text=self._peak_text())
             self.var_scan_state.set('测暗本底基线：%s' % ev.get('msg', ''))
             return
         # ★ 时间扫描：后端每点发一个带 kind='tscan' 的 sample。
@@ -5881,13 +5934,13 @@ class App:
             if net is None:
                 net = cps
             self._curve_add(el, net, src='tscan')
-            self.peak = max(self.peak, cps)
+            self._peak_update(cps, ev.get('wl'))
             # ★ 2026-10-24（T6）：时间扫描每点带 wl 字段 → 喂顶栏「当前 nm」
             self._topbar_wl(ev.get('wl'))
             self.lbl_cps.config(text='%.0f cps' % cps,
                                 fg=C_BAD if cps > 1e7 else C_TEXT2)
             # 副行只留峰值（进度/状态在底部进度条与 var_tscan_state）
-            self.lbl_sub.config(text=u'峰值 %.0f' % self.peak)
+            self.lbl_sub.config(text=self._peak_text())
             # tscan 页自己的状态行保留进度（那是页面内信息，与顶栏不重复）
             _i, _n = ev.get('i'), ev.get('n')
             _pos = (' · 第 %d 点' % _i) if _i is not None else ''
@@ -5898,11 +5951,12 @@ class App:
         # 进光预检：把单次读数依次喂进去（连采 N 次后出 CV 结论）
         if self.pre['on']:
             self._precheck_feed(cps)
-        self.peak = max(self.peak, cps)
         # ★ 2026-10-24（T4）：记下最近一次读数 —— 验收测试判"会不会饱和 /
         #   是不是太弱"要用它（没有就判"未判定"，不猜）。
         self._last_cps = cps
         self.samples.append((el, cps))
+        # ★ rc41：监测/预检没有逐点 nm 字段 → 用最近一次已知波长（监测时波长固定）
+        self._peak_update(cps, self._topbar_wl_val)
         if self.monitoring:
             # ★ 2026-10-21：监测曲线（x = 时间，视作"时间无限的时间扫描"）。
             #   mon_rows 与曲线是**同一份数据** —— 导出 CSV/摘要都从它生成，
@@ -5932,13 +5986,13 @@ class App:
             if self.last_elapsed is not None and el > self.last_elapsed:
                 self.intervals.append(el - self.last_elapsed)
             self.last_elapsed = el
-            sub = u'峰值 %.0f' % self.peak
+            sub = self._peak_text()
             if self.intervals:
                 iv = sum(self.intervals) / len(self.intervals)
                 sub += u' · 间隔 %.1f s（%.2f 点/s）' % (iv, 1.0 / iv if iv else 0)
             self.lbl_sub.config(text=sub)
         else:
-            self.lbl_sub.config(text=u'峰值 %.0f' % self.peak)
+            self.lbl_sub.config(text=self._peak_text())
         self.last_peak_bin = ev.get('peak_bin', self.last_peak_bin)
         self.last_peak_idx = ev.get('peak_bin_idx', self.last_peak_idx)
         # ★ 2026-10-24（T6）：物理量小字行（CNTS/单 bin 均峰/窗口/累计活时间）已从
@@ -5971,7 +6025,7 @@ class App:
             # ★ 顶部 cps 也要随扫描实时跳（R4 当时只画了曲线、忘了更新顶部，
             #   结果扫描全程顶部 cps 停在 0，只有曲线在动 —— 2026-09-27 现场发现）。
             show = raw if raw is not None else cps
-            self.peak = max(self.peak, show)
+            self._peak_update(show, nm)
             # ★ 2026-10-24（T6）：扫描每点 nm 喂顶栏「当前 nm」收口
             self._topbar_wl(nm)
             i, n = ev.get('i'), ev.get('n')
@@ -5979,7 +6033,7 @@ class App:
             self.lbl_cps.config(text='%.0f cps' % show,
                                 fg=C_BAD if show > 1e7 else C_TEXT2)
             # 副行只留峰值（"扫描中 x/N"底部进度条与 var_scan_state 早有）
-            self.lbl_sub.config(text=u'峰值 %.0f' % self.peak)
+            self.lbl_sub.config(text=self._peak_text())
         self.var_scan_state.set('扫描中：%s' % ev.get('msg', ''))
 
     def _ev_scan_paused(self, ev):
@@ -7134,6 +7188,7 @@ class App:
         # 曲线先清空，否则会和上一次扫描的谱混在一起（基线要能单独看）
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0
+        self.peak_nm = None
         self.aux_task = '暗本底扫描基线'     # ★ 计入"仪器忙"，跑完/被拒由事件与兜底复位
         self.send('darkscan:start=%g,stop=%g,step=%g,nrec=%d,bwth=%d,hv_manual=%g'
                   % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth'], _hvman))
@@ -7150,6 +7205,7 @@ class App:
                 self._log('仪器正忙（%s）—— 等它结束再开光路监测' % who, 'warn')
                 return
             self.peak = 0.0
+            self.peak_nm = None
             self.samples = []
             self.mon_rows = []
             self._data_avail['mon'] = False
