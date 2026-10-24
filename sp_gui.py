@@ -238,8 +238,10 @@ PANE_PAD = 8                # 分栏内部左右外边距
 LEFT_PANE_W = 812           # 左栏（模块标签页）
 RIGHT_PANE_W = 436          # 右栏（日志），可用 drag 调
 CURVE_MIN_H = 150           # 曲线画布**最小**高；实际高度 = 窗口剩余空间（工控机上约 340 px）
-#   ★ rc46：180 → 150。波长扫描页参数多、必须滚动；把最小高让 30 px 给参数区，
-#     首屏就能看到「光栅策略」。另外两页空间富余，曲线仍会自动撑满，不受影响。
+#   ★ rc47：波长扫描改为"参数区定高、曲线吃掉余量" —— 参数区高度限制在下面这个范围，
+#     曲线因此能拿到窗口的剩余空间（工控机 678 下画布约 220 px，原来只有 150）。
+SCAN_PARAMS_MIN_H = 80      # 参数区最少给 80 px（窗口很矮时仍保留 2~3 行可滚）
+SCAN_PARAMS_MAX_H = 160     # 参数区最多占 160 px；再多的空间全部留给曲线
                             # ⚠️ 它同时是"固定部分的垂直余量"来源：调到 200 会让 678 窗口只剩
                             #    16 px 余量（R4 加了光栅行之后），180 换回约 36 px 安全垫。
 WL_POLL_MS = 2500           # 顶栏「当前 nm」轮询间隔（★ 2026-10-24 T6）
@@ -935,17 +937,17 @@ class App:
         self._render_stage_region()      # 当前阶段的一句话明细立即跟上
 
     # ---------- 可竖向滚动的页内容（★ 2026-10-23 P1.5）----------
-    def _scroll_region(self, parent):
+    def _scroll_region(self, parent, height=1, expand=True):
         """把页内容放进可竖向滚动的容器，返回内层 Frame（内容父容器）。
 
-        ★ Canvas 的请求高设 1：页面的**自然高**由其他固定块（动作行/曲线）决定，
-          不会再把 Notebook 顶高；剩余空间给 Canvas，内容超出就滚动。
+        height/expand：默认(1, True)=吃掉全部剩余空间（测试页/光路页）。
+        波长扫描页用 (160, False)：参数区**定高**，剩余空间让给曲线。
         ★ 滚动条**按需显示**：内容装得下时自动收起，不白占 17 px 宽。
         ★ 鼠标滚轮只在指针进入本区域时接管；Text（hgcheck 明细）自己滚，不抢。
         """
         outer = tk.Frame(parent, bg=C_BG)
-        outer.pack(fill='both', expand=True)
-        cv = tk.Canvas(outer, bg=C_BG, highlightthickness=0, bd=0, height=1)
+        outer.pack(fill=('both' if expand else 'x'), expand=expand)
+        cv = tk.Canvas(outer, bg=C_BG, highlightthickness=0, bd=0, height=height)
         sb = ttk.Scrollbar(outer, orient='vertical', command=cv.yview)
         cv.configure(yscrollcommand=sb.set)
         cv.pack(side='left', fill='both', expand=True)
@@ -1268,14 +1270,17 @@ class App:
         R2b：曲线从「左栏常驻」改为「扫描页内」。
         R4：接上后端扫描（do_scan 参数齐全），曲线随 tick 事件逐点长出来。
         代价：扫描中切到别的标签页看不到谱形（顶部 cps 与底部进度仍常显兜底）。
+        ★ rc47：参数区定高（可滚），启动区压成两行，剩余高度全部给曲线 ——
+          曲线是采集时真正要盯的东西，不能只剩最小高。
         """
         box = tk.Frame(self.tab_scan, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
-        # ★ P1.5：参数区可滚动；**动作行 / 估算 / 状态 + 曲线固定可见** ——
-        #   678 下参数比页区高 150 px，若整页滚动，"开始扫描"和曲线都会掉到
-        #   屏幕外；固定底部、只滚参数，是"控件可达 + 主操作不丢"的最小代价。
-        top = self._scroll_region(box)
+        # ★ P1.5：参数区可滚动；**动作行 / 估算 / 状态 + 曲线固定可见**。
+        # ★ rc47：参数区**定高**（最多 SCAN_PARAMS_MAX_H），剩余空间全部给曲线 ——
+        #   原来参数区 expand=True 会把余量吃光，曲线只剩最小 150 px。
+        #   窗口变矮时 _fit_scan_params 会继续压缩参数区，优先保住曲线。
+        top = self._scroll_region(box, height=SCAN_PARAMS_MAX_H, expand=False)
         self._scroll_inners['scan'] = top
 
         # ---- 框架①：扫描参数（★ 2026-09-27 简化：只要「范围 + 步长」两个输入）----
@@ -1402,52 +1407,38 @@ class App:
                                       font=sem_font('note'), justify='left')
         self.lbl_step_time.pack(anchor='w')
 
-        # 两条短说明放在参数区末尾 —— 不打断"填参数"的视线。
-        self._note(pf, '测基线在「仪器模块 → 连接与高压」；信号弱可加大 nrec'
+        # ★ rc47：备注回到参数区末尾（启动行要让位给"估算"，那是启动前最该看的一行）。
+        r2n = self._row(pf, pady=(2, 0))
+        tk.Label(r2n, text='备注', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(6, 2))
+        self.var_scan_note = tk.StringVar(value='')
+        tk.Entry(r2n, textvariable=self.var_scan_note, width=16,
+                 font=F_BODY).pack(side='left')
+        tk.Label(r2n, text='可选，进文件名', bg=C_BG, fg=sem_fg('note'),
+                 font=sem_font('note')).pack(side='left', padx=(4, 0))
+
+        # 短说明放在参数区末尾 —— 不打断"填参数"的视线。
+        self._note(pf, '扫描前先在「测试 → 系统测试」做进光预检（连采 5 次算 CV）；'
+                       '测基线在「仪器模块 → 连接与高压」；信号弱可加大 nrec'
                        '（单点更久、噪声更低）。', pady=(2, SEC_PAD_Y))
 
-        # ★ rc46：动作 / 估算 / 状态收进一个「启动与状态」分区 ——
-        #   原来这三块裸放在参数区与曲线之间，没有标题，和另外两页也不一致。
+        # ★ rc46：动作 / 估算 / 状态收进一个「启动与状态」分区。
+        # ★ rc47：整块再压缩成两行 —— 按钮 + 估算同一行、状态一行；
+        #   进光预检提示并进参数区末尾的说明。启动区每省 1 px，曲线就多 1 px。
         f_run = self._section(box, '启动与状态')
         r3 = self._row(f_run, pady=(6, 0))
         self.btn_scan = self._btn(r3, '▶ 开始扫描', self.do_scan_start,
                                   primary=True)
         self._reg_busy_btn(self.btn_scan, gate=self._need_both)      # 开始键：任何任务忙/缺设备就置灰
-        # ★ rc46：备注从参数区移到启动行 —— 它是"这次采集"的标签，与启动同一行；
-        #   参数区少一行、启动行右侧的空白也用上了。
-        #   可编辑控件的值**不进渲染表**（UiState 铁律）；白名单校验在启动扫描时，
-        #   后端还会再过一遍（valid_note）。
-        tk.Label(r3, text='备注', bg=C_BG, fg=C_TEXT,
-                 font=F_BODY).pack(side='left', padx=(12, 2))
-        self.var_scan_note = tk.StringVar(value='')
-        tk.Entry(r3, textvariable=self.var_scan_note, width=16,
-                 font=F_BODY).pack(side='left')
-        tk.Label(r3, text='可选，进文件名', bg=C_BG, fg=sem_fg('note'),
-                 font=sem_font('note')).pack(side='left', padx=(4, 0))
+        # ⑤ derived：点数 / 估算耗时 / 等效扫速都是**算出来的**，不是仪器给的
+        #   ⇒ 走派生样式 + 「→ 」前缀（颜色会失真，前缀不会）
+        self.lbl_scan_est = tk.Label(r3, text='', bg=C_BG, fg=sem_fg('derived'),
+                                     font=sem_font('derived'))
+        self.lbl_scan_est.pack(side='left', padx=(12, 0))
         # ★ 2026-10-22（S2，方案《状态控制入口收口方案_20261022》）：暂停/中止/
         #   终止三个运行中控制按钮**移出本页**—— 底部状态栏是唯一入口
         #   （_task_control 唯一分派 + _apply_task_controls 管态与文案）。
-        #   为什么移走：仪器同时只能一个任务，这三个按钮在扫描页/时间扫描页/
-        #   底部各有一份（共 8 个），每条迁移三条实现路径，改一处漏两处。
-        #   移走后本页只剩"参数 + 启动"，运行中控制在任何页签都可见可点。
-        # ★ 2026-10-24（测试分层 T3）：「进光预检」按钮已归位到「测试」阶段的
-        #   **系统测试**层 —— 它是"真实进光下连采 5 次算 CV"，本质是测试不是采集动作，
-        #   按"一个功能一个入口"收口。（结论仍写在本页状态行，启动扫描前照旧拦一次。）
-        self._note(f_run, u'扫描前建议先做「测试 → 系统测试」里的进光预检'
-                          u'（连采 5 次算 CV，挡掉"白跑一趟"）。')
-
-        # ★ 2026-10-13：估算行从按钮行（r3）**移到自己的行**。
-        #   起因：建界面时就填充估算（见 _build_modules 末尾）之后，2b 行宽检查
-        #   实测按钮行 = 5 个按钮 + 估算文字 = 844 px > 左栏可用 796 px
-        #   ⇒ 工控机上估算行的尾巴会被容器右边缘切掉。按钮行单独 644 px 放得下，
-        #   估算行单独约 200 px 也放得下 ⇒ 拆两行，各行都不超限。
-        r3b = self._row(f_run, pady=(3, 0))
-        # ⑤ derived：点数 / 估算耗时 / 等效扫速都是**算出来的**，不是仪器给的
-        #   ⇒ 走派生样式 + 「→ 」前缀（颜色会失真，前缀不会）
-        self.lbl_scan_est = tk.Label(r3b, text='', bg=C_BG, fg=sem_fg('derived'),
-                                     font=sem_font('derived'))
-        self.lbl_scan_est.pack(anchor='w')
-
+        # ★ 2026-10-24（T3）：进光预检按钮归位「测试」阶段，本页只留交叉引用 note。
 
         r4 = self._row(f_run, pady=(3, SEC_PAD_Y))
         self.var_scan_state = tk.StringVar(value='未扫描。')
@@ -1455,8 +1446,26 @@ class App:
         tk.Label(r4, textvariable=self.var_scan_state, bg=C_BG, fg=sem_fg('note'),
                  font=sem_font('note'), justify='left').pack(anchor='w')
 
-        # ---- 框架②：扫描曲线（占满剩余空间）----
-        self._build_curve(box, expand=False)
+        # ---- 框架②：扫描曲线（吃掉剩余空间）----
+        self._build_curve(box, expand=True)
+        # ★ rc47：按"先保曲线"分配高度 ——
+        #   参数区 = 可用高 − 启动区 − 曲线最小块 − 间距，夹在 [MIN, MAX]。
+        #   窗口变高时多出来的全给曲线；变矮时先压参数区，不让曲线被挤没。
+        def _fit_scan_params(_e=None):
+            try:
+                _avail = ((_e.height if _e is not None
+                           else self.tab_scan.winfo_height()) - 2 * PANE_PAD)
+                _used = (f_run.winfo_reqheight() + self.curve_box.winfo_reqheight()
+                         + 2 * SEC_GAP)
+                _h = max(SCAN_PARAMS_MIN_H,
+                         min(SCAN_PARAMS_MAX_H, int(_avail - _used)))
+                if int(top.master.cget('height')) != _h:
+                    top.master.configure(height=_h)
+            except Exception:                # noqa: BLE001  控件未建好/关窗中
+                pass
+        self._scan_fit_params = _fit_scan_params      # 供冒烟直接验"先保曲线"的夹取
+        self.tab_scan.bind('<Configure>', _fit_scan_params, add='+')
+        self.root.after_idle(_fit_scan_params)
 
     # ---------- 曲线框（扫描页 / 时间扫描页 / 监测页共用） ----------
     def _build_curve(self, parent, src='scan', title=' 扫描曲线 ',

@@ -3574,6 +3574,28 @@ def main():
               (app.btn_scan, app.btn_tscan, app.btn_mon)),
           '三页的启动按钮都在「启动与状态」分区（不再是裸行）')
 
+    # rc47：波长扫描的参数区定高、曲线吃掉剩余空间
+    _pcv17 = app._scroll_inners['scan'].master
+    chk17(int(_pcv17.cget('height')) <= sp_gui.SCAN_PARAMS_MAX_H
+          and int(app.curve_box.pack_info().get('expand') or 0) == 1,
+          '波长扫描：参数区定高（%s ≤ %d）且曲线 expand=1（余量给曲线）'
+          % (_pcv17.cget('height'), sp_gui.SCAN_PARAMS_MAX_H))
+
+    class _E17:
+        def __init__(self, h):
+            self.height = h
+
+    app._scan_fit_params(_E17(900))
+    _h_tall = int(_pcv17.cget('height'))
+    app._scan_fit_params(_E17(300))
+    _h_short = int(_pcv17.cget('height'))
+    chk17(_h_tall == sp_gui.SCAN_PARAMS_MAX_H
+          and _h_short == sp_gui.SCAN_PARAMS_MIN_H,
+          '参数区高度随窗口夹取：高窗 %d / 矮窗 %d（%d~%d）'
+          % (_h_tall, _h_short, sp_gui.SCAN_PARAMS_MIN_H,
+             sp_gui.SCAN_PARAMS_MAX_H))
+    app._scan_fit_params()
+
     # 「取当前波长」是动作，不是参数 —— 移到启动行后必须仍能用
     _wl_bak = app.var_wl.get()
     app.var_wl.set('632.8')
