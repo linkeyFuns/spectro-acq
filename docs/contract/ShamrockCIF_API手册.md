@@ -237,3 +237,26 @@
 1. 成功码是 **20202**，不是 0——判断返回值时勿搞错。
 2. `GetGratingInfo` 是 6 参数（`device, grating, float* Lines, char* Blaze, int* Home, int* Offset`），**没有**字符串长度参数，Blaze 缓冲自备 ≥64 字节。
 3. 32 位 dll 需用 32 位 Python 加载；`atshamrock.dll` 与 `ShamrockCIF.dll` 须在同一目录或加入 PATH。
+
+---
+
+## 八、rc52 产品接入情况（2026-10-24）
+
+连接单色仪成功后、心跳启动前，`Worker.probe_mono_caps()` 做一次**只读**能力探测：
+
+| 已进产品 | 用途 |
+|---|---|
+| `GetSerialNumber` / `EepromGetOpticalParams` | 序列号、焦距、EEPROM 角偏差/倾斜 → 设备指纹 |
+| `GetNumberGratings` / `GetGratingInfo` / `GetWavelengthLimits` | 光栅片数、刻线、闪耀、每片波长范围 |
+| `AutoSlitIsPresent` / `GetAutoSlitWidth` | 电动狭缝哪几个在位、宽度 |
+| `FlipperMirrorIsPresent` / `GetFlipperMirror` | 入口/出口摆镜在位与端口 |
+| `FilterIsPresent` / `GetFilter` / `GetFilterInfo` | 滤光片轮在位、当前位、各位名称 |
+| `ShutterIsPresent` / `AccessoryIsPresent` | 快门/附件在位（本机快门未装） |
+| `GetTurret` / `WavelengthIsPresent` | 转塔位、波长机构在位 |
+| `GetGratingOffset` / `GetDetectorOffset*` / `GetCCDLimits` | 读回偏移与软限（只读） |
+| `GetFunctionReturnDescription` | SDK 错误码 → 可读描述（日志） |
+
+- 探测结果随 `mono_caps` 事件推给界面；连接页显示一行摘要，单元测试报告显示明细。
+- 与本机标准（SR-2357 / 2 片 1200 l/mm / 300+850 nm / 狭缝 #1 / 出口摆镜 / 滤光片轮 6 位）不符时只告警，**不写任何设置、不阻断连接**。
+- **仍不调用**：`GetNumberPixels`、`GetPixelWidth`、`GetPort`（现场记录会 access violation）；`WavelengthUnsafeReset`（名字即 unsafe）；`Set*` 校准/复位类（需厂商流程）。
+- 仍只在诊断脚本里、尚未进产品的：零级定位、狭缝/摆镜/滤光片/波长复位、光栅/探测器偏移写入、滤光片位名称写入。

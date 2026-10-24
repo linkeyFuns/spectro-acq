@@ -3764,7 +3764,63 @@ def main():
     app._curve_title_update('scan')
     app._curve_redraw('scan')
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok and _p8_ok
+    # ---- 20) rc52：单色仪能力快照（渲染 / 事件 / 断开作废）----
+    print('\n20) rc52：单色仪能力快照（连接页摘要 / 断开作废）…')
+    _p9_ok = True
+
+    def chk20(good, what):
+        nonlocal _p9_ok
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _p9_ok &= good
+
+    import sp_uistate as _us20
+    _t20, _f20 = _us20.render_mono_caps(None)
+    chk20(u'未读取' in _t20 and _f20 == _us20.C_IDLE,
+          '没快照 → "未读取"中性提示（%s）' % _t20)
+
+    _caps20_ok = {
+        'serial': 'SR-2357', 'focal_m': 0.4965,
+        'gratings': [{'n': 1, 'lines': 1200, 'blaze': '300 nm'},
+                     {'n': 2, 'lines': 1200, 'blaze': '850 nm'}],
+        'slits': {'1': {'present': True, 'width': 10.0},
+                  '2': {'present': None}},
+        'flippers': {'2': {'present': True, 'port': 1}},
+        'filter': {'present': True, 'count': 6},
+        'shutter': False, 'issues': [],
+    }
+    _t20, _f20 = _us20.render_mono_caps(_caps20_ok)
+    chk20(all(k in _t20 for k in
+              (u'SR-2357', u'光栅 2 片', u'狭缝 #1', u'出口摆镜',
+               u'滤光片轮 6 位', u'快门未装'))
+          and _f20 == _us20.sem_fg('note'),
+          '能力摘要含身份/光栅/部件（%s）' % _t20)
+    _caps20_bad = dict(_caps20_ok, issues=[u'光栅 2 不在位'])
+    _t20b, _f20b = _us20.render_mono_caps(_caps20_bad)
+    chk20(_f20b == _us20.C_WARN and u'⚠' in _t20b
+          and u'1 项不符' in _t20b,
+          '有不符 → 黄字 + 短提示（%s）' % _t20b)
+    chk20('\n' not in _t20 and '\n' not in _t20b,
+          '能力摘要保持一行（连接页高度不变）')
+
+    app._handle({'t': 'mono_caps', 'caps': _caps20_ok})
+    chk20(app._mono_caps is not None
+          and u'SR-2357' in app.lbl_caps_summary.cget('text')
+          and app.lbl_caps_summary.cget('fg') == _us20.sem_fg('note'),
+          'mono_caps 事件 → 连接页摘要更新（%s）'
+          % app.lbl_caps_summary.cget('text').splitlines()[0])
+    app._handle({'t': 'mono_caps', 'caps': _caps20_bad})
+    chk20(app.lbl_caps_summary.cget('fg') == _us20.C_WARN,
+          '有不符 → 摘要转黄字')
+
+    app._handle({'t': 'status', 'sr430': False, 'sham': False, 'hv': None,
+                 'connecting': False, 'hv_at_disconnect': None,
+                 'disconnected': False, 'sham_err': ''})
+    chk20(app._mono_caps is None
+          and u'未读取' in app.lbl_caps_summary.cget('text')
+          and app.lbl_caps_summary.cget('fg') == _us20.C_IDLE,
+          '单色仪断开 / status 报未连 → 能力快照作废（不拿旧快照说在位）')
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok and _p8_ok and _p9_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

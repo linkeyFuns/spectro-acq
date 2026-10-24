@@ -105,20 +105,14 @@ T_BIN = 1.3107e-3
 NBINS = 1024
 REC_WINDOW = NBINS * T_BIN
 SHAMROCK_OK = 20202
-
-
-def _sham_ok_note(rc):
-    """Shamrock SDK 的 Set* 返回值 → 日志后缀（'' = 正常；否则带警示）。
-
-    ★ 2026-10-14（fun）：do_optics 原来把返回值**全丢掉** —— filter=99 这类
-      越界值 SDK 返回错误码，日志却打"滤光片 → 99 位"，界面看着像成功了，
-      仪器根本没动，数据头还记下假位号。返回值必须看。
-    """
-    if rc is None:
-        return ' ⚠ SDK 调用无返回，仪器可能未动作'
-    if rc != SHAMROCK_OK:
-        return ' ⚠ SDK 返回 %s（成功应为 %d），仪器可能未动作' % (rc, SHAMROCK_OK)
-    return ''
+# ★ rc52：本机标准配置（SR-500i / SR-2357）。连接时只读探测并与它对照；
+#   不符只告警，不改变任何设置，也不阻断连接。
+MONO_EXPECT_SERIAL = 'SR-2357'
+MONO_EXPECT_FOCAL_M = 0.4965
+MONO_EXPECT_GRATINGS = {1: (1200.0, 300.0), 2: (1200.0, 850.0)}
+MONO_EXPECT_SLIT = 1
+MONO_EXPECT_FILTERS = 6
+MONO_EXPECT_OUT_FLIPPER = 2
 
 # ---- 扫描单点成本（★ 2026-09-23 现场计时校准 / 2026-09-26 提速修订）----
 # 【提速前·实测】（本机 SR-2357 + SR430，nrec=1，BWTH=16）：
@@ -451,6 +445,10 @@ class Worker:
         self.connecting = False
         self.connect_stage = None          # 'sr430' / 'mono' / None（当前在等哪台）
         self.sr430_err = None              # no_adapter / no_response / lost
+        # ★ rc52：单色仪能力快照（只读；连接时探测一次）
+        #   失败/未读 = None；内容见 probe_mono_caps()。
+        self.mono_caps = None
+        self._sdk_desc_cache = {}
         self._hv_at_disconnect = None
         self._ever_disconnected = False   # 是否发生过"断开/掉线"（区分启动即 OFF）
         self._hv_last = None              # 最后一次读到的有效高压（掉线时留证）
@@ -842,6 +840,8 @@ class Worker:
         if self.sham_ok:
             self.sham_ok = False
             time.sleep(0.5)
+        # ★ rc52：连接断开后能力快照作废（界面/自检不能拿旧快照说"在位"）
+        self.mono_caps = None
 
     def open_shamrock_attempts(self, tries=3):
         """连接流程：预检 → 探测 → 等待自愈 → 再探测 → 软复位 → 再探测
@@ -1135,9 +1135,447 @@ class Worker:
         c.ShamrockSetWavelength.argtypes = [ctypes.c_int, ctypes.c_float]
         c.ShamrockSetGrating.argtypes = [ctypes.c_int, ctypes.c_int]
         c.ShamrockSetFilter.argtypes = [ctypes.c_int, ctypes.c_int]
+        # ★ rc52：连接时只读能力探测用到的函数（含错误码翻译）
+        _PI, _PF = ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_float)
+        _sig = {
+            'ShamrockGetFunctionReturnDescription': [ctypes.c_int, ctypes.c_char_p,
+                                                     ctypes.c_int],
+            'ShamrockGetSerialNumber': [ctypes.c_int, ctypes.c_char_p],
+            'ShamrockEepromGetOpticalParams': [ctypes.c_int, _PF, _PF, _PF],
+            'ShamrockGetNumberGratings': [ctypes.c_int, _PI],
+            'ShamrockGetGratingInfo': [ctypes.c_int, ctypes.c_int, _PF,
+                                       ctypes.c_char_p, _PI, _PI],
+            'ShamrockGetWavelengthLimits': [ctypes.c_int, ctypes.c_int, _PF, _PF],
+            'ShamrockGetTurret': [ctypes.c_int, _PI],
+            'ShamrockWavelengthIsPresent': [ctypes.c_int, _PI],
+            'ShamrockAutoSlitIsPresent': [ctypes.c_int, ctypes.c_int, _PI],
+            'ShamrockFlipperMirrorIsPresent': [ctypes.c_int, ctypes.c_int, _PI],
+            'ShamrockFilterIsPresent': [ctypes.c_int, _PI],
+            'ShamrockGetFilterInfo': [ctypes.c_int, ctypes.c_int, ctypes.c_char_p],
+            'ShamrockShutterIsPresent': [ctypes.c_int, _PI],
+            'ShamrockAccessoryIsPresent': [ctypes.c_int, _PI],
+            'ShamrockGetDetectorOffset': [ctypes.c_int, _PI],
+            'ShamrockGetDetectorOffsetPort2': [ctypes.c_int, _PI],
+            'ShamrockGetGratingOffset': [ctypes.c_int, ctypes.c_int, _PI],
+            'ShamrockGetCCDLimits': [ctypes.c_int, ctypes.c_int, _PF, _PF],
+        }
+        for _n, _a in _sig.items():
+            _f = getattr(c, _n, None)
+            if _f is not None:
+                _f.argtypes = _a
+                _f.restype = ctypes.c_uint32
         self.cif, self.sham_ok = c, True
+        # ★ rc52：在心跳启动前做一次只读能力探测（避免与 keepalive 的 SDK 读并发）。
+        try:
+            self.probe_mono_caps()
+        except Exception as e:                   # noqa: BLE001
+            emit({'t': 'issue', 'msg': u'单色仪能力自检异常：%r' % (e,)})
         self.start_keepalive()       # 连接后开始心跳，防止空置睡眠
         return True
+
+    # ---------- SDK 错误码 / 能力探测（rc52）----------
+    def _sdk_desc(self, rc):
+        """SDK 错误码 → 可读描述（缓存）；读不到就返回空串。"""
+        if rc is None:
+            return ''
+        try:
+            _k = int(rc)
+        except (TypeError, ValueError):
+            return ''
+        if _k in self._sdk_desc_cache:
+            return self._sdk_desc_cache[_k]
+        _d = ''
+        try:
+            fn = getattr(self.cif, 'ShamrockGetFunctionReturnDescription', None)
+            if fn is not None:
+                buf = ctypes.create_string_buffer(128)
+                if (int(fn(_k, buf, 128)) & 0xFFFFFFFF) == SHAMROCK_OK and buf.value:
+                    _d = buf.value.decode('gbk', 'replace').strip()
+        except Exception:                        # noqa: BLE001
+            _d = ''
+        self._sdk_desc_cache[_k] = _d
+        return _d
+
+    def _rc_text(self, rc):
+        """日志里的 SDK 返回码：`20201（通信失败）`。"""
+        if rc is None:
+            return u'无返回'
+        _d = self._sdk_desc(rc)
+        return (u'%s（%s）' % (rc, _d)) if _d else str(rc)
+
+    def _sham_ok_note(self, rc):
+        """Shamrock Set* 返回值 → 日志后缀（'' = 正常；否则带警示 + 描述）。"""
+        if rc is None:
+            return u' ⚠ SDK 调用无返回，仪器可能未动作'
+        if rc != SHAMROCK_OK:
+            return (u' ⚠ SDK 返回 %s；成功应为 %d，仪器可能未动作'
+                    % (self._rc_text(rc), SHAMROCK_OK))
+        return ''
+
+    def probe_mono_caps(self):
+        """只读探测单色仪的能力/部件在位，生成 `mono_caps` 快照。
+
+        ★ rc52（fun）：SDK 里有不少"能读但从没进产品"的能力。这里在连接时
+          一次性读出来（序列号 / 焦距 / 光栅参数 / 波长范围 / 电动狭缝 /
+          摆镜 / 滤光片轮 / 快门 / 附件 / 偏移 / CCD 软限），并与本机标准
+          配置对照；不符只说，不写任何设置、不阻断连接。
+        ★ 明确**不调用** GetNumberPixels/GetPixelWidth/GetPort —— 现场记录
+          里这版定制 DLL 会触发 access violation。
+        """
+        if not (self.sham_ok and self.cif is not None):
+            return None
+        emit({'t': 'log', 'msg': u'读取单色仪能力 / 部件在位（只读）…'})
+        c = self.cif
+        caps = {'ok': True, 'issues': [], 'notes': [],
+                'checked_at': time.strftime('%Y-%m-%d %H:%M:%S')}
+        _PI, _PF = ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_float)
+
+        def _fn(name, args, quiet=False):
+            fn = getattr(c, name, None)
+            if fn is None:
+                if not quiet:
+                    caps['issues'].append(u'SDK 缺少 %s' % name)
+                return None
+            try:
+                fn.argtypes = args
+                fn.restype = ctypes.c_uint32
+            except Exception:                    # noqa: BLE001
+                pass
+            return fn
+
+        def _call(name, args, *params):
+            """关键项：失败记 issue。返回 True/False。"""
+            fn = _fn(name, args)
+            if fn is None:
+                return False
+            try:
+                rc = int(fn(*params)) & 0xFFFFFFFF
+            except Exception as e:               # noqa: BLE001
+                caps['issues'].append(u'%s 调用异常：%r' % (name, e))
+                return False
+            if rc != SHAMROCK_OK:
+                caps['issues'].append(u'%s 返回 %s' % (name, self._rc_text(rc)))
+                return False
+            return True
+
+        def _qcall(name, args, *params):
+            """可选细节：失败不单独记 issue（避免刷屏）。"""
+            fn = _fn(name, args, quiet=True)
+            if fn is None:
+                return False
+            try:
+                return (int(fn(*params)) & 0xFFFFFFFF) == SHAMROCK_OK
+            except Exception:                    # noqa: BLE001
+                return False
+
+        def _s(buf):
+            return buf.value.decode('gbk', 'replace').strip()
+
+        def _blaze_num(s):
+            m = re.match(r'\s*([0-9]+(?:\.[0-9]+)?)', s or '')
+            return float(m.group(1)) if m else None
+
+        # ① 身份 / EEPROM
+        buf = ctypes.create_string_buffer(128)
+        if _call('ShamrockGetSerialNumber', [ctypes.c_int, ctypes.c_char_p],
+                 0, buf):
+            caps['serial'] = _s(buf)
+        fl, ad, ft = ctypes.c_float(), ctypes.c_float(), ctypes.c_float()
+        if _call('ShamrockEepromGetOpticalParams',
+                 [ctypes.c_int, _PF, _PF, _PF], 0,
+                 ctypes.byref(fl), ctypes.byref(ad), ctypes.byref(ft)):
+            caps['focal_m'] = round(fl.value, 4)
+            caps['angular_dev'] = round(ad.value, 3)
+            caps['focal_tilt'] = round(ft.value, 3)
+
+        # ② 光栅：数量 / 刻线 / 闪耀 / home / offset / 波长上下限
+        ng = ctypes.c_int()
+        if _call('ShamrockGetNumberGratings', [ctypes.c_int, _PI], 0,
+                 ctypes.byref(ng)):
+            caps['n_gratings'] = ng.value
+            caps['gratings'] = []
+            for k in range(1, max(0, ng.value) + 1):
+                lines, home, off = ctypes.c_float(), ctypes.c_int(), ctypes.c_int()
+                blaze = ctypes.create_string_buffer(64)
+                lo, hi = ctypes.c_float(), ctypes.c_float()
+                g = {'n': k}
+                if _call('ShamrockGetGratingInfo',
+                         [ctypes.c_int, ctypes.c_int, _PF, ctypes.c_char_p,
+                          _PI, _PI], 0, k, ctypes.byref(lines), blaze,
+                         ctypes.byref(home), ctypes.byref(off)):
+                    g.update(lines=round(lines.value, 1), blaze=_s(blaze),
+                             home=home.value, offset=off.value)
+                if _qcall('ShamrockGetWavelengthLimits',
+                          [ctypes.c_int, ctypes.c_int, _PF, _PF], 0, k,
+                          ctypes.byref(lo), ctypes.byref(hi)):
+                    g['wl_min'] = round(lo.value, 1)
+                    g['wl_max'] = round(hi.value, 1)
+                caps['gratings'].append(g)
+        t = ctypes.c_int()
+        if _qcall('ShamrockGetTurret', [ctypes.c_int, _PI], 0, ctypes.byref(t)):
+            caps['turret'] = t.value
+        wp = ctypes.c_int()
+        if _qcall('ShamrockWavelengthIsPresent', [ctypes.c_int, _PI], 0,
+                  ctypes.byref(wp)):
+            caps['wavelength_present'] = bool(wp.value)
+
+        # ③ 电动狭缝（1 侧入 / 2 直入 / 3 侧出 / 4 直出）
+        caps['slits'] = {}
+        for idx in (1, 2, 3, 4):
+            pr = ctypes.c_int()
+            # 未装索引返回 20201 属正常（现场实测），不能当调用失败刷 issue
+            ok = _qcall('ShamrockAutoSlitIsPresent',
+                        [ctypes.c_int, ctypes.c_int, _PI], 0, idx,
+                        ctypes.byref(pr))
+            item = {'present': bool(pr.value) if ok else None}
+            if ok and pr.value:
+                sw = ctypes.c_float()
+                if _qcall('ShamrockGetAutoSlitWidth',
+                          [ctypes.c_int, ctypes.c_int, _PF], 0, idx,
+                          ctypes.byref(sw)):
+                    item['width'] = round(sw.value, 1)
+            caps['slits'][str(idx)] = item
+
+        # ④ 摆镜（1 入口 / 2 出口；port 0 直通 / 1 侧出）
+        caps['flippers'] = {}
+        for idx in (1, 2):
+            pr, p = ctypes.c_int(), ctypes.c_int()
+            # 入口摆镜未装时返回 20201 属正常
+            ok = _qcall('ShamrockFlipperMirrorIsPresent',
+                        [ctypes.c_int, ctypes.c_int, _PI], 0, idx,
+                        ctypes.byref(pr))
+            item = {'present': bool(pr.value) if ok else None}
+            if ok and pr.value and _qcall(
+                    'ShamrockGetFlipperMirror',
+                    [ctypes.c_int, ctypes.c_int, _PI], 0, idx, ctypes.byref(p)):
+                item['port'] = p.value
+            caps['flippers'][str(idx)] = item
+
+        # ⑤ 滤光片轮
+        fp = ctypes.c_int()
+        if _call('ShamrockFilterIsPresent', [ctypes.c_int, _PI], 0,
+                 ctypes.byref(fp)):
+            f = {'present': bool(fp.value), 'count': 0, 'names': []}
+            fv = ctypes.c_int()
+            if fp.value and _qcall('ShamrockGetFilter', [ctypes.c_int, _PI], 0,
+                                   ctypes.byref(fv)):
+                f['current'] = fv.value
+            if fp.value:
+                for k in range(1, MONO_EXPECT_FILTERS + 1):
+                    ib = ctypes.create_string_buffer(64)
+                    if _qcall('ShamrockGetFilterInfo',
+                              [ctypes.c_int, ctypes.c_int, ctypes.c_char_p], 0, k, ib):
+                        f['names'].append(_s(ib))
+                f['count'] = len(f['names']) or MONO_EXPECT_FILTERS
+            caps['filter'] = f
+
+        # ⑥ 快门 / 附件 / 偏移 / CCD 软限
+        sp = ctypes.c_int()
+        if _qcall('ShamrockShutterIsPresent', [ctypes.c_int, _PI], 0,
+                  ctypes.byref(sp)):
+            caps['shutter'] = bool(sp.value)
+        ap = ctypes.c_int()
+        if _qcall('ShamrockAccessoryIsPresent', [ctypes.c_int, _PI], 0,
+                  ctypes.byref(ap)):
+            caps['accessory'] = bool(ap.value)
+        caps['det_offsets'] = {}
+        for name, fn in (('port1', 'ShamrockGetDetectorOffset'),
+                         ('port2', 'ShamrockGetDetectorOffsetPort2')):
+            o = ctypes.c_int()
+            if _qcall(fn, [ctypes.c_int, _PI], 0, ctypes.byref(o)):
+                caps['det_offsets'][name] = o.value
+        for g in caps.get('gratings') or []:
+            o = ctypes.c_int()
+            if _qcall('ShamrockGetGratingOffset',
+                      [ctypes.c_int, ctypes.c_int, _PI], 0, g['n'],
+                      ctypes.byref(o)):
+                g['offset'] = o.value
+        caps['ccd_limits'] = {}
+        for port, name in ((0, 'direct'), (1, 'side')):
+            lo, hi = ctypes.c_float(), ctypes.c_float()
+            if _qcall('ShamrockGetCCDLimits',
+                      [ctypes.c_int, ctypes.c_int, _PF, _PF], 0, port,
+                      ctypes.byref(lo), ctypes.byref(hi)):
+                caps['ccd_limits'][name] = [round(lo.value, 1), round(hi.value, 1)]
+        # 光栅 offset 已在上面的 GetGratingInfo/GetGratingOffset 里填过，保留最后一次值
+
+        # ⑦ 与标准配置对照（只告警，不写设置）
+        _serial = caps.get('serial')
+        if _serial and _serial != MONO_EXPECT_SERIAL:
+            caps['issues'].append(u'序列号 %s（本机标准 SR-2357）' % _serial)
+        _f = caps.get('focal_m')
+        if _f and abs(float(_f) - MONO_EXPECT_FOCAL_M) > 0.01:
+            caps['issues'].append(u'EEPROM 焦距 %.3f m（本机标准 %.3f m）'
+                                  % (float(_f), MONO_EXPECT_FOCAL_M))
+        if 'n_gratings' in caps and caps['n_gratings'] != len(MONO_EXPECT_GRATINGS):
+            caps['issues'].append(
+                u'光栅 %d 片（本机标准 %d 片）'
+                % (caps['n_gratings'], len(MONO_EXPECT_GRATINGS)))
+        _by_n = {}
+        for g in caps.get('gratings') or []:
+            _by_n[g.get('n')] = g
+        for _n, (_lines, _blaze) in MONO_EXPECT_GRATINGS.items():
+            _g = _by_n.get(_n)
+            if _g is None:
+                caps['issues'].append(u'光栅 %d 不在位/读不到' % _n)
+                continue
+            if _g.get('lines') is not None and abs(float(_g['lines']) - _lines) > 1:
+                caps['issues'].append(u'光栅 %d 刻线 %.0f l/mm（标准 %.0f）'
+                                      % (_n, float(_g['lines']), _lines))
+            _bn = _blaze_num(_g.get('blaze'))
+            if _bn is None:
+                caps['issues'].append(u'光栅 %d 闪耀波长读不到' % _n)
+            elif abs(_bn - _blaze) > 5:
+                caps['issues'].append(u'光栅 %d 闪耀 %.0f nm（标准 %.0f）'
+                                      % (_n, _bn, _blaze))
+        _slit = (caps.get('slits') or {}).get(str(MONO_EXPECT_SLIT)) or {}
+        if not _slit.get('present'):
+            caps['issues'].append(u'入口电动狭缝（索引 %d）不在位'
+                                  % MONO_EXPECT_SLIT)
+        _flip = (caps.get('flippers') or {}).get(
+            str(MONO_EXPECT_OUT_FLIPPER)) or {}
+        if not _flip.get('present'):
+            caps['issues'].append(u'出口摆镜不在位')
+        elif _flip.get('port') not in (None, 1):
+            caps['issues'].append(u'出口摆镜不在侧出（port=%s）'
+                                  % _flip.get('port'))
+        _fw = caps.get('filter') or {}
+        if not _fw.get('present'):
+            caps['issues'].append(u'滤光片轮不在位')
+        elif _fw.get('count') and int(_fw['count']) != MONO_EXPECT_FILTERS:
+            caps['issues'].append(u'滤光片轮 %d 位（本机标准 %d 位）'
+                                  % (int(_fw['count']), MONO_EXPECT_FILTERS))
+        if caps.get('shutter'):
+            caps['notes'].append(u'快门在位（本程序未使用）')
+        if caps.get('accessory'):
+            caps['notes'].append(u'附件接口在位')
+
+        caps['ok'] = not caps['issues']
+        self.mono_caps = caps
+        emit({'t': 'mono_caps', 'caps': caps})
+        _bits = []
+        if caps.get('serial'):
+            _bits.append(caps['serial'])
+        _bits.append(u'%d 片光栅' % len(caps.get('gratings') or []))
+        _bits.append(u'狭缝 #%d' % MONO_EXPECT_SLIT if _slit.get('present')
+                     else u'狭缝未在位')
+        _bits.append(u'出口摆镜' if _flip.get('present') else u'出口摆镜未在位')
+        _bits.append(u'滤光片轮' if _fw.get('present') else u'滤光片轮未在位')
+        _bits.append(u'快门未装' if not caps.get('shutter') else u'快门在位')
+        if caps['issues']:
+            emit({'t': 'issue',
+                  'msg': u'单色仪能力与本机标准不符：%s%s'
+                         % (u'；'.join(caps['issues'][:4]),
+                            u' …' if len(caps['issues']) > 4 else u'')})
+        else:
+            emit({'t': 'log',
+                  'msg': u'单色仪能力：' + u' · '.join(_bits)})
+        for _nt in caps.get('notes') or []:
+            emit({'t': 'log', 'msg': u'  单色仪：' + _nt})
+        return caps
+
+    def _mono_caps_fields(self):
+        """能力快照 → `check` 的 field 列表 [(名称, 值, ok)]（三态）。
+
+        只排版/比对，不再读仪器：连接时已经探测过。名称前缀决定测试报告
+        归到控制还是光路维度（sp_uistate._OPTICS_FIELDS）。
+        """
+        caps = self.mono_caps
+        if not caps:
+            return [(u'设备能力', u'未读取（单色仪未连接或未探测）', None)]
+        out = []
+
+        _sn = caps.get('serial')
+        out.append((u'设备序列号', _sn or u'读取失败',
+                    (_sn == MONO_EXPECT_SERIAL) if _sn else None))
+
+        _f = caps.get('focal_m')
+        out.append((u'焦距(EEPROM)',
+                    (u'%.3f m' % float(_f)) if _f else u'读取失败',
+                    (abs(float(_f) - MONO_EXPECT_FOCAL_M) <= 0.01)
+                    if _f else None))
+
+        _gs = caps.get('gratings')
+        if _gs is None:
+            out.append((u'光栅配置', u'读取失败', None))
+            out.append((u'光栅波长范围', u'读取失败', None))
+        else:
+            _by = {g.get('n'): g for g in _gs}
+            _parts, _ok = [], True
+            _rng = []
+            for _n, (_lines, _blaze) in MONO_EXPECT_GRATINGS.items():
+                _g = _by.get(_n)
+                if not _g:
+                    _parts.append(u'光栅%d 不在位' % _n)
+                    _ok = False
+                    continue
+                _parts.append(u'光栅%d %.0f l/mm 闪耀 %s'
+                              % (_n, float(_g.get('lines') or 0),
+                                 _g.get('blaze') or u'?'))
+                if (_g.get('lines') is None
+                        or abs(float(_g['lines']) - _lines) > 1):
+                    _ok = False
+                _m = re.match(r'\s*([0-9]+(?:\.[0-9]+)?)',
+                              str(_g.get('blaze') or u''))
+                _bn = float(_m.group(1)) if _m else None
+                if _bn is None or abs(_bn - _blaze) > 5:
+                    _ok = False
+                if _g.get('wl_min') is not None and _g.get('wl_max') is not None:
+                    _rng.append(u'光栅%d %.0f–%.0f nm'
+                                % (_n, float(_g['wl_min']), float(_g['wl_max'])))
+            out.append((u'光栅配置', u'；'.join(_parts), _ok))
+            out.append((u'光栅波长范围',
+                        u'；'.join(_rng) if _rng else u'读取失败',
+                        True if _rng else None))
+
+        _s = (caps.get('slits') or {}).get(str(MONO_EXPECT_SLIT)) or {}
+        _sp, _sw = _s.get('present'), _s.get('width')
+        if _sp:
+            _v = u'索引 %d 在位' % MONO_EXPECT_SLIT
+            if _sw is not None:
+                _v += u' · %.1f µm' % float(_sw)
+            out.append((u'入缝(电动在位)', _v, True))
+        elif _sp is False:
+            out.append((u'入缝(电动在位)',
+                        u'索引 %d 不在位' % MONO_EXPECT_SLIT, False))
+        else:
+            out.append((u'入缝(电动在位)', u'读取失败', None))
+
+        _fl = (caps.get('flippers') or {}).get(
+            str(MONO_EXPECT_OUT_FLIPPER)) or {}
+        _fp, _port = _fl.get('present'), _fl.get('port')
+        if _fp:
+            if _port == 1:
+                out.append((u'出口摆镜在位', u'在位 · 侧出', True))
+            elif _port is None:
+                out.append((u'出口摆镜在位', u'在位 · 位置未知', None))
+            else:
+                out.append((u'出口摆镜在位',
+                            u'在位 · port=%s（应为 1 侧出）' % _port, False))
+        elif _fp is False:
+            out.append((u'出口摆镜在位', u'不在位', False))
+        else:
+            out.append((u'出口摆镜在位', u'读取失败', None))
+
+        _fw = caps.get('filter')
+        if _fw is None:
+            out.append((u'滤光片轮', u'读取失败', None))
+        elif _fw.get('present'):
+            _cnt = int(_fw.get('count') or 0)
+            out.append((u'滤光片轮',
+                        (u'在位 · %d 位' % _cnt) if _cnt else u'在位',
+                        (_cnt == MONO_EXPECT_FILTERS) if _cnt else True))
+        else:
+            out.append((u'滤光片轮', u'不在位', False))
+
+        _sh = caps.get('shutter')
+        if _sh is None:
+            out.append((u'快门', u'读取失败', None))
+        elif _sh:
+            out.append((u'快门', u'在位（本程序未使用）', True))
+        else:
+            out.append((u'快门', u'未装（按采集时序控制）', True))
+        return out
 
     def set(self, name, *args):
         fn = getattr(self.cif, name, None)
@@ -1684,8 +2122,15 @@ class Worker:
                 issues.append('出口摆镜位置错误（=%d，应为 1）→ 光到不了 PMT' % fp.value)
             if abs(sw.value - STD_SLIT) > 0.5:
                 issues.append('入缝 %.1f µm（工作态 %.1f µm）' % (sw.value, STD_SLIT))
+            # ★ rc52：连接时探测到的设备指纹/部件在位 —— 进测试报告
+            for _n, _v, _ok in self._mono_caps_fields():
+                emit({'t': 'field', 'name': _n, 'value': _v, 'ok': _ok})
+                if _ok is False:
+                    issues.append(u'%s：%s' % (_n, _v))
         else:
             issues.append('单色仪未连接')
+            emit({'t': 'field', 'name': u'设备能力',
+                  'value': u'未读取（单色仪未连接）', 'ok': None})
 
         # 出口手动狭缝：无电机、无编码器，SDK 完全读不到 → 只能核对人工登记值。
         # 它和电动入口缝串联，共同决定光通量与光谱带宽，未登记则数据不可比。
@@ -2487,23 +2932,23 @@ class Worker:
             rc, _dl = self._set_wl(vals['wl'])
             _dl_note = (u'（标定修正 Δ=%+.3f nm）' % _dl) if _dl else u''
             emit({'t': 'log', 'msg': '波长 → %g nm%s%s'
-                                  % (vals['wl'], _dl_note, _sham_ok_note(rc))})
+                                  % (vals['wl'], _dl_note, self._sham_ok_note(rc))})
         if 'slit' in vals:
             rc = self.set('ShamrockSetAutoSlitWidth', 0, 1, ctypes.c_float(vals['slit']))
             time.sleep(0.4)
             sw = ctypes.c_float(0)
             self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
             emit({'t': 'log', 'msg': '狭缝 → %.1f µm（读回）%s'
-                                     % (sw.value, _sham_ok_note(rc))})
+                                     % (sw.value, self._sham_ok_note(rc))})
         if 'grating' in vals:
             rc = self.set('ShamrockSetGrating', 0, int(vals['grating']))
             time.sleep(0.3)
-            emit({'t': 'log', 'msg': '光栅 → %d%s' % (vals['grating'], _sham_ok_note(rc))})
+            emit({'t': 'log', 'msg': '光栅 → %d%s' % (vals['grating'], self._sham_ok_note(rc))})
         if 'filter' in vals:
             rc = self.set('ShamrockSetFilter', 0, int(vals['filter']))
             time.sleep(0.3)
             emit({'t': 'log', 'msg': '滤光片 → 第 %d 位%s'
-                                     % (vals['filter'], _sham_ok_note(rc))})
+                                     % (vals['filter'], self._sham_ok_note(rc))})
         log_to_file('光学参数调整 %s' % params)
 
     # ---------- 暗本底基线 ----------
@@ -4816,7 +5261,7 @@ class Worker:
             else:
                 emit({'t': 'log', 'msg': '自动选档探针：设波长失败(rc=%s)，'
                                          '仍在当前位置探针 → 窗口选择可能偏保守'
-                                         % (_rc,)})
+                                         % (self._rc_text(_rc),)})
             probe = self.read_once()
             cps_probe = probe[0] if probe else 0.0
             if cps_probe > 0:
@@ -5251,7 +5696,8 @@ class Worker:
                     t_a = time.time()
                     rc, _dl = self._set_wl(w)
                     if rc is None or rc != SHAMROCK_OK:
-                        emit({'t': 'log', 'msg': '  %.3f nm 设波长失败(rc=%s)，跳过' % (w, rc)})
+                        emit({'t': 'log', 'msg': '  %.3f nm 设波长失败(rc=%s)，跳过'
+                              % (w, self._rc_text(rc))})
                         fail_pts += 1
                         continue
                     time.sleep(self._settle_wait(c))
@@ -5644,7 +6090,8 @@ class Worker:
         if wl_set is not None:
             rc, _dl = self._set_wl(wl_set)
             if rc is None or rc != SHAMROCK_OK:
-                emit({'t': 'issue', 'msg': '设定波长 %.3f nm 失败(rc=%s) → 中止' % (wl_set, rc)})
+                emit({'t': 'issue', 'msg': '设定波长 %.3f nm 失败(rc=%s) → 中止'
+                      % (wl_set, self._rc_text(rc))})
                 return
             time.sleep(self._settle_wait(c))
         wl_r = ctypes.c_float(0)

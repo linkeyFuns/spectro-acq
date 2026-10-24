@@ -6831,6 +6831,208 @@ def main():
     check('62d SR430 掉线 → sr430_err=lost', _w62d.sr430_err == 'lost',
           str(_w62d.sr430_err))
 
+    # ================================================================
+    # 用例 63（2026-10-24 rc52）：连接时只读能力探测 + SDK 错误码翻译
+    # ================================================================
+    print('[63] SDK 能力探测 + 错误码翻译（只读；不改任何设置）')
+
+    class _Cif63:
+        @staticmethod
+        def ShamrockGetFunctionReturnDescription(rc, buf, n):
+            buf.value = b'communication failure'
+            return 20202
+
+        @staticmethod
+        def ShamrockGetSerialNumber(dev, buf):
+            buf.value = b'SR-2357'
+            return 20202
+
+        @staticmethod
+        def ShamrockEepromGetOpticalParams(dev, fl, ad, ft):
+            fl._obj.value = 0.4965
+            ad._obj.value = -11.486
+            ft._obj.value = -3.708
+            return 20202
+
+        @staticmethod
+        def ShamrockGetNumberGratings(dev, n):
+            n._obj.value = 2
+            return 20202
+
+        @staticmethod
+        def ShamrockGetGratingInfo(dev, k, lines, blaze, home, off):
+            lines._obj.value = 1200.0
+            blaze.value = (b'300 nm' if k == 1 else b'850 nm')
+            home._obj.value = 0
+            off._obj.value = 0
+            return 20202
+
+        @staticmethod
+        def ShamrockGetWavelengthLimits(dev, k, lo, hi):
+            lo._obj.value = 0.0
+            hi._obj.value = 1414.3
+            return 20202
+
+        @staticmethod
+        def ShamrockGetTurret(dev, t):
+            t._obj.value = 1
+            return 20202
+
+        @staticmethod
+        def ShamrockWavelengthIsPresent(dev, p):
+            p._obj.value = 1
+            return 20202
+
+        @staticmethod
+        def ShamrockAutoSlitIsPresent(dev, idx, p):
+            if idx == 1:
+                p._obj.value = 1
+                return 20202
+            p._obj.value = 0
+            return 20201
+
+        @staticmethod
+        def ShamrockGetAutoSlitWidth(dev, idx, w):
+            w._obj.value = 10.0
+            return 20202
+
+        @staticmethod
+        def ShamrockFlipperMirrorIsPresent(dev, idx, p):
+            p._obj.value = 1 if idx == 2 else 0
+            return 20202 if idx == 2 else 20201
+
+        @staticmethod
+        def ShamrockGetFlipperMirror(dev, idx, p):
+            p._obj.value = 1
+            return 20202
+
+        @staticmethod
+        def ShamrockFilterIsPresent(dev, p):
+            p._obj.value = 1
+            return 20202
+
+        @staticmethod
+        def ShamrockGetFilter(dev, p):
+            p._obj.value = 1
+            return 20202
+
+        @staticmethod
+        def ShamrockGetFilterInfo(dev, k, buf):
+            buf.value = ('Filter %d' % k).encode('ascii')
+            return 20202
+
+        @staticmethod
+        def ShamrockShutterIsPresent(dev, p):
+            p._obj.value = 0
+            return 20202
+
+        @staticmethod
+        def ShamrockAccessoryIsPresent(dev, p):
+            p._obj.value = 1
+            return 20202
+
+        @staticmethod
+        def ShamrockGetDetectorOffset(dev, o):
+            o._obj.value = 0
+            return 20202
+
+        @staticmethod
+        def ShamrockGetDetectorOffsetPort2(dev, o):
+            o._obj.value = 0
+            return 20202
+
+        @staticmethod
+        def ShamrockGetGratingOffset(dev, k, o):
+            o._obj.value = -5 if k == 1 else 0
+            return 20202
+
+        @staticmethod
+        def ShamrockGetCCDLimits(dev, port, lo, hi):
+            lo._obj.value = 180.0 if port == 0 else 0.0
+            hi._obj.value = 1000.0 if port == 0 else 2000.0
+            return 20202
+
+    _w63 = make_worker(FakeInstrument(), tmp)
+    _w63.cif = _Cif63()
+    _w63.sham_ok = True
+    _w63.mono_caps = None
+    _ev63 = []
+    sp_worker.emit = _ev63.append
+    _caps63 = _w63.probe_mono_caps()
+    check('63a 能力快照：序列号 / 光栅 / 狭缝 / 摆镜 / 滤光片 / 快门',
+          _caps63 is not None
+          and _caps63.get('serial') == 'SR-2357'
+          and _caps63.get('n_gratings') == 2
+          and _caps63['slits']['1']['present'] is True
+          and _caps63['slits']['2']['present'] is None
+          and _caps63['flippers']['2']['present'] is True
+          and _caps63['flippers']['2'].get('port') == 1
+          and _caps63['filter']['present'] is True
+          and _caps63['filter']['count'] == 6
+          and _caps63.get('shutter') is False
+          and _caps63.get('accessory') is True
+          and _caps63.get('ok') is True and not _caps63.get('issues'),
+          str({k: _caps63.get(k) for k in
+               ('serial', 'n_gratings', 'shutter', 'issues')}))
+    check('63b 发出 mono_caps 事件（界面据此显示摘要）',
+          any(e.get('t') == 'mono_caps' for e in _ev63))
+    check('63c SDK 错误码翻译（GetFunctionReturnDescription）',
+          _w63._sdk_desc(20201) == 'communication failure'
+          and 'communication failure' in _w63._sham_ok_note(20201)
+          and '20201' in _w63._rc_text(20201),
+          _w63._sham_ok_note(20201))
+    _fld63 = dict((n, (v, ok)) for n, v, ok in _w63._mono_caps_fields())
+    check('63d 能力项进自检 field（序列号/光栅/狭缝/摆镜/滤光片）',
+          all(_fld63.get(k, (None, None))[1] is True for k in
+              ('设备序列号', '光栅配置', '入缝(电动在位)',
+               '出口摆镜在位', '滤光片轮')),
+          str({k: _fld63.get(k) for k in _fld63}))
+
+    class _Cif63b(_Cif63):
+        @staticmethod
+        def ShamrockGetNumberGratings(dev, n):
+            n._obj.value = 1
+            return 20202
+
+        @staticmethod
+        def ShamrockAutoSlitIsPresent(dev, idx, p):
+            p._obj.value = 0
+            return 20202
+
+    _w63b = make_worker(FakeInstrument(), tmp)
+    _w63b.cif = _Cif63b()
+    _w63b.sham_ok = True
+    _w63b.mono_caps = None
+    sp_worker.emit = lambda obj: None
+    _caps63b = _w63b.probe_mono_caps()
+    check('63e 与本机标准不符 → 明确点名（光栅/狭缝），不阻断',
+          _caps63b is not None and _caps63b.get('ok') is False
+          and _w63b.sham_ok is True
+          and any(u'光栅' in x for x in _caps63b.get('issues') or [])
+          and any(u'狭缝' in x for x in _caps63b.get('issues') or []),
+          str(_caps63b.get('issues')))
+
+    _s63 = src('py32/sp_worker.py')
+    _i63 = _s63.index('def _open_shamrock_handle')
+    _j63 = _s63.index('\n    def set', _i63)
+    _seg63 = _s63[_i63:_j63]
+    check('63f 连上后、心跳前探测（不与 keepalive 抢 SDK）',
+          'self.probe_mono_caps()' in _seg63
+          and _seg63.index('self.probe_mono_caps()')
+          < _seg63.index('self.start_keepalive()'))
+    _i63 = _s63.index('def close_shamrock')
+    _j63 = _s63.index('def open_shamrock_attempts', _i63)
+    check('63g 断开单色仪 → 能力快照作废',
+          'self.mono_caps = None' in _s63[_i63:_j63])
+    _i63 = _s63.index('def probe_mono_caps')
+    _j63 = _s63.index('def _mono_caps_fields', _i63)
+    check('63h 探测不碰会 access violation 的像元/端口函数',
+          not any(x in _s63[_i63:_j63] for x in
+                  ('ShamrockGetNumberPixels', 'ShamrockGetPixelWidth',
+                   'ShamrockGetPort')))
+    check('63i do_check 把能力项放进测试报告',
+          'self._mono_caps_fields()' in _s63)
+
     print()
     print('=' * 64)
 

@@ -764,6 +764,46 @@ def render_instr_switch(st):
             'var_instr_on': bool(on)}
 
 
+def render_mono_caps(caps):
+    """单色仪能力快照 → (文本, 前景色)。
+
+    caps 由后端 `probe_mono_caps()` 生成；None/空 = 还没读过。
+    只做排版，不重算"在不在位"；issues 原样点名（最多显示 3 条）。
+    """
+    if not caps:
+        return (u'设备能力：未读取（连接单色仪后自动读取）', C_IDLE)
+    # ★ 一行摘要：连接页在 678 高度下已经比较满，多一行会切掉「暗本底测量」。
+    #   焦距等细节放测试报告（_mono_caps_fields）。
+    _bits = [str(caps.get('serial') or u'设备?')]
+    _gs = caps.get('gratings') or []
+    _bits.append(u'光栅 %d 片' % len(_gs))
+    _slits = caps.get('slits') or {}
+    try:
+        _sp = any(bool(v.get('present')) for v in _slits.values())
+    except AttributeError:
+        _sp = False
+    _bits.append(u'狭缝 #1' if _sp else u'狭缝未在位')
+    _fl = caps.get('flippers') or {}
+    try:
+        _fo = bool((_fl.get(2) or _fl.get('2') or {}).get('present'))
+    except AttributeError:
+        _fo = False
+    _bits.append(u'出口摆镜' if _fo else u'出口摆镜未在位')
+    _fw = caps.get('filter') or {}
+    if _fw.get('present'):
+        _cnt = int(_fw.get('count') or 0)
+        _bits.append((u'滤光片轮 %d 位' % _cnt) if _cnt else u'滤光片轮')
+    else:
+        _bits.append(u'滤光片轮未在位')
+    _bits.append(u'快门在位' if caps.get('shutter') else u'快门未装')
+    _txt = u'设备：' + u' · '.join(_bits)
+    _issues = caps.get('issues') or []
+    if _issues:
+        _txt += u' ⚠ %d 项不符（见测试报告）' % len(_issues)
+        return (_txt, C_WARN)
+    return (_txt, sem_fg('note'))
+
+
 def render_topbar_region(st):
     """顶栏读数区 → {控件名: (文本, 前景色, 可用态)}。
 

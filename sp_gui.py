@@ -683,6 +683,8 @@ class App:
         self._stat_sr430 = False       # 后端状态推来的 SR430 连接态
         self._stat_sham = False        # 单色仪连接态
         self._stat_sham_err = ''       # 未连原因（timeout = USB 假死）
+        # ★ rc52：连接时后端探测到的单色仪能力快照（只读；断开即清）
+        self._mono_caps = None
         # ★ 2026-10-24（连接开关 P2）：连接中 / 断开瞬间高压 / 是否手动断开
         self._stat_connecting = False
         self._stat_connect_stage = None
@@ -4738,6 +4740,12 @@ class App:
         self.lbl_instr_hv_note.pack(anchor='w', padx=SEC_PAD_X, pady=(2, 0))
         self._note(f1, '打开 = 开始连接（冷态可能需要数分钟）；关闭 = 释放 GPIB 与'
                        '单色仪句柄，不改高压。断开前请确认面板高压已按需归零。')
+        # ★ rc52：连接时读回的设备指纹/部件在位（只读；不符会红/黄字点名）
+        self.lbl_caps_summary = tk.Label(
+            f1, text=u'设备能力：未读取（连接单色仪后自动读取）', bg=C_BG,
+            fg=C_IDLE, font=sem_font('note'), justify='left', anchor='w',
+            wraplength=560)
+        self.lbl_caps_summary.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0))
         bar2 = self._row(f1, pady=(ROW_GAP, 0))
         self.btn_once = self._btn(bar2, '单次读数', self.do_once)
         self._reg_busy_btn(self.btn_once, gate=self._need_sr430)
@@ -5709,6 +5717,9 @@ class App:
             self._stat_connect_stage = None
             self._stat_sham_err = ''
             self._stat_sr430_err = None
+            # rc52：服务断了 ⇒ 能力快照作废（不能拿旧快照说"部件在位"）
+            self._mono_caps = None
+            self._render_mono_caps()
         self._render_sr_state_region()
         # ★ 2026-10-23（UI/UX S4）：顶栏读数区随连接态一起走 —— 断开时整行退场
         #   （高压改报"服务已断开，实际值未知"），与阶段①灯同一个触发点。
@@ -6274,6 +6285,7 @@ class App:
         'status': '_ev_status',
         'cmd_end': '_ev_cmd_end',
         'mono': '_ev_mono',
+        'mono_caps': '_ev_mono_caps',
         'done': '_ev_done',
     }
 
@@ -6979,6 +6991,10 @@ class App:
         self._stat_connecting = bool(ev.get('connecting'))
         self._stat_connect_stage = ev.get('connect_stage')
         self._stat_sr430_err = ev.get('sr430_err')
+        # rc52：单色仪断了 ⇒ 能力快照作废（重连时会重新探测）
+        if not self._stat_sham and self._mono_caps is not None:
+            self._mono_caps = None
+            self._render_mono_caps()
         self._stat_hv_at_disconnect = ev.get('hv_at_disconnect')
         self._stat_disconnected = bool(ev.get('disconnected'))
         # ★ 2026-10-22：hv 可能是 None（AUX2? 读失败）—— 原样存，不再默认 0；
@@ -6995,6 +7011,21 @@ class App:
     def _ev_cmd_end(self, ev):
         """后端某条命令跑完（兜底复位，见 _on_cmd_end）"""
         self._on_cmd_end(ev.get('cmd') or '')
+
+    def _ev_mono_caps(self, ev):
+        """单色仪能力快照（rc52）：连接时后端只读探测一次。"""
+        self._mono_caps = ev.get('caps') or None
+        self._render_mono_caps()
+
+    def _render_mono_caps(self):
+        lb = getattr(self, 'lbl_caps_summary', None)
+        if lb is None:
+            return
+        try:
+            txt, fg = sp_uistate.render_mono_caps(self._mono_caps)
+            lb.config(text=txt, fg=fg)
+        except Exception:                    # noqa: BLE001  控件未建好/关窗中
+            pass
 
     def _ev_mono(self, ev):
         """单色仪当前状态（`mono:state` 只读回报）→ 同步到「单色仪与光路」页的输入框。
