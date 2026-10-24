@@ -90,6 +90,8 @@ class UiState(object):
                  # ---- P4 连接/仪器状态灯区 ----
                  'link_on', 'link_note', 'sr430_on', 'sham_on', 'sham_err',
                  'hv_live', 'hv_known', 'sr_dirty', 'sr_synced',
+                 # ---- 2026-10-24 连接开关（P2）----
+                 'connecting', 'hv_at_disconnect', 'disconnected',
                  # ---- P4 三页导出回执灯 ----
                  'exp_scan', 'exp_flash_scan', 'exp_tscan', 'exp_flash_tscan',
                  'exp_mon', 'exp_flash_mon', 'export_src',
@@ -110,6 +112,7 @@ class UiState(object):
                  link_on=None, link_note='', sr430_on=False, sham_on=False,
                  sham_err='', hv_live=None, hv_known=False,
                  sr_dirty=False, sr_synced=False,
+                 connecting=False, hv_at_disconnect=None, disconnected=False,
                  exp_scan=None, exp_flash_scan='',
                  exp_tscan=None, exp_flash_tscan='',
                  exp_mon=None, exp_flash_mon='', export_src='scan',
@@ -156,6 +159,10 @@ class UiState(object):
         self.hv_known = bool(hv_known)
         self.sr_dirty = bool(sr_dirty)      # SR430 面板有改动未应用
         self.sr_synced = bool(sr_synced)    # 已读取过并与仪器同步（否则"未读取"）
+        # ---- 2026-10-24：仪器连接开关（P2）----
+        self.connecting = bool(connecting)          # 后端正在阻塞式连接
+        self.hv_at_disconnect = hv_at_disconnect    # 断开瞬间的高压（None=未知）
+        self.disconnected = bool(disconnected)      # 是否发生过"手动断开"
         # ---- P4 导出回执灯 ----
         # 状态 None/'run'/'ok'/'insufficient'；flash = 最近一次导出的回执（优先显示）
         self.exp_scan = exp_scan
@@ -671,6 +678,56 @@ def render_sr_state_region(st):
     return {'lbl_sr_state': _render_sr_state(st)}
 
 
+def render_instr_switch(st):
+    """「仪器连接」开关 + 状态行 + 断开高压提示。
+
+    返回 {控件名: (文本, 前景色, 可用态)}，另含特殊键 `var_instr_on`（bool）。
+    ★ 开关 ON/OFF **由实际连接态推导**，不单独存"用户意愿" —— 否则连接失败时
+      开关会骗人。connecting 期间 ON；部分连接也算 ON（有一台连着）。
+    ★ 控件可用态不在这里写（None）：仪器忙/连接中由 `_apply_busy_ui` 的 gate 统一管，
+      否则两套写入会互相覆盖。
+    """
+    if st.link_on is None:
+        return {}
+    if not st.link_on:
+        # 服务未连接：开关仍可点（打开会先拉起服务），状态明确写"服务未连接"
+        return {'chk_instr': (u'仪器连接', C_IDLE, None),
+                'lbl_instr_state': (u'服务未连接 —— 打开开关会先拉起服务',
+                                    C_BAD, None),
+                'lbl_instr_hv_note': (u'', C_BAD, None),
+                'var_instr_on': False}
+    if st.connecting:
+        return {'chk_instr': (u'仪器连接', C_TEXT, None),
+                'lbl_instr_state': (u'连接中…（冷态可能需要数分钟，请等它结束）',
+                                    C_WARN, None),
+                'lbl_instr_hv_note': (u'', C_BAD, None),
+                'var_instr_on': True}
+    if st.sr430_on and st.sham_on:
+        txt, fg, on = u'已连接（SR430 + 单色仪）', C_OK, True
+    elif st.sr430_on or st.sham_on:
+        _p = [u'SR430 ' + (u'✓' if st.sr430_on else u'✗'),
+              u'单色仪 ' + (u'✓' if st.sham_on else u'✗')]
+        txt = u'部分连接：' + u' / '.join(_p)
+        if not st.sham_on and st.sham_err == 'timeout':
+            txt += u'（USB 假死，重插后重试）'
+        elif not st.sham_on and st.sham_err:
+            txt += u'（%s）' % st.sham_err
+        fg, on = C_WARN, True
+    else:
+        txt, fg, on = u'未连接', C_MUTED, False
+    note = u''
+    if not st.sr430_on and not st.sham_on and st.disconnected:
+        if st.hv_at_disconnect is None:
+            note = u'★ 已断开；断开前高压未知 —— 请人工确认面板高压表'
+        elif abs(st.hv_at_disconnect) > 20:
+            note = (u'★ 已断开；断开前高压 %.0f V，未归零 —— '
+                    u'请人工确认面板并按需归零' % st.hv_at_disconnect)
+    return {'chk_instr': (u'仪器连接', C_TEXT, None),
+            'lbl_instr_state': (txt, fg, None),
+            'lbl_instr_hv_note': (note, C_BAD, None),
+            'var_instr_on': bool(on)}
+
+
 def render_topbar_region(st):
     """顶栏读数区 → {控件名: (文本, 前景色, 可用态)}。
 
@@ -697,7 +754,29 @@ def render_topbar_region(st):
             'lbl_sub': (None, C_IDLE, None),
             'lbl_wl': (None, C_IDLE, None),
         }
-    _hv_txt, _hv_fg, _ = _render_hv_lamp(st)
+    # ★ 2026-10-24（连接开关 P2）：仪器未连接（开关 OFF）时读数退场；
+    #   高压文案区分"启动即 OFF"与"手动断开且未归零"，后者必须显眼。
+    if not st.sr430_on and not st.sham_on:
+        if (st.disconnected and st.hv_at_disconnect is not None
+                and abs(st.hv_at_disconnect) > 20):
+            _txt = (u'高压 —（已断开；断开前 %.0f V，未归零）'
+                    % st.hv_at_disconnect)
+            _fg = C_BAD
+        elif st.disconnected:
+            _txt, _fg = u'高压 —（已断开；断开前未知）', C_BAD
+        else:
+            _txt, _fg = u'高压 —（仪器未连接）', C_IDLE
+        return {
+            'lbl_hv_read': (_txt, _fg, None),
+            'lbl_cps': (None, C_IDLE, None),
+            'lbl_sub': (None, C_IDLE, None),
+            'lbl_wl': (None, C_IDLE, None),
+        }
+    # SR430 没连上时高压读不到（单色仪单独连上也算部分连接）
+    if not st.sr430_on:
+        _hv_txt, _hv_fg = u'高压 —（SR430 未连接，无法读取）', C_IDLE
+    else:
+        _hv_txt, _hv_fg, _ = _render_hv_lamp(st)
     return {
         'lbl_hv_read': (_hv_txt, _hv_fg, None),
         'lbl_cps': (None, sem_fg('readout_big'), None),

@@ -1986,30 +1986,32 @@ def main():
         chk10(sorted(_on) == ['lbl_sr_state'],
               '同步灯表只剩一个键（顶栏 4 盏已删，不留死键）｜%s' % sorted(_on))
         # ③ 顶栏读数区：高压四态（原"高压灯"的事实，改成读数）
-        _t1 = _rt(_us.UiState(link_on=True, hv_live=-1000.0))
+        _t1 = _rt(_us.UiState(link_on=True, sr430_on=True, hv_live=-1000.0))
         chk10(_t1['lbl_hv_read'][0] == '高压 -1000 V'
               and _t1['lbl_hv_read'][1] == _us.C_TEXT2,
               '高压读数：|hv|≥20 → 显示伏特数（次一级文字色）')
-        _t2 = _rt(_us.UiState(link_on=True, hv_live=-5.0))
+        _t2 = _rt(_us.UiState(link_on=True, sr430_on=True, hv_live=-5.0))
         chk10(_t2['lbl_hv_read'][0] == '高压 已归零'
               and _t2['lbl_hv_read'][1] == _us.C_IDLE,
               '高压读数：|hv|<20 → "已归零"（未知/空闲色）')
-        _t3 = _rt(_us.UiState(link_on=True, hv_live=None))
+        _t3 = _rt(_us.UiState(link_on=True, sr430_on=True, hv_live=None))
         chk10(_t3['lbl_hv_read'][0] == u'高压 —（未读取）'
               and _t3['lbl_hv_read'][1] == _us.C_IDLE,
               '高压还没推过 ⇒ 中性"—（未读取）"（不留旧值、也不当 0 V）')
         # ③b ★ 2026-10-22：AUX2? 读失败（hv_known=True 而 hv_live=None）
         #   ⇒ 显示"读数失败"黄字。绝不能显示"已归零"——读不到 ≠ 归零。
-        _t4 = _rt(_us.UiState(link_on=True, hv_live=None, hv_known=True))
+        _t4 = _rt(_us.UiState(link_on=True, sr430_on=True, hv_live=None,
+                              hv_known=True))
         chk10(_t4['lbl_hv_read'][0] == '高压 —（AUX2? 读数失败）'
               and _t4['lbl_hv_read'][1] == _us.C_WARN,
               'AUX2? 读失败 ⇒ "—（读数失败）"黄字（不是"已归零"）')
-        _t5 = _rt(_us.UiState(link_on=True, hv_live=None, hv_known=False))
+        _t5 = _rt(_us.UiState(link_on=True, sr430_on=True, hv_live=None,
+                              hv_known=False))
         chk10(_t5['lbl_hv_read'][0] == u'高压 —（未读取）',
               '没推过（hv_known=False）⇒ 中性"—（未读取）"（与"读失败"区分开）')
         # ③c ★ Local（面板手动）：不许拿 AUX2 换算，只报登记值并注明"非在线"
-        _t6 = _rt(_us.UiState(link_on=True, hv_mode='local', hv_disk=-1005.0,
-                              hv_live=0.0))
+        _t6 = _rt(_us.UiState(link_on=True, sr430_on=True, hv_mode='local',
+                              hv_disk=-1005.0, hv_live=0.0))
         chk10(u'登记 -1005 V' in _t6['lbl_hv_read'][0]
               and u'非在线' in _t6['lbl_hv_read'][0],
               'Local 下高压读数报登记值并注明"非在线"（不看 AUX2）｜%s'
@@ -3247,7 +3249,68 @@ def main():
             pass
     chk13(len(_seps) == 3, '顶栏四组用 | 分隔（%d 个）' % len(_seps))
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok
+    # ---- 14) P2：仪器连接开关 ----
+    print('\n14) P2：仪器连接开关（默认 OFF / 连接中 / 已连接 / 断开提示）…')
+    _p2c_ok = True
+
+    def chk14(good, what):
+        nonlocal _p2c_ok
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _p2c_ok &= good
+
+    app._set_link_state(True)
+    app._handle({'t': 'status', 'sr430': False, 'sham': False, 'hv': None,
+                 'connecting': False, 'hv_at_disconnect': None,
+                 'disconnected': False, 'sham_err': ''})
+    chk14(app.var_instr_on.get() is False
+          and u'未连接' in app.lbl_instr_state.cget('text'),
+          '启动/未连接 → 开关 OFF（%s）' % app.lbl_instr_state.cget('text'))
+
+    app._handle({'t': 'status', 'sr430': False, 'sham': False, 'hv': None,
+                 'connecting': True, 'hv_at_disconnect': None,
+                 'disconnected': False, 'sham_err': ''})
+    chk14(app.var_instr_on.get() is True
+          and u'连接中' in app.lbl_instr_state.cget('text'),
+          '连接中 → 开关 ON + "连接中…"（%s）' % app.lbl_instr_state.cget('text'))
+
+    app._handle({'t': 'status', 'sr430': True, 'sham': True, 'hv': -1000.0,
+                 'connecting': False, 'hv_at_disconnect': None,
+                 'disconnected': False, 'sham_err': ''})
+    chk14(app.var_instr_on.get() is True
+          and u'已连接' in app.lbl_instr_state.cget('text'),
+          '双设备在线 → 开关 ON + 已连接')
+
+    app._handle({'t': 'status', 'sr430': False, 'sham': False, 'hv': None,
+                 'connecting': False, 'hv_at_disconnect': -1000.0,
+                 'disconnected': True, 'sham_err': ''})
+    chk14(app.var_instr_on.get() is False
+          and u'未归零' in app.lbl_instr_hv_note.cget('text')
+          and u'断开前' in app.lbl_hv_read.cget('text'),
+          '断开 → 开关 OFF + 高压未归零提示（%s）'
+          % app.lbl_instr_hv_note.cget('text'))
+
+    _sent14 = []
+    _old_send14 = app.send
+    app.send = _sent14.append
+    app._sr_hv = -1000.0
+    app.var_instr_on.set(False)
+    try:
+        app._on_instr_toggle()
+    finally:
+        app.send = _old_send14
+    chk14(_sent14 == ['disconnect'],
+          '点 OFF → 确认后发 disconnect（%r）' % (_sent14,))
+
+    app.scan_active = True
+    app._apply_busy_ui()
+    _state14 = str(app.chk_instr.cget('state'))
+    app.scan_active = False
+    app._apply_busy_ui()
+    chk14(_state14 == 'disabled'
+          and str(app.chk_instr.cget('state')) == 'normal',
+          '仪器忙 → 开关置灰；空闲恢复（%s）' % _state14)
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

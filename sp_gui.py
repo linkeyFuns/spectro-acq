@@ -670,6 +670,11 @@ class App:
         self._stat_sr430 = False       # 后端状态推来的 SR430 连接态
         self._stat_sham = False        # 单色仪连接态
         self._stat_sham_err = ''       # 未连原因（timeout = USB 假死）
+        # ★ 2026-10-24（连接开关 P2）：连接中 / 断开瞬间高压 / 是否手动断开
+        self._stat_connecting = False
+        self._stat_hv_at_disconnect = None
+        self._stat_disconnected = False
+        self._instr_switch_state = None    # 开关区渲染结果的差异缓存
         # ★ 2026-10-22：后端**报告过**高压状态（含 AUX2? 读失败那次）。
         #   用来区分"还没推过"与"推了但读失败"—— 后者显示"—（读数失败）"，
         #   绝不显示"已归零"（读不到 ≠ 归零，见 _render_hv_lamp）。
@@ -770,13 +775,14 @@ class App:
                       '_status_region_state', '_link_region_state',
                       '_topbar_region_state', '_export_region_state',
                       '_task_ctrl_state', '_stage_region_state',
-                      '_health_region_state'):
+                      '_health_region_state', '_instr_switch_state'):
             setattr(self, _attr, None)
         self._render_hv_region()
         self._render_optics_region()
         self._render_status_region()
         self._render_sr_state_region()
         self._render_topbar_region()   # ★ S4：顶栏读数区（高压读数 + 断开退场）
+        self._render_instr_switch()    # ★ P2：仪器连接开关
         self._render_export_region()
         self._render_stage_region()
         self._render_health_region()
@@ -1765,6 +1771,9 @@ class App:
             hv_known=getattr(self, '_sr_hv_known', False),
             sr_dirty=getattr(self, 'sr_dirty', False),
             sr_synced=getattr(self, '_sr_synced', False),
+            connecting=getattr(self, '_stat_connecting', False),
+            hv_at_disconnect=getattr(self, '_stat_hv_at_disconnect', None),
+            disconnected=getattr(self, '_stat_disconnected', False),
             exp_scan=getattr(self, '_exp_scan', None),
             exp_flash_scan=getattr(self, '_exp_flash_scan', ''),
             exp_tscan=getattr(self, '_exp_tscan', None),
@@ -4214,8 +4223,30 @@ class App:
         bar = self._row(f1, pady=(6, 0))
         # ★ 2026-10-09：下面这些动作都会动仪器（「连接/重连」还会重初始化设备）
         #   ⇒ 长任务跑着时置灰，免得点了只是排到后端队尾、却以为已生效。
-        self._reg_busy_btn(self._btn(bar, '连接 / 重连', self.do_connect,
-                                     primary=True))
+        # ★ 2026-10-24（连接开关 P2）：原来的「连接 / 重连」按钮换成三态开关。
+        #   开关的 ON/OFF 由后端 status 推导（不在本地存"意愿"），连接中/仪器忙
+        #   由 _apply_busy_ui 统一置灰。
+        self.var_instr_on = tk.BooleanVar(value=False)
+        self.chk_instr = tk.Checkbutton(
+            bar, text=u'仪器连接', variable=self.var_instr_on,
+            command=self._on_instr_toggle,
+            bg=C_CARD, fg=C_TEXT, activebackground=C_CARD,
+            activeforeground=C_TEXT, selectcolor=C_CARD,
+            disabledforeground=C_MUTED, font=F_BTN, bd=0,
+            highlightthickness=0)
+        self.chk_instr.pack(side='left', padx=(0, 10), pady=(2, 0))
+        self.lbl_instr_state = tk.Label(bar, text=u'—', bg=C_CARD,
+                                        fg=C_MUTED, font=F_CAPTION)
+        self.lbl_instr_state.pack(side='left', pady=(2, 0))
+        self._reg_busy_btn(self.chk_instr,
+                           gate=lambda: bool(self._stat_connecting))
+        # 断开前高压提示：只在"双设备都未连接且手动断开过"时出现（渲染表决定）
+        self.lbl_instr_hv_note = tk.Label(f1, text='', bg=C_BG, fg=C_BAD,
+                                          font=F_CAPTION, wraplength=560,
+                                          justify='left')
+        self.lbl_instr_hv_note.pack(anchor='w', padx=SEC_PAD_X, pady=(2, 0))
+        self._note(f1, '打开 = 开始连接（冷态可能需要数分钟）；关闭 = 释放 GPIB 与'
+                       '单色仪句柄，不改高压。断开前请确认面板高压已按需归零。')
         bar2 = self._row(f1, pady=(ROW_GAP, 0))
         self._reg_busy_btn(self._btn(bar2, '单次读数', self.do_once))
         self._reg_busy_btn(self._btn(bar2, '恢复标准配置…', self.do_setup_menu))
@@ -4270,7 +4301,9 @@ class App:
         self._btn(bar3, '停止服务', self.do_stop_daemon, danger=True)
         self._btn(bar3, '导出配置…', self.do_export_config)
         self._btn(bar3, '导入配置…', self.do_import_config)
-        self._note(f3, '常驻服务握着仪器连接；停掉后需重新「连接 / 重连」。'
+        self._note(f3, '常驻服务负责与仪器通信；仪器连接由阶段①「连接与高压」页的'
+                       '「仪器连接」开关控制（默认关闭）。停服务前请先关闭仪器连接'
+                       '并确认高压。'
                        '「导出配置」把光学条件与两份暗本底基线打包成一个文件'
                        '（重装系统 / 换机器前先导一次，不然基线要重测）。',
                    pady=(2, 0))
@@ -5157,7 +5190,7 @@ class App:
         self._reader_th = threading.Thread(target=self._reader, daemon=True)
         self._reader_th.start()
         self._set_link_state(True)
-        self._log('已连接到常驻服务（仪器连接由服务保持）')
+        self._log('已连接到常驻服务（仪器连接由「仪器连接」开关控制）')
 
     def _set_link_state(self, on, note=''):
         """常驻服务连接灯（★ 2026-10-08 新增）。
@@ -5172,6 +5205,7 @@ class App:
         # ★ 2026-10-23（UI/UX S4）：顶栏读数区随连接态一起走 —— 断开时整行退场
         #   （高压改报"服务已断开，实际值未知"），与阶段①灯同一个触发点。
         self._render_topbar_region()
+        self._render_instr_switch()      # ★ P2：服务断了 → 开关显示"服务未连接"
         # ★ 2026-10-24（T6）：连上就拉起顶栏「当前 nm」轮询链（幂等）；
         #   断开时链在下一跳自检退出（_sock_lost），重连再自动拉起。
         if on:
@@ -5556,8 +5590,8 @@ class App:
             self.aux_task = None
         self._apply_busy_ui()
         self._log('★ 常驻服务已断开（%s）—— 顶部状态已全部置为"未连接"。'
-                  '要恢复：回「统一管理」页点「连接 / 重连」，或直接双击 '
-                  'RUN_SPECTRO_GUI.bat 重开本程序。' % (why or '原因未明'), 'err')
+                  '要恢复：双击 RUN_SPECTRO_GUI.bat 重开本程序（服务会自动拉起），'
+                  '再在阶段①打开「仪器连接」开关。' % (why or '原因未明'), 'err')
 
     def send(self, cmd):
         if self.sock is None:
@@ -5567,7 +5601,7 @@ class App:
                 messagebox.showwarning(
                     '未连接',
                     '常驻服务已不在运行，命令没有发出去。\n\n'
-                    '回「统一管理」页点「连接 / 重连」（会自动把服务拉起来），\n'
+                    '回阶段①「连接与高压」页打开「仪器连接」开关（会自动把服务拉起来），\n'
                     '或直接重开本程序。')
             self._log('命令未发出（常驻服务未连接）：%s' % cmd, 'warn')
             return False
@@ -5630,6 +5664,8 @@ class App:
             self._render_sr_state_region()
             # ★ 2026-10-23（UI/UX S4）：顶栏读数区（高压读数 + 断开时整行退场）
             self._render_topbar_region()
+            # ★ 2026-10-24（P2）：仪器连接开关 + 状态行 + 断开高压提示
+            self._render_instr_switch()
             self._render_export_region()
             # ★ 兜底存活探测（2026-10-08）：接收线程若因意外异常结束，
             #   EOF 那条路就走不到，界面会一直以为还连着。每 120 ms 查一次很便宜。
@@ -6422,11 +6458,17 @@ class App:
         self._stat_sr430 = bool(ev.get('sr430'))
         self._stat_sham = bool(ev.get('sham'))
         self._stat_sham_err = '' if ev.get('sham') else (ev.get('sham_err') or '')
+        # ★ 2026-10-24（连接开关 P2）：连接中 / 断开前高压 / 是否手动断开
+        self._stat_connecting = bool(ev.get('connecting'))
+        self._stat_hv_at_disconnect = ev.get('hv_at_disconnect')
+        self._stat_disconnected = bool(ev.get('disconnected'))
         # ★ 2026-10-22：hv 可能是 None（AUX2? 读失败）—— 原样存，不再默认 0；
         #   hv_known 置位表示"后端报告过高压状态"（读失败也是报告）。
         self._sr_hv = ev.get('hv')
         self._sr_hv_known = True
         self._render_sr_state_region()
+        self._render_topbar_region()     # 高压读数/仪器断开退场随 status 立刻更新
+        self._render_instr_switch()      # ★ P2：连接中/已连接/断开 + 高压提示
         # 连上后自动读一次 SR430 配置，让面板直接显示真实值（只做一次）
         if ev['sr430'] and not self.sr_shown and not self.closing:
             self.root.after(300, lambda: self.send('sr430:read'))
@@ -6727,12 +6769,83 @@ class App:
         self._log('日志已导出：%s（%d 行）' % (path, len(self.log_lines)), 'ok')
 
     # ---------- 按钮回调 ----------
-    def do_connect(self):
-        """连接 / 重连（★ 2026-10-08 加：服务不在时顺手把它拉起来）。
+    def _on_instr_toggle(self):
+        """仪器连接开关：ON → connect；OFF → disconnect（不动高压，先确认）。"""
+        want = bool(self.var_instr_on.get())
+        if want:
+            self.do_connect()
+            if self.sock is None:
+                # 服务都没起来 ⇒ 开关不能停在"开"（实际没连上任何东西）
+                self._sync_instr_switch()
+            return
+        # OFF：当前/断开前高压仍在时先确认 —— 只提示，不会归零（fun 定）
+        _hv = getattr(self, '_sr_hv', None)
+        if _hv is None or abs(_hv) <= 20:
+            _hv = getattr(self, '_stat_hv_at_disconnect', None)
+        if _hv is not None and abs(_hv) > 20:
+            if not messagebox.askokcancel(
+                    '断开仪器',
+                    '本次只断开连接，不会归零高压。\n\n'
+                    '当前/断开前高压约 %.0f V。断开后程序无法再归零，\n'
+                    '请按面板确认并按需人工归零。\n\n继续断开？' % _hv):
+                self._sync_instr_switch()
+                return
+        self.send('disconnect')
 
-        为什么：服务被关掉之后，原来这个按钮只是 `send('connect')` ——
-        而此刻 socket 已经没了，只会弹一句"发送失败"，人以为按钮坏了。
-        现在先判连接，不在就先重新拉起常驻服务，再连仪器。
+    def _sync_instr_switch(self):
+        """把开关变量同步成**实际**连接态（连接失败/取消时纠偏）。"""
+        _on = bool(getattr(self, '_stat_sr430', False)
+                   or getattr(self, '_stat_sham', False)
+                   or getattr(self, '_stat_connecting', False))
+        try:
+            self.var_instr_on.set(_on)
+        except Exception:                       # noqa: BLE001
+            pass
+
+    def _render_instr_switch(self):
+        """按快照刷新「仪器连接」开关 / 状态行 / 断开高压提示（幂等）。"""
+        try:
+            want = sp_uistate.render_instr_switch(self._ui_state())
+        except Exception as e:                  # noqa: BLE001
+            try:
+                self._log(u'仪器连接开关渲染异常：%r' % (e,), 'err')
+            except Exception:                   # noqa: BLE001
+                pass
+            return
+        if not want:
+            return
+        _on = want.pop('var_instr_on', None)
+        if _on is not None:
+            try:
+                if bool(self.var_instr_on.get()) != bool(_on):
+                    self.var_instr_on.set(bool(_on))
+            except Exception:                   # noqa: BLE001
+                pass
+        if want == self._instr_switch_state:
+            return
+        self._instr_switch_state = want
+        for name in ('chk_instr', 'lbl_instr_state', 'lbl_instr_hv_note'):
+            spec = want.get(name)
+            w = getattr(self, name, None)
+            if spec is None or w is None:
+                continue
+            text, fg, stt = spec
+            try:
+                if text is not None:
+                    w.config(text=text)
+                if fg is not None:
+                    w.config(fg=fg)
+                if stt is not None:
+                    w.config(state=stt)
+            except Exception:                   # noqa: BLE001  控件已销毁
+                pass
+
+    def do_connect(self):
+        """连接仪器（「仪器连接」开关 ON；服务不在时顺手把它拉起来）。
+
+        为什么：服务被关掉之后，开关打开时 socket 已经没了，只会弹一句
+        "发送失败"，人以为开关坏了。现在先判连接，不在就先重新拉起常驻服务，
+        再连仪器。
         """
         if self.sock is None:
             self._log('常驻服务未连接 → 正在重新拉起（py32/spectro_daemon.py）…', 'warn')
