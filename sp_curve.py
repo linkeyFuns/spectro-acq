@@ -55,6 +55,9 @@ class CurveState:
         self.meta = {}             # 最近一次 *_done 事件的全部字段
         self.hover_ids = ()        # 悬停十字线的 canvas item id（tuple）
         self.rendered = 0          # 已画出的点数（避免同一帧重复重画）
+        # ★ rc50：亮峰表里选中的峰 (x, v)；画竖线 + 圈，随重画保留。
+        #   只影响显示，不动数据；_curve_reset 会清掉。
+        self.highlight = None
 
 
 # ============ 曲线几何常量（画图与"几何回归测试"共用同一份）============
@@ -468,6 +471,49 @@ def bright_peaks(pts, L, max_n=CURVE_PEAK_MAX, min_frac=CURVE_PEAK_FRAC,
     return picked
 
 
+def peak_table(pts, min_frac=CURVE_PEAK_FRAC, min_sep_frac=0.005,
+               max_n=20, min_knee=CURVE_PEAK_MIN_KNEE):
+    """亮峰表（比图上标签更全）：[(rank, x, v, ratio_pct), …]，按 x 递增。
+
+    与图上标签的区别：
+      · 图内最多标 5 个（按像素 45 px 防叠）；表格列全部（最多 20 个），
+        间距按 **x 跨度的 0.5%** 算 —— 表格不该随窗口宽度变。
+      · 同样要求：局部最高、v ≥ 最高峰 × min_frac、最高峰 ≥ knee × 基线中位数
+        （否则视为纯噪声/平连续谱，返回空）。
+      · 先按高度挑，rank=1 为最高峰；返回时按波长递增排列（便于对照谱图）。
+    """
+    n = len(pts)
+    if n < 3:
+        return []
+    vals = [v for _x, v in pts]
+    vmax = max(vals)
+    if vmax < min_knee * max(quantile(vals, 0.5), 1.0):
+        return []
+    thr = min_frac * vmax
+    _span = pts[-1][0] - pts[0][0]
+    _sep = abs(_span) * min_sep_frac
+    cand = []
+    for i in range(1, n - 1):
+        x, v = pts[i]
+        if v < thr:
+            continue
+        if v >= pts[i - 1][1] and v > pts[i + 1][1]:
+            cand.append((x, v))
+    cand.sort(key=lambda t: -t[1])
+    picked = []
+    for x, v in cand:
+        if any(abs(x - qx) < _sep for qx, _qv in picked):
+            continue
+        picked.append((x, v))
+        if len(picked) >= max_n:
+            break
+    picked.sort(key=lambda t: -t[1])
+    ranked = [(i + 1, x, v, (100.0 * v / vmax if vmax > 0 else 0.0))
+              for i, (x, v) in enumerate(picked)]
+    ranked.sort(key=lambda t: t[1])
+    return ranked
+
+
 def peak_labels(pts, L, max_pt=None, max_n=CURVE_PEAK_MAX,
                 min_frac=CURVE_PEAK_FRAC, min_sep_px=CURVE_PEAK_MIN_SEP_PX):
     """亮峰标签布局：[(px, py, ty, text, anchor), …]。
@@ -527,11 +573,9 @@ def clipped_points(pts, L):
 
 def y_window_note(L):
     """信息行 / 导出图右上角那句纵轴口径说明；没有特殊情况时返回空串。"""
-    # ★ rc49：口径说明改短 —— 之前的长句塞不进底部信息行，而画在图内左上角
-    #   又会与顶部亮峰标签打架。现在用短词，放回信息行。
+    # ★ rc50：asinh 不再放信息行（那里要放「亮峰表…」按钮），改标在纵轴单位上
+    #   「cps（asinh）」。信息行只留"起点非 0 / n 点收顶"两种短提示。
     bits = []
-    if L.get('ylog'):
-        bits.append('asinh')
     if L.get('floored'):
         bits.append('起点 %g' % L['vbot'])
     if L.get('clipped'):
@@ -545,5 +589,7 @@ def info_line(pts, xfmt, note=''):
         return ''
     nm, v = pts[-1]
     pnm, pv = max(pts, key=lambda t: t[1])
-    return (u'最近点 %s = %.0f cps　｜　峰值 %s @ %.0f cps　｜　已画 %d 点%s'
+    # ★ rc50：压短（同一行还要放「亮峰表…」按钮）。首个 cps 已给单位，
+    #   峰值后面的数字同口径省略单位，避免底部信息行被按钮挤掉。
+    return (u'最近 %s = %.0f cps　｜　峰值 %s @ %.0f　｜　已画 %d 点%s'
             % (xfmt % nm, v, xfmt % pnm, pv, len(pts), note))

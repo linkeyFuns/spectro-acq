@@ -14,6 +14,7 @@ r"""图形界面冒烟测试（真的建一次界面，但不连仪器、不启�
 """
 import json
 import inspect
+import math
 import os
 import re
 import sys
@@ -3619,7 +3620,79 @@ def main():
     chk17(u'监测中' in _mon_on and u'未运行' in _mon_off,
           '监测状态行随启停切换（%s / %s）' % (_mon_on[:6], _mon_off[:6]))
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok
+    # ---- 18) rc50：亮峰表（表格 / 高亮 / 复制 / 刷新）----
+    print('\n18) rc50：亮峰表（表格 / 高亮 / 复制 / 刷新）…')
+    _p7_ok = True
+
+    def chk18(good, what):
+        nonlocal _p7_ok
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _p7_ok &= good
+
+    _pts18 = []
+    for _i in range(1000):
+        _x = 400.0 + _i * 0.1
+        _y = 10.0
+        for _c, _h in ((410.0, 100.0), (440.0, 70.0),
+                       (470.0, 40.0), (495.0, 12.0)):
+            _y += _h * math.exp(-4 * math.log(2) * ((_x - _c) / 0.35) ** 2)
+        _pts18.append((_x, _y))
+    app._curve_reset(400.0, 500.0)
+    app.scan_state.pts = _pts18
+    app.scan_state.file = r'X:\数据\spectrum_demo.csv'
+    app._curve_redraw('scan')
+    app._open_peak_table()
+    root.update_idletasks()
+    chk18(app._peak_win is not None and len(app._peak_rows) == 4,
+          '亮峰表打开并列出 4 个亮峰（%d 行）' % len(app._peak_rows))
+    _t18 = app.txt_peaks.get('1.0', 'end')
+    chk18(u'波长(nm)' in _t18 and u'410.00' in _t18 and u'100.0%' in _t18,
+          '表格含表头 / 波长 / 占比（%s）' % _t18.splitlines()[0][:26])
+    chk18(all(k in app._peak_tsv() for k in
+              (u'序号', u'波长(nm)', u'计数(cps)')),
+          '复制文本是 TSV（可直接粘到 Excel）')
+    chk18(app._peak_csv_text().startswith(u'# 亮峰表')
+          and 'wavelength_nm' in app._peak_csv_text(),
+          'CSV 正文含注释头 + 机器可读列名')
+
+    app._peak_select(1)
+    _hl18 = app.scan_state.highlight
+    _dash18 = []
+    for _i in app.curve_canvas.find_all():
+        if app.curve_canvas.type(_i) != 'line':
+            continue
+        _d = str(app.curve_canvas.itemcget(_i, 'dash')).strip()
+        if _d and _d not in ('None', '()'):
+            _dash18.append(_i)
+    chk18(_hl18 is not None and app._peak_sel == 1 and len(_dash18) >= 1,
+          '点表格一行 → 曲线竖虚线高亮（%r）' % (_hl18,))
+    app._peak_select(1)
+    chk18(app.scan_state.highlight is None and app._peak_sel is None,
+          '再点一次取消高亮')
+
+    app._peak_select(0)
+    app._refresh_peak_table()
+    chk18(app._peak_sel == 0, '内容没变时刷新不打断选中')
+    app.scan_state.pts = [
+        (x, y + 80.0 * math.exp(-4 * math.log(2) * ((x - 420.0) / 0.35) ** 2))
+        for x, y in _pts18]
+    app._refresh_peak_table()
+    chk18(len(app._peak_rows) == 5 and app._peak_sel is not None,
+          '扫描中新增亮峰 → 表格多一行且选中不丢（%d 行）'
+          % len(app._peak_rows))
+
+    _n18 = len(app.log_lines)
+    app._peak_copy()
+    chk18(any(u'亮峰表已复制' in ln[2] for ln in app.log_lines[_n18:]),
+          '复制按钮写回执日志')
+
+    app._close_peak_table()
+    chk18(app._peak_win is None and app.txt_peaks is None,
+          '关闭后窗口 / 文本框引用清空')
+    app.scan_state.highlight = None
+    app._curve_redraw('scan')
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

@@ -624,6 +624,12 @@ class App:
         self._curve_last_draw = {}
         self._curve_draw_pending = {}
         self._curve_flush_scheduled = {}
+        # ★ rc50：亮峰表窗口（非模态；扫描中每 1.2 s 刷新）
+        self._peak_win = None
+        self._peak_after = None
+        self._peak_rows = []
+        self._peak_sel = None
+        self._peak_sig = None
         self._mon_wl = None          # 停止时后端回报的波长（摘要用；None=未知）
         # ★ 2026-10-22：后端 monitor_*.csv 的 stem（去扩展名）——「导出全套」
         #   的 mon 分支用它取同 stem，GUI 三件与后端原始记录天然成组。
@@ -1446,8 +1452,9 @@ class App:
         tk.Label(r4, textvariable=self.var_scan_state, bg=C_BG, fg=sem_fg('note'),
                  font=sem_font('note'), justify='left').pack(anchor='w')
 
-        # ---- 框架②：扫描曲线（吃掉剩余空间）----
-        self._build_curve(box, expand=True)
+        # ---- 框架②：扫描曲线（吃掉剩余空间；右下角开亮峰表）----
+        self._build_curve(box, expand=True,
+                          footer_btn=(u'亮峰表…', self._open_peak_table))
         # ★ rc47：按"先保曲线"分配高度 ——
         #   参数区 = 可用高 − 启动区 − 曲线最小块 − 间距，夹在 [MIN, MAX]。
         #   窗口变高时多出来的全给曲线；变矮时先压参数区，不让曲线被挤没。
@@ -1471,7 +1478,7 @@ class App:
     def _build_curve(self, parent, src='scan', title=' 扫描曲线 ',
                      tip='暂无数据 —— 点「开始扫描」后在此逐点绘制',
                      info0='最近点 —　峰值 —　进度 —　（曲线为扣暗本底后的计数率）',
-                     expand=True):
+                     expand=True, footer_btn=None):
         """曲线框：画布**填满本页剩余空间**（最小 CURVE_MIN_H）。
 
         ★ 用 height=最小高 + expand=True，而不是固定高：固定高会把"扫描页自然高度"顶起来，
@@ -1498,8 +1505,19 @@ class App:
         var_info = tk.StringVar(value=info0)
         # ① readout：这一行是**实测值**（最近点 / 峰值 / 已画点数）⇒ 等宽 + 主文字色，
         #   否则数字一跳整行左右晃（与顶部主读数同一处理）
-        tk.Label(box, textvariable=var_info, bg=C_BG, fg=sem_fg('readout'),
-                 font=sem_font('readout'), anchor='w').pack(fill='x', padx=8, pady=(0, 4))
+        # ★ rc50：footer_btn=(文字, 回调) 时把按钮放在信息行右侧（不额外占高度）。
+        if footer_btn:
+            _fr = tk.Frame(box, bg=C_BG)
+            _fr.pack(fill='x', padx=8, pady=(0, 4))
+            # ★ 按钮先放左边：信息行再长也不会把按钮挤出可视区。
+            self.btn_peaks = self._btn(_fr, footer_btn[0], footer_btn[1])
+            tk.Label(_fr, textvariable=var_info, bg=C_BG, fg=sem_fg('readout'),
+                     font=sem_font('readout'), anchor='w').pack(
+                side='left', fill='x', expand=True)
+        else:
+            tk.Label(box, textvariable=var_info, bg=C_BG, fg=sem_fg('readout'),
+                     font=sem_font('readout'), anchor='w').pack(
+                fill='x', padx=8, pady=(0, 4))
 
         if src == 'tscan':
             self.tscan_box = box
@@ -3194,6 +3212,9 @@ class App:
         st.pts = []
         st.range = (float(x0), float(x1))
         st.rendered = -1
+        st.highlight = None              # 新任务：亮峰表的选中高亮作废
+        if src == 'scan':
+            self._peak_sel = None
         self._curve_hover_off(src)
         self._curve_redraw(src)
 
@@ -3295,8 +3316,10 @@ class App:
         # 轴
         cv.create_line(L['x0'], L['y0'], L['x0'], L['y1'], fill=C_TEXT)
         cv.create_line(L['x0'], L['y1'], L['x1'], L['y1'], fill=C_TEXT)
+        # ★ rc50：纵轴类型直接标在单位上 —— 信息行要留给「亮峰表…」按钮。
         cv.create_text(L['x0'] - CURVE_YLABEL_DX, L['y0'] - 2, anchor='se',
-                       fill=C_SUB, font=F_CAPTION, text='cps')
+                       fill=C_SUB, font=F_CAPTION,
+                       text=('cps·asinh' if L.get('ylog') else 'cps'))
         # ★ 2026-10-07（fun 指出"波长刻度和标签文字重叠"）：
         #   轴标题「波长 nm」原来画在 (x1, y1+6)——和**最后一个刻度数字同一行同一高度**
         #   （刻度在 x1 附近、标题 anchor='ne' 也贴右端）⇒ 必然叠字。
@@ -3340,6 +3363,16 @@ class App:
                                fill=C_ERR, outline=C_ERR)
                 cv.create_text(_px, _ty, anchor=_anc, text=_txt,
                                fill=C_ERR, font=F_CAPTION)
+            # ★ rc50：亮峰表选中的峰 → 竖虚线 + 圈；随每帧重画保留。
+            _hl = S['st'].highlight
+            if _hl:
+                _hx, _hv = _hl
+                if L['nm0'] - 1e-9 <= _hx <= L['nm1'] + 1e-9:
+                    _px, _py = L['sx'](_hx), L['sy'](_hv)
+                    cv.create_line(_px, L['y0'], _px, L['y1'],
+                                   fill=C_WARN, dash=(4, 3))
+                    cv.create_oval(_px - 5, _py - 5, _px + 5, _py + 5,
+                                   outline=C_WARN, width=2)
             # ★ rc49：纵轴口径用短词（asinh / 起点 xxx / n 点收顶）放回信息行；
             #   不再画在图内左上角 —— 那里会和顶部亮峰标签打架。
         S['st'].rendered = len(pts)
@@ -3358,6 +3391,236 @@ class App:
                                              sp_curve.y_window_note(L)))
         except Exception:                    # noqa: BLE001
             pass
+
+    # ---------- 亮峰表（rc50）----------
+    def _open_peak_table(self):
+        """打开亮峰表（非模态；扫描中每 1.2 s 自动刷新）。
+
+        为什么用一个小窗口而不是塞进扫描页：曲线是主视图，表格放在页内会
+        再把曲线挤小；非模态窗口也不挡着看曲线。表格用**数据间距**（x 跨度
+        0.5%）而不是像素间距，所以不随窗口宽度变。
+        """
+        win = getattr(self, '_peak_win', None)
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.deiconify()
+                    win.lift()
+                    win.focus_force()
+                    self._refresh_peak_table()
+                    return
+            except Exception:                # noqa: BLE001
+                pass
+            self._peak_win = None
+        win = tk.Toplevel(self.root)
+        self._peak_win = win
+        self._peak_rows, self._peak_sel, self._peak_sig = [], None, None
+        win.title(u'亮峰表')
+        win.configure(bg=C_BG)
+        win.transient(self.root)          # 不 grab_set：扫描时还要看主曲线
+        try:
+            win.geometry('560x420+%d+%d'
+                         % (self.root.winfo_rootx() + 120,
+                            self.root.winfo_rooty() + 80))
+        except Exception:                    # noqa: BLE001
+            pass
+        frm = tk.Frame(win, bg=C_BG)
+        frm.pack(fill='both', expand=True, padx=12, pady=10)
+        tk.Label(frm, text=u'规则：局部最高、高度 ≥ 最高峰 10%；表格最多 20 个'
+                          u'（图内只标前 5 个）。点一行在曲线上竖线高亮。',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+                 justify='left', anchor='w', wraplength=520).pack(
+            anchor='w', pady=(0, 6))
+        tf = tk.Frame(frm, bg=C_BG)
+        tf.pack(fill='both', expand=True)
+        self.txt_peaks = tk.Text(tf, height=12, wrap='none', font=F_MONO,
+                                 bg=C_CARD, fg=C_TEXT, bd=1, relief='solid',
+                                 state='disabled')
+        sb = ttk.Scrollbar(tf, command=self.txt_peaks.yview)
+        self.txt_peaks.configure(yscrollcommand=sb.set)
+        sb.pack(side='right', fill='y')
+        self.txt_peaks.pack(side='left', fill='both', expand=True)
+        self.txt_peaks.tag_configure('picked', background=C_HOVER)
+        self.txt_peaks.bind('<Button-1>', self._peak_click)
+        bar = tk.Frame(frm, bg=C_BG)
+        bar.pack(fill='x', pady=(8, 0))
+        self._btn(bar, u'复制', self._peak_copy)
+        self._btn(bar, u'导出 CSV…', self._export_peak_csv)
+        self._btn(bar, u'刷新', self._refresh_peak_table)
+        self._btn(bar, u'关闭', self._close_peak_table)
+        win.protocol('WM_DELETE_WINDOW', self._close_peak_table)
+        self._refresh_peak_table()
+        self._peak_tick()
+
+    def _peak_tick(self):
+        """扫描中自动刷新（内容不变时不重写，避免打断文字选择）。"""
+        win = getattr(self, '_peak_win', None)
+        if win is None:
+            return
+        try:
+            if not win.winfo_exists():
+                return
+            self._refresh_peak_table()
+            self._peak_after = win.after(1200, self._peak_tick)
+        except Exception:                    # noqa: BLE001
+            pass
+
+    def _close_peak_table(self):
+        win = getattr(self, '_peak_win', None)
+        self._peak_win = None
+        _a = getattr(self, '_peak_after', None)
+        self._peak_after = None
+        try:
+            if win is not None:
+                if _a:
+                    win.after_cancel(_a)
+                win.destroy()
+        except Exception:                    # noqa: BLE001
+            pass
+        self._peak_rows, self._peak_sel, self._peak_sig = [], None, None
+        self.txt_peaks = None
+
+    def _refresh_peak_table(self):
+        win = getattr(self, '_peak_win', None)
+        txt = getattr(self, 'txt_peaks', None)
+        if win is None or txt is None:
+            return
+        try:
+            if not win.winfo_exists():
+                return
+        except Exception:                    # noqa: BLE001
+            return
+        rows = sp_curve.peak_table(self.scan_state.pts)
+        _sig = tuple((round(x, 4), round(v, 1)) for _r, x, v, _p in rows)
+        if _sig == getattr(self, '_peak_sig', None):
+            return                           # 内容没变：不动文本框（保住选择/滚动）
+        _old_x = None
+        if self._peak_sel is not None and 0 <= self._peak_sel < len(self._peak_rows):
+            _old_x = self._peak_rows[self._peak_sel][1]
+        self._peak_sig = _sig
+        self._peak_rows = rows
+        if rows:
+            _lines = [u'%-6s  %-10s  %-11s  %s'
+                      % (u'序号', u'波长(nm)', u'计数(cps)', u'占最高峰')]
+            for rank, x, v, ratio in rows:
+                _lines.append(u'%-6d  %-10.2f  %-11.0f  %.1f%%'
+                              % (rank, x, v, ratio))
+            body = '\n'.join(_lines)
+        else:
+            body = u'（暂无亮峰：数据不足，或没有 ≥10% 最高峰的峰）'
+        try:
+            txt.configure(state='normal')
+            txt.delete('1.0', 'end')
+            txt.insert('1.0', body)
+            txt.configure(state='disabled')
+        except Exception:                    # noqa: BLE001
+            return
+        # 刷新后尽量保住原来选中的峰（按波长 ±0.2 nm 对齐）；找不到就清高亮。
+        self._peak_sel = None
+        if _old_x is not None:
+            for i, (_r, x, _v, _p) in enumerate(rows):
+                if abs(x - _old_x) <= 0.2:
+                    self._peak_sel = i
+                    break
+            if self._peak_sel is None:
+                self.scan_state.highlight = None
+                self._curve_redraw('scan')
+        self._peak_tag()
+
+    def _peak_tag(self):
+        txt = getattr(self, 'txt_peaks', None)
+        if txt is None:
+            return
+        try:
+            # ⚠ 不要用 'sel'：那是 Tk Text 的**默认选择**标签，会把用户
+            #   手动框选的高亮一起清掉。
+            txt.tag_remove('picked', '1.0', 'end')
+            if (self._peak_sel is not None
+                    and 0 <= self._peak_sel < len(self._peak_rows)):
+                _ln = self._peak_sel + 2        # 第 1 行是表头
+                txt.tag_add('picked', '%d.0' % _ln, '%d.end' % _ln)
+        except Exception:                    # noqa: BLE001
+            pass
+
+    def _peak_click(self, ev):
+        txt = getattr(self, 'txt_peaks', None)
+        if txt is None:
+            return
+        try:
+            _ix = txt.index('@%d,%d' % (ev.x, ev.y))
+            _line = int(str(_ix).split('.')[0])
+        except Exception:                    # noqa: BLE001
+            return
+        row = _line - 2                         # 第 1 行是表头
+        if 0 <= row < len(self._peak_rows):
+            self._peak_select(row)
+
+    def _peak_select(self, row):
+        """选中/取消第 row 行 → 曲线上竖线 + 圈（再点一次取消）。"""
+        if not (0 <= row < len(self._peak_rows)):
+            return
+        if self._peak_sel == row:
+            self._peak_sel = None
+            self.scan_state.highlight = None
+        else:
+            self._peak_sel = row
+            _rank, x, v, _p = self._peak_rows[row]
+            self.scan_state.highlight = (x, v)
+        self._peak_tag()
+        self._curve_redraw('scan')
+
+    def _peak_tsv(self):
+        """亮峰表的制表符文本（复制到 Excel 用）。"""
+        _lines = [u'序号\t波长(nm)\t计数(cps)\t占最高峰(%)']
+        for rank, x, v, ratio in self._peak_rows:
+            _lines.append(u'%d\t%.2f\t%.0f\t%.1f' % (rank, x, v, ratio))
+        return '\n'.join(_lines)
+
+    def _peak_csv_text(self):
+        """亮峰表 CSV 正文（屏幕与导出共用同一份格式）。"""
+        _src = getattr(self.scan_state, 'file', None)
+        _src_name = os.path.basename(_src) if _src else u'未落盘'
+        _lines = [u'# 亮峰表  源=%s  规则=局部最高且高度>=最高峰10%%  最多20个'
+                  % _src_name,
+                  'rank,wavelength_nm,cps,ratio_pct']
+        for rank, x, v, ratio in self._peak_rows:
+            _lines.append('%d,%.4f,%.1f,%.2f' % (rank, x, v, ratio))
+        return '\n'.join(_lines) + '\n'
+
+    def _peak_copy(self):
+        if not self._peak_rows:
+            self._log(u'亮峰表：暂无亮峰可复制', 'warn')
+            return
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(self._peak_tsv())
+            self._log(u'亮峰表已复制（%d 个峰，可直接粘到 Excel）'
+                      % len(self._peak_rows), 'ok')
+        except Exception as e:               # noqa: BLE001
+            self._log(u'亮峰表复制失败：%r' % (e,), 'err')
+
+    def _export_peak_csv(self):
+        if not self._peak_rows:
+            messagebox.showinfo('没有亮峰', u'当前扫描没有可导出的亮峰。')
+            return
+        _src = getattr(self.scan_state, 'file', None)
+        _stem = (os.path.splitext(os.path.basename(_src))[0] if _src
+                 else 'peak_table_%s' % time.strftime('%Y%m%d_%H%M%S'))
+        path = filedialog.asksaveasfilename(
+            title=u'导出亮峰表', defaultextension='.csv',
+            initialfile='%s_peaks.csv' % _stem,
+            initialdir=CSV_DIR if os.path.isdir(CSV_DIR) else BASE,
+            filetypes=[('CSV', '*.csv'), ('全部', '*.*')])
+        if not path:
+            return
+        try:
+            with open(path, 'w', encoding='utf-8', newline='') as f:
+                f.write(self._peak_csv_text())
+        except OSError as e:
+            messagebox.showerror('导出失败', repr(e))
+            return
+        self._log(u'亮峰表已导出：%s（%d 个峰）'
+                  % (path, len(self._peak_rows)), 'ok')
 
     def _curve_motion(self, ev, src='scan'):
         """鼠标悬停：找最近的数据点，画一根竖线 + 数值。"""
@@ -3427,7 +3690,9 @@ class App:
                  'text-anchor="end">%s</text>' % (L['x1'], L['y1'] + 16, C_SUB,
                                                   L['xlabel']))
         o.append('<text x="%.1f" y="%.1f" font-size="12" fill="%s" '
-                 'text-anchor="end">cps</text>' % (L['x0'] - 8, L['y0'] - 4, C_SUB))
+                 'text-anchor="end">%s</text>'
+                 % (L['x0'] - 8, L['y0'] - 4, C_SUB,
+                    ('cps·asinh' if L.get('ylog') else 'cps')))
         pts = L['pts']
         if pts:
             o.append('<polyline fill="none" stroke="%s" stroke-width="1.8" '
@@ -7646,6 +7911,7 @@ class App:
           （daemon 的 watchdog 本来有"忙时不归零"的保护，这一行把它绕过去了）。
           ⇒ 忙的时候**先问一句**：让任务跑完 / 就此停掉，交给用户选，别由程序瞎猜。
         """
+        self._close_peak_table()
         busy, who = self._instr_busy()
         _stop_it = False
         if busy:

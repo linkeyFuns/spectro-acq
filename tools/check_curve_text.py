@@ -278,8 +278,8 @@ ck(0.0 in _yt5 and all(abs(a - b) >= sp_curve.CURVE_MIN_TICK_GAP - 0.5
                        for a, b in zip(_px5, _px5[1:])),
    'asinh 刻度含 0 且像素间距 ≥ %d px（不叠字）' % sp_curve.CURVE_MIN_TICK_GAP,
    'ticks=%s' % _yt5)
-ck('asinh' in sp_curve.y_window_note(_g5),
-   'asinh 轴在图上标注口径', sp_curve.y_window_note(_g5))
+ck('cps·asinh' in _src,
+   'asinh 标在纵轴单位上（不占底部信息行）')
 
 ck(_src.count('sp_curve.clipped_points(') >= 2 and 'sp_curve.y_window_note(L)' in _src,
    'Canvas 与 SVG 导出都引用同一份削顶/口径实现（不各写一份）')
@@ -345,6 +345,30 @@ ck(all(t[4] in ('s', 'sw', 'se', 'n', 'nw', 'ne') for t in _lab10)
 
 ck(_src.count('sp_curve.peak_labels(') >= 2,
    '屏幕与 SVG 导出都引用同一份亮峰规则（不各写一套）')
+
+print()
+print('== 亮峰表（rc50：表格比图内标签更全，间距按 x 跨度 0.5%）==')
+_tab7 = sp_curve.peak_table(_pts7)
+ck(len(_tab7) == 4 and [round(r[1], 1) for r in _tab7] == [410.0, 440.0, 470.0, 495.0],
+   '表格 4 行、按波长递增', str([(r[0], round(r[1], 1)) for r in _tab7]))
+ck([r[0] for r in _tab7] == [1, 2, 3, 4],
+   'rank 按高度给（最高=1），行序仍按波长', str([r[0] for r in _tab7]))
+ck(abs(_tab7[0][3] - 100.0) < 1e-6 and abs(_tab7[-1][3] - 20.0) < 0.2,
+   '占最高峰百分比正确（100%% / 20%%）',
+   str([round(r[3], 1) for r in _tab7]))
+ck(sp_curve.peak_table(_rnd) == [], '纯噪声/平场表格为空')
+# 表格与图内标签的差别：2 nm 近峰表格保留两个（间距 0.5% 跨度），图内只标一个
+_tab9 = sp_curve.peak_table(_pts9)
+ck(len(_tab9) == 2 and len(sp_curve.bright_peaks(_pts9, _g9)) == 1,
+   '2 nm 近峰：表格保留两个、图内标签只留高的一个',
+   'table=%d labels=%d' % (len(_tab9),
+                           len(sp_curve.bright_peaks(_pts9, _g9))))
+# 最多 20 行
+_many = _mk_peaks(tuple((402.0 + i * 1.0, 100.0 - i * 2.0, 0.35)
+                        for i in range(25)))
+ck(len(sp_curve.peak_table(_many)) == 20,
+   '最多 20 行（25 个候选也不超过）',
+   str(len(sp_curve.peak_table(_many))))
 
 print()
 if FAILS:
