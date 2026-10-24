@@ -3520,7 +3520,78 @@ def main():
     chk16(_st15(app.btn_accept) == 'normal',
           '两台都未连接 → 「验收测试」仍可点（按设置核对，不依赖仪器）')
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok
+    # ---- 17) rc46：采集任务三页排版统一（参数 → 启动与状态 → 曲线）----
+    print('\n17) rc46：采集任务三页（参数 → 启动与状态 → 曲线）…')
+    _p5_ok = True
+
+    def chk17(good, what):
+        nonlocal _p5_ok
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _p5_ok &= good
+
+    def _sec_titles(widget, out=None):
+        if out is None:
+            out = []
+        for c in widget.winfo_children():
+            try:
+                if c.winfo_class() == 'Labelframe':
+                    out.append(str(c.cget('text')).strip())
+            except Exception:                    # noqa: BLE001
+                pass
+            _sec_titles(c, out)
+        return out
+
+    _s17 = _sec_titles(app.tab_scan)
+    _t17 = _sec_titles(app.tab_tscan)
+    _m17 = _sec_titles(app.tab_mon)
+    chk17(_s17 == [u'扫描参数', u'启动与状态', u'扫描曲线'],
+          '波长扫描页分区：参数 → 启动与状态 → 曲线（%s）' % _s17)
+    chk17(_t17 == [u'时间扫描参数', u'启动与状态', u'时间扫描曲线'],
+          '时间扫描页分区：参数 → 启动与状态 → 曲线（%s）' % _t17)
+    chk17(_m17 == [u'启动与状态', u'光路监测曲线'],
+          '监测页分区：启动与状态 → 曲线（%s）' % _m17)
+
+    # 光栅匹配提示必须换行：曾经一行 785 px，在工控机上被右边缘切掉
+    root.update_idletasks()
+    _wr17 = int(float(app.lbl_gr_note.cget('wraplength')))
+    chk17(_wr17 > 0 and app.lbl_gr_note.winfo_reqwidth() <= 600,
+          '光栅匹配提示已换行（wraplength=%d，自然宽 %d）'
+          % (_wr17, app.lbl_gr_note.winfo_reqwidth()))
+
+    def _in_run_section(btn):
+        w = btn.master
+        while w is not None:
+            try:
+                if (w.winfo_class() == 'Labelframe'
+                        and str(w.cget('text')).strip() == u'启动与状态'):
+                    return True
+            except Exception:                    # noqa: BLE001
+                pass
+            w = getattr(w, 'master', None)
+        return False
+
+    chk17(all(_in_run_section(b) for b in
+              (app.btn_scan, app.btn_tscan, app.btn_mon)),
+          '三页的启动按钮都在「启动与状态」分区（不再是裸行）')
+
+    # 「取当前波长」是动作，不是参数 —— 移到启动行后必须仍能用
+    _wl_bak = app.var_wl.get()
+    app.var_wl.set('632.8')
+    app.var_twl.set('cur')
+    app.btn_tscan_current.invoke()
+    chk17(app.var_twl.get() == '632.8',
+          '时间扫描「取当前波长」仍可用（%s）' % app.var_twl.get())
+    app.var_wl.set(_wl_bak)
+
+    # 监测状态行随启停切换
+    app._mon_ui(True)
+    _mon_on = app.lbl_mon_state.cget('text')
+    app._mon_ui(False)
+    _mon_off = app.lbl_mon_state.cget('text')
+    chk17(u'监测中' in _mon_on and u'未运行' in _mon_off,
+          '监测状态行随启停切换（%s / %s）' % (_mon_on[:6], _mon_off[:6]))
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

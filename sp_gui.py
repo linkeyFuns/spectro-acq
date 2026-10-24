@@ -237,7 +237,9 @@ PAD_X = 12                  # 主窗口左右外边距
 PANE_PAD = 8                # 分栏内部左右外边距
 LEFT_PANE_W = 812           # 左栏（模块标签页）
 RIGHT_PANE_W = 436          # 右栏（日志），可用 drag 调
-CURVE_MIN_H = 180           # 曲线画布**最小**高；实际高度 = 窗口剩余空间（工控机上约 340 px）
+CURVE_MIN_H = 150           # 曲线画布**最小**高；实际高度 = 窗口剩余空间（工控机上约 340 px）
+#   ★ rc46：180 → 150。波长扫描页参数多、必须滚动；把最小高让 30 px 给参数区，
+#     首屏就能看到「光栅策略」。另外两页空间富余，曲线仍会自动撑满，不受影响。
                             # ⚠️ 它同时是"固定部分的垂直余量"来源：调到 200 会让 678 窗口只剩
                             #    16 px 余量（R4 加了光栅行之后），180 换回约 36 px 安全垫。
 WL_POLL_MS = 2500           # 顶栏「当前 nm」轮询间隔（★ 2026-10-24 T6）
@@ -1275,8 +1277,6 @@ class App:
         #   屏幕外；固定底部、只滚参数，是"控件可达 + 主操作不丢"的最小代价。
         top = self._scroll_region(box)
         self._scroll_inners['scan'] = top
-        fixed = tk.Frame(box, bg=C_BG)
-        fixed.pack(fill='x', pady=(0, 2))
 
         # ---- 框架①：扫描参数（★ 2026-09-27 简化：只要「范围 + 步长」两个输入）----
         pf = self._section(top, '扫描参数')
@@ -1353,20 +1353,12 @@ class App:
         self.lbl_bg_note = tk.Label(r2e, text='', bg=C_BG, fg=sem_fg('reg'),
                                  font=sem_font('reg'))
         self.lbl_bg_note.pack(anchor='w')
-        self._note(pf, '测基线请去「仪器模块 → 连接与高压」页的「暗本底测量」区。',
-                   pady=(2, 0))
-        # ★ 2026-10-23（UI/UX S5 ·M1）：从 r2 行挪过来的说明 —— 独立成行，
-        #   不再紧贴"存全 bin"复选框（否则看着像复选框的标签）。
-        self._note(pf, '信号弱就加大 nrec（累加次数越多，单点采光越久、噪声越低）。',
-                   pady=(2, 0))
-
         # ★ 2026-10-10（fun 要求）：波长扫描页的「光栅策略」预设置 —— 两种模式。
         #   ① 不换光栅：全程沿用当前片（= 旧行为）
         #   ② 按波长自动换：λ ≤ 分界用光栅 1、λ > 分界用光栅 2，**扫描中途自动切一次**，
         #      并在分界处插入 1 个重叠点（同波长两片各测一次）供两段归一化拼接。
         #   ⚠️ 代价必须写在界面上：切一次 +56~62 s；两段效率口径不同，分界处有台阶。
-        r2g = tk.Frame(pf, bg=C_BG)
-        r2g.pack(fill='x', padx=8, pady=(4, 0))
+        r2g = self._row(pf, pady=(4, 0))
         tk.Label(r2g, text='光栅策略', bg=C_BG, fg=C_TEXT,
                  font=F_BODY).pack(side='left', padx=(6, 2))
         self.var_grswitch = tk.BooleanVar(value=False)   # False=不换（默认）；True=按波长自动换
@@ -1390,13 +1382,15 @@ class App:
 
         # 光栅匹配提示：光栅**选择**在「单色仪与光路」模块（转塔是它的物理归属），
         # 这里只做匹配检查 —— 不匹配就黄字提醒"该去换片了"，不代替用户切。
-        r2b = tk.Frame(pf, bg=C_BG)
-        r2b.pack(fill='x', padx=8, pady=(2, 0))
+        r2b = self._row(pf, pady=(2, 0))
         # ⑥ note 作底；一旦有结论就由 _scan_refresh_grating 覆盖成 C_OK / C_WARN ——
         #   这是**三态状态行**（属日志色系），与「连接与高压」页 lbl_hv_mode 同一处理。
+        # ★ rc46：必须换行 —— 不匹配时的长句原来一行 785 px（视口约 600），
+        #   在工控机上会被右边缘直接切掉。wraplength 与 _note 同宽。
         self.lbl_gr_note = tk.Label(r2b, text='', bg=C_BG, fg=sem_fg('note'),
-                                    font=sem_font('note'))
-        self.lbl_gr_note.pack(anchor='w')
+                                    font=sem_font('note'), justify='left',
+                                    anchor='w', wraplength=560)
+        self.lbl_gr_note.pack(anchor='w', fill='x')
 
         # ★ 2026-10-13（fun 要求）：把**各步长档的每步耗时**写进面板说明。
         #   为什么单独一行：选步长时真正要回答的是"这一步要多久、总共多久"。
@@ -1408,25 +1402,28 @@ class App:
                                       font=sem_font('note'), justify='left')
         self.lbl_step_time.pack(anchor='w')
 
-        # ★ 2026-10-22 P2（方案 6.3）：备注输入框（可选，进文件名）——
-        #   写实验语义（HgAr复测 / 样品A-第3次），找数据不用开文件；
-        #   它占的是原来 gui%H%M%S 那个没有溯源价值的位置。
-        #   可编辑控件的值**不进渲染表**（UiState 铁律，P4 边界）；
-        #   白名单校验放在启动扫描时（双端，后端再过一遍，见 valid_note）。
-        r2n = self._row(pf, pady=(2, 0))
-        tk.Label(r2n, text='备注', bg=C_BG, fg=C_TEXT,
-                 font=F_BODY).pack(side='left', padx=(6, 2))
-        self.var_scan_note = tk.StringVar(value='')
-        tk.Entry(r2n, textvariable=self.var_scan_note, width=20,
-                 font=F_BODY).pack(side='left')
-        tk.Label(r2n, text=u'可选，≤20 字符，会进文件名（字母/数字/中文/点/连字符）',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
-                 side='left', padx=(8, 0))
+        # 两条短说明放在参数区末尾 —— 不打断"填参数"的视线。
+        self._note(pf, '测基线在「仪器模块 → 连接与高压」；信号弱可加大 nrec'
+                       '（单点更久、噪声更低）。', pady=(2, SEC_PAD_Y))
 
-        r3 = self._row(fixed, pady=(6, 0))
+        # ★ rc46：动作 / 估算 / 状态收进一个「启动与状态」分区 ——
+        #   原来这三块裸放在参数区与曲线之间，没有标题，和另外两页也不一致。
+        f_run = self._section(box, '启动与状态')
+        r3 = self._row(f_run, pady=(6, 0))
         self.btn_scan = self._btn(r3, '▶ 开始扫描', self.do_scan_start,
                                   primary=True)
         self._reg_busy_btn(self.btn_scan, gate=self._need_both)      # 开始键：任何任务忙/缺设备就置灰
+        # ★ rc46：备注从参数区移到启动行 —— 它是"这次采集"的标签，与启动同一行；
+        #   参数区少一行、启动行右侧的空白也用上了。
+        #   可编辑控件的值**不进渲染表**（UiState 铁律）；白名单校验在启动扫描时，
+        #   后端还会再过一遍（valid_note）。
+        tk.Label(r3, text='备注', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(12, 2))
+        self.var_scan_note = tk.StringVar(value='')
+        tk.Entry(r3, textvariable=self.var_scan_note, width=16,
+                 font=F_BODY).pack(side='left')
+        tk.Label(r3, text='可选，进文件名', bg=C_BG, fg=sem_fg('note'),
+                 font=sem_font('note')).pack(side='left', padx=(4, 0))
         # ★ 2026-10-22（S2，方案《状态控制入口收口方案_20261022》）：暂停/中止/
         #   终止三个运行中控制按钮**移出本页**—— 底部状态栏是唯一入口
         #   （_task_control 唯一分派 + _apply_task_controls 管态与文案）。
@@ -1436,7 +1433,7 @@ class App:
         # ★ 2026-10-24（测试分层 T3）：「进光预检」按钮已归位到「测试」阶段的
         #   **系统测试**层 —— 它是"真实进光下连采 5 次算 CV"，本质是测试不是采集动作，
         #   按"一个功能一个入口"收口。（结论仍写在本页状态行，启动扫描前照旧拦一次。）
-        self._note(fixed, u'扫描前建议先做「进光预检」——在「测试」阶段的系统测试区'
+        self._note(f_run, u'扫描前建议先做「测试 → 系统测试」里的进光预检'
                           u'（连采 5 次算 CV，挡掉"白跑一趟"）。')
 
         # ★ 2026-10-13：估算行从按钮行（r3）**移到自己的行**。
@@ -1444,7 +1441,7 @@ class App:
         #   实测按钮行 = 5 个按钮 + 估算文字 = 844 px > 左栏可用 796 px
         #   ⇒ 工控机上估算行的尾巴会被容器右边缘切掉。按钮行单独 644 px 放得下，
         #   估算行单独约 200 px 也放得下 ⇒ 拆两行，各行都不超限。
-        r3b = self._row(fixed, pady=(3, 0))
+        r3b = self._row(f_run, pady=(3, 0))
         # ⑤ derived：点数 / 估算耗时 / 等效扫速都是**算出来的**，不是仪器给的
         #   ⇒ 走派生样式 + 「→ 」前缀（颜色会失真，前缀不会）
         self.lbl_scan_est = tk.Label(r3b, text='', bg=C_BG, fg=sem_fg('derived'),
@@ -1452,9 +1449,8 @@ class App:
         self.lbl_scan_est.pack(anchor='w')
 
 
-        r4 = self._row(fixed, pady=(3, SEC_PAD_Y))
-        self.var_scan_state = tk.StringVar(
-            value='未扫描。先「进光预检」确认进光稳（光纤必须固定，不能手持），再开始扫描。')
+        r4 = self._row(f_run, pady=(3, SEC_PAD_Y))
+        self.var_scan_state = tk.StringVar(value='未扫描。')
         # ⑥ note：状态行 = 说明"现在到哪一步了"（不是数据本身）
         tk.Label(r4, textvariable=self.var_scan_state, bg=C_BG, fg=sem_fg('note'),
                  font=sem_font('note'), justify='left').pack(anchor='w')
@@ -2874,7 +2870,6 @@ class App:
                  font=F_BODY).pack(side='left')
         tk.Label(r1, text='（cur = 用当前波长不动）', bg=C_BG, fg=sem_fg('note'),
                  font=sem_font('note')).pack(side='left', padx=(4, 10))
-        self._btn(r1, '取当前波长', self.do_tscan_use_current)
         for label, var, wdt in (('点数 n', self.var_tn, 6),
                                 ('时长 秒', self.var_tdur, 6)):
             tk.Label(r1, text=label, bg=C_BG, font=F_BODY).pack(side='left', padx=(6, 2))
@@ -2916,23 +2911,26 @@ class App:
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
             side='left', padx=(0, 0))
 
-        # 动作行 / 派生估算 / 状态行**分开**（与波长扫描页同构）
-        fixed = tk.Frame(box, bg=C_BG)
-        fixed.pack(fill='x', pady=(0, 2))
-        r3 = self._row(fixed, pady=(0, 0))
+        # 动作 / 派生估算 / 状态行**同一分区**（与波长扫描页同构）
+        f_run = self._section(box, '启动与状态')
+        r3 = self._row(f_run, pady=(6, 0))
         self.btn_tscan = self._btn(r3, '▶ 开始时间扫描', self.do_tscan_start,
                                    primary=True)
         self._reg_busy_btn(self.btn_tscan, gate=self._need_both)
+        # ★ rc46：「取当前波长」从参数行移到动作行 —— 它是个动作，不是参数；
+        #   留在参数行会把那一行撑到 579 px，也让"参数在上、动作在下"不成立。
+        self.btn_tscan_current = self._btn(r3, '取当前波长',
+                                           self.do_tscan_use_current)
         # ★ 2026-10-22（S2）：暂停/中止/终止移出本页 —— 底部状态栏唯一入口。
-        r3b = self._row(fixed, pady=(3, 0))
+        r3b = self._row(f_run, pady=(3, 0))
         # ⑤ derived：与波长扫描页同一类（点数 / 耗时是算出来的）⇒ 同一副样子
         self.lbl_tscan_est = tk.Label(r3b, text='', bg=C_BG, fg=sem_fg('derived'),
                                       font=sem_font('derived'))
         self.lbl_tscan_est.pack(anchor='w')
 
-        r4 = self._row(fixed, pady=(3, SEC_PAD_Y))
+        r4 = self._row(f_run, pady=(3, SEC_PAD_Y))
         self.var_tscan_state = tk.StringVar(
-            value='未开始。点数 n 与时长 秒 谁先到听谁的（两个都为 0 会被拒绝）。')
+            value='未开始。点数与时长谁先到听谁的（都为 0 会被拒绝）。')
         # ⑥ note：与扫描页状态行同类
         tk.Label(r4, textvariable=self.var_tscan_state, bg=C_BG, fg=sem_fg('note'),
                  font=sem_font('note'), justify='left').pack(anchor='w')
@@ -2943,9 +2941,8 @@ class App:
         self._build_curve(box, src='tscan', title=' 时间扫描曲线 ',
                           tip='暂无数据 —— 点「开始时间扫描」后在此逐点绘制')
 
-        # ---- 导出入口已收拢到「导出数据」阶段（★ 2026-10-23 P5）----
-        self._note(box, '手动导出请到「导出数据」阶段。', pady=(4, 0))
-
+        # ★ rc46：导出入口在顶部导航「导出数据」阶段，本页不再重复提示
+        #   （扫描页没有这条，三页要一致）。
         self._tscan_refresh_estimate()
 
     # ================= 时间扫描：参数与启动 =================
@@ -4957,15 +4954,21 @@ class App:
         box = tk.Frame(self.tab_mon, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
-        f_mon = self._section(box, '监测')
-        r_mon = self._row(f_mon, pady=(6, 2))
+        # ★ rc46：与另两页同构 —— 分区名统一为「启动与状态」，动作 + 状态行，
+        #   导出入口不再在本页重复提示（顶部「导出数据」阶段已经是唯一入口）。
+        f_run = self._section(box, '启动与状态')
+        r_mon = self._row(f_run, pady=(6, 0))
         self.btn_mon = self._btn(r_mon, '▶ 光路监测', self.toggle_monitor,
                                  primary=True)
         # own='mon'：监测自己跑着时要保持可点（否则"停止监测"被自己灰掉，成死锁）
         self._reg_busy_btn(self.btn_mon, own='mon', gate=self._need_sr430)
-        tk.Label(r_mon, text='连续采样看稳定性，再点一次停止。',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(side='left')
-        self._note(f_mon, '导出请到「导出数据」阶段。')
+        r_st = self._row(f_run, pady=(3, SEC_PAD_Y))
+        self.lbl_mon_state = tk.Label(
+            r_st, text='未运行。点「▶ 光路监测」开始连续采样；'
+                       '数据到「导出数据」阶段导出。',
+            bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+            justify='left', anchor='w', wraplength=560)
+        self.lbl_mon_state.pack(anchor='w', fill='x')
 
         self._build_curve(box, src='mon', title=' 光路监测曲线 ',
                           tip='暂无数据 —— 点「▶ 光路监测」后在此逐点绘制',
@@ -5987,6 +5990,15 @@ class App:
                 self.btn_mon.config(text='▶ 光路监测', bg=C_PRIMARY,
                                     activebackground=C_PRIMARY_DOWN)
         except Exception:                    # noqa: BLE001  控件未建好
+            pass
+        try:
+            if getattr(self, 'lbl_mon_state', None) is not None:
+                self.lbl_mon_state.config(
+                    text=(u'监测中… 再点一次停止；曲线为原始计数率（未扣暗本底）。'
+                          if on else
+                          u'未运行。点「▶ 光路监测」开始连续采样；'
+                          u'数据到「导出数据」阶段导出。'))
+        except Exception:                    # noqa: BLE001
             pass
         self._apply_busy_ui()
 
