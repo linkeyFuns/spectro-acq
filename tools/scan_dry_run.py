@@ -2011,8 +2011,8 @@ def main():
                 #   中止和终止都会在同一处 break ⇒ 测不出"终止让当前点作废"的差别。
                 #   钩在读数上 ⇒ 请求发生在"已采完、还没落盘"那一刻，
                 #   这正是终止与中止行为分叉的位置。
-                def hooks(nrec):
-                    got = _rr(nrec)
+                def hooks(nrec, term0=None):
+                    got = _rr(nrec, term0)
                     n[0] += 1
                     if n[0] == 3:
                         if kind == 'abort':
@@ -2918,7 +2918,10 @@ def main():
                 f.write(u'# 测试用续扫文件\n')
                 f.write(u'# 触发模式=内部AUX1(模式B)  start=500.0000 stop=504.0000 '
                         u'step=2.0000 nrec=1 grating=1 HV=-1000 BWTH=14\n')
-                f.write(u'wavelength_nm,cps\n500.0000,10.0\n502.0000,11.0\n')
+                f.write(u'wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,'
+                        u'peak_bin_idx,nrec,elapsed_s,cps_sigma\n')
+                f.write(u'500.0000,10.0,10.0,10,7,501,1,0.1,3.2\n'
+                        u'502.0000,11.0,11.0,11,7,501,1,0.1,3.3\n')
             ev23b = []
             sp_worker.emit = ev23b.append
             w23b = make_worker(FakeInstrument(), tmp)
@@ -2939,7 +2942,10 @@ def main():
             with io.open(rp23d, 'w', encoding='utf-8') as f:
                 f.write(u'# 触发模式=内部AUX1(模式B)  start=500.0000 stop=500.2000 '
                         u'step=0.1000 nrec=1\n')
-                f.write(u'wavelength_nm,cps\n500.0000,10.0\n500.1000,11.0\n')
+                f.write(u'wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,'
+                        u'peak_bin_idx,nrec,elapsed_s,cps_sigma\n')
+                f.write(u'500.0000,10.0,10.0,10,7,501,1,0.1,3.2\n'
+                        u'500.1000,11.0,11.0,11,7,501,1,0.1,3.3\n')
             ev23d = []
             sp_worker.emit = ev23d.append
             w23d = make_worker(FakeInstrument(), tmp)
@@ -2954,6 +2960,60 @@ def main():
             check('23e 判点与读文件用同一口径（都 round(...,4)）',
                   'round(w, 4) in done' in src_scan23
                   and 'round(float(p[0]), 4)' in src_scan23)
+
+            # ★ 2026-10-24（P0）：续扫只认 spectrum_* 主数据文件 + 表头列一致 + 起止一致
+            def _try_resume23(path, tag, start=500.0, stop=500.2, step=0.1):
+                ev = []
+                sp_worker.emit = ev.append
+                make_worker(FakeInstrument(), tmp).do_scan(
+                    {'start': start, 'stop': stop, 'step': step, 'nrec': 1,
+                     'bg_sub': 0, 'resume': 1, 'resume_from': path, 'tag': tag})
+                return ev
+
+            rp23f = os.path.join(snap_abs23, 'monitor_20260101_000002.csv')
+            with io.open(rp23f, 'w', encoding='utf-8') as f:
+                f.write(u'elapsed_s,cps,total_counts,peak_bin_counts\n1.0,10,10,1\n')
+            _ev23f = _try_resume23(rp23f, 'rs23f')
+            check('23f 续扫 monitor_*.csv → 拒绝（只认 spectrum_* 主数据）',
+                  any(e.get('t') == 'issue' and u'主数据文件' in e.get('msg', '')
+                      for e in _ev23f))
+            check('23f 被拒后监测文件一个字节没动',
+                  io.open(rp23f, encoding='utf-8').read().count('\n') == 2)
+
+            rp23g = os.path.join(snap_abs23, 'spectrum_20260101_000003_bins.csv')
+            with io.open(rp23g, 'w', encoding='utf-8') as f:
+                f.write(u'wl_nm,bin0,bin1\n500.0,1,2\n')
+            _ev23g = _try_resume23(rp23g, 'rs23g')
+            check('23g 续扫 *_bins.csv → 拒绝（派生件不是主数据）',
+                  any(e.get('t') == 'issue' and u'主数据文件' in e.get('msg', '')
+                      for e in _ev23g))
+
+            rp23h = os.path.join(snap_abs23, 'spectrum_20260101_000004_oldhdr.csv')
+            with io.open(rp23h, 'w', encoding='utf-8') as f:
+                f.write(u'# 触发模式=内部AUX1(模式B)  start=500.0000 stop=500.2000 '
+                        u'step=0.1000 nrec=1\n')
+                f.write(u'wavelength_nm,cps\n500.0000,10.0\n500.1000,11.0\n')
+            _ev23h = _try_resume23(rp23h, 'rs23h')
+            check('23h 旧版两列表头 → 拒绝（追加 9 列会让整份文件错位）',
+                  any(e.get('t') == 'issue' and u'表头' in e.get('msg', '')
+                      for e in _ev23h))
+            check('23h 被拒后旧文件没被追加',
+                  io.open(rp23h, encoding='utf-8').read().count('\n') == 4)
+
+            rp23i = os.path.join(snap_abs23, 'spectrum_20260101_000005_rng.csv')
+            with io.open(rp23i, 'w', encoding='utf-8') as f:
+                f.write(u'# 触发模式=内部AUX1(模式B)  start=400.0000 stop=400.2000 '
+                        u'step=0.1000 nrec=1\n')
+                f.write(u'wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,'
+                        u'peak_bin_idx,nrec,elapsed_s,cps_sigma\n')
+                f.write(u'400.0000,10.0,10.0,10,7,501,1,0.1,3.2\n'
+                        u'400.1000,11.0,11.0,11,7,501,1,0.1,3.3\n')
+            _ev23i = _try_resume23(rp23i, 'rs23i')
+            check('23i 起止波段与文件头不一致 → 拒绝（不会把 B 段数据接进 A 段）',
+                  any(e.get('t') == 'issue' and u'起止波长' in e.get('msg', '')
+                      for e in _ev23i))
+            check('23i 被拒后目标文件没被追加',
+                  io.open(rp23i, encoding='utf-8').read().count('\n') == 4)
 
             # ---------- 用例 24：read_records 也要同步窗口 ----------
             # 背景：`rec_window` 既是等待判据又是 cps 分母。read_once 已有 _sync_window，
@@ -3707,8 +3767,8 @@ def main():
                 c = [0]
                 _rr = w.read_records
 
-                def hook(nrec):
-                    got = _rr(nrec)
+                def hook(nrec, term0=None):
+                    got = _rr(nrec, term0)
                     c[0] += 1
                     if c[0] == 3:
                         if kind == 'abort':
@@ -4172,7 +4232,7 @@ def main():
             #   人看到的是"扫完了"，真相是"一个点都没采到"。
             #   ⇒ 与时间扫描拉到同一口径：连续失败到上限就停，并说清可能的原因。
             _w35k = make_worker(FakeInstrument(), tmp)
-            _w35k.read_records = lambda nrec: None      # 模拟"读不到计数"
+            _w35k.read_records = lambda nrec, term0=None: None      # 模拟"读不到计数"
             _ev35k = []
             sp_worker.emit = _ev35k.append
             try:
@@ -6027,6 +6087,107 @@ def main():
           any(e.get('t') == 'wl' for e in _ev55d),
           repr([e.get('t') for e in _ev55d]))
 
+    # ================================================================
+    # 用例 56（2026-10-24 P0）：参数上限 / 单点内终止 / 锁文件判定
+    #   ⚠ 必须放在 _undo_sandbox() **之前** —— 这里要建临时文件、读临时锁。
+    # ================================================================
+    print('[56] P0 加固：参数上限 + 终止在单点内生效 + 锁不被误删')
+
+    # 56a nrec 超上限 → 拒绝，且不产生数据文件
+    _ev56a = []
+    sp_worker.emit = _ev56a.append
+    _before56a = snap(tmp)
+    make_worker(FakeInstrument(), tmp).do_scan(
+        {'start': 500, 'stop': 501, 'step': 0.1,
+         'nrec': sp_worker.MAX_NREC + 1, 'bg_sub': 0})
+    check('56a nrec 超上限 → 拒绝',
+          any(e.get('t') == 'issue' and 'nrec' in e.get('msg', '') for e in _ev56a),
+          str([e.get('msg', '')[:30] for e in _ev56a if e.get('t') == 'issue'][:1]))
+    check('56a 被拒后不产生数据文件', not new_files(tmp, _before56a))
+
+    # 56b 点数超上限 → 拒绝（step=1e-5 会算出 8000 万点）
+    _ev56b = []
+    sp_worker.emit = _ev56b.append
+    _before56b = snap(tmp)
+    make_worker(FakeInstrument(), tmp).do_scan(
+        {'start': 0, 'stop': 800, 'step': 1e-5, 'nrec': 1, 'bg_sub': 0})
+    check('56b 点数超上限 → 拒绝',
+          any(e.get('t') == 'issue' and u'点数' in e.get('msg', '') for e in _ev56b),
+          str([e.get('msg', '')[:30] for e in _ev56b if e.get('t') == 'issue'][:1]))
+    check('56b 被拒后不产生数据文件', not new_files(tmp, _before56b))
+
+    # 56c 波长越界 → 拒绝
+    _ev56c = []
+    sp_worker.emit = _ev56c.append
+    make_worker(FakeInstrument(), tmp).do_scan(
+        {'start': -20, 'stop': 10, 'step': 1, 'nrec': 1, 'bg_sub': 0})
+    check('56c 起止波长越界 → 拒绝',
+          any(e.get('t') == 'issue' and u'起止波长' in e.get('msg', '')
+              for e in _ev56c),
+          str([e.get('msg', '')[:40] for e in _ev56c if e.get('t') == 'issue'][:1]))
+
+    # 56g 步长 nan → 拒绝（float('nan') 能通过类型转换，但所有范围比较都为 False）
+    _ev56g = []
+    sp_worker.emit = _ev56g.append
+    make_worker(FakeInstrument(), tmp).do_scan(
+        {'start': 500, 'stop': 501, 'step': 'nan', 'nrec': 1, 'bg_sub': 0})
+    check('56g 步长 nan → 拒绝（不崩在 int(round(nan))）',
+          any(e.get('t') == 'issue' and u'有效数字' in e.get('msg', '')
+              for e in _ev56g),
+          str([e.get('msg', '')[:40] for e in _ev56g if e.get('t') == 'issue'][:1]))
+
+    # 56d 终止在单点内生效：第 1 条记录采完后终止序号 +1，
+    #     read_records 应在下一条记录前停（10 条只采 1 条）
+    _f56d = FakeInstrument()
+    _w56d = make_worker(_f56d, tmp)
+    _cnt56 = [0]
+
+    def _wait56(n, **kw):
+        _cnt56[0] += 1
+        if _cnt56[0] == 1:
+            _w56d.terminate_seq += 1
+        return n
+
+    _w56d._wait_records = _wait56
+    _t56 = _w56d.terminate_seq
+    _r56 = _w56d.read_records(10, term0=_t56)
+    check('56d 终止在单点内生效（10 条只采 1 条就停）',
+          _r56 is not None and _r56[1] == 1,
+          'got=%s' % (_r56[1] if _r56 else None))
+
+    # 56e 锁：权限不足必须当"仍在占用"（不删活锁）；PID 不存在才清理
+    _lp56 = _lk_sbx.lock_path('p0test')
+    with io.open(_lp56, 'w', encoding='utf-8') as f:
+        json.dump({'pid': 424242, 'owner': 'p0test'}, f)
+    _open56 = _lk_sbx._open_for_check
+    try:
+        _lk_sbx._open_for_check = lambda pid: (0, _lk_sbx.ERROR_ACCESS_DENIED)
+        _h56 = _lk_sbx.holder('p0test')
+        check('56e 权限不足 → 视为"仍在占用"，活锁不被删',
+              _h56 is not None and os.path.exists(_lp56), str(_h56))
+        _lk_sbx._open_for_check = lambda pid: (0, _lk_sbx.ERROR_INVALID_PARAMETER)
+        _h56b = _lk_sbx.holder('p0test')
+        check('56e PID 不存在 → 判失效并清理',
+              _h56b is None and not os.path.exists(_lp56), str(_h56b))
+        # 56f 坏锁（pid 非数字 / 非 dict）不抛异常
+        _bad56 = []
+        for _txt56 in (u'{"pid": "abc"}', u'[]', u'null'):
+            with io.open(_lp56, 'w', encoding='utf-8') as f:
+                f.write(_txt56)
+            try:
+                _bad56.append(_lk_sbx.holder('p0test') is None
+                              and not os.path.exists(_lp56))
+            except Exception:                       # noqa: BLE001
+                _bad56.append(False)
+        check('56f 坏锁不崩（pid 非数字 / 非 dict → 按失效处理）', all(_bad56),
+              str(_bad56))
+    finally:
+        _lk_sbx._open_for_check = _open56
+        try:
+            os.remove(_lp56)
+        except OSError:
+            pass
+
     print()
     print('=' * 64)
 
@@ -6363,6 +6524,7 @@ def main():
           and sp_optics.trig_csv_text('B') == '内部AUX1(模式B)',
           sp_optics.trig_csv_text('A'))
 
+    # ================================================================
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)

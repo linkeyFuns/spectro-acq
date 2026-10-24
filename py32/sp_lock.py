@@ -33,23 +33,57 @@ def lock_path(name=None):
 
 PROCESS_SYNCHRONIZE = 0x00100000
 WAIT_TIMEOUT = 258
+WAIT_OBJECT_0 = 0
+ERROR_ACCESS_DENIED = 5
+ERROR_INVALID_PARAMETER = 87
+
+# ★ 2026-10-24（P0）：必须 use_last_error=True —— 否则 OpenProcess 失败后
+#   拿不到可靠的 Win32 错误码，只能把"看不见"当成"死了"。
+_K32 = ctypes.WinDLL('kernel32.dll', use_last_error=True)
+_K32.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+_K32.OpenProcess.restype = w.HANDLE
+_K32.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
+_K32.WaitForSingleObject.restype = w.DWORD
+_K32.CloseHandle.argtypes = [w.HANDLE]
+
+
+def _open_for_check(pid):
+    """OpenProcess 探针 → (handle, last_error)。独立成函数，便于自测打桩。"""
+    h = _K32.OpenProcess(PROCESS_SYNCHRONIZE, False, pid)
+    return h, (0 if h else ctypes.get_last_error())
 
 
 def _alive(pid):
-    """进程是否还活着（不依赖 psutil）"""
-    k = ctypes.WinDLL('kernel32.dll')
-    k.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
-    k.OpenProcess.restype = w.HANDLE
-    k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
-    k.WaitForSingleObject.restype = w.DWORD
-    k.CloseHandle.argtypes = [w.HANDLE]
-    h = k.OpenProcess(PROCESS_SYNCHRONIZE, False, pid)
-    if not h:
-        return False
+    """进程是否还活着 → True / False / None（无法判断）。
+
+    ★★ 2026-10-24（P0）：旧实现只要 OpenProcess 失败就返回 False。
+      权限不足（ACCESS_DENIED：daemon 以管理员跑、不同会话、安全软件拦）
+      也会失败 ⇒ holder() 把**活锁当死锁删掉**，第二个进程随即打开同一台
+      仪器。现在只有 ERROR_INVALID_PARAMETER（PID 不存在）才算确定死亡；
+      判不了就返回 None，由调用方按"可能被占用"处理。
+    """
     try:
-        return k.WaitForSingleObject(h, 0) == WAIT_TIMEOUT
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    h, err = _open_for_check(pid)
+    if not h:
+        if err == ERROR_ACCESS_DENIED:
+            return True                    # 进程存在，只是打不开
+        if err == ERROR_INVALID_PARAMETER:
+            return False                   # PID 不存在
+        return None                        # 未知错误：别替它下结论
+    try:
+        r = _K32.WaitForSingleObject(h, 0)
+        if r == WAIT_TIMEOUT:
+            return True
+        if r == WAIT_OBJECT_0:
+            return False
+        return None
     finally:
-        k.CloseHandle(h)
+        _K32.CloseHandle(h)
 
 
 def holder(name=None):
@@ -59,14 +93,30 @@ def holder(name=None):
             info = json.load(f)
     except (OSError, ValueError):
         return None
-    pid = int(info.get('pid', 0))
-    if pid and _alive(pid):
+    # ★ 2026-10-24（P0）：锁文件损坏/半截写入不再让调用方崩（以前
+    #   `int(info.get('pid'))` 对 null / [] / "abc" 会抛 AttributeError/ValueError，
+    #   daemon 直接起不来）。没有可用 PID ⇒ 按失效锁处理。
+    if not isinstance(info, dict):
+        _remove_lock(name)
+        return None
+    try:
+        pid = int(info.get('pid', 0) or 0)
+    except (TypeError, ValueError):
+        _remove_lock(name)
+        return None
+    alive = _alive(pid) if pid > 0 else False
+    if alive is True or alive is None:
+        # None = 判不了。宁可挡住（拒绝启动），也不冒"双开仪器"的风险。
         return info
+    _remove_lock(name)
+    return None
+
+
+def _remove_lock(name=None):
     try:
         os.remove(lock_path(name))
     except OSError:
         pass
-    return None
 
 
 def acquire(owner, name=None):
@@ -111,9 +161,9 @@ def release(name=None):
     try:
         with open(p, 'r', encoding='utf-8') as f:
             info = json.load(f)
-        if int(info.get('pid', 0)) == os.getpid():
+        if isinstance(info, dict) and int(info.get('pid', 0) or 0) == os.getpid():
             os.remove(p)
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError, AttributeError):
         pass
 
 

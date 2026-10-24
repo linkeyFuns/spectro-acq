@@ -189,6 +189,15 @@ DEFAULT_BWTH = 14
 #   起因：弱光（2101 cps）时不封顶会选到 BWTH=18（窗口 5.37 s），
 #   实测 7.5 s/点、151 点 18.9 分钟；封顶 14 后 2.44 s/点、6.1 分钟。
 MAX_AUTO_BWTH = 14
+# ★ 2026-10-24（P0）：单点累加次数上限。耗时与 nrec 成正比，而 read_records
+#   整段独占 io_lock —— 曾出现 `scan:nrec=100000` 让一个点跑几小时、期间
+#   中止/终止都进不来。100 次已 ≈ 2 分钟/点，再大没有实际测量意义。
+MAX_NREC = 100
+# ★ 2026-10-24（P0）：单次扫描/标定的点数上限（32 位进程内存 + 耗时的双重保护）。
+#   0.01 nm 步长扫 200 nm 才 2 万点，10 万点足够任何正常用法。
+MAX_SCAN_POINTS = 100000
+# 暗本底定点采集的点数上限（每点约 1.4 s，10000 点 ≈ 4 小时）。
+MAX_DARKBASE_POINTS = 10000
 # 现场重采暗本底的点数（bg_sub=1 时用；实测 3 点噪声偏大，5 点更稳）
 BG_SUB_N = 5
 
@@ -2042,12 +2051,25 @@ class Worker:
             return
         aux2 = v / HV_SCALE
         with self.io_lock:
-            ok = self.wr('AUX2 %.3f' % aux2)
+            wrote = self.wr('AUX2 %.3f' % aux2)
             time.sleep(1.5)
             back = self.qy('AUX2?')
-        emit({'t': 'log', 'msg': '已设 AUX2 %.3f → 高压约 %.0f V（读回 %s）'
-              % (aux2, -v, back)})
-        log_to_file('高压设定 → %.0f V' % -v)
+        # ★ 2026-10-24（P0）：写成功 ≠ 高压到位。GPIB 写返回码和回读值缺一不可 ——
+        #   以前两者都没查，写失败时仍打「已设 … 高压约 −1000 V」并落操作日志，
+        #   操作员据此以为已加/已断高压。口径与 do_aux2 完全一致。
+        try:
+            _rb = float(back)
+        except (TypeError, ValueError):
+            _rb = None
+        if wrote and _rb is not None and abs(_rb - aux2) <= 0.05:
+            emit({'t': 'log', 'msg': '已设 AUX2 %.3f → 高压约 %.0f V（读回 %s）✅'
+                  % (aux2, -v, back)})
+            log_to_file('高压设定 → %.0f V' % -v)
+        else:
+            emit({'t': 'issue',
+                  'msg': '★ 高压写入未确认：写%s，回读 %r —— 高压可能没有变化，'
+                         '请人工确认面板高压表！（本次不记入操作日志）'
+                         % ('成功' if wrote else '失败', back)})
         self.send_status()
 
     # ---------- SR430 配置读写 ----------
@@ -2408,6 +2430,17 @@ class Worker:
         #   现在两套计数器都认，并且分别报出"中止 / 终止"。
         seq0 = self.abort_seq
         term0 = self.terminate_seq
+        # ★ 2026-10-24（P0）：点数上限。n 来自命令参数，以前 `darkbase:n=1e9`
+        #   会跑成"永远采不完"的任务（每点约 1.4 s）。
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': '暗本底点数不是整数：%r' % (n,)})
+            return
+        if n < 1 or n > MAX_DARKBASE_POINTS:
+            emit({'t': 'issue', 'msg': '暗本底点数 %d 超出允许范围 1~%d'
+                                       % (n, MAX_DARKBASE_POINTS)})
+            return
         # ★ 2026-10-10（fun）：本次实际高压（人工登记）。Local 手动增压时必须登记 ——
         #   否则这份基线存的高压只是 AUX2 残留值，日后拿它做条件核对等于拿假数比假数。
         #   放在 seq0/term0 之后、任何 _meta_line()/_cond_now() 之前。
@@ -2580,10 +2613,35 @@ class Worker:
             emit({'t': 'issue', 'msg': u'★ 暗本底必须在「与实际测量相同的高压」下测：'
                                        u'PMT 暗计数随增益变（本机 −1000 V 实测约 1850 cps）。'
                                        u'高压不同，这条基线就不能拿来扣。'})
-        step = abs(float(step)) or 5.0
+        try:
+            start, stop = float(start), float(stop)
+            step = abs(float(step)) or 5.0
+            nrec = max(1, int(nrec))
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': '暗本底扫描参数不是数字（start/stop/step/nrec）'})
+            return
+        # ★ 2026-10-24（P0）：与 do_scan 同一套上限与量程校验。
+        if step != step:
+            emit({'t': 'issue', 'msg': '暗本底扫描步长不是有效数字'})
+            return
+        if nrec > MAX_NREC:
+            emit({'t': 'issue', 'msg': '暗本底扫描被拒绝：nrec=%d 超过上限 %d'
+                                       % (nrec, MAX_NREC)})
+            return
+        _ok_s, _v_s, _msg_s = sp_optics.wl_validate(start)
+        _ok_e, _v_e, _msg_e = sp_optics.wl_validate(stop)
+        if not (_ok_s and _ok_e):
+            emit({'t': 'issue', 'msg': '暗本底扫描被拒绝：起止波长越界（%s / %s）'
+                                       % (_msg_s, _msg_e)})
+            return
+        start, stop = _v_s, _v_e
         n = int(round((stop - start) / step)) + 1
         if n < 2:
             emit({'t': 'issue', 'msg': '点数太少'})
+            return
+        if n > MAX_SCAN_POINTS:
+            emit({'t': 'issue', 'msg': '暗本底扫描被拒绝：%d 点超过上限 %d'
+                                       % (n, MAX_SCAN_POINTS)})
             return
         wls = [round(start + i * step, 6) for i in range(n)]
 
@@ -2636,7 +2694,7 @@ class Worker:
                     emit({'t': 'log', 'msg': '  %.1f nm 设波长失败，跳过' % w})
                     continue
                 time.sleep(0.6)
-                got = self.read_records(nrec)
+                got = self.read_records(nrec, term0)
                 if got is None:
                     emit({'t': 'log', 'msg': '  %.1f nm 读数失败，跳过' % w})
                     continue
@@ -3270,6 +3328,34 @@ class Worker:
         #   原来只在扫描循环前拍 seq0、且只用裸 abort_seq 比对，**不认终止**。
         seq0 = self.abort_seq
         term0 = self.terminate_seq
+        # ★ 2026-10-24（P0）：参数先归一 + 有界。旧代码里 step=0 会直接崩，
+        #   span 很大时 n_point 无上限；更糟的是循环判据只有"有效点够不够"——
+        #   设波长/读数持续失败时永远走不到终点，单色仪被无限驱动。
+        try:
+            center = float(center)
+            span = abs(float(span))
+            step = abs(float(step))
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': '波长标定参数不是数字（center/span/step）'})
+            return
+        if step <= 0 or span <= 0:
+            emit({'t': 'issue', 'msg': '波长标定：span 与 step 必须 > 0'})
+            return
+        # ★ 2026-10-24（P0）：'nan' 能被 float() 接受，且所有比较都为 False ——
+        #   不单独挡掉会在 int(round(nan)) 处抛 ValueError。
+        if not (center == center and span == span and step == step):
+            emit({'t': 'issue', 'msg': '波长标定参数不是有限数字'})
+            return
+        if center - span < sp_optics.WL_MIN or center + span > sp_optics.WL_MAX:
+            emit({'t': 'issue', 'msg': '波长标定范围 %.2f~%.2f nm 超出单色仪量程 %g~%g nm'
+                                       % (center - span, center + span,
+                                          sp_optics.WL_MIN, sp_optics.WL_MAX)})
+            return
+        n_point = int(round(2 * span / step)) + 1
+        if n_point > MAX_SCAN_POINTS:
+            emit({'t': 'issue', 'msg': '波长标定点数 %d 超过上限 %d（span 太大或 step 太小）'
+                                       % (n_point, MAX_SCAN_POINTS)})
+            return
         # ★ 2026-10-19（fun）：Local 手动增压时登记「本次面板实际高压」——
         #   与 do_darkbase / do_scan 完全同一套机制（hv_manual）。
         #   位置约束：seq0/term0 之后、任何 _meta_line()/_cond_now() 之前；
@@ -3344,10 +3430,20 @@ class Worker:
         emit({'t': 'log', 'msg': '背景点 %.2f nm: %.0f cps' % (bg_wl, bg)})
 
         wls, counts = [], []
-        n_point = int(round(2 * span / step)) + 1
         x = center - span
+        # ★ 2026-10-24（P0）：循环必须有硬上界 —— 正常最多 n_point 次尝试，
+        #   留 3 倍余量给偶发失败；连续失败 20 次则直接判链路/参数故障。
+        _tries = 0
+        _consec_fail = 0
+        _max_tries = n_point * 3 + 20
         # ★ seq0 / term0 已在函数入口拍好（见上），这里不再重复拍
         while len(wls) < n_point:
+            _tries += 1
+            if _tries > _max_tries:
+                emit({'t': 'issue', 'msg': '波长标定尝试次数达到上限 %d（有效点 %d/%d）→ 停止。'
+                                           '常见原因：单色仪拒绝该波长 / SR430 读不到数'
+                                           % (_max_tries, len(wls), n_point)})
+                break
             # ★ 2026-10-08：中止与终止都要能停（原来只认中止）；
             #   标定结果依赖整段扫描，半截结果本来也不可信，所以两者都直接退出。
             if self.terminated(term0):
@@ -3361,6 +3457,11 @@ class Worker:
             #   偏差，应用了修正还怎么标？直接按网格标称值下发。
             rc = self.set('ShamrockSetWavelength', 0, ctypes.c_float(w))
             if rc is None or rc != SHAMROCK_OK:
+                _consec_fail += 1
+                if _consec_fail >= 20:
+                    emit({'t': 'issue', 'msg': '连续 %d 次设波长失败（%.2f nm）→ 标定停止。'
+                                               '检查单色仪连接/波长是否超量程' % (_consec_fail, w)})
+                    break
                 x += step
                 continue
             time.sleep(0.9)
@@ -3370,6 +3471,13 @@ class Worker:
                 # ★ 2026-10-19：同上，read_once() 是 (cps, 总计数)，只存 cps。
                 #   存整个 tuple 会让 find_peak 的 c - bg 再抛一次 TypeError。
                 counts.append(c[0])
+                _consec_fail = 0
+            else:
+                _consec_fail += 1
+                if _consec_fail >= 20:
+                    emit({'t': 'issue', 'msg': '连续 %d 次读不到计数 → 标定停止。'
+                                               '检查 SR430 / 触发 / 进光' % _consec_fail})
+                    break
             emit({'t': 'progress', 'what': 'wlcal', 'done': len(wls), 'total': n_point,
                   'text': '%.2f nm  %.0f cps' % (w, c[0] if c else 0)})
             x += step
@@ -3494,14 +3602,25 @@ class Worker:
         except (TypeError, ValueError):
             emit({'t': 'issue', 'msg': '特征峰快检参数格式错：span/step/nrec'})
             return
+        if nrec > MAX_NREC:
+            emit({'t': 'issue', 'msg': '特征峰快检被拒绝：nrec=%d 超过上限 %d'
+                                       % (nrec, MAX_NREC)})
+            return
         if not lines:
             emit({'t': 'issue', 'msg': '特征峰快检：没给目标谱线'})
             return
         if step <= 0 or span <= 0:
             emit({'t': 'issue', 'msg': '特征峰快检：span 与 step 必须 > 0'})
             return
+        if not (span == span and step == step):
+            emit({'t': 'issue', 'msg': '特征峰快检：span / step 不是有限数字'})
+            return
         lines.sort()
         n_per = int(round(2 * span / step)) + 1
+        if n_per > MAX_SCAN_POINTS:
+            emit({'t': 'issue', 'msg': '特征峰快检每条线 %d 点，超过上限 %d（span 太大或 '
+                                       'step 太小）' % (n_per, MAX_SCAN_POINTS)})
+            return
         if n_per < 7:
             emit({'t': 'issue', 'msg': '特征峰快检：每条线只有 %d 个点 —— span/step '
                                        '配比太小，至少要 7 点才能算 FWHM' % n_per})
@@ -3601,7 +3720,18 @@ class Worker:
                 _cur_gr = _want_gr
             wls, cpss, tots = [], [], []
             x = center - span
+            # ★ 2026-10-24（P0）：与 do_wlcal 同一道硬上界 —— 设波长或读数
+            #   持续失败时，循环判据（len(wls) < n_per）永远不满足。
+            _tries = 0
+            _consec_fail = 0
+            _max_tries = n_per * 3 + 20
             while len(wls) < n_per:
+                _tries += 1
+                if _tries > _max_tries:
+                    emit({'t': 'issue', 'msg': u'特征峰快检 %.2f nm 尝试次数达到上限 %d'
+                                               u'（有效点 %d/%d）→ 跳过这条线'
+                                               % (center, _max_tries, len(wls), n_per)})
+                    break
                 if self.terminated(term0):
                     emit({'t': 'log', 'msg': u'收到「终止」请求 → 快检立即停止'
                                              u'（当前这条线作废）'})
@@ -3615,6 +3745,12 @@ class Worker:
                 #   不修正的话，波长标定的功劳会被算进"峰位很准"的假象里。
                 rc, _dl = self._set_wl(w)
                 if rc is None or rc != SHAMROCK_OK:
+                    _consec_fail += 1
+                    if _consec_fail >= 20:
+                        emit({'t': 'issue', 'msg': u'连续 %d 次设波长失败（%.2f nm）→ '
+                                                   u'跳过这条线，检查单色仪连接'
+                                                   % (_consec_fail, w)})
+                        break
                     x += step
                     continue
                 time.sleep(self._settle_wait({'settle': 0}))
@@ -3624,6 +3760,13 @@ class Worker:
                     cpss.append(_rd[0])
                     tots.append(_rd[1])
                     raw_rows.append((li, w, _rd[0], _rd[1]))
+                    _consec_fail = 0
+                else:
+                    _consec_fail += 1
+                    if _consec_fail >= 20:
+                        emit({'t': 'issue', 'msg': u'连续 %d 次读不到计数 → 跳过这条线，'
+                                                   u'检查 SR430 / 触发 / 进光' % _consec_fail})
+                        break
                 _done = li * n_per + len(wls)
                 emit({'t': 'progress', 'what': 'hgcheck',
                       'done': _done, 'total': _pts,
@@ -4200,6 +4343,12 @@ class Worker:
                                                % (k, v, c[k])})
         start, stop, step = c['start'], c['stop'], c['step']
         nrec = max(1, int(c['nrec']))
+        # ★ 2026-10-24（P0）：nrec 有上限。它与单点耗时成正比，而 read_records
+        #   整段独占 io_lock —— 过大的 nrec 会让"取消"长时间不生效。
+        if nrec > MAX_NREC:
+            emit({'t': 'issue', 'msg': '扫描被拒绝：nrec=%d 超过上限 %d'
+                                       '（单点耗时与 nrec 成正比）' % (nrec, MAX_NREC)})
+            return
         # ★ 2026-10-22 P2：备注段双端校验的后端一半。GUI 启动前已校验过
         #   （非法不发命令）；这里再校一次是防线不是副本 —— 脚本/其它客户端
         #   直连时同样不能把 `../x` 之流拼进文件名。不 ok ⇒ 拒绝使用该段
@@ -4224,15 +4373,34 @@ class Worker:
             return
 
         # ---- 波长序列（★ 2026-10-10 上移：光栅分段必须先知道波长序列）----
+        if step != step:                      # NaN（'nan' 能被 float() 接受）
+            emit({'t': 'issue', 'msg': '扫描步长不是有效数字'})
+            return
         if step <= 0:
             emit({'t': 'issue', 'msg': '步长必须 > 0'})
             return
+        # ★ 2026-10-24（P0）：起止波长走与界面/后端同一套量程校验 ——
+        #   以前脚本直连可以把 -1e6 / 1e9 nm 直接下发给 SDK。
+        _ok_s, _v_s, _msg_s = sp_optics.wl_validate(start)
+        _ok_e, _v_e, _msg_e = sp_optics.wl_validate(stop)
+        if not (_ok_s and _ok_e):
+            emit({'t': 'issue', 'msg': '扫描被拒绝：起止波长越界（%s / %s）—— '
+                                       '单色仪量程 %g~%g nm'
+                  % (_msg_s, _msg_e, sp_optics.WL_MIN, sp_optics.WL_MAX)})
+            return
+        start, stop = _v_s, _v_e
         if stop < start:
             start, stop = stop, start
         # 生成波长序列（含浮点容差，避免 0.1 步长漏掉终点）
         n = int(round((stop - start) / step)) + 1
         if n < 2:
             emit({'t': 'issue', 'msg': '点数太少（检查起止与步长）'})
+            return
+        # ★ 2026-10-24（P0）：点数上限。step=1e-5 能生成 8000 万点 ——
+        #   32 位进程会直接 MemoryError，或在扫描前就卡死几十秒。
+        if n > MAX_SCAN_POINTS:
+            emit({'t': 'issue', 'msg': '扫描被拒绝：点数 %d 超过上限 %d（步长太小或范围太大）'
+                                       % (n, MAX_SCAN_POINTS)})
             return
         wls = [round(start + i * step, 6) for i in range(n)]
         if c['reverse']:
@@ -4467,15 +4635,29 @@ class Worker:
                                            '  给的是：%s\n  只允许：%s'
                       % (rp, snap_abs)})
                 return
+            # ★ 2026-10-24（P0）：只认本程序的**主数据文件**。以前只校验目录，
+            #   同目录下的 monitor_/wlcal_/hgcheck_ 以及 *_bins.csv 都能被续写 ——
+            #   一次手误就把光谱行追加进基线或 1024 列矩阵里。
+            _pn = sp_paths.parse_name(rp)
+            if (not _pn or _pn.get('kind') != 'spectrum' or _pn.get('part')
+                    or not rp.lower().endswith('.csv')):
+                emit({'t': 'issue', 'msg': '续扫被拒绝：不是本程序的主数据文件\n'
+                                           '  给的是：%s\n'
+                                           '  只允许 spectrum_*.csv（不含 _bins/_excel/'
+                                           '_done 等派生件）' % os.path.basename(rp)})
+                return
             try:
                 hdr_txt = []
                 rows_txt = []
+                hdr_line = ''
                 with open(rp, 'r', encoding='utf-8') as f:
                     for line in f:
                         if line.startswith('#'):
                             hdr_txt.append(line)
                             continue
                         if line.startswith('wavelength'):
+                            if not hdr_line:
+                                hdr_line = line.rstrip('\r\n')
                             continue
                         p = line.split(',')
                         if len(p) >= 2:
@@ -4489,6 +4671,18 @@ class Worker:
                                                  line.rstrip('\n')))
                             except ValueError:
                                 continue
+                # ★ 2026-10-24（P0）：列结构必须与**当前写入格式**一致。
+                #   旧版/手工文件的列数不同，追加 9 列会把整份文件弄成参差行
+                #   （下游按列取值时会静默错位）。
+                _EXPECT_HDR = ('wavelength_nm,cps,cps_bg_sub,total_counts,'
+                               'peak_bin,peak_bin_idx,nrec,elapsed_s,cps_sigma')
+                if (hdr_line or '').strip() != _EXPECT_HDR:
+                    emit({'t': 'issue',
+                          'msg': '续扫被拒绝：表头与当前版本不一致（列会错位）\n'
+                                 '  文件表头：%s\n  当前格式：%s\n'
+                                 '  旧版文件请改为新建扫描。'
+                                 % ((hdr_line or '（没有表头）'), _EXPECT_HDR)})
+                    return
                 done = dict(rows_txt)
 
                 # ★ 2026-10-08 ②：表头参数校验。把续扫文件里的测量条件与本次
@@ -4510,6 +4704,23 @@ class Worker:
                         emit({'t': 'issue',
                               'msg': '续扫被拒绝：步长不一致（文件 %.4f nm / 本次 %.4f nm）'
                                      '——波长栅格不同，接起来会错位' % (h_step, step)})
+                        return
+                    # ★ 2026-10-24（P0）：起止波长也要一致 —— 否则会往另一个波段的
+                    #   文件里追加本段数据（文件头说 A 段、内容混进 B 段，下游无法分辨）。
+                    try:
+                        h_start = float(hdr.get('start', 'nan'))
+                        h_stop = float(hdr.get('stop', 'nan'))
+                    except ValueError:
+                        h_start = h_stop = float('nan')
+                    _tol = max(abs(step), 1e-6)
+                    if ((h_start == h_start and abs(h_start - start) > _tol)
+                            or (h_stop == h_stop and abs(h_stop - stop) > _tol)):
+                        emit({'t': 'issue',
+                              'msg': '续扫被拒绝：起止波长不一致\n'
+                                     '  文件：%.4f ~ %.4f nm（step %.4f）\n'
+                                     '  本次：%.4f ~ %.4f nm（step %.4f）\n'
+                                     '  请改用同一参数范围续扫，或新建。'
+                                     % (h_start, h_stop, h_step, start, stop, step)})
                         return
                     try:
                         h_nrec = int(float(hdr.get('nrec', '0')))
@@ -4739,7 +4950,7 @@ class Worker:
                     time.sleep(self._settle_wait(c))
                     t_b = time.time()
 
-                    tot = self.read_records(nrec)
+                    tot = self.read_records(nrec, term0)
                     t_c = time.time()
                     if tot is None:
                         fail_pts += 1
@@ -5035,13 +5246,36 @@ class Worker:
             except (TypeError, ValueError):
                 emit({'t': 'issue', 'msg': '波长参数无法识别：%r（写 cur 或数字）' % (wl_req,)})
                 return
+            # ★ 2026-10-24（P0）：波长走统一量程校验（以前只转 float 就下发）。
+            _ok_w, _v_w, _msg_w = sp_optics.wl_validate(wl_set)
+            if not _ok_w:
+                emit({'t': 'issue', 'msg': '时间扫描被拒绝：%s' % _msg_w})
+                return
+            wl_set = _v_w
         n_want = int(c['n'])
         dur_want = float(c['dur'])
         if n_want <= 0 and dur_want <= 0:
             emit({'t': 'issue', 'msg': '时间扫描必须给停止条件：n>0（按点数）或 dur>0（按时长），'
                                        '两个都不给会无限跑 → 已拒绝'})
             return
+        # ★ 2026-10-24（P0）：点数/时长/nrec 都有上限 —— 这三个量以前无限，
+        #   而 rows 是**全内存**累积的（32 位进程 + 过夜任务，很容易撑爆）。
+        if n_want > MAX_SCAN_POINTS:
+            emit({'t': 'issue', 'msg': '时间扫描被拒绝：n=%d 超过上限 %d'
+                                       % (n_want, MAX_SCAN_POINTS)})
+            return
+        if dur_want > 7 * 86400:
+            emit({'t': 'issue', 'msg': '时间扫描被拒绝：dur=%g s 超过上限 7 天'
+                                       % dur_want})
+            return
+        if dur_want != dur_want:
+            emit({'t': 'issue', 'msg': '时间扫描被拒绝：dur 不是有效数字'})
+            return
         nrec = max(1, int(c['nrec']))
+        if nrec > MAX_NREC:
+            emit({'t': 'issue', 'msg': '时间扫描被拒绝：nrec=%d 超过上限 %d'
+                                       % (nrec, MAX_NREC)})
+            return
         interval = max(0.0, float(c['interval']))
 
         if not (self.gpib_ok and self.sham_ok):
@@ -5255,7 +5489,7 @@ class Worker:
                             break
                         t_start += time.time() - el_wall
 
-                    got = self.read_records(nrec)
+                    got = self.read_records(nrec, term0)
                     if got is None:
                         fail_pts += 1
                         consec_fail += 1
@@ -5395,8 +5629,12 @@ class Worker:
         log_to_file('时间扫描 %.2f nm：%d 点，均值 %.0f cps（CV %.2f%%），漂移 %+.2f%%，用时 %.1f 分钟'
                     % (wl_act, nn, mean, cv, drift_pct, el / 60.0))
 
-    def read_records(self, nrec):
+    def read_records(self, nrec, term0=None):
         """采 nrec 条记录并累加。返回 (累加后的 1024 bin 列表, 实际成功条数)；全失败返回 None。
+
+        ★ 2026-10-24（P0）：整段采集独占 io_lock。nrec 大时"终止"以前要等
+          全部记录采完才生效（可能几分钟，期间 GPIB 全被堵住）。现在每采一条
+          检查一次终止 —— **只认终止、不认中止**：中止的定义就是"当前点采完停"。
 
         ★ 2026-10-20：与 read_once 同 —— 采集时序按**触发方式**分支。
           模式 B（内部自触发）：CLRS → SSCN → AUX1 +5 → 等 → AUX1 −5（下降沿）→ 等窗口 → PAUS
@@ -5426,6 +5664,9 @@ class Worker:
             _t.append(time.time())          # _t[1] = 准备（CLRS+SSCN）完结
             try:
                 for k in range(nrec):
+                    # ★ 2026-10-24（P0）：只认终止（立即停）；中止按定义要等当前点采完。
+                    if term0 is not None and self.terminated(term0):
+                        break
                     if _tg == 'A':
                         # 外部触发：只等边沿，不碰 AUX1（免得抢线）
                         sc = self._wait_records(k + 1, extra=EXT_TRIG_WAIT_S)
@@ -5590,13 +5831,26 @@ class Worker:
             try:
                 with self.io_lock:
                     self.wr('PAUS')
-                    self.wr('AUX2 0')
+                    wrote0 = self.wr('AUX2 0')
                     time.sleep(1.2)
                     v = self.qy('AUX2?')
                     self.wr('AUX1 %g' % AUX1_REST)
                     self.wr('*CLS')
                     self.wr('CLRS')
-                emit({'t': 'log', 'msg': '高压已归零（读回 %s）' % v})
+                # ★ 2026-10-24（P0）：归零也要**确认**。写失败或读不回时，
+                #   以前仍打「高压已归零」，停止脚本随之宣称已归零 ——
+                #   而 PMT 可能还挂在 1250 V。说不清就明确说"无法确认"。
+                try:
+                    _zero = bool(wrote0) and v is not None and abs(float(v)) <= 0.05
+                except (TypeError, ValueError):
+                    _zero = False
+                if _zero:
+                    emit({'t': 'log', 'msg': '高压已归零（读回 %s）' % v})
+                else:
+                    emit({'t': 'issue',
+                          'msg': '★ 高压是否归零无法确认：写%s，回读 %r —— '
+                                 '请人工确认面板高压表（Local 模式程序本来就关不掉）'
+                                 % ('成功' if wrote0 else '失败', v)})
             except Exception as e:
                 emit({'t': 'log', 'msg': '收尾异常 %r' % e})
         if self.sham_ok or self.cif is not None:
