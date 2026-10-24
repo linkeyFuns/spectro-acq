@@ -1,10 +1,23 @@
-1.19.1-rc39
+1.19.1-rc40
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.19.1-rc40（2026-10-24 · P3 出图修正 / 仓库卫生 / 会话 token）
+  · plot_spectrum `--latest` 改按 mtime 选最新（以前按文件名字典序，会选到
+    起始波长更大的旧文件）。
+  · 出图标签去掉 `$...$` mathtext：含数学定界符的整串文本会交给数学字体，
+    中文不在其中 ⇒ 图上缺字。改用 Unicode ±/σ/λ，走中文回退，0 警告。
+  · 子进程输出统一 UTF-8 解码（GBK 控制台不再刷 UnicodeDecodeError）。
+  · .gitignore 忽略 _tmp_merge 的检查输出/截图/一次性脚本、.qoder-credits、
+    gui_prefs、根目录 *_summary（git status 从 100+ 条噪声降到 20 条）。
+  · daemon 会话 token（**opt-in**）：启动写 .spectro_session.json；GUI/客户端/
+    停止脚本先发 `auth:<token>`；默认不强制，设 SPECTRO_REQUIRE_TOKEN=1 才强制
+    （旧脚本不带 token 仍可用）。
+  · 测试：干跑 57 → 58 组（[59] 认证握手/默认不强制/凭据读取）；
+    出图新增 --latest mtime 与"无缺字形"断言。
 1.19.1-rc39（2026-10-24 · P2 稳定性与性能：界面不冻结 / 监测不越跑越卡）
   · 界面发送加 2 s 写超时（SO_SNDTIMEO，只影响 send，不影响接收线程的阻塞读）；
     连接/拉起服务的 30 s 等待期间泵 Tk 事件循环，不再整窗白屏；连接重入保护。
