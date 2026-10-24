@@ -1395,15 +1395,19 @@ def main():
         and app.lbl_sub.cget('fg') == _us6k.C_IDLE
         and app.lbl_wl.cget('fg') == _us6k.C_IDLE,
         '读数区整行退场（断开时置灰，不冒充有效读数）')
-    chk(app.scan_active is False and str(app.btn_scan.cget('state')) == 'normal',
-        '正在"扫描中"的界面被复位（否则点「终止」也没有真任务可终止）')
+    # ★ rc44：服务断了 ⇒ 扫描键必须**置灰**（按设备能力启用：没有仪器就没有扫描）。
+    #   复位语义不变：scan_active 仍要清，否则下次连上还会显示"扫描中"。
+    chk(app.scan_active is False and str(app.btn_scan.cget('state')) == 'disabled',
+        '正在"扫描中"的界面被复位；服务已断 ⇒ 扫描键置灰'
+        '（否则点「终止」也没有真任务可终止）')
 
     # 6l) cmd_end 兜底：后端提前 return（不发 *_done）时界面不能永远停在"扫描中"
     app.scan_active = True
     app._scan_busy(True)
     app._handle({'t': 'cmd_end', 'cmd': 'scan:start=400,stop=410,step=1'})
-    chk(app.scan_active is False and str(app.btn_scan.cget('state')) == 'normal',
-        '后端命令已结束却没有 *_done → 界面从「扫描中」复位')
+    chk(app.scan_active is False and str(app.btn_scan.cget('state')) == 'disabled',
+        '后端命令已结束却没有 *_done → 界面从「扫描中」复位'
+        '（服务仍断着，键保持置灰）')
     # 正常结束（scan_done 先到）时，随后的 cmd_end 不该把它再改一遍
     app._handle({'t': 'scan_done', 'file': 'y.csv', 'points': 3, 'fail': 0, 'skip': 0,
                  'elapsed_s': 1.0, 'wl_nm': 410.0, 'peak_nm': 405.0, 'peak_cps': 100.0,
@@ -1429,10 +1433,20 @@ def main():
     #    漏了"预检 / 监测 / 暗本底 / 标定"⇒ 冲突命令只会排到后端队尾（单线程串行），
     #    界面状态却已被改写。这里把判据与各入口**真跑一遍**。
     print('\n7) 仪器占用互斥：统一门禁（波长 / 时间 / 预检 / 监测 / 辅助任务）…')
-    # 6) 段把界面切成了"断开"，先恢复成"已连接"，否则门禁以外的东西会先拦下来
+    # 6) 段把界面切成了"断开"，先恢复成"已连接"，否则门禁以外的东西会先拦下来。
+    # ★ rc44：这里测的是**占用互斥**，不是连接能力 —— 必须把两台设备都标成在线，
+    #   否则 _need_both/_need_sr430 会先把按钮灰掉，测不到忙态那套逻辑。
     app._sock_lost = False
     app.sock = _StubSock()
     app._send_warned = False
+    app._set_link_state(True)
+    app._stat_sr430 = True
+    app._stat_sham = True
+    app._stat_connecting = False
+    app._stat_connect_stage = None
+    app._stat_sr430_err = None
+    app._stat_sham_err = ''
+    app._busy_ui_state = None
     app.var_start.set('400'); app.var_stop.set('410'); app.var_step.set('1')
     app.var_nrec.set('1'); app.var_bwth.set('-1'); app.var_bg.set('fixed')
     app.var_gr.set('2')                     # 与 400~410 nm 的"自动匹配"无关，仅避免弹窗
@@ -3310,7 +3324,124 @@ def main():
           and str(app.chk_instr.cget('state')) == 'normal',
           '仪器忙 → 开关置灰；空闲恢复（%s）' % _state14)
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok
+    # ---- 15) rc44：按设备能力启用 + 「重试缺失」+ 连接阶段 ----
+    #    真机不在时最容易错的事：把"服务在"当成"仪器在"，按钮全亮；
+    #    或反过来缺一台就把整套功能锁死。这里逐个能力组合去看**真控件** state。
+    print('\n15) rc44：按设备能力启用（双设备 / 仅 SR430 / 仅单色仪 / 连接中）…')
+    _p3_ok = True
+
+    def chk15(good, what):
+        nonlocal _p3_ok
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _p3_ok &= good
+
+    def _set_conn(sr430, sham, connecting=False, stage=None):
+        app._set_link_state(True)
+        app._handle({'t': 'status', 'sr430': sr430, 'sham': sham, 'hv': None,
+                     'connecting': connecting, 'connect_stage': stage,
+                     'hv_at_disconnect': None, 'disconnected': False,
+                     'sham_err': '', 'sr430_err': None})
+        app._busy_ui_state = None
+        app._apply_busy_ui()
+
+    def _st15(w):
+        return str(w.cget('state'))
+
+    # ① 服务在、两台都没连（开关 OFF）
+    _set_conn(False, False)
+    chk15(all(_st15(w) == 'disabled' for w in
+              (app.btn_once, app.btn_scan, app.btn_tscan, app.btn_precheck,
+               app.btn_darkbase, app.btn_darkscan, app.btn_mon, app.btn_optics,
+               app.btn_wlcal, app.btn_hgcheck, app.btn_sys, app.btn_setup)),
+          '两台都未连接 → 计数/扫描/预检/暗/监测/光学/标定/检查/标准配置 全部置灰')
+    chk15(_st15(app.btn_retry) == 'disabled' and _st15(app.chk_instr) == 'normal',
+          '两台都未连接 → 「重试缺失」不亮（该用开关）；开关仍可点（用来连接）')
+
+    # ② 仅 SR430：计数链可用，带单色仪的一律置灰
+    _set_conn(True, False)
+    chk15(all(_st15(w) == 'normal' for w in
+              (app.btn_once, app.btn_mon, app.btn_darkbase, app.btn_precheck,
+               app.btn_health_all, app.btn_check, app.btn_chain,
+               app.btn_sr_read, app.btn_sr_apply)),
+          '仅 SR430 → 单次/监测/暗本底/预检/健康检查/SR430 参数 可用')
+    chk15(all(_st15(w) == 'disabled' for w in
+              (app.btn_scan, app.btn_tscan, app.btn_wlcal, app.btn_optics,
+               app.btn_hgcheck, app.btn_sys)),
+          '仅 SR430 → 波长/时间扫描、标定、光学、汞氩检查、系统测试 置灰')
+    chk15(_st15(app.btn_retry) == 'normal'
+          and u'部分连接' in app.lbl_instr_state.cget('text'),
+          '仅 SR430 → 「重试缺失」可点；状态行写"部分连接"（%s）'
+          % app.lbl_instr_state.cget('text'))
+    _sent15 = []
+    _old15 = app.send
+    app.send = _sent15.append
+    try:
+        app._on_retry_missing()
+    finally:
+        app.send = _old15
+    chk15(_sent15 == ['connect:mono'],
+          '仅 SR430 点「重试缺失」→ 只发 connect:mono（%r）' % (_sent15,))
+
+    # ③ 仅单色仪：光学可用，计数链全灰
+    _set_conn(False, True)
+    chk15(_st15(app.btn_optics) == 'normal',
+          '仅单色仪 → 「应用光学参数」可用')
+    chk15(all(_st15(w) == 'disabled' for w in
+              (app.btn_once, app.btn_scan, app.btn_tscan, app.btn_precheck,
+               app.btn_darkbase, app.btn_darkscan, app.btn_mon,
+               app.btn_wlcal, app.btn_hgcheck, app.btn_sr_read)),
+          '仅单色仪 → 计数类（单次/扫描/预检/暗/监测/标定/汞氩/SR430 参数）置灰')
+    _sent15 = []
+    app.send = _sent15.append
+    try:
+        app._on_retry_missing()
+    finally:
+        app.send = _old15
+    chk15(_sent15 == ['connect:sr430'],
+          '仅单色仪点「重试缺失」→ 只发 connect:sr430（%r）' % (_sent15,))
+
+    # ④ 双设备在线：全开，「重试缺失」退场
+    _set_conn(True, True)
+    chk15(all(_st15(w) == 'normal' for w in
+              (app.btn_once, app.btn_scan, app.btn_tscan, app.btn_wlcal,
+               app.btn_optics, app.btn_hgcheck, app.btn_sys)),
+          '双设备在线 → 扫描/标定/光学/检查 全部可用')
+    chk15(_st15(app.btn_retry) == 'disabled'
+          and u'已连接' in app.lbl_instr_state.cget('text'),
+          '双设备在线 → 「重试缺失」置灰、状态行写"已连接"')
+
+    # ⑤ 连接中：所有仪器动作（含开关）置灰，状态行说在等哪台
+    _set_conn(False, False, connecting=True, stage='mono')
+    chk15(all(_st15(w) == 'disabled' for w in
+              (app.btn_once, app.btn_scan, app.btn_optics, app.btn_retry)),
+          '连接中 → 仪器动作全部置灰（含「重试缺失」）')
+    chk15(_st15(app.chk_instr) == 'disabled',
+          '连接中 → 开关也置灰（SDK 阻塞，不能半路关）')
+    chk15(u'连接中' in app.lbl_instr_state.cget('text')
+          and u'单色仪' in app.lbl_instr_state.cget('text'),
+          '连接中（stage=mono）→ 状态行指明在等单色仪（%s）'
+          % app.lbl_instr_state.cget('text'))
+
+    # ⑥ 失败原因分别点名（不能只写"未连接"——人得知道查哪根线）
+    _set_conn(True, False)
+    app._handle({'t': 'status', 'sr430': True, 'sham': False, 'hv': None,
+                 'connecting': False, 'connect_stage': None,
+                 'hv_at_disconnect': None, 'disconnected': False,
+                 'sham_err': 'timeout', 'sr430_err': None})
+    chk15(u'部分连接' in app.lbl_instr_state.cget('text')
+          and u'USB 假死' in app.lbl_instr_state.cget('text'),
+          '部分连接 + sham_err=timeout → 状态行点名"USB 假死"（%s）'
+          % app.lbl_instr_state.cget('text'))
+    _set_conn(False, False)
+    app._handle({'t': 'status', 'sr430': False, 'sham': False, 'hv': None,
+                 'connecting': False, 'connect_stage': None,
+                 'hv_at_disconnect': None, 'disconnected': False,
+                 'sham_err': 'no_device', 'sr430_err': 'no_response'})
+    _txt15 = app.lbl_instr_state.cget('text')
+    chk15(u'无响应' in _txt15 and u'未枚举到设备' in _txt15,
+          '两台都未连 → 分别给出 SR430 / 单色仪的失败原因（%s）' % _txt15)
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

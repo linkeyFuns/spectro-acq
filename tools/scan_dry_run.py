@@ -3192,19 +3192,20 @@ def main():
             # ★ 2026-10-24（T6）：28 = + `wl:state`（顶栏「当前 nm」轮询源）
             #   这个数字**故意写死**：加命令就要改这里 —— 它钉的是"新命令有没有
             #   真的登记进 COMMANDS"，忘登记的话后端收不到、界面按钮点了没反应。
-            # ★ 2026-10-24（P1）：31 = + `instr:on` / `disconnect` / `instr:off`
-            #   （仪器连接开关；connect 是原有命令）
+            # ★ 2026-10-24（rc44）：33 = + `connect:sr430` / `connect:mono`（只重试缺失设备）
             check('26a 命令可枚举（%d 条，含新增 help / mode / hgcheck / accept / '
-                  'wl:state / instr:on / disconnect / instr:off）'
+                  'wl:state / instr:on / disconnect / instr:off / connect:*）'
                   % len(_cmds26),
-                  len(_cmds26) == 31 and any(n == 'help' for n, _f in _cmds26)
+                  len(_cmds26) == 33 and any(n == 'help' for n, _f in _cmds26)
                   and any(n == 'mode' for n, _f in _cmds26)
                   and any(n == 'hgcheck' for n, _f in _cmds26)
                   and any(n == 'accept' for n, _f in _cmds26)
                   and any(n == 'wl:state' for n, _f in _cmds26)
                   and any(n == 'instr:on' for n, _f in _cmds26)
                   and any(n == 'disconnect' for n, _f in _cmds26)
-                  and any(n == 'instr:off' for n, _f in _cmds26),
+                  and any(n == 'instr:off' for n, _f in _cmds26)
+                  and any(n == 'connect:sr430' for n, _f in _cmds26)
+                  and any(n == 'connect:mono' for n, _f in _cmds26),
                   str(len(_cmds26)))
             check('26b 名字不重复（匹配取首个命中，重名会让后面的永远不生效）',
                   len(set(n for n, _f in _cmds26)) == len(_cmds26),
@@ -3961,7 +3962,8 @@ def main():
             check('33h 心跳不再只在**单色仪**连上后才启动'
                   '（原来 SR430 单独连上时心跳根本不跑）',
                   'if self.gpib_ok or self.sham_ok:' in _src33h
-                  and 'start_keepalive()' in _src33h.split('def do_connect')[1][:2500])
+                  and 'start_keepalive()' in _src33h.split('def do_connect')[1]
+                  .split('def do_disconnect')[0])
             # ⚠ 这条要钉死 `self.qy('*IDN?', timeout=10)` 这个**整体**：
             #   只分别查 "'*IDN?'" 和 "timeout=10" 会假绿 —— 旧代码里这两样各自都有
             #   （open_gpib 问过 *IDN?、probe 里有 communicate(timeout=10)），拼一起才是探活。
@@ -4140,12 +4142,16 @@ def main():
                                               u'说明与维护', u'光路监测'))
                   and '_switch_stage' in _g34 and 'STAGE_RAIL_W' in _g34
                   and 'tab_mon' in _g34)
-            check('34k 有「工作模式」页；Local 时高压按钮置灰（不给按不动的假按钮）',
+            check('34k 有「工作模式」页；Local 或 SR430 不在时高压按钮置灰'
+                  '（不给按不动的假按钮）',
                   # ★ 2026-10-20：置灰不再直接 configure（会被"仪器忙"刷新刷回去），
                   #   改成 gate 判据 + _reg_busy_btn 叠加 ⇒ 断言跟着换成新机制。
+                  # ★ rc44：_hv_gate = Local 判据 OR 缺 SR430（两个条件叠加）。
                   'tab_mode' in _g34 and '_sync_hv_mode' in _g34
                   and 'def _hv_buttons_gated' in _g34
-                  and 'gate=self._hv_buttons_gated' in _g34)
+                  and 'def _hv_gate' in _g34
+                  and 'self._hv_buttons_gated() or self._need_sr430()' in _g34
+                  and 'gate=self._hv_gate' in _g34)
 
             # ---------- 用例 35：控制按钮 / 状态显示 / 顺序逻辑的互斥门禁（2026-10-09）----------
             # 背景（fun："检查各控制按钮、状态显示是否正常可用，顺序逻辑有无漏洞"）：
@@ -4987,8 +4993,9 @@ def main():
     _dh41 = _g41[_i41s:_i41e]
     check('41h do_hv 先查"仪器忙"（扫描中途点归零不再出无增益假数据）',
           '_instr_busy' in _dh41, _dh41[:160])
-    check('41h 高压键登记进置灰名单（gate 让 Local 置灰不被刷掉）',
-          'self._reg_busy_btn(_b, gate=self._hv_buttons_gated)' in _g41)
+    check('41h 高压键登记进置灰名单（Local 或 SR430 不在都灰，不被刷新刷掉）',
+          'self._reg_busy_btn(_b, gate=self._hv_gate)' in _g41
+          and 'self._hv_buttons_gated() or self._need_sr430()' in _g41)
 
     # --- 41i 界面不再自己写高压阈值 / 活时间不再恒按 BWTH=16 算 ---
     # ★ 2026-10-21：界面判据已从 sp_gui.py 搬进 sp_uistate.py（显示口径收敛），
@@ -5968,9 +5975,11 @@ def main():
           _acc54 and _acc54['verdict'].startswith(u'可以开工')
           and _acc54['n_bad'] == 0, repr(_acc54 and _acc54['verdict']))
     _ids54 = [x['id'] for x in (_acc54 or {}).get('items', [])]
-    check('54a 七个核对项一个不少（detector 也走无条件输出，不做静默通过）',
-          _ids54 == ['accept.range', 'accept.detector', 'accept.step',
-                     'accept.level', 'accept.bg', 'accept.mode', 'accept.cal'],
+    check('54a 八个核对项一个不少（connection/detector 也走无条件输出，'
+          '不做静默通过）',
+          _ids54 == ['accept.conn', 'accept.range', 'accept.detector',
+                     'accept.step', 'accept.level', 'accept.bg',
+                     'accept.mode', 'accept.cal'],
           repr(_ids54))
     check('54a 每项都带层/来源/维度（渲染表按这三个字段归组）',
           all(x.get('layer') == 'acceptance' and x.get('source') == 'accept'
@@ -6541,6 +6550,9 @@ def main():
     _w60b = make_worker(FakeInstrument(), tmp)
     _w60b.send_status = lambda: None
     _w60b.start_keepalive = lambda: None
+    # ★ rc44：make_worker 默认两台都标在线；这里要测"真的去连"，先清干净
+    _w60b.gpib_ok, _w60b.g = False, None
+    _w60b.sham_ok, _w60b.cif = False, None
     _seen60b = []
     _w60b.open_gpib = lambda: (_seen60b.append(_w60b.connecting), True)[1]
     _w60b.open_shamrock = lambda: (_seen60b.append(_w60b.connecting), True)[1]
@@ -6662,6 +6674,162 @@ def main():
     check('60h 连接进行中拒绝断开',
           any(u'正在连接' in e.get('msg', '') for e in _ev60h))
     _w60h.connecting = False
+
+    # ================================================================
+    # 用例 61（2026-10-24 rc43）：单色仪连接——没设备快速失败 vs 挂起才等 120s
+    # ================================================================
+    print('[61] 单色仪连接：no_device 快速失败 / timeout 保留 120s 自愈')
+
+    # 61a 预检 no_device → 快速失败（不重试/不软复位/不等待）
+    _w61 = make_worker(FakeInstrument(), tmp)
+    _w61.close_shamrock = lambda: None
+    _w61.ftdi_busy = lambda: {'ok': False, 'err': 'no_device'}
+    _calls61 = []
+    _w61.ftdi_kick = lambda *a, **k: _calls61.append('kick') or {'ok': True}
+    _w61.probe_shamrock = lambda *a, **k: (
+        _calls61.append('probe') or {'ok': False, 'err': 'no_device'})
+    _w61.abort_wait = lambda s: _calls61.append(('wait', s))
+    _ev61 = []
+    sp_worker.emit = _ev61.append
+    _ok61 = _w61.open_shamrock_attempts()
+    check('61a 预检 no_device → 快速失败（不重试/不软复位/不等待）',
+          _ok61 is False and _w61.sham_err == 'no_device'
+          and _calls61 == []
+          and any(u'未枚举到设备' in e.get('msg', '') for e in _ev61),
+          'calls=%r err=%s' % (_calls61, _w61.sham_err))
+
+    # 61b 探测中途 no_device → 立即停（不进入 120s）
+    _w61b = make_worker(FakeInstrument(), tmp)
+    _w61b.close_shamrock = lambda: None
+    _w61b.ftdi_busy = lambda: {'ok': True, 'busy': False}
+    _w61b.ftdi_kick = lambda *a, **k: {'ok': True}
+    _w61b.probe_shamrock = lambda *a, **k: {'ok': False, 'err': 'no_device'}
+    _waits61b = []
+    _w61b.abort_wait = lambda s: _waits61b.append(s)
+    _ev61b = []
+    sp_worker.emit = _ev61b.append
+    _ok61b = _w61b.open_shamrock_attempts()
+    check('61b 探测中途 no_device → 立即停（不白等 120 秒）',
+          _ok61b is False and _w61b.sham_err == 'no_device' and _waits61b == [],
+          'waits=%r err=%s' % (_waits61b, _w61b.sham_err))
+
+    # 61c 设备挂起（D2XX 能看到）→ 保留 120s 自愈；第二次探测成功
+    _w61c = make_worker(FakeInstrument(), tmp)
+    _w61c.close_shamrock = lambda: None
+    _w61c.ftdi_busy = lambda: {'ok': True, 'busy': False}
+    _w61c.ftdi_kick = lambda *a, **k: {'ok': True}
+    _probes61c = [{'ok': False, 'err': 'timeout'}, {'ok': True}]
+    _w61c.probe_shamrock = lambda *a, **k: _probes61c.pop(0)
+    _waits61c = []
+    _w61c.abort_wait = lambda s: _waits61c.append(s)
+    _w61c._open_shamrock_handle = lambda: True
+    _ev61c = []
+    sp_worker.emit = _ev61c.append
+    _ok61c = _w61c.open_shamrock_attempts()
+    check('61c 设备挂起 → 仍安静等 120 秒后重试成功',
+          _ok61c is True and _waits61c == [120] and _w61c.sham_err is None,
+          'waits=%r err=%r' % (_waits61c, _w61c.sham_err))
+
+    # 61d 挂起到底 → 3 次探测、等 120+10 秒、报 timeout（原有自愈流程不变）
+    _w61d = make_worker(FakeInstrument(), tmp)
+    _w61d.close_shamrock = lambda: None
+    _w61d.ftdi_busy = lambda: {'ok': True, 'busy': False}
+    _w61d.ftdi_kick = lambda *a, **k: {'ok': True}
+    _n61d = [0]
+
+    def _probe61d(*a, **k):
+        _n61d[0] += 1
+        return {'ok': False, 'err': 'timeout'}
+
+    _w61d.probe_shamrock = _probe61d
+    _waits61d = []
+    _w61d.abort_wait = lambda s: _waits61d.append(s)
+    _ev61d = []
+    sp_worker.emit = _ev61d.append
+    _ok61d = _w61d.open_shamrock_attempts()
+    check('61d 挂起到底 → 3 次探测、等 120+10 秒、报 timeout',
+          _ok61d is False and _w61d.sham_err == 'timeout'
+          and _n61d[0] == 3 and _waits61d == [120, 10],
+          'probes=%d waits=%r err=%s' % (_n61d[0], _waits61d, _w61d.sham_err))
+
+    # 61e 永久错误（DLL / SDK init / 输出异常）→ 同样快速失败
+    for _err61, _code61 in (('dll: not found', 'dll'),
+                            ('init rc=20201', 'init'),
+                            ('bad_output', 'bad_output')):
+        _w61e = make_worker(FakeInstrument(), tmp)
+        _w61e.close_shamrock = lambda: None
+        _w61e.ftdi_busy = lambda: {'ok': True, 'busy': False}
+        _w61e.ftdi_kick = lambda *a, **k: {'ok': True}
+        _w61e.probe_shamrock = lambda e=_err61, *a, **k: {'ok': False, 'err': e}
+        _waits61e = []
+        _w61e.abort_wait = lambda s: _waits61e.append(s)
+        sp_worker.emit = lambda obj: None
+        _ok61e = _w61e.open_shamrock_attempts()
+        check('61e 永久错误 %s → 快速失败（不等待）' % _code61,
+              _ok61e is False and _w61e.sham_err == _code61 and _waits61e == [],
+              'err=%s waits=%r' % (_w61e.sham_err, _waits61e))
+
+    # ================================================================
+    # 用例 62（2026-10-24 rc44）：按设备重连 + SR430 原因码
+    # ================================================================
+    print('[62] 按设备重连（connect:sr430 / connect:mono）+ SR430 原因码')
+
+    _w62 = make_worker(FakeInstrument(), tmp)
+    _w62.send_status = lambda: None
+    _w62.start_keepalive = lambda: None
+    _calls62 = []
+    _w62.open_gpib = lambda: (_calls62.append('gpib'), True)[1]
+    _w62.open_shamrock = lambda: (_calls62.append('mono'), True)[1]
+    # ★ rc44：make_worker 默认两台都标在线；测"确实缺这台"要先清掉
+    _w62.gpib_ok, _w62.g = False, None
+    _w62.sham_ok, _w62.cif = False, None
+    _w62.do_connect(('sr430',))
+    check('62a 只重连 SR430 → 不碰单色仪',
+          _calls62 == ['gpib'] and _w62.connecting is False
+          and _w62.connect_stage is None, repr(_calls62))
+
+    _calls62 = []
+    _w62.gpib_ok, _w62.g = False, None
+    _w62.sham_ok, _w62.cif = False, None
+    _w62.do_connect(('mono',))
+    check('62b 只重连单色仪 → 不碰 SR430',
+          _calls62 == ['mono'] and _w62.connecting is False
+          and _w62.connect_stage is None, repr(_calls62))
+
+    # ★ rc44：已连着的设备不重复打开（否则 ibdev 多出一个句柄，旧的没人释放）
+    _calls62 = []
+    _w62.gpib_ok, _w62.g = True, object()
+    _w62.do_connect(('sr430',))
+    check('62b1 SR430 已连接 → 跳过，不再 ibdev（不多出句柄）',
+          _calls62 == [] and _w62.connect_stage is None, repr(_calls62))
+    _calls62 = []
+    _w62.gpib_ok, _w62.g = False, None
+    _w62.sham_ok, _w62.cif = True, object()
+    _w62.do_connect(('mono',))
+    check('62b2 单色仪已连接 → 跳过，不再重新初始化 SDK',
+          _calls62 == [] and _w62.connect_stage is None, repr(_calls62))
+    _w62.sham_ok, _w62.cif = False, None
+
+    _ev62 = []
+    sp_worker.emit = _ev62.append
+    _w62c = make_worker(FakeInstrument(), tmp)
+    _w62c.connecting = True
+    _w62c.connect_stage = 'mono'
+    _w62c.sr430_err = 'no_adapter'
+    _w62c.gpib_ok = False
+    _w62c.send_status()
+    _st62 = [e for e in _ev62 if e.get('t') == 'status'][-1]
+    check('62c status 带 connect_stage / sr430_err',
+          _st62.get('connect_stage') == 'mono'
+          and _st62.get('sr430_err') == 'no_adapter', str(_st62))
+
+    _f62 = FakeInstrument()
+    _w62d = make_worker(_f62, tmp)
+    _w62d.gpib_ok = True
+    sp_worker.emit = lambda obj: None
+    _w62d._mark_sr430_down(u'测试')
+    check('62d SR430 掉线 → sr430_err=lost', _w62d.sr430_err == 'lost',
+          str(_w62d.sr430_err))
 
     print()
     print('=' * 64)
