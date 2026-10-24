@@ -13,6 +13,7 @@
 用法: py32\\python.exe tools\\scan_dry_run.py
 """
 import atexit
+import datetime
 import io
 import json
 import os
@@ -38,6 +39,7 @@ import sp_optics  # noqa: E402  人工登记项（出口缝刻度 + 采集模式
 import sp_paths   # noqa: E402  命名规范/派生件白名单（用例 1/2/15/27 定位文件用）
 import sp_peaks   # noqa: E402  谱线指标（用例 57 NaN 网关）
 import wl_cal     # noqa: E402  波长标定表（用例 57 NaN 网关）
+import sp_curve   # noqa: E402  曲线几何/抽稀（用例 58）
 
 FAILS = []
 
@@ -6304,6 +6306,101 @@ def main():
           len(_hub57b.pending) == _dm57.MAX_PENDING
           and any(u'队列已满' in e.get('msg', '') for e in _ev57e),
           'pending=%d' % len(_hub57b.pending))
+
+    # ================================================================
+    # 用例 58（2026-10-24 P2）：监测门禁/竞态、SR430 关键参数、日志轮转、折线抽稀
+    # ================================================================
+    print('[58] P2 加固：监测门禁/竞态 + SR430 关键参数 + 日志轮转 + 折线抽稀')
+
+    # 58a 上一轮监测线程未退干净 → 不允许重开
+    _w58 = make_worker(FakeInstrument(), tmp)
+    _th58 = threading.Thread(target=lambda: time.sleep(0.6), daemon=True)
+    _th58.start()
+    _w58.mon['th'] = _th58
+    _ev58a = []
+    sp_worker.emit = _ev58a.append
+    _w58.mon_start()
+    check('58a 上一次监测线程还活着 → 拒绝重开监测',
+          _w58.mon['on'] is False
+          and any(u'仍在收尾' in e.get('msg', '') for e in _ev58a),
+          str([e.get('msg', '')[:40] for e in _ev58a][:2]))
+    _th58.join(2)
+
+    # 58b 监测中：诊断/配置类命令必须被门禁挡住
+    _f58b = FakeInstrument()
+    _w58b = make_worker(_f58b, tmp)
+    _w58b.mon['on'] = True
+    _ev58b = []
+    sp_worker.emit = _ev58b.append
+    _w58b.do_setup('sr430')
+    _w58b.do_sr430_set({'BWTH': 16})
+    _w58b.do_chain_check()
+    _w58b.do_aux1_test(secs=0.1)
+    check('58b 监测中 setup/sr430:set/chain/aux1test 全部被拒',
+          sum(1 for e in _ev58b if u'光路监测正在运行' in e.get('msg', '')) == 4,
+          str([e.get('msg', '')[:30] for e in _ev58b if e.get('t') == 'issue'][:4]))
+    check('58b 被拒后没有向 SR430 写任何字节', not _f58b.wr_log,
+          repr(_f58b.wr_log[:3]))
+
+    # 58c SR430 关键参数：只允许标准值 BREC=1 / RSCN=1 / BOFF=0
+    _f58c = FakeInstrument()
+    _w58c = make_worker(_f58c, tmp)
+    _ev58c = []
+    sp_worker.emit = _ev58c.append
+    for _k58, _v58 in (('BREC', 1024), ('RSCN', 2), ('BOFF', 5)):
+        _f58c.wr_log.clear()
+        _ev58c.clear()
+        _w58c.do_sr430_set({_k58: _v58})
+        check('58c %s=%s 非标准值 → 拒绝且不写' % (_k58, _v58),
+              any(u'只允许' in e.get('msg', '') for e in _ev58c)
+              and not any(c.startswith(_k58) for c in _f58c.wr_log),
+              repr(_f58c.wr_log[:3]))
+    _f58c.wr_log.clear()
+    _w58c.do_sr430_set({'BREC': 1})
+    check('58c BREC=1 标准值 → 真的写下去了',
+          'BREC 1' in _f58c.wr_log, repr(_f58c.wr_log[:4]))
+
+    # 58d 日志轮转 + prune 兼容 .1
+    _base58 = os.path.join(tmp, 'log58')
+    _oldmax58 = sp_log.LOG_MAX_BYTES
+    sp_log.LOG_MAX_BYTES = 200
+    try:
+        _when58 = datetime.date(2026, 10, 24)
+        for _i58 in range(10):
+            sp_log.write('t', 'x' * 50, base=_base58, when=_when58)
+        _p58 = sp_log.log_path('t', base=_base58, when=_when58)
+        check('58d 超过大小上限 → 生成 .1 轮转件',
+              os.path.isfile(_p58) and os.path.isfile(_p58 + '.1'))
+        _oldp58 = os.path.join(sp_log.log_dir(_base58), 't_20200101.log.1')
+        with io.open(_oldp58, 'w', encoding='utf-8') as f:
+            f.write(u'old\n')
+        _del58, _kept58 = sp_log.prune(base=_base58, keep_days=30,
+                                       today=_when58)
+        check('58d prune 能清掉过期的 .1 轮转件',
+              _del58 >= 1 and not os.path.exists(_oldp58),
+              'del=%d kept=%d' % (_del58, _kept58))
+    finally:
+        sp_log.LOG_MAX_BYTES = _oldmax58
+
+    # 58e 折线抽稀：有上限、保留首末点与峰值
+    _pts58 = [(float(i), float((i * 37) % 101)) for i in range(20000)]
+    _ds58 = sp_curve.decimate_minmax(_pts58, 4000)
+    _peak58 = max(_pts58, key=lambda p: p[1])
+    check('58e 抽稀后点数有上限', len(_ds58) <= 4002, 'n=%d' % len(_ds58))
+    check('58e 抽稀保留首末点与峰值',
+          _ds58[0] == _pts58[0] and _ds58[-1] == _pts58[-1]
+          and _peak58 in _ds58)
+
+    # 58f GPIB 原语自持锁（诊断路径不再与保活抢回包）
+    _src58f = (_insp.getsource(sp_worker.Worker.wr)
+               + _insp.getsource(sp_worker.Worker.qy))
+    check('58f wr/qy 都自持可重入锁',
+          _src58f.count('with self.io_lock') >= 2)
+
+    # 58g mon_stop 不再无条件关 CSV（回归守卫）
+    _src58g = _insp.getsource(sp_worker.Worker.mon_stop)
+    check('58g mon_stop 改为"线程结束后关文件"',
+          'is_alive()' in _src58g and '_csv_stop' in _src58g)
 
     print()
     print('=' * 64)

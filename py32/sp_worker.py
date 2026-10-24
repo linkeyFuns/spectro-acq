@@ -633,24 +633,29 @@ class Worker:
         return self.gpib_ok
 
     def wr(self, c):
-        return not (self.g.ibwrt(self.ud, c.encode(), len(c)) & 0x8000)
+        # ★ 2026-10-24（P2）：GPIB 原语自持**可重入**锁。以前只有 fv() 加锁，
+        #   诊断路径直接 qy/wr ⇒ 保活线程的 drain 可能把回复读走（回包错位）。
+        #   io_lock 是 RLock：read_records 等已持锁的路径再进一次不会死锁。
+        with self.io_lock:
+            return not (self.g.ibwrt(self.ud, c.encode(), len(c)) & 0x8000)
 
     def qy(self, c, timeout=None):
-        if timeout is not None:
-            self.g.ibtmo.argtypes = [ctypes.c_int, ctypes.c_int]
-            self.g.ibtmo(self.ud, timeout)
-        if not self.wr(c):
+        with self.io_lock:
+            if timeout is not None:
+                self.g.ibtmo.argtypes = [ctypes.c_int, ctypes.c_int]
+                self.g.ibtmo(self.ud, timeout)
+            if not self.wr(c):
+                if timeout is not None:
+                    self.g.ibtmo(self.ud, 11)
+                return None
+            b = ctypes.create_string_buffer(4096)
+            r = self.g.ibrd(self.ud, b, 4095)
             if timeout is not None:
                 self.g.ibtmo(self.ud, 11)
-            return None
-        b = ctypes.create_string_buffer(4096)
-        r = self.g.ibrd(self.ud, b, 4095)
-        if timeout is not None:
-            self.g.ibtmo(self.ud, 11)
-        if r & 0x8000:
-            return None
-        s = b.value.decode('latin1').strip()
-        return ','.join(s.split(',')[-2:]) if c.startswith('*IDN') else s
+            if r & 0x8000:
+                return None
+            s = b.value.decode('latin1').strip()
+            return ','.join(s.split(',')[-2:]) if c.startswith('*IDN') else s
 
     def fv(self, c):
         with self.io_lock:
@@ -1518,6 +1523,20 @@ class Worker:
         log_to_file('自检：%s' % ('全绿' if not issues else '%d 项告警' % len(issues)))
         self.send_status()
 
+    def _monitor_guard(self, what):
+        """监测独占 SR430 采样通道 → 需要采集/改配置的动作一律先拒。
+
+        ★ 2026-10-24（P2）：这条门禁以前只加在扫描/基线/标定上；诊断类
+          （链路自检 / AUX1 测试 / 标准配置 / SR430 写入）绕过了它，会在
+          监测线程采样中间插一条 CLRS/AUX1 ⇒ 监测 CSV 出现无增益假点，
+          而且无人报错。
+        """
+        if self.mon.get('on'):
+            emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再%s'
+                                       '（两者都要独占 SR430 的采样通道）' % what})
+            return True
+        return False
+
     def do_setup(self, part='all'):
         """写入标准配置。★ 2026-09-27 起支持**分档**，把 SR430 与单色仪解耦。
 
@@ -1529,6 +1548,8 @@ class Worker:
         因为 SR430 面板里那个按钮调的是全套 setup，顺手把狭缝/摆镜也动了。
         独立配置 SR430 时不该动光学机械。
         """
+        if self._monitor_guard(u'写入标准配置'):
+            return
         if part not in ('sr430', 'mono', 'all'):
             part = 'all'
         names = {'sr430': 'SR430', 'mono': '单色仪', 'all': 'SR430 + 单色仪'}
@@ -1669,6 +1690,8 @@ class Worker:
             · 排查建议指向**外部触发线 / TRSL 沿 / TRLV 电平**，
               而不是 AUX1→TRIGGER 那根 BNC 短线（那是模式 B 的事）。
         """
+        if self._monitor_guard(u'做触发链路自检'):
+            return
         emit({'t': 'log', 'msg': '=== 触发 / 计数链路自检（只读 + 若干次采集）==='})
         bad = 0
         trig_ok = False
@@ -2005,6 +2028,8 @@ class Worker:
         结束时**一定**回静止值 0 V —— 外部模式下 AUX1 必须留 0 V（见
         `SR430_触发机制与同步原理.md` §八 连线速查）。
         """
+        if self._monitor_guard(u'做 AUX1 电平测试'):
+            return
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接 —— 先「连接 / 重连」'})
             return
@@ -2146,6 +2171,8 @@ class Worker:
 
     def do_sr430_set(self, pairs):
         """逐项写入配置，每项写后立即读回核对（不核对=不知道有没有生效）"""
+        if self._monitor_guard(u'写 SR430 配置'):
+            return
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接，无法写入配置'})
             return
@@ -2174,6 +2201,16 @@ class Worker:
             if val < lo or val > hi:
                 emit({'t': 'issue', 'msg': '%s：%g 超出允许范围 %g~%g，已拒绝'
                                            % (cn, val, lo, hi)})
+                continue
+            # ★ 2026-10-24（P2）：这三个参数与 1024-bin 读取口径强绑定。
+            #   标准配置 = BREC=1 / RSCN=1 / BOFF=0（do_setup 与 do_check 同口径）。
+            #   写别的值后，sp_bins 仍按 1024 bin/1 条记录读 ⇒ 静默截断或错谱。
+            _strict = {'BREC': 1, 'RSCN': 1, 'BOFF': 0}
+            if k in _strict and val != _strict[k]:
+                emit({'t': 'issue',
+                      'msg': '%s 只允许 %d（1024-bin 读取口径固定，标准配置即 %d）'
+                             '—— 已拒绝写入 %g'
+                             % (cn, _strict[k], _strict[k], val)})
                 continue
             sval = ('%d' % val) if typ is int else ('%.6g' % val)
             with self.io_lock:
@@ -5785,6 +5822,13 @@ class Worker:
             emit({'t': 'log', 'msg': '监测已在运行'})
             emit({'t': 'mon', 'on': True})      # 幂等确认（GUI 在等它）
             return
+        # ★ 2026-10-24（P2）：上一轮监测线程还没退干净时不许重开 ——
+        #   否则新文件会替换 self.mon['csv']，老线程可能写进新文件。
+        if self.mon.get('th') and self.mon['th'].is_alive():
+            emit({'t': 'issue', 'msg': '上一次监测线程仍在收尾（数据文件还没关）'
+                                       ' → 请稍后再开始监测'})
+            emit({'t': 'mon', 'on': False})
+            return
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
             emit({'t': 'mon', 'on': False})
@@ -5866,13 +5910,32 @@ class Worker:
             emit({'t': 'mon', 'on': False})     # 幂等：后端本就没在监测
             return
         self.mon['on'] = False
-        if self.mon['th']:
-            self.mon['th'].join(timeout=15)
-        try:
-            if self.mon['csv']:
-                self.mon['csv'].close()
-        except Exception:
-            pass
+        _csv_stop = self.mon.get('csv')
+        _th_stop = self.mon.get('th')
+        if _th_stop:
+            _th_stop.join(timeout=15)
+        if _th_stop and _th_stop.is_alive():
+            # ★ 2026-10-24（P2）：线程可能正卡在一次 read_once（BINB 最长 ~10 s）。
+            #   以前这里照样 close()，线程下一次 write 在后台静默抛异常 ⇒
+            #   监测"看起来停了"但数据文件尾部缺失。现在交给它自己结束后再关。
+            emit({'t': 'issue',
+                  'msg': '监测线程仍在收尾（可能卡在一次读数）→ 数据文件由它自己关闭；'
+                         '在它结束前不能再次开始监测'})
+            def _close_later():
+                _th_stop.join(timeout=120)
+                try:
+                    if _csv_stop and not _csv_stop.closed:
+                        _csv_stop.close()
+                except Exception:
+                    pass
+            threading.Thread(target=_close_later, daemon=True).start()
+        else:
+            try:
+                if _csv_stop and not _csv_stop.closed:
+                    _csv_stop.close()
+            except Exception:
+                pass
+            self.mon['csv'] = None
         if self.gpib_ok:
             with self.io_lock:
                 self.wr('PAUS')
