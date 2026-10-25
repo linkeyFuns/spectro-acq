@@ -226,6 +226,8 @@ SEC_PAD_X = 8       # 框架内左右留白
 SEC_PAD_Y = 6       # 框架内上下留白
 ROW_GAP = 4         # 框架内两行之间
 BTN_W = 14          # 常规动作按钮宽（字符）
+PBAR_W = 120        # 底部进度条宽
+PBAR_H = 8          # 底部进度条高（细条：只表示进度，不抢视线）
 
 
 def _label_units(s):
@@ -401,6 +403,18 @@ def _fmt_dur(sec):
         return '%.0f 秒' % sec
     m = sec / 60.0
     return '%.1f 分钟' % m if m < 60 else '%.1f 小时' % (m / 60.0)
+
+
+def _fmt_clock(sec):
+    """秒 → 紧凑时钟（底栏「已用 / 剩」用）：1:05 / 1:02:03。
+
+    ★ 不用 `_fmt_dur`：底栏宽度按像素算，"1.2 分钟"比 "1:12" 长一倍，
+      而且要每秒刷新，单位反复变化会晃眼。
+    """
+    s = max(0, int(round(sec or 0)))
+    h, rem = divmod(s, 3600)
+    m, ss = divmod(rem, 60)
+    return ('%d:%02d:%02d' % (h, m, ss)) if h else ('%d:%02d' % (m, ss))
 
 
 def _hv_meta_text(m):
@@ -682,6 +696,22 @@ class App:
         self._bg_scan = None           # 扫描基线 dict（读盘，变化点刷新）
         self._status_region_state = None   # 该区渲染结果的差异缓存
         self._task_ctrl_state = None       # 底部运行中控制三按钮的差异缓存（S2）
+        # ★ rc55：底部进度计时（GUI 侧单调时钟）。
+        #   为什么不用后端 elapsed：scan 的 tick/progress 不带 el，只有每 25 点一条
+        #   日志；GUI 自己计时才能每秒刷新「已用 / 剩」，且暂停时长可扣除。
+        #   事实只有一处：_prog_t0 / _prog_paused_s；显示由 _prog_render 决定。
+        self._prog_t0 = None               # 本次任务起点（monotonic）；None=没在跑
+        self._prog_pause_t0 = None         # 本次暂停起点；None=没暂停
+        self._prog_paused_s = 0.0          # 已累计的暂停时长（不进"已用"）
+        self._prog_what = ''               # scan / tscan / darkbase …
+        self._prog_done = 0
+        self._prog_total = 0
+        self._prog_est_s = 0.0             # 启动时的总耗时估算；0=没有（按速率外推）
+        self._prog_last_s = -1             # 上次刷新的整秒（避免每 120ms 重写）
+        # ★ rc56：底部进度条改为自绘 Canvas（原生 ttk 在 Windows 上画绿色，
+        #   与"数据蓝"色彩系统冲突且改不动）。这两个是当前值，供重绘用。
+        self._bar_val = 0
+        self._bar_max = 1
         # P4 连接/仪器状态灯区（显示由 render_sr_state_region 决定）：
         self._link_on = None           # None=还没连过 / True=连着 / False=断开
         self._link_note = ''           # 断开原因（展示在连接灯上）
@@ -1100,8 +1130,9 @@ class App:
                       activebackground=C_PRIMARY_DOWN,
                       activeforeground=C_ON_PRIMARY)
         elif danger:
+            # 悬停不把浅红底刷成灰（rc56）：危险按钮的底色语义要稳定
             kw.update(bg=C_DANGER_BG, fg=C_BAD,
-                      activebackground=C_HOVER, activeforeground=C_BAD)
+                      activebackground=C_DANGER_BG, activeforeground=C_BAD)
         else:
             kw.update(bg=C_CARD)
         b = tk.Button(parent, text=text, command=cmd, font=font or F_BTN, **kw)
@@ -2218,8 +2249,133 @@ class App:
             except Exception:                       # noqa: BLE001
                 pass
 
+    # ---------- 底部进度计时（★ rc55：已用 / 剩余）----------
+    def _prog_bar_set(self, value, maximum=None):
+        """自绘进度条（★ rc56）：C_DATA 填充 + 浅灰槽；空闲时槽变底色（看不见）。"""
+        if maximum is not None:
+            self._bar_max = max(1, int(maximum))
+        self._bar_val = max(0, int(value))
+        try:
+            _w = self.pbar.winfo_width()
+            if _w <= 1:                         # 还没布局完（<Configure> 会再画）
+                _w = PBAR_W
+            _x = int(_w * min(1.0, self._bar_val / float(self._bar_max)))
+            self.pbar.coords(self.pbar_fill, 0, 0, _x, PBAR_H)
+        except Exception:                       # noqa: BLE001  控件未建好（关窗中）
+            pass
+
+    def _prog_start(self, what, est_s=0.0):
+        """任务开始：重置计时与进度显示。est_s>0 时用它算剩余，否则按速率外推。"""
+        self._prog_stop()
+        self._prog_t0 = time.monotonic()
+        self._prog_what = what or ''
+        self._prog_est_s = max(0.0, est_s or 0.0)
+        try:
+            self.pbar.config(bg=C_LINE)         # 有任务时才出现"槽"
+            self._prog_bar_set(0, 1)
+            self.lbl_prog.config(text='')
+        except Exception:                       # noqa: BLE001  控件未建好（关窗中）
+            pass
+        self._prog_render()                     # 立刻显示「任务 · 用 0:00」，不留空白
+
+    def _prog_stop(self):
+        """任务结束 / 复位：停止计时（之后 _prog_tick 不再刷文字）。"""
+        self._prog_t0 = None
+        self._prog_pause_t0 = None
+        self._prog_paused_s = 0.0
+        self._prog_what = ''
+        self._prog_done = 0
+        self._prog_total = 0
+        self._prog_est_s = 0.0
+        self._prog_last_s = -1
+
+    def _prog_pause(self):
+        """暂停：冻结"已用"，暂停时长不计入。重复事件只认第一次。"""
+        if self._prog_t0 is not None and self._prog_pause_t0 is None:
+            self._prog_pause_t0 = time.monotonic()
+            self._prog_render()
+
+    def _prog_resume(self):
+        if self._prog_pause_t0 is not None:
+            self._prog_paused_s += time.monotonic() - self._prog_pause_t0
+            self._prog_pause_t0 = None
+            self._prog_render()
+
+    def _prog_elapsed(self):
+        """有效已用秒数 = 墙钟 − 累计暂停 − 当前这段暂停。"""
+        if self._prog_t0 is None:
+            return 0.0
+        now = time.monotonic()
+        paused = self._prog_paused_s
+        if self._prog_pause_t0 is not None:
+            paused += now - self._prog_pause_t0
+        return max(0.0, now - self._prog_t0 - paused)
+
+    def _prog_remain(self, el):
+        """剩余秒数：优先用启动估算；没有估算就按已完成点的平均速率外推。"""
+        if self._prog_pause_t0 is not None:
+            return None                         # 暂停中不给"剩余"（会误导）
+        if self._prog_est_s > 0:
+            return max(0.0, self._prog_est_s - el)
+        done, total = self._prog_done, self._prog_total
+        if done > 0 and total > done:
+            return max(0.0, el * (total - done) / float(done))
+        return None
+
+    def _prog_render(self):
+        """按当前事实重排进度文字（幂等；只在文字真的变化时写控件）。"""
+        if self._prog_t0 is None:
+            return
+        el = self._prog_elapsed()
+        done, total = self._prog_done, self._prog_total
+        # 扫描/时间扫描的任务名已在状态行（"扫描中 / 时间扫描中"），不再重复；
+        # 辅助任务（基线/标定/快检）的状态在别页，保留短名作上下文。
+        name = '' if self._prog_what in ('scan', 'tscan') else \
+            PROGRESS_LABELS.get(self._prog_what, self._prog_what)
+        parts = []
+        if total > 0:
+            parts.append(('%s %d/%d' % (name, done, total)) if name
+                         else ('%d/%d' % (done, total)))
+        elif name:
+            parts.append(name)
+        parts.append('用 %s' % _fmt_clock(el))
+        # 暂停时不给"剩余"（会误导），也不必在进度里再写"已暂停" ——
+        # 状态行就写着"已暂停"、按钮也变成了"继续"。
+        if self._prog_pause_t0 is None:
+            rem = self._prog_remain(el)
+            if rem is not None:
+                parts.append('剩 ~%s' % _fmt_clock(rem))
+        txt = ' · '.join(parts)
+        try:
+            if self.lbl_prog.cget('text') != txt:
+                self.lbl_prog.config(text=txt)
+        except Exception:                       # noqa: BLE001  控件已销毁
+            pass
+
+    def _prog_update(self, what=None, done=None, total=None):
+        """事件带来新的点数：先保证有计时，再刷新文字。"""
+        if self._prog_t0 is None or (what and what != self._prog_what):
+            self._prog_start(what or self._prog_what, self._prog_est_s)
+        if what:
+            self._prog_what = what
+        if done is not None:
+            self._prog_done = max(0, int(done))
+        if total is not None:
+            self._prog_total = max(0, int(total))
+        self._prog_render()
+
+    def _prog_tick(self):
+        """每秒刷新一次「已用」（挂在 _drain 的 120 ms 轮询上，不另起定时器）。"""
+        if self._prog_t0 is None:
+            return
+        s = int(self._prog_elapsed())
+        if s == self._prog_last_s:
+            return
+        self._prog_last_s = s
+        self._prog_render()
+
     def _prog_reset(self, clear_text=True):
-        """进度条归零（P3 收口，2026-10-21）。
+        """进度条归零（P3 收口，2026-10-21；★ rc55 同时停掉计时）。
 
         ★ 以前有 10 处各写一遍 `pbar['value']=0` + `lbl_prog.config(text='')`，
           两种书写顺序混着、缩进不一 —— 漏改一处就会出现"任务结束了进度条
@@ -2229,8 +2385,10 @@ class App:
         那三处只清条不清字 —— 启动后第一条 progress 事件马上会写上新文本，
         提前清成空反而让界面闪一下"无文本"。
         """
+        self._prog_stop()
         try:
-            self.pbar['value'] = 0
+            self._prog_bar_set(0)
+            self.pbar.config(bg=C_BG)           # 空闲：槽退回底色，不摆一条灰条
             if clear_text:
                 self.lbl_prog.config(text='')
         except Exception:                           # noqa: BLE001  控件未建好（关窗中）
@@ -2827,13 +2985,23 @@ class App:
         self.scan_active = True
         self.scan_paused = False
         self._scan_busy(True)
+        # ★ rc55：底部「已用 / 剩」以启动估算为基准；自动换光栅会多一个重叠点
+        _prog_est = self._scan_estimate(p['n'], p['nrec'], p['bwth'],
+                                        p.get('bg_sub', 2),
+                                        p.get('gr_switch', 0.0))
+        if (p.get('gr_switch', 0.0) > 0
+                and p['start'] < p['gr_switch'] < p['stop']):
+            _prog_est += self._scan_estimate(1, p['nrec'], p['bwth'],
+                                             p.get('bg_sub', 2), 0.0)
+        self._prog_start('scan', _prog_est)
         if auto_gr:
             gtxt = '光栅按波长自动换（分界 %.1f nm）' % p['gr_switch']
         else:
             gtxt = (GRATING_NAMES.get(g) if g in (1, 2) else '沿用当前光栅')
+        # 状态行只留"在扫什么"；nrec/BWTH/光栅策略在参数区与日志里，不重复
         self.var_scan_state.set(
-            '扫描中：%g→%g nm / %g nm / %d 点 / nrec=%d / BWTH=%d ｜ %s'
-            % (p['start'], p['stop'], p['step'], p['n'], p['nrec'], p['bwth'], gtxt))
+            '扫描中：%g→%g nm / %g nm / %d 点'
+            % (p['start'], p['stop'], p['step'], p['n']))
         self._exp_scan = 'run'
         self._exp_flash_scan = ''
         self._render_export_region()
@@ -2888,11 +3056,12 @@ class App:
         self.scan_paused = not self.scan_paused
         self.send('pause')
         if self.scan_paused:
-            self.var_scan_state.set('已请求暂停（当前点结束后生效）；可点「继续」接着跑，'
-                                    '也可点「中止扫描」结束')
+            self._prog_pause()
+            self.var_scan_state.set('已请求暂停')
             self._log('已请求暂停（当前点结束后停住，可继续）', 'warn')
         else:
-            self.var_scan_state.set('已请求继续，接着往下扫…')
+            self._prog_resume()
+            self.var_scan_state.set('已请求继续')
             self._log('已请求继续扫描', 'scan')
 
     # ---------- 标签页⑤：时间扫描 ----------
@@ -3112,10 +3281,12 @@ class App:
         self.tscan_paused = not self.tscan_paused
         self.send('pause')
         if self.tscan_paused:
-            self.var_tscan_state.set('已请求暂停（当前点结束后停住；暂停时间不计入时长）')
+            self._prog_pause()
+            self.var_tscan_state.set('已请求暂停')
             self._log('已请求暂停时间扫描', 'warn')
         else:
-            self.var_tscan_state.set('已请求继续，接着测…')
+            self._prog_resume()
+            self.var_tscan_state.set('已请求继续')
             self._log('已请求继续时间扫描', 'scan')
 
     def do_tscan_use_current(self):
@@ -3165,6 +3336,8 @@ class App:
         self.tscan_active = True
         self._data_avail['tscan'] = False   # 旧 tscan 上下文已重置，成功后再说
         self._tscan_busy(True)
+        # ★ rc55：时间扫描的总时长在启动前已经算好（点数×每点，或时长上限）
+        self._prog_start('tscan', span)
         stop = ('采满 %d 点' % p['n']) if p['n'] > 0 else ''
         if p['dur'] > 0:
             stop = (stop + ' 或 ' if stop else '') + '跑满 %g s' % p['dur']
@@ -5206,8 +5379,13 @@ class App:
 
     # ---------- 底部：进度 + 中止/终止 + 统一状态 ----------
     def _build_bottombar(self):
-        row3 = tk.Frame(self.root, bg=C_BG)
-        row3.pack(fill='x', padx=PAD_X, pady=(0, 6))
+        # ★ rc56：底栏与内容之间加一条 1px 浅灰线 —— 白底上不靠大留白也能分层。
+        #   总高度保持原来的 6 px（线 1 + 行上 2 + 底 3），不挤占页面。
+        outer = tk.Frame(self.root, bg=C_BG)
+        outer.pack(fill='x', padx=PAD_X, pady=(0, 3))
+        tk.Frame(outer, bg=C_LINE, height=1).pack(fill='x')
+        row3 = tk.Frame(outer, bg=C_BG)
+        row3.pack(fill='x', pady=(2, 0))
         # ★ 2026-10-07（fun）：底部同时给「中止」和「终止」两个入口。
         #   中止 = 当前点采完即停、数据保留可续扫；终止 = 立即停、当前点作废。
         #   这两个在任何长任务里都该能按，不只波长扫描页有。
@@ -5225,35 +5403,46 @@ class App:
         self.btn_task_cancel = self._btn(
             row3, u'中止（保留数据）', lambda: self._task_control('cancel'),
             font=F_BTN_PRIMARY, width='fit')
+        # ★ rc56：终止是破坏性动作 ⇒ danger 色（浅红底 + 深红字）；
+        #   空闲/不可用时在 _apply_task_controls 里退回普通按钮，避免"灰按钮还红底"。
         self.btn_task_terminate = self._btn(
             row3, u'终止（作废）', lambda: self._task_control('terminate'),
-            font=F_BTN_PRIMARY, width='fit')
+            font=F_BTN_PRIMARY, width='fit', danger=True)
         self.btn_task_terminate.pack_configure(padx=(0, 10))
         for _b in (self.btn_task_pause, self.btn_task_cancel,
                    self.btn_task_terminate):
             _b.config(state='disabled')
-        self.pbar = ttk.Progressbar(row3, length=120, mode='determinate')
-        self.pbar.pack(side='left', padx=6)
+        # ★ rc56：自绘进度条（原生 ttk 在 Windows 上画绿色，改不动、与数据蓝冲突）。
+        #   槽 = C_LINE，填充 = C_DATA；空闲时槽退回底色，不摆空条。
+        self.pbar = tk.Canvas(row3, width=PBAR_W, height=PBAR_H, bg=C_BG,
+                              highlightthickness=0, bd=0)
+        self.pbar.pack(side='left', padx=(8, 10))
+        self.pbar_fill = self.pbar.create_rectangle(
+            0, 0, 0, PBAR_H, fill=C_DATA, width=0)
+        self.pbar.bind('<Configure>',
+                       lambda _e: self._prog_bar_set(self._bar_val,
+                                                     self._bar_max))
 
         # ★ 统一状态行：波长扫描与时间扫描各有一条状态（var_scan_state /
         #   var_tscan_state），但它们画在各自页里，**切页就看不到另一边的状态**
         #   （fun 2026-10-07 指出）。这里加一条常驻的，按当前页签显示对应那条。
         #   ⚠️ 必须**并进row3**，不能另起一行 —— 界面自然高度已到 703 px，
         #   1366×768 窗口可用 678 px，另起一行会被截掉（冒烟测试 2c 会报）。
-        # ★ rc54：**先 pack 右侧**（状态 → 模式名），让状态行优先占到宽度；
+        # ★ rc54：**先 pack 右侧状态行**，让状态行优先占到宽度；
         #   进度文本最后 pack 并 expand，空间不够时被裁的是进度文本，
         #   不是"状态行整条消失"（1280 宽下原顺序会把状态挤出屏幕）。
+        # ★ rc55：不再单列"波长扫描 / 时间扫描"模式名 —— 状态行本身已含
+        #   "扫描中 / 时间扫描中"，页签也写着；再列一次是同一事实两处，
+        #   而且 1280 宽下它正好占掉"剩余时间"最后一个数字的位置。
+        #   var_bottom_mode 仍由渲染表写（页签归约/测试用），只是不再上屏。
         self.var_bottom_mode = tk.StringVar(value='波长扫描')
-        self.lbl_bottom_mode = tk.Label(row3, textvariable=self.var_bottom_mode,
-                                        bg=C_BG, fg=C_PRIMARY, font=F_CAPTION)
         # ⑥ note：常驻状态行，内容与各页状态行同源（_sync_bottom_state 只改文字）
         self.lbl_bottom_state = tk.Label(row3, text='', bg=C_BG, fg=sem_fg('note'),
                                          font=sem_font('note'))
-        # 先 pack 状态（最右），再 pack 模式名（它的左边）—— 顺序反了会变成"状态 模式"
         self.lbl_bottom_state.pack(side='right', padx=(6, 0))
-        self.lbl_bottom_mode.pack(side='right', padx=(8, 0))
-        self.lbl_prog = tk.Label(row3, text='', bg=C_BG, font=F_BODY,
-                                 anchor='w')
+        # ★ rc55：数字每秒刷新 ⇒ 等宽字体，避免「1:09 → 1:10」整行左右抖
+        self.lbl_prog = tk.Label(row3, text='', bg=C_BG, fg=C_READOUT,
+                                 font=F_READOUT, anchor='w')
         self.lbl_prog.pack(side='left', fill='x', expand=True)
         # 两个任务状态行任一变化，都同步到底部
         self.var_scan_state.trace_add('write', lambda *a: self._sync_bottom_state())
@@ -5311,7 +5500,11 @@ class App:
             if btn is None:
                 continue
             try:
-                btn.config(text=txt, state='normal' if enabled else 'disabled')
+                kw = {'text': txt, 'state': 'normal' if enabled else 'disabled'}
+                # ★ rc56：终止的危险红底只在**可执行**时出现；灰键退回普通底
+                if name == 'btn_task_terminate':
+                    kw['bg'] = C_DANGER_BG if enabled else C_CARD
+                btn.config(**kw)
             except Exception:                # noqa: BLE001  控件已销毁等
                 pass
 
@@ -6193,6 +6386,8 @@ class App:
             # ★ 2026-10-22（S2）：底部运行中控制三按钮的态与文案（同一套轮询机制，
             #   见 _apply_task_controls；迁移表在方案 3.2）。
             self._apply_task_controls()
+            # ★ rc55：底部「已用 / 剩」每秒刷新（挂同一轮询，不另起 after）。
+            self._prog_tick()
             # ★ 2026-10-21：同一套机制推广到「高压 + 工作模式」区 ——
             #   快照 → 渲染表 → 差异缓存，所以放这里最省心：任何事件改了事实，
             #   界面都会自己跟上，不用记着在哪个分支补一句刷新。见 _render_hv_region。
@@ -6532,12 +6727,13 @@ class App:
                                 fg=C_BAD if cps > 1e7 else C_TEXT2)
             # 副行只留峰值（进度/状态在底部进度条与 var_tscan_state）
             self.lbl_sub.config(text=self._peak_text())
-            # tscan 页自己的状态行保留进度（那是页面内信息，与顶栏不重复）
+            # ★ rc55：点数/已用/留在底栏，状态行只回答"在不在扫"
             _i, _n = ev.get('i'), ev.get('n')
-            _pos = (' · 第 %d 点' % _i) if _i is not None else ''
-            self.var_tscan_state.set(
-                '时间扫描中：%.1f s · %s nm · %.0f cps%s'
-                % (el, ev.get('wl'), net, _pos))
+            if _i is not None and _n:
+                self._prog_bar_set(_i, _n)
+            if _i is not None:
+                self._prog_update('tscan', _i, _n or None)
+            self.var_tscan_state.set('时间扫描中')
             return
         # 进光预检：把单次读数依次喂进去（连采 N 次后出 CV 结论）
         if self.pre['on']:
@@ -6600,8 +6796,7 @@ class App:
         # ★ 2026-10-07：暂停期间后端也发 tick（防客户端"静默 3 秒"误判断开），
         #   但那只是保活心跳，**不能画进曲线**，否则会出现一个假点 + 顶部 cps 跳 0。
         if ev.get('paused'):
-            self.var_scan_state.set('已暂停于 %s（可点「继续」接着跑）'
-                                    % (ev.get('msg') or '').replace('已暂停 ', ''))
+            self.var_scan_state.set('已暂停')
             return
         nm, cps = ev.get('nm'), ev.get('cps_net')     # cps_net = 扣本底后（画曲线）
         raw = ev.get('cps')                            # 未扣本底（顶部显示，与单次读数同口径）
@@ -6620,12 +6815,17 @@ class App:
             # ★ 2026-10-24（T6）：扫描每点 nm 喂顶栏「当前 nm」收口
             self._topbar_wl(nm)
             i, n = ev.get('i'), ev.get('n')
-            pos = (' · 第 %d/%d 点' % (i, n)) if (i is not None and n is not None) else ''
+            if i is not None and n:
+                # ★ rc55：逐点推进底栏（progress 每 10 点才来一次，太粗）
+                self._prog_bar_set(i, n)
+                self._prog_update('scan', i, n)
             self.lbl_cps.config(text='%.0f cps' % show,
                                 fg=C_BAD if show > 1e7 else C_TEXT2)
             # 副行只留峰值（"扫描中 x/N"底部进度条与 var_scan_state 早有）
             self.lbl_sub.config(text=self._peak_text())
-        self.var_scan_state.set('扫描中：%s' % ev.get('msg', ''))
+        # ★ rc55：正常扫描不再把 当前点/波长/cps 复述进状态行 —— 顶栏有 cps/当前 nm，
+        #   底栏进度有 n/N 与已用/剩；状态行只回答"在不在扫"。
+        self.var_scan_state.set('扫描中')
 
     def _ev_scan_paused(self, ev):
         """后端确认已暂停"""
@@ -6633,14 +6833,18 @@ class App:
         # ★ 2026-10-22（S2）：按钮（文案+置灰）已移到底部 _apply_task_controls ——
         #   这里只写状态行 + 兜底切 scan_paused 标志，**不碰任何按钮**。
         pos = ev.get('pos') or ''
-        self.var_scan_state.set('已暂停于 %s ｜ 仪器不动、数据不丢，可「继续」或「中止」' % pos)
+        self._prog_pause()
+        # ★ rc55：暂停细节（仪器不动/数据不丢）已在按钮文案与日志里，状态行从简 ——
+        #   否则底栏一行放不下"长状态 + 进度"，必然有一边被裁。
+        self.var_scan_state.set('已暂停')
         self._log('扫描已暂停：%s（可点底部「继续」接着跑）' % pos, 'warn')
         if not self.scan_paused:      # 后端先于界面切态时兜底
             self.scan_paused = True
 
     def _ev_scan_resumed(self, ev):
         """后端确认已继续"""
-        self.var_scan_state.set('已继续：%s' % ev.get('msg', ''))
+        self._prog_resume()
+        self.var_scan_state.set('已继续')
         self._log('扫描已继续', 'scan')
         if self.scan_paused:
             self.scan_paused = False
@@ -6798,18 +7002,16 @@ class App:
         self._curve_redraw('tscan')
 
     def _ev_progress(self, ev):
-        """进度条（★ rc54：只报「短任务名 n/N」，长文本不塞底栏）。
+        """进度条（★ rc54：短任务名 n/N；★ rc55：已用 / 剩）。
 
-        底栏一行要塞三键 + 进度条 + 状态行；原来把后端 text（当前 nm/cps/
-        扣本底）整段塞进来，1280 宽下进度文本要 569 px，状态行被挤没。
-        这些细节在状态行（扫描/时间扫描）或顶栏读数里已有，不重复。
+        底栏一行要塞三键 + 进度条 + 状态行；后端 text（当前 nm/cps/扣本底）
+        不塞进来 —— 这些细节在状态行或顶栏读数里已有，不重复。
+        辅助任务（基线/标定/快检）没有启动估算 ⇒ 按已完成点的平均速率外推剩余。
         """
         done, total = ev.get('done', 0), max(1, ev.get('total', 1))
         _what = ev.get('what', '')
-        self.pbar['maximum'] = total
-        self.pbar['value'] = done
-        self.lbl_prog.config(text='%s %d/%d'
-                             % (PROGRESS_LABELS.get(_what, _what), done, total))
+        self._prog_bar_set(done, total)
+        self._prog_update(_what, done, total)
 
     def _ev_baseline(self, ev):
         """暗本底基线（固定波长）测完"""
@@ -7675,7 +7877,7 @@ class App:
         ok, hvm = self._ask_hv_manual('本次波长标定')
         if not ok:
             return
-        self._prog_reset(clear_text=False)
+        self._prog_start('wlcal', 0.0)
         self.aux_task = '波长标定'
         cmd = 'wlcal:253.65,2.0,0.1'
         if hvm:
@@ -7771,7 +7973,7 @@ class App:
         ok, hvm = self._ask_hv_manual(u'本次特征峰快检')
         if not ok:
             return
-        self._prog_reset(clear_text=False)
+        self._prog_start('hgcheck', 0.0)
         self.aux_task = u'汞灯特征峰快检'
         # ★ 2026-10-23：lines 之间用**分号**。逗号会被 parse_kv 当 kv 分隔符
         #   吃掉后面的线（真机实测：命令写 8 条只扫 1 条，且无任何报错）。
@@ -7872,7 +8074,7 @@ class App:
         _ok_hv, _hvman = self._ask_hv_manual('本次暗本底采集')
         if not _ok_hv:
             return
-        self._prog_reset(clear_text=False)
+        self._prog_start('darkbase', 0.0)
         self.aux_task = '暗本底基线'
         self.send('darkbase:n=30,hv_manual=%g' % _hvman)
 
@@ -7912,7 +8114,7 @@ class App:
         _ok_hv, _hvman = self._ask_hv_manual('本次暗本底扫描')
         if not _ok_hv:
             return
-        self._prog_reset(clear_text=False)
+        self._prog_start('darkscan', 0.0)
         # 曲线先清空，否则会和上一次扫描的谱混在一起（基线要能单独看）
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0

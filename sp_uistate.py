@@ -43,8 +43,9 @@
       **14 处重复的清零代码**（`pbar['value']=0` + `lbl_prog.config(text='')`），
       收口成 `App._prog_reset()` 一个方法即可，不用框架。
     · 底部状态行、暗本底提示是"事实 → 文本/颜色"的纯映射 ⇒ 进渲染表。
-      底部行还涉及一个 **textvariable 控件**（var_bottom_mode，Label 用
-      textvariable 绑定、样式与文本不同）⇒ 调用方对它用 `.set()` 而非 `.config()`。
+      var_bottom_mode 仍是 **textvariable**（调用方用 `.set()`），但 **rc55 起
+      界面不再单列模式名** —— 状态行已含"扫描中 / 时间扫描中"，页签也写着；
+      再列一次是同一事实两处，还会挤掉底栏的"剩余时间"。变量保留给页签归约与测试。
 
 ★ P4 的边界（2026-10-21，收尾轮）：
     · 盘点剩余 69 处 configure 后，**只有"状态灯"这一类值得再收** ——
@@ -539,7 +540,8 @@ def render_status_region(st):
     三个目标：
       lbl_bg_note        「波长扫描」页暗本底模式旁的提示（基线有没有、测于何时）
       lbl_bottom_state   底部统一状态行（跟当前页签对应的那条流水）
-      var_bottom_mode    底部状态行左边的模式名（**textvariable** ⇒ 调用方用 .set()）
+      var_bottom_mode    模式名（**textvariable** ⇒ 调用方用 .set()）；rc55 起不上屏，
+                         状态行已含模式，保留给页签归约与测试
     """
     return {
         'lbl_bg_note': _render_bg_note(st),
@@ -575,24 +577,53 @@ def _render_bg_note(st):
     return (txt, C_SUB, None)
 
 
+# ★ rc56：状态行按**严重程度**着色（正常灰、暂停/中止橙、失联/失败红）。
+#   判据只看文字本身（状态行是唯一出口），不靠调用方另传级别 —— 各事件分支
+#   在写 var_scan_state 时已经用了 ★ / ⚠ / "未通过" 这些约定记号。
+_STATE_ERR = (u'失联', u'失败', u'未通过', u'错误', u'异常',
+              u'未生成', u'不足', u'没有回报', u'已复位')
+_STATE_WARN = (u'暂停', u'已请求', u'中止', u'终止', u'作废')
+
+
+def state_level(text):
+    """状态文字 → 'err' / 'warn' / 'ok' / 'idle'（纯函数，单测可直接断言）。"""
+    t = (text or u'').strip()
+    if not t:
+        return 'idle'
+    if t.startswith(u'★') or any(k in t for k in _STATE_ERR):
+        return 'err'
+    if t.startswith(u'⚠') or any(k in t for k in _STATE_WARN):
+        return 'warn'
+    return 'ok'
+
+
+def _state_fg(text):
+    _lv = state_level(text)
+    return C_BAD if _lv == 'err' else (C_WARN if _lv == 'warn' else C_SUB)
+
+
 def _render_bottom_state(st):
     """底部统一状态行：跟当前页签对应的那条流水，没话说时给兜底默认值。
 
     ★ 2026-10-07（fun 指出"两种模式互换时底部状态没同步"）：波长扫描与时间扫描
       各有自己的状态行，切页时底部不能还留着上一页的字。
+    ★ rc56：同时给出严重程度色（正常灰 / 暂停橙 / 失联红）。
     """
     if st.bottom_tab == 'tscan':
-        return (st.tscan_state_text or u'未开始', None, None)
+        t = st.tscan_state_text or u'未开始'
+        return (t, _state_fg(t), None)
     if st.bottom_tab == 'mon':
-        return (st.mon_state_text or u'未监测', None, None)
+        t = st.mon_state_text or u'未监测'
+        return (t, _state_fg(t), None)
     if st.bottom_tab == 'none':
         # 非采集页：底部状态行留空，不拿"波长扫描"张冠李戴
         return (u'', None, None)
-    return (st.scan_state_text or u'未扫描', None, None)
+    t = st.scan_state_text or u'未扫描'
+    return (t, _state_fg(t), None)
 
 
 def _render_bottom_mode(st):
-    """底部状态行左边的模式名（跟着页签走）。"""
+    """模式名（跟着页签走）。rc55 起不上屏 —— 状态行已含模式，见 render_status_region。"""
     return {'tscan': u'时间扫描', 'mon': u'光路监测',
             'none': u''}.get(st.bottom_tab, u'波长扫描')
 

@@ -662,7 +662,8 @@ def main():
     app._ev_progress({'what': 'scan', 'done': 26, 'total': 51,
                       'text': '500.00 nm  1234 cps（扣本底 1200）'})
     _prog = app.lbl_prog.cget('text')
-    _prog_ok = (_prog == u'扫描 26/51')
+    _prog_ok = (_prog.startswith(u'26/51 · 用 ')
+                and u'剩 ~' in _prog and 'nm' not in _prog and 'cps' not in _prog)
     print('   %s 底栏进度压缩为「%s」（不带 nm/cps 长文本）'
           % ('✅' if _prog_ok else '✗', _prog))
     ok = ok and _prog_ok
@@ -674,7 +675,62 @@ def main():
              app.lbl_bottom_state.pack_info().get('side'),
              app.lbl_prog.pack_info().get('side')))
     ok = ok and _pack_ok
+
+    # ★ rc55：已用 / 剩余 / 暂停 / 速率外推 / 复位
+    app._prog_start('scan', 100.0)
+    app._prog_t0 -= 40.0                      # 模拟已跑 40 s
+    app._prog_update('scan', 40, 100)
+    _t = app.lbl_prog.cget('text')
+    _t_ok = (u'40/100' in _t and u'用 0:40' in _t and u'剩 ~1:00' in _t)
+    print('   %s 估算基准：已跑 40 s → 「%s」' % ('✅' if _t_ok else '✗', _t))
+    ok = ok and _t_ok
+
+    app._prog_pause()
+    # 模拟"墙钟又走了 10 s，但这 10 s 全在暂停里"：起点与暂停起点一起后退
+    app._prog_t0 -= 10.0
+    app._prog_pause_t0 -= 10.0
+    app._prog_render()
+    _t = app.lbl_prog.cget('text')
+    _p_ok = (u'用 0:40' in _t and u'剩 ~' not in _t and u'已暂停' not in _t)
+    print('   %s 暂停不计入已用、且不给剩余：「%s」' % ('✅' if _p_ok else '✗', _t))
+    ok = ok and _p_ok
+    app._prog_resume()
+    _t = app.lbl_prog.cget('text')
+    _r_ok = (u'用 0:40' in _t and u'剩 ~1:00' in _t)
+    print('   %s 继续后恢复剩余、已用不跳：「%s」' % ('✅' if _r_ok else '✗', _t))
+    ok = ok and _r_ok
+
+    app._prog_start('darkbase', 0.0)          # 辅助任务：没有启动估算
+    app._prog_t0 -= 20.0
+    app._prog_update('darkbase', 10, 30)
+    _t = app.lbl_prog.cget('text')
+    _x_ok = (u'定基线 10/30' in _t and u'用 0:20' in _t and u'剩 ~0:40' in _t)
+    print('   %s 无估算时按速率外推：「%s」' % ('✅' if _x_ok else '✗', _t))
+    ok = ok and _x_ok
+
+    _c_ok = (sp_gui._fmt_clock(0) == '0:00'
+             and sp_gui._fmt_clock(65) == '1:05'
+             and sp_gui._fmt_clock(3661) == '1:01:01')
+    print('   %s 时钟格式紧凑（0:00 / 1:05 / 1:01:01）' % ('✅' if _c_ok else '✗'))
+    ok = ok and _c_ok
+
     app._prog_reset()
+    _z_ok = (app._prog_t0 is None and app.lbl_prog.cget('text') == '')
+    print('   %s 复位后停止计时并清空进度文字' % ('✅' if _z_ok else '✗'))
+    ok = ok and _z_ok
+
+    # ★ rc56：自绘进度条（数据蓝填充 / 浅灰槽；空闲槽退回底色）
+    _bar_ok = isinstance(app.pbar, tk.Canvas)
+    app._prog_start('scan', 10.0)
+    _bar_ok = _bar_ok and str(app.pbar.cget('bg')) == sp_style.C_LINE
+    app._prog_bar_set(3, 4)
+    _bar_ok = _bar_ok and app._bar_val == 3 and app._bar_max == 4
+    app._prog_reset()
+    _bar_ok = (_bar_ok and str(app.pbar.cget('bg')) == sp_style.C_BG
+               and app._bar_val == 0)
+    print('   %s 自绘进度条：有任务是浅灰槽、空闲退回底色' %
+          ('✅' if _bar_ok else '✗'))
+    ok = ok and _bar_ok
 
     # ---- 4b) tick 必须更新顶部 cps（R4 曾漏掉：扫描时曲线在动、顶部 cps 却停在 0）----
     app.peak = 0.0
@@ -684,6 +740,12 @@ def main():
     print('   %s tick 会更新顶部 cps（当前显示：%s）'
           % ('✅' if _tick_cps else '✗', app.lbl_cps.cget('text')))
     ok = ok and _tick_cps
+    # ★ rc55：正常扫描不再复述 当前点/波长/cps（顶栏与底栏进度已有）
+    _short_ok = (app.var_scan_state.get() == u'扫描中')
+    print('   %s 正常扫描状态行从简（%s）'
+          % ('✅' if _short_ok else '✗', app.var_scan_state.get()))
+    ok = ok and _short_ok
+    app._prog_reset()
 
     # ---- 5) 扫描链路（R4）：参数校验 / 耗时估算 / 曲线 / 导出 / 常量同源 ----
     print('\n5) 扫描链路（R4）：参数校验 / 估算 / 曲线 / 导出 / 常量同源 …')
@@ -1026,6 +1088,10 @@ def main():
             for _n in ('btn_task_pause', 'btn_task_cancel',
                        'btn_task_terminate')),
         '★ 扫描中底部三键（暂停/中止/终止）实际都可点')
+    # ★ rc56：终止是破坏性动作 → 可执行时才用浅红 danger 底
+    chk(str(app.btn_task_terminate.cget('bg')) == sp_style.C_DANGER_BG,
+        '★ 扫描中「终止」用 danger 底（%s）'
+        % app.btn_task_terminate.cget('bg'))
     # ⑤ 未开扫时点暂停要被拒（三键全灰 —— 顺带修掉老问题：底部中止/终止
     #    原来没登记忙置灰，没任务时也亮着，点了后端只静默 abort_seq++）
     app.scan_active = False
@@ -1041,6 +1107,8 @@ def main():
             for _n in ('btn_task_pause', 'btn_task_cancel',
                        'btn_task_terminate')),
         '★ idle 时底部三键实际控件全灰（渲染表与控件一致）')
+    chk(str(app.btn_task_terminate.cget('bg')) == sp_style.C_CARD,
+        '★ idle 时「终止」退回普通底（不摆红底）')
     # ⑥ 后端 scan_paused 事件要把状态行说清楚
     app.scan_active = True
     app._scan_busy(True)
@@ -1380,6 +1448,8 @@ def main():
     chk(len(app.tscan_state.pts) == 5, '时间曲线累计 %d 点（应为 5）' % len(app.tscan_state.pts))
     chk(len(app.scan_state.pts) == n_scan_before,
         '时间扫描不会污染波长扫描曲线（仍 %d 点）' % len(app.scan_state.pts))
+    chk(app.var_tscan_state.get() == u'时间扫描中',
+        '★ rc55：正常时间扫描状态行从简（%s）' % app.var_tscan_state.get())
     svg_t = app._curve_plot_svg(src='tscan')
     # ⚠ 2026-10-11：轴标签改成「时间 (s)」（量/单位分离的学术写法）。
     #   断言**分开**绑"量名"和"单位"，不绑整串 —— 原来写死 '时间 s'，
@@ -2024,6 +2094,21 @@ def main():
         chk10(_b6['lbl_bottom_state'][0] == ''
               and _b6['var_bottom_mode'][0] == '',
               '底部行：非采集页（仪器/工作模式/导出/维护）→ 不显示波长扫描状态')
+        # ★ rc56：状态行按严重程度着色（正常灰 / 暂停橙 / 失联失败红）
+        _lv = (_us.state_level(u'★ 与常驻服务失联'),
+               _us.state_level(u'已暂停'), _us.state_level(u'扫描中'),
+               _us.state_level(u''))
+        chk10(_lv == ('err', 'warn', 'ok', 'idle'),
+              '状态分级纯函数：失联 err / 暂停 warn / 扫描中 ok / 空 idle')
+        _ce = _rs(_us.UiState(scan_state_text=u'★ 与常驻服务失联', bottom_tab='scan'))
+        chk10(_ce['lbl_bottom_state'][1] == _us.C_BAD,
+              '底部行：失联 → 红字')
+        _cw = _rs(_us.UiState(scan_state_text=u'已暂停', bottom_tab='scan'))
+        chk10(_cw['lbl_bottom_state'][1] == _us.C_WARN,
+              '底部行：暂停 → 橙字')
+        _cn = _rs(_us.UiState(scan_state_text=u'扫描中', bottom_tab='scan'))
+        chk10(_cn['lbl_bottom_state'][1] == _us.C_SUB,
+              '底部行：正常扫描 → 灰字（不抢眼）')
         # ③ 同页签下流水变化 ⇒ 渲染结果可比较（diff 缓存前提）
         _b5 = _rs(_us.UiState(scan_state_text='扫到 500 nm', bottom_tab='scan'))
         chk10(_b1 != _b5, '同页签流水变化 ⇒ 渲染结果不同（diff 能感知）')
