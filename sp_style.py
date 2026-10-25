@@ -66,27 +66,40 @@ FONT_SIZES = tuple(sorted({F_CAPTION[1], F_BODY[1], F_EMPH[1], F_TITLE[1],
 F_BTN_PRIMARY = F_EMPH    # 主操作：启停长任务 / 写关键仪器状态 / 破坏性动作
 F_BTN = F_BODY            # 次级：工具类（导出 / 清空 / 打开目录 / 读取 / 登记）
 
-# ---- 颜色 ----
-C_BG = '#f5f5f5'          # 窗口底色
-C_CARD = 'white'          # 卡片底色
-C_LINE = '#cccccc'        # 分隔线 / 细边框
-C_TEXT = '#222222'        # 主文字
-C_TEXT2 = '#333333'       # 次一级文字
-C_MUTED = '#666666'       # 再次一级
-C_SUB = '#888888'         # 说明 / 单位 / 灰注释
-C_IDLE = '#6b6b6b'        # 状态"未知 / 空闲"
-C_OK = '#1a7f37'          # 正常 / 通过
-C_WARN = '#c07a00'        # 提醒（未应用等）
-C_ERR = '#b00020'         # 错误文字
-C_BAD = '#c0392b'         # 报警 / 危险按钮
-C_BAD_DOWN = '#96281b'    # 危险按钮按下态
-C_PRIMARY = '#0d6efd'     # 主按钮
-C_PRIMARY_DOWN = '#0b5ed7'  # 主按钮按下态
-C_ON_PRIMARY = '#ffffff'  # 主色底上的文字（分组按钮选中态 / 主按钮字）
-C_HOVER = '#e8e8e8'       # 普通按钮悬停
-C_DISABLED = '#eeeeee'    # 只读输入框底
-C_DANGER_BG = '#ffe8e8'   # 危险操作按钮底
+# ---- 颜色（★ rc53：三类颜色 + 3 级中性灰）----
+# 参考"做界面只需要三类颜色"：
+#   ① 中性灰撑绝大部分 —— 只保留 **3 级**：
+#        深（文字）/ 中（说明、次级）/ 浅（边框、悬停、禁用底）
+#   ② 强调色只给最重要的动作（主按钮 / 当前阶段 / 选中态）—— 原来的品牌蓝
+#   ③ 语义色只表达状态（成功 / 提醒 / 错误）—— 浅底 + 深字，正文 ≥4.5:1
+# 另设 C_DATA：曲线 / 扫描日志的"数据色"（深蓝），只表示数据，不表示可点击。
+#   主操作蓝和曲线蓝同色系但深浅不同：按钮是亮蓝、曲线是深蓝。
+GRAY_DARK = '#1f2937'     # 深：主文字 / 标题 / 读数
+GRAY_MID = '#6b7280'      # 中：说明 / 次级 / 派生 / 空闲 / 禁用文字
+GRAY_LIGHT = '#e5e7eb'    # 浅：边框 / 分隔 / 悬停 / 禁用底
+
+C_BG = '#ffffff'          # 页面底（白；分区靠浅灰边框分层）
+C_CARD = '#ffffff'        # 卡片底
+C_LINE = GRAY_LIGHT       # 分隔线 / 细边框
+C_TEXT = GRAY_DARK        # 主文字 / 标题 / 正文
+C_TEXT2 = GRAY_MID        # 次一级文字
+C_MUTED = GRAY_MID        # 再次一级（派生结果）
+C_SUB = GRAY_MID          # 说明 / 单位 / 灰注释（WCAG AA ≥4.5）
+C_IDLE = GRAY_MID         # 状态"未知 / 空闲"
+C_OK = '#067647'          # 正常 / 通过（深绿）
+C_WARN = '#b54708'        # 提醒（深橙，AA）
+C_ERR = '#b42318'         # 错误文字（深红）
+C_BAD = '#b42318'         # 报警 / 危险按钮
+C_BAD_DOWN = '#912018'    # 危险按钮按下态
+C_PRIMARY = '#0d6efd'     # 强调色 = 品牌蓝（主按钮 / 当前阶段）
+C_PRIMARY_DOWN = '#0b5ed7'  # 强调色按下态
+C_ON_PRIMARY = '#ffffff'  # 强调色底上的文字
+C_ON_PRIMARY_DISABLED = '#000000'  # 蓝底禁用字（黑字 4.6:1，比白字更像"不可用"）
+C_HOVER = GRAY_LIGHT      # 普通按钮悬停
+C_DISABLED = GRAY_LIGHT   # 只读输入框底
+C_DANGER_BG = '#fef3f2'   # 危险操作按钮底（浅红）
 C_HL = '#fff3a8'          # 搜索命中高亮底（淡黄，压在文字下方仍可读）
+C_DATA = '#1d4ed8'        # 数据色：曲线 / 扫描日志（深蓝，不是"可点击"的强调色）
 
 # ---- 间距 / 边框（同理集中，避免各处 3、4、5、6 乱写）----
 PAD_X = 8

@@ -124,8 +124,8 @@ from sp_style import (  # noqa: E402
     F_CAPTION_B, F_BODY_B, F_EMPH_B, F_TITLE_B, F_READING_B,
     C_BG, C_CARD, C_LINE, C_TEXT, C_TEXT2, C_MUTED, C_SUB, C_IDLE,
     C_OK, C_WARN, C_ERR, C_BAD, C_BAD_DOWN,
-    C_PRIMARY, C_PRIMARY_DOWN, C_ON_PRIMARY, C_HOVER, C_DISABLED,
-    C_DANGER_BG, C_HL,
+    C_PRIMARY, C_PRIMARY_DOWN, C_ON_PRIMARY, C_ON_PRIMARY_DISABLED,
+    C_HOVER, C_DISABLED, C_DANGER_BG, C_HL, C_DATA,
     # ---- 语义样式层（2026-10-08）：按"信息来源"取样式，别自己配字号+颜色 ----
     # 分类与判据见 docs\contract\界面文字与控件风格规范.md
     F_READOUT, F_READOUT_BIG, C_READOUT,
@@ -152,7 +152,7 @@ LOG_LEVELS = (
     ('ok', '成功', C_OK, True),
     ('warn', '警告', C_WARN, True),
     ('err', '错误', C_BAD, True),
-    ('scan', '扫描', C_PRIMARY, True),
+    ('scan', '扫描', C_DATA, True),
     ('dev', '细节', C_MUTED, False),
 )
 LOG_MAX_LINES = 3000        # 超过就丢最旧的，防长时间运行后内存/滚动卡顿
@@ -1076,12 +1076,20 @@ class App:
         """
         if width is None:
             width = max(BTN_W, _label_units(text) + 2)
-        kw = dict(width=width, activebackground=C_HOVER)
+        # ★ rc53：交互三态也要有可读的前景色 ——
+        #   主按钮按下时白字（不能落回系统黑字）、次级按钮悬停保持主文字色、
+        #   禁用统一走说明灰（浅灰底上仍有 4.5:1）。
+        kw = dict(width=width, fg=C_TEXT, activebackground=C_HOVER,
+                  activeforeground=C_TEXT,
+                  disabledforeground=(C_ON_PRIMARY_DISABLED if primary
+                                      else C_SUB))
         if primary:
             kw.update(bg=C_PRIMARY, fg=C_ON_PRIMARY,
-                      activebackground=C_PRIMARY_DOWN)
+                      activebackground=C_PRIMARY_DOWN,
+                      activeforeground=C_ON_PRIMARY)
         elif danger:
-            kw.update(bg=C_DANGER_BG, fg=C_BAD)
+            kw.update(bg=C_DANGER_BG, fg=C_BAD,
+                      activebackground=C_HOVER, activeforeground=C_BAD)
         else:
             kw.update(bg=C_CARD)
         b = tk.Button(parent, text=text, command=cmd, font=F_BTN, **kw)
@@ -3360,17 +3368,17 @@ class App:
             # ★ 2026-10-24（P2）：绘制抽稀（保峰），屏幕与 SVG 共用同一份。
             flat = sp_curve.flat_polyline(sp_curve.decimate_minmax(pts), L)
             if len(flat) >= 4:
-                cv.create_line(*flat, fill=C_PRIMARY, width=2, smooth=False)
+                cv.create_line(*flat, fill=C_DATA, width=2, smooth=False)
             # ★ 2026-10-13（fun："步长小的时候曲线上的点太密集"）：
             #   间距不足 CURVE_MARKER_MIN_GAP 时不逐点画圆（会糊成一片），
             #   只高亮"当前测量点"（最新一点，深色实心圆，随扫描移动）；
             #   间距足够时才逐点画小圆点，保留每点可见的细节。
             for x0, y0, x1, y1 in sp_curve.marker_circles(pts, L, L.get('dense')):
-                # 当前点 = C_TEXT 深色实心圆：与蓝线、红峰值圈都区分开，且不新增语义色
+                # 当前点 = C_TEXT 深色实心圆：与数据蓝线、红峰值圈都区分开
                 _cur = L.get('dense')
                 cv.create_oval(x0, y0, x1, y1,
-                               fill=C_TEXT if _cur else C_PRIMARY,
-                               outline=C_TEXT if _cur else C_PRIMARY)
+                               fill=C_TEXT if _cur else C_DATA,
+                               outline=C_TEXT if _cur else C_DATA)
             # 峰值标注
             pnm, pv = sp_curve.peak_point(pts)
             x, y = L['sx'](pnm), L['sy'](pv)
@@ -3842,7 +3850,7 @@ class App:
         pts = L['pts']
         if pts:
             o.append('<polyline fill="none" stroke="%s" stroke-width="1.8" '
-                     'points="%s"/>' % (C_PRIMARY,
+                     'points="%s"/>' % (C_DATA,
                                         sp_curve.polyline_points_svg(
                                             sp_curve.decimate_minmax(pts), L)))
             pnm, pv = sp_curve.peak_point(pts)

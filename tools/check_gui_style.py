@@ -12,6 +12,7 @@
      只查**字符串字面量**：注释与文档串里的 `**` 是给开发看的，不算。
   ⑦ 按钮 / 复选框 / 单选钮不得挂在 F_CAPTION 档（8pt 太小，看着像注释）；
      动态的"同行必须同档"核对在 tools/gui_smoke_test.py 第 8 节。
+  ⑧ **WCAG 对比度**：正文/说明 ≥4.5:1、数据线 ≥3:1（rc53 色彩系统门禁）。
 用法：python tools/check_gui_style.py
 """
 import ast
@@ -35,6 +36,25 @@ MD = re.compile(r'\*\*[^*]+?\*\*')
 CTRL = ('Button', 'Checkbutton', 'Radiobutton')
 
 problems = []
+
+
+def _lum(c):
+    """相对亮度（WCAG 2.x）。支持 #RRGGBB 与 white/black。"""
+    c = str(c).strip()
+    _named = {'white': '#ffffff', 'black': '#000000'}
+    c = _named.get(c.lower(), c).lstrip('#')
+    if len(c) == 3:
+        c = ''.join(ch * 2 for ch in c)
+    r, g, b = (int(c[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    r, g, b = (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+               for v in (r, g, b))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast(fg, bg):
+    a, b = _lum(fg), _lum(bg)
+    hi, lo = max(a, b), min(a, b)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 def _strings_with_md(path):
@@ -182,6 +202,56 @@ def main():
     if cap_btns:
         problems.append('  控件字号档越界（应走 F_BTN / F_BTN_PRIMARY）：%s'
                         % cap_btns[:8])
+
+    # ⑧ 对比度（rc53）：参考"三类颜色"——正文/说明 ≥4.5:1；图形 ≥3:1
+    #    为什么放进样式守卫：颜色值改了却没人量，最容易出现"看着还行、
+    #    小字实际只有 3:1"的回潮。这里按 WCAG AA 做客观门禁。
+    _pairs = (
+        (u'正文 / 页面底', sp_style.C_TEXT, sp_style.C_BG, 4.5),
+        (u'正文 / 卡片', sp_style.C_TEXT, sp_style.C_CARD, 4.5),
+        (u'次一级 / 页面底', sp_style.C_TEXT2, sp_style.C_BG, 4.5),
+        (u'派生文字 / 页面底', sp_style.C_MUTED, sp_style.C_BG, 4.5),
+        (u'说明文字 / 页面底', sp_style.C_SUB, sp_style.C_BG, 4.5),
+        (u'说明文字 / 卡片', sp_style.C_SUB, sp_style.C_CARD, 4.5),
+        (u'空闲文字 / 页面底', sp_style.C_IDLE, sp_style.C_BG, 4.5),
+        (u'成功 / 卡片', sp_style.C_OK, sp_style.C_CARD, 4.5),
+        (u'提醒 / 卡片', sp_style.C_WARN, sp_style.C_CARD, 4.5),
+        (u'错误 / 卡片', sp_style.C_ERR, sp_style.C_CARD, 4.5),
+        (u'成功 / 页面底', sp_style.C_OK, sp_style.C_BG, 4.5),
+        (u'提醒 / 页面底', sp_style.C_WARN, sp_style.C_BG, 4.5),
+        (u'错误 / 页面底', sp_style.C_ERR, sp_style.C_BG, 4.5),
+        (u'主按钮文字 / 强调底', sp_style.C_ON_PRIMARY, sp_style.C_PRIMARY, 4.5),
+        (u'主按钮按下文字 / 按下底', sp_style.C_ON_PRIMARY,
+         sp_style.C_PRIMARY_DOWN, 4.5),
+        (u'危险按钮文字 / 危险底', sp_style.C_BAD, sp_style.C_DANGER_BG, 4.5),
+        (u'禁用文字 / 禁用底', sp_style.C_SUB, sp_style.C_DISABLED, 3.0),
+        (u'主按钮禁用文字 / 强调底', sp_style.C_ON_PRIMARY_DISABLED,
+         sp_style.C_PRIMARY, 4.5),
+        (u'次级按钮悬停 / 悬停底', sp_style.C_TEXT, sp_style.C_HOVER, 4.5),
+        (u'高亮文字 / 高亮底', sp_style.C_TEXT, sp_style.C_HL, 4.5),
+        (u'数据线 / 卡片', sp_style.C_DATA, sp_style.C_CARD, 3.0),
+        (u'数据线 / 页面底', sp_style.C_DATA, sp_style.C_BG, 3.0),
+    )
+    _cbad = []
+    _cmin_text = 99.0
+    _cmin_disabled = 99.0
+    for _name, _fg, _bg, _need in _pairs:
+        _r = _contrast(_fg, _bg)
+        if _need >= 4.5:
+            _cmin_text = min(_cmin_text, _r)
+        else:
+            _cmin_disabled = min(_cmin_disabled, _r)
+        if _r + 1e-6 < _need:
+            _cbad.append(u'%s：%.2f:1（要求 ≥%.1f）'
+                         % (_name, _r, _need))
+    print(u'⑧ WCAG 对比度：%d 对（正文/说明 ≥4.5:1，图形 ≥3.0:1）'
+          u'｜正文/说明最低 %.2f:1；禁用文字 %.2f:1（豁免线 3.0）'
+          % (len(_pairs), _cmin_text, _cmin_disabled))
+    if _cbad:
+        problems.append(u'  对比度不足：')
+        problems.extend(u'    ' + x for x in _cbad)
+    else:
+        print(u'   ✅ 正文/说明达到 AA；图形/禁用文字达到各自阈值')
 
     print()
     if problems:
