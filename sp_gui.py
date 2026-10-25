@@ -156,6 +156,11 @@ LOG_LEVELS = (
     ('dev', '细节', C_MUTED, False),
 )
 LOG_MAX_LINES = 3000        # 超过就丢最旧的，防长时间运行后内存/滚动卡顿
+# 底部进度只报"短任务名 + n/N"（★ rc54）：后端 what 是英文内部码，
+# 且完整 text（当前 nm/cps/扣本底）在状态行或顶栏已有 —— 单行 1280 宽
+# 放不下两段长文本，会把状态行挤出屏幕。
+PROGRESS_LABELS = {'scan': u'扫描', 'tscan': u'时扫', 'darkbase': u'定基线',
+                   'darkscan': u'扫基线', 'wlcal': u'标定', 'hgcheck': u'快检'}
 LOG_LEVEL_NAMES = tuple(_lv for _lv, _n, _c, _d in LOG_LEVELS)
 
 # ---- 写入 SR430 的输入值白名单（★ 2026-10-24 P0）----
@@ -1066,23 +1071,30 @@ class App:
         return lb
 
     def _btn(self, parent, text, cmd, primary=False, width=None,
-             danger=False, side='left'):
+             danger=False, side='left', font=None):
         """标准动作按钮：同一行内**同字号**；primary/danger 只用颜色区分主次。
 
         ★ 2026-10-23：主按钮不再用 10pt —— 同一行里 10pt/9pt 混排会被冒烟
           第 8 节判"参差"，而且视觉上高度不齐。主次靠底色，不靠字号。
         ★ width 默认按文字长度算（CJK 算 2 格）：Tk 指定 width 时**会把超长
           文字裁掉**，以前固定 14 把「波长标定（Hg 253.65）」的"波"都切了。
+        ★ font 只在"主操作档但不要主色"时传 F_BTN_PRIMARY（底部暂停/中止/终止）——
+          它们是启停长任务，按契约走主操作字号，但三个都不该是蓝底。
+        ★ width='fit' 表示**不设 width**，由 Tk 按文字自然宽排（底部三键用）：
+          默认按字符数算，10pt 下 1 单位约 17 px，三个主操作键能占掉 760 px，
+          把进度与状态挤出屏幕。
         """
         if width is None:
             width = max(BTN_W, _label_units(text) + 2)
         # ★ rc53：交互三态也要有可读的前景色 ——
         #   主按钮按下时白字（不能落回系统黑字）、次级按钮悬停保持主文字色、
         #   禁用统一走说明灰（浅灰底上仍有 4.5:1）。
-        kw = dict(width=width, fg=C_TEXT, activebackground=C_HOVER,
+        kw = dict(fg=C_TEXT, activebackground=C_HOVER,
                   activeforeground=C_TEXT,
                   disabledforeground=(C_ON_PRIMARY_DISABLED if primary
                                       else C_SUB))
+        if width != 'fit':
+            kw['width'] = width
         if primary:
             kw.update(bg=C_PRIMARY, fg=C_ON_PRIMARY,
                       activebackground=C_PRIMARY_DOWN,
@@ -1092,7 +1104,7 @@ class App:
                       activebackground=C_HOVER, activeforeground=C_BAD)
         else:
             kw.update(bg=C_CARD)
-        b = tk.Button(parent, text=text, command=cmd, font=F_BTN, **kw)
+        b = tk.Button(parent, text=text, command=cmd, font=font or F_BTN, **kw)
         b.pack(side=side, padx=(0, 6))
         return b
 
@@ -1459,11 +1471,9 @@ class App:
         #   （_task_control 唯一分派 + _apply_task_controls 管态与文案）。
         # ★ 2026-10-24（T3）：进光预检按钮归位「测试」阶段，本页只留交叉引用 note。
 
-        r4 = self._row(f_run, pady=(3, SEC_PAD_Y))
+        # ★ rc54：状态行只在底部常驻栏显示 —— 本页原先又画了一份同样的文字，
+        #   同一事实两个出口；删掉后本页少一行，空间让给曲线。
         self.var_scan_state = tk.StringVar(value='未扫描。')
-        # ⑥ note：状态行 = 说明"现在到哪一步了"（不是数据本身）
-        tk.Label(r4, textvariable=self.var_scan_state, bg=C_BG, fg=sem_fg('note'),
-                 font=sem_font('note'), justify='left').pack(anchor='w')
 
         # ---- 框架②：扫描曲线（吃掉剩余空间；右下角开亮峰表）----
         self._build_curve(box, expand=True,
@@ -2975,12 +2985,10 @@ class App:
                                       font=sem_font('derived'))
         self.lbl_tscan_est.pack(anchor='w')
 
-        r4 = self._row(f_run, pady=(3, SEC_PAD_Y))
+        # ★ rc54：状态行只在底部常驻栏显示（与扫描页同一条规矩）。
         self.var_tscan_state = tk.StringVar(
             value='未开始。点数与时长谁先到听谁的（都为 0 会被拒绝）。')
-        # ⑥ note：与扫描页状态行同类
-        tk.Label(r4, textvariable=self.var_tscan_state, bg=C_BG, fg=sem_fg('note'),
-                 font=sem_font('note'), justify='left').pack(anchor='w')
+        r4 = self._row(f_run, pady=(4, SEC_PAD_Y))
         tk.Label(r4, text='内部触发：只用于秒级以上慢过程，不可测寿命',
                  bg=C_BG, fg=C_WARN, font=F_CAPTION, justify='left').pack(anchor='w')
 
@@ -5207,36 +5215,46 @@ class App:
         #   扫描页/时间扫描页的暂停/中止/终止已删除。三个按钮的态与文案由
         #   `_apply_task_controls` 按 `_acquirer()` 渲染（IDLE/预检/监测/辅助
         #   任务时全灰），复用 `_drain` 120ms 轮询，不靠事件分支手工开关。
-        self.btn_task_pause = tk.Button(row3, text='暂停',
-                                        command=lambda: self._task_control('pause'),
-                                        width=8, font=F_BTN_PRIMARY, bg=C_CARD,
-                                        activebackground=C_HOVER, state='disabled')
-        self.btn_task_pause.pack(side='left', padx=(0, 5))
-        tk.Button(row3, text='中止（保留数据）',
-                  command=lambda: self._task_control('cancel'),
-                  font=F_BTN_PRIMARY, bg=C_CARD
-                  ).pack(side='left', padx=(0, 5))
-        tk.Button(row3, text='终止（作废）',
-                  command=lambda: self._task_control('terminate'),
-                  font=F_BTN_PRIMARY, bg=C_CARD
-                  ).pack(side='left', padx=(0, 8))
+        # ★ rc54：三键必须都登记成属性 —— 以前中止/终止是匿名创建，
+        #   `_apply_task_controls` 按名字取不到 ⇒ 只有「暂停」会灰，
+        #   另外两个没任务时也一直亮着（点了只写一条"没有任务"日志）。
+        #   统一走 `_btn`（字号档 + 三态前景色一套），状态初值显式置灰。
+        self.btn_task_pause = self._btn(
+            row3, u'暂停', lambda: self._task_control('pause'),
+            font=F_BTN_PRIMARY, width='fit')
+        self.btn_task_cancel = self._btn(
+            row3, u'中止（保留数据）', lambda: self._task_control('cancel'),
+            font=F_BTN_PRIMARY, width='fit')
+        self.btn_task_terminate = self._btn(
+            row3, u'终止（作废）', lambda: self._task_control('terminate'),
+            font=F_BTN_PRIMARY, width='fit')
+        self.btn_task_terminate.pack_configure(padx=(0, 10))
+        for _b in (self.btn_task_pause, self.btn_task_cancel,
+                   self.btn_task_terminate):
+            _b.config(state='disabled')
         self.pbar = ttk.Progressbar(row3, length=120, mode='determinate')
         self.pbar.pack(side='left', padx=6)
-        self.lbl_prog = tk.Label(row3, text='', bg=C_BG, font=F_BODY)
-        self.lbl_prog.pack(side='left')
 
         # ★ 统一状态行：波长扫描与时间扫描各有一条状态（var_scan_state /
         #   var_tscan_state），但它们画在各自页里，**切页就看不到另一边的状态**
         #   （fun 2026-10-07 指出）。这里加一条常驻的，按当前页签显示对应那条。
         #   ⚠️ 必须**并进row3**，不能另起一行 —— 界面自然高度已到 703 px，
         #   1366×768 窗口可用 678 px，另起一行会被截掉（冒烟测试 2c 会报）。
+        # ★ rc54：**先 pack 右侧**（状态 → 模式名），让状态行优先占到宽度；
+        #   进度文本最后 pack 并 expand，空间不够时被裁的是进度文本，
+        #   不是"状态行整条消失"（1280 宽下原顺序会把状态挤出屏幕）。
         self.var_bottom_mode = tk.StringVar(value='波长扫描')
-        tk.Label(row3, textvariable=self.var_bottom_mode, bg=C_BG, fg=C_PRIMARY,
-                 font=F_CAPTION).pack(side='left', padx=(10, 4))
+        self.lbl_bottom_mode = tk.Label(row3, textvariable=self.var_bottom_mode,
+                                        bg=C_BG, fg=C_PRIMARY, font=F_CAPTION)
         # ⑥ note：常驻状态行，内容与各页状态行同源（_sync_bottom_state 只改文字）
         self.lbl_bottom_state = tk.Label(row3, text='', bg=C_BG, fg=sem_fg('note'),
                                          font=sem_font('note'))
-        self.lbl_bottom_state.pack(side='left', fill='x', expand=True)
+        # 先 pack 状态（最右），再 pack 模式名（它的左边）—— 顺序反了会变成"状态 模式"
+        self.lbl_bottom_state.pack(side='right', padx=(6, 0))
+        self.lbl_bottom_mode.pack(side='right', padx=(8, 0))
+        self.lbl_prog = tk.Label(row3, text='', bg=C_BG, font=F_BODY,
+                                 anchor='w')
+        self.lbl_prog.pack(side='left', fill='x', expand=True)
         # 两个任务状态行任一变化，都同步到底部
         self.var_scan_state.trace_add('write', lambda *a: self._sync_bottom_state())
         self.var_tscan_state.trace_add('write', lambda *a: self._sync_bottom_state())
@@ -6780,12 +6798,18 @@ class App:
         self._curve_redraw('tscan')
 
     def _ev_progress(self, ev):
-        """进度条"""
+        """进度条（★ rc54：只报「短任务名 n/N」，长文本不塞底栏）。
+
+        底栏一行要塞三键 + 进度条 + 状态行；原来把后端 text（当前 nm/cps/
+        扣本底）整段塞进来，1280 宽下进度文本要 569 px，状态行被挤没。
+        这些细节在状态行（扫描/时间扫描）或顶栏读数里已有，不重复。
+        """
         done, total = ev.get('done', 0), max(1, ev.get('total', 1))
+        _what = ev.get('what', '')
         self.pbar['maximum'] = total
         self.pbar['value'] = done
-        self.lbl_prog.config(text='%s  %d/%d  %s'
-                             % (ev.get('what', ''), done, total, ev.get('text', '')))
+        self.lbl_prog.config(text='%s %d/%d'
+                             % (PROGRESS_LABELS.get(_what, _what), done, total))
 
     def _ev_baseline(self, ev):
         """暗本底基线（固定波长）测完"""

@@ -657,6 +657,25 @@ def main():
             print('   ✗ %s → %r' % (ev['t'], e))
             ok = False
 
+    # ★ rc54：底栏进度只报「短任务名 n/N」—— 完整 nm/cps 在状态行/顶栏，
+    #   单行 1280 宽放不下两段长文本（长进度文本会把状态行挤出屏幕）。
+    app._ev_progress({'what': 'scan', 'done': 26, 'total': 51,
+                      'text': '500.00 nm  1234 cps（扣本底 1200）'})
+    _prog = app.lbl_prog.cget('text')
+    _prog_ok = (_prog == u'扫描 26/51')
+    print('   %s 底栏进度压缩为「%s」（不带 nm/cps 长文本）'
+          % ('✅' if _prog_ok else '✗', _prog))
+    ok = ok and _prog_ok
+    # 状态行优先占宽：状态 right、进度 left ⇒ 空间不足时裁进度，不裁状态
+    _pack_ok = (str(app.lbl_bottom_state.pack_info().get('side')) == 'right'
+                and str(app.lbl_prog.pack_info().get('side')) == 'left')
+    print('   %s 底栏状态行优先占宽（status=%s / progress=%s）'
+          % ('✅' if _pack_ok else '✗',
+             app.lbl_bottom_state.pack_info().get('side'),
+             app.lbl_prog.pack_info().get('side')))
+    ok = ok and _pack_ok
+    app._prog_reset()
+
     # ---- 4b) tick 必须更新顶部 cps（R4 曾漏掉：扫描时曲线在动、顶部 cps 却停在 0）----
     app.peak = 0.0
     app._handle({'t': 'tick', 'i': 3, 'n': 5, 'nm': 603.0, 'cps': 4567.0,
@@ -1001,6 +1020,12 @@ def main():
     # ④ 扫描中「暂停」按钮必须可点（不能被 _scan_busy 一起禁掉）
     chk(str(app.btn_task_pause.cget('state')) == 'normal',
         '★ 扫描中底部「暂停」按钮可点（state=%s）' % app.btn_task_pause.cget('state'))
+    # ★ rc54：三键都要是**真实控件**且一起亮 —— 以前中止/终止匿名创建，
+    #   渲染表里虽写 False，实际控件却永远 normal。
+    chk(all(str(getattr(app, _n).cget('state')) == 'normal'
+            for _n in ('btn_task_pause', 'btn_task_cancel',
+                       'btn_task_terminate')),
+        '★ 扫描中底部三键（暂停/中止/终止）实际都可点')
     # ⑤ 未开扫时点暂停要被拒（三键全灰 —— 顺带修掉老问题：底部中止/终止
     #    原来没登记忙置灰，没任务时也亮着，点了后端只静默 abort_seq++）
     app.scan_active = False
@@ -1011,6 +1036,11 @@ def main():
     _tc = app._task_controls_spec()
     chk(all(not v[1] for v in _tc.values()),
         '★ idle 时底部三键（暂停/中止/终止）全灰')
+    # ★ rc54：不只查渲染表，还要查**实际控件** —— 匿名按钮正是漏在这条缝里
+    chk(all(str(getattr(app, _n).cget('state')) == 'disabled'
+            for _n in ('btn_task_pause', 'btn_task_cancel',
+                       'btn_task_terminate')),
+        '★ idle 时底部三键实际控件全灰（渲染表与控件一致）')
     # ⑥ 后端 scan_paused 事件要把状态行说清楚
     app.scan_active = True
     app._scan_busy(True)
@@ -1161,6 +1191,19 @@ def main():
         % (app.lbl_bottom_state.cget('text'), app.var_bottom_mode.get()))
     app._switch_stage(_ACQ)
     app.nb.select(app.tab_scan)
+    # ★ rc54：扫描/时间扫描状态只在底部出现一次 —— 采集页内不再另挂同一句
+    #   （契约「一个事实一个出口」；删掉后曲线多出约 20 px）。
+    def _walk_tv(w):
+        yield w
+        for _k in w.winfo_children():
+            for _x in _walk_tv(_k):
+                yield _x
+    _dup_tv = (str(app.var_scan_state), str(app.var_tscan_state))
+    _dups = [w for w in _walk_tv(app.root)
+             if isinstance(w, tk.Label)
+             and str(w.cget('textvariable')) in _dup_tv]
+    chk(not _dups,
+        '★ rc54：扫描状态只在底部显示（页面内重复标签 %d 个）' % len(_dups))
 
     # ⑬ ★ 测基线入口唯一（2026-10-23 UI/UX S2 收口；取代 10-07「跟着用它的模块走」）
     #   测基线是**仪器状态**动作（随高压/增益变）⇒ 收口到「仪器模块 → 连接与高压」页；
