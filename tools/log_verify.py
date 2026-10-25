@@ -226,8 +226,10 @@ def main():
 
     # ---------- 9) 颜色 tag 与 sp_style 一致 ----------
     print('\n9) 各字符级的前景色与 sp_style 常量一致…')
+    # ★ rc53：扫描日志改用「数据色」C_DATA（深蓝），不再与主操作品牌蓝同色；
+    #   守卫跟着常量走 —— 不要把颜色值写死在测试里。
     expect = {'info': sp_gui.C_TEXT, 'ok': sp_gui.C_OK, 'warn': sp_gui.C_WARN,
-              'err': sp_gui.C_BAD, 'scan': sp_gui.C_PRIMARY, 'dev': sp_gui.C_MUTED}
+              'err': sp_gui.C_BAD, 'scan': sp_gui.C_DATA, 'dev': sp_gui.C_MUTED}
     for lv, want_c in expect.items():
         got_c = app.text.tag_cget(lv, 'foreground')
         check('%-5s → %s' % (lv, want_c), str(got_c).lower() == want_c.lower(),

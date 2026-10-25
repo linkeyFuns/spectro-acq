@@ -5041,10 +5041,13 @@ def main():
     # --- 41m P3：进度清零收口 + 状态区渲染表接管 ---
     # ★ 计数判据而非"不存在"：_prog_reset 方法本体里必然各有一行
     #   （收口点自身），要判的是"不超过收口点"。
-    check('41m 进度清零收口 _prog_reset（不再 10 处各写一遍）',
+    # ★ rc56：进度条改自绘后，清零统一走 _prog_bar_set（不再直接写 pbar['value']）；
+    #   清文字仍只有 _prog_reset / _prog_start 两处（后者是任务开始前）。
+    check('41m 进度清零收口 _prog_reset（不再各处各写一遍）',
           'def _prog_reset' in _g41
-          and _g41.count("self.pbar['value'] = 0") <= 1
-          and _g41.count("self.lbl_prog.config(text='')") <= 1)
+          and 'def _prog_bar_set' in _g41
+          and _g41.count("self.pbar['value']") == 0
+          and _g41.count("self.lbl_prog.config(text='')") <= 2)
     check('41m 状态区只读标签由渲染表写（sp_gui 无残留 configure）',
           'lbl_bg_note.config(' not in _g41 and 'lbl_bottom_state.config(' not in _g41
           and 'render_status_region' in _g41)
