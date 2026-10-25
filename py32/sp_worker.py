@@ -2663,6 +2663,19 @@ class Worker:
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接 —— 先打开「仪器连接」开关'})
             return
+        # ★ rc58：时长/保持时间都必须有限且有上限 —— 以前 aux1test:1e9
+        #   会把唯一命令线程占死且循环不检查中止。
+        try:
+            secs = float(secs)
+            hold = float(hold)
+        except (TypeError, ValueError):
+            secs, hold = 40.0, 3.0
+        if not (math.isfinite(secs) and math.isfinite(hold)):
+            emit({'t': 'issue', 'msg': 'AUX1 测试时长必须是有限数值'})
+            return
+        secs = max(2.0, min(secs, 600.0))
+        hold = max(0.2, min(hold, 5.0))
+        seq0, term0 = self.abort_seq, self.terminate_seq
         n = max(2, int(secs / (hold + 0.2)))
         emit({'t': 'issue', 'msg': '=== AUX1 电平测试：把万用表打到 DC 20 V 档，'
                                    '黑笔接 BNC 外壳、红笔接芯线，量 SR430 「后面板 AUX1」 ==='})
@@ -2671,6 +2684,9 @@ class Worker:
               % (n * (hold + 0.15), hold + 0.15, hold)})
         try:
             for k in range(n):
+                if self.stop_requested(seq0, term0):
+                    emit({'t': 'log', 'msg': 'AUX1 测试收到中止/终止 → 提前结束'})
+                    break
                 lvl = AUX1_GATE_ON if k % 2 == 0 else AUX1_GATE_OFF
                 self.wr('AUX1 %g' % lvl)
                 time.sleep(0.15)
@@ -2695,11 +2711,21 @@ class Worker:
         #   是彻头彻尾的假承诺。
         # ⚠ **只拦升压，归零永远放行**：归零是安全动作（daemon 看门狗"无客户端
         #   自动归零"走的就是 hv:0），任何模式下都不该被拦下来。
+        # ★ rc58：先统一解析一次并拒绝 NaN/Inf —— 以前 `abs(nan) > 1e-9`
+        #   和 `abs(nan) > 上限` 都是假的，NaN 会一路写到 GPIB。
+        try:
+            v_in = float(volts or 0)
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': '高压设定 %r 不是合法数值' % (volts,)})
+            return
+        if not math.isfinite(v_in):
+            emit({'t': 'issue', 'msg': '高压设定 %r 不是有限数值，已拒绝' % (volts,)})
+            return
         try:
             _local_hv = (self._mode_now()[1] == 'local')
         except Exception:                            # noqa: BLE001
             _local_hv = False
-        if _local_hv and abs(float(volts or 0)) > 1e-9:
+        if _local_hv and abs(v_in) > 1e-9:
             emit({'t': 'issue',
                   'msg': u'增压方式 = Local（面板电位器手动）：AUX2 不控制高压，'
                          u'写它只会留下一个与真实高压无关的残留值。\n'
@@ -2713,11 +2739,7 @@ class Worker:
         #   原来这里直接把 |volts|/HV_SCALE 写进 AUX2，没有任何检查 ⇒
         #   hv:-9999 会算出 AUX2=72 V、PMT 约 −13800 V（R928 上限 1250 V 的 11 倍），
         #   是会烧 PMT 的事故级缺口。GUI 现在只发 0/−1000，命令行走根目录这条必须挡住。
-        try:
-            v = abs(float(volts))
-        except (TypeError, ValueError):
-            emit({'t': 'issue', 'msg': '高压设定 %r 不是合法数值' % (volts,)})
-            return
+        v = abs(v_in)
         if v > AUX2_MAX_V * HV_SCALE:
             emit({'t': 'issue',
                   'msg': '★ 高压 %.0f V 超限，已拒绝（上限 %.0f V，对应 AUX2 ±%.2f V，'
@@ -2824,8 +2846,11 @@ class Worker:
                 continue
             _key, cn, typ, lo, hi, _note = allowed[k]
             try:
-                val = int(float(v)) if typ is int else float(v)
-            except (TypeError, ValueError):
+                _fv = float(v)
+                if not math.isfinite(_fv):
+                    raise ValueError('non-finite')
+                val = int(_fv) if typ is int else _fv
+            except (TypeError, ValueError, OverflowError):
                 emit({'t': 'issue', 'msg': '%s：%r 不是合法数值' % (cn, v)})
                 continue
             if val < lo or val > hi:
@@ -2868,6 +2893,22 @@ class Worker:
             v = float(volts)
         except (TypeError, ValueError):
             emit({'t': 'issue', 'msg': 'AUX2 电压 %r 不是合法数值' % volts})
+            return
+        if not math.isfinite(v):
+            emit({'t': 'issue', 'msg': 'AUX2 电压 %r 不是有限数值，已拒绝' % (volts,)})
+            return
+        # ★ rc58：与 do_hv 同口径 —— Local 下面板电位器才是真实高压来源，
+        #   写 AUX2 只会留下与真实高压无关的残留值（归零除外）。
+        try:
+            _local_aux = (self._mode_now()[1] == 'local')
+        except Exception:                            # noqa: BLE001
+            _local_aux = False
+        if _local_aux and abs(v) > 1e-9:
+            emit({'t': 'issue',
+                  'msg': u'增压方式 = Local（面板电位器手动）：AUX2 不控制高压，'
+                         u'写它只会留下与真实高压无关的残留值。\n'
+                         u'   请直接调电源面板电位器，并在采集时登记 hv_manual=<面板读数>；\n'
+                         u'   要改回程序控压：mode:hv=remote。'})
             return
         if abs(v) > AUX2_MAX_V:
             emit({'t': 'issue',
@@ -3001,6 +3042,17 @@ class Worker:
             out['age_h'] = self._age_h(d.get('ts'))
             # True/False = 明确标过；None = 旧文件没这个字段（按"未知"处理，不冤枉）
             out['hv_ok'] = d.get('hv_ok') if isinstance(d.get('hv_ok'), bool) else None
+            # ★ rc58：hv 被配置包写成字符串/NaN 时，以前 abs(hv_base) 会抛异常，
+            #   扫描永远起不来。这里统一归一：不是有限数就当"没记高压"。
+            _hv = d.get('hv')
+            try:
+                _hv = float(_hv) if _hv is not None else None
+            except (TypeError, ValueError):
+                _hv = None
+            if _hv is None or not math.isfinite(_hv):
+                out.pop('hv', None)
+            else:
+                out['hv'] = _hv
             return out
         except (OSError, ValueError):
             return None
@@ -3054,6 +3106,8 @@ class Worker:
             hv = hdr.get('hv')
             try:
                 hv = float(hv)
+                if not math.isfinite(hv):
+                    hv = None
             except (TypeError, ValueError):
                 hv = None
             # ★ 2026-10-24（P1）：None = 旧文件没标过；False = 测的时候高压不可信。
@@ -3865,7 +3919,13 @@ class Worker:
         # ★ 2026-10-07（fun）：没有固定换算关系 ⇒ 只登记**螺旋刻度原值 + 登记时间**，
         #   绝不换算成 µm（换算值会让人误以为可以跨次比缝宽）。
         try:
-            _es = sp_optics.exit_slit_text()
+            # ★ rc58：登记值会被写进每份 CSV 头 ⇒ 必须禁换行/=/,/#
+            _ok_es, _es = sp_paths.valid_exit_slit(sp_optics.exit_slit_text())
+            if not _ok_es:
+                emit({'t': 'issue',
+                      'msg': u'出口缝登记值含非法字符，数据头按"未登记"处理：%s'
+                             % _es})
+                _es = ''
             if _es:
                 try:
                     _est = (sp_optics.load().get('updated') or '')
@@ -4380,9 +4440,16 @@ class Worker:
                        % (_hv_eff, sp_optics.HV_LOW_V))
         _exit = ''
         try:
-            _exit = (sp_optics.exit_slit_text() or '').strip()
+            _ok_exit, _exit_v = sp_paths.valid_exit_slit(
+                sp_optics.exit_slit_text() or '')
+            if _ok_exit:
+                _exit = _exit_v
+            else:
+                emit({'t': 'issue',
+                      'msg': u'出口缝登记值含非法字符，快检头按"未登记"处理：%s'
+                             % _exit_v})
         except Exception:                           # noqa: BLE001
-            pass
+            _exit = ''
         if not _exit:
             pre.append(u'出口缝刻度未登记（分辨率判据缺一条腿）')
 
@@ -5399,6 +5466,11 @@ class Worker:
                                            '_done 等派生件）' % os.path.basename(rp)})
                 return
             try:
+                # ★ rc58：大文件全量读进内存会打爆 32 位进程；先限大小。
+                if os.path.getsize(rp) > 200 * 1024 * 1024:
+                    emit({'t': 'issue',
+                          'msg': '续扫被拒绝：文件超过 200 MB（不再整份读入内存）'})
+                    return
                 hdr_txt = []
                 rows_txt = []
                 hdr_line = ''
@@ -5526,8 +5598,9 @@ class Worker:
 
                 emit({'t': 'log', 'msg': '续扫：%s 已有 %d 个点，将跳过'
                                          % (os.path.basename(csv_path), len(done))})
-            except OSError:
-                emit({'t': 'issue', 'msg': '续扫文件打不开 → 改为新建'})
+            except (OSError, UnicodeError):
+                emit({'t': 'issue',
+                      'msg': '续扫文件打不开或不是 UTF-8 编码 → 改为新建'})
                 done = {}
             else:
                 csv_path = rp        # ★ 校验通过才认这个路径（越界/步长不符已 return）
@@ -6029,7 +6102,20 @@ class Worker:
             emit({'t': 'issue', 'msg': '时间扫描被拒绝：nrec=%d 超过上限 %d'
                                        % (nrec, MAX_NREC)})
             return
-        interval = max(0.0, float(c['interval']))
+        try:
+            interval = float(c['interval'])
+        except (TypeError, ValueError):
+            interval = 0.0
+        if not math.isfinite(interval):
+            emit({'t': 'issue', 'msg': '时间扫描被拒绝：采样间隔不是有限数值'})
+            return
+        interval = max(0.0, interval)
+        # ★ rc58：无上限的间隔等于把唯一命令线程挂死（1e12 秒 ≈ 3 万年）。
+        if interval > 3600.0:
+            emit({'t': 'issue',
+                  'msg': '时间扫描被拒绝：采样间隔 %.0f s 超过上限 3600 s'
+                         % interval})
+            return
 
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能扫描（先打开「仪器连接」开关）'})

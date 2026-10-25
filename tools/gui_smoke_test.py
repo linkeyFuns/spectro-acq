@@ -662,7 +662,7 @@ def main():
     app._ev_progress({'what': 'scan', 'done': 26, 'total': 51,
                       'text': '500.00 nm  1234 cps（扣本底 1200）'})
     _prog = app.lbl_prog.cget('text')
-    _prog_ok = (_prog.startswith(u'26/51 · 用 ')
+    _prog_ok = (_prog.startswith(u'扫描 26/51 · 用 ')
                 and u'剩 ~' in _prog and 'nm' not in _prog and 'cps' not in _prog)
     print('   %s 底栏进度压缩为「%s」（不带 nm/cps 长文本）'
           % ('✅' if _prog_ok else '✗', _prog))
@@ -681,7 +681,7 @@ def main():
     app._prog_t0 -= 40.0                      # 模拟已跑 40 s
     app._prog_update('scan', 40, 100)
     _t = app.lbl_prog.cget('text')
-    _t_ok = (u'40/100' in _t and u'用 0:40' in _t and u'剩 ~1:00' in _t)
+    _t_ok = (u'扫描 40/100' in _t and u'用 0:40' in _t and u'剩 ~1:00' in _t)
     print('   %s 估算基准：已跑 40 s → 「%s」' % ('✅' if _t_ok else '✗', _t))
     ok = ok and _t_ok
 
@@ -707,6 +707,37 @@ def main():
     _x_ok = (u'定基线 10/30' in _t and u'用 0:20' in _t and u'剩 ~0:40' in _t)
     print('   %s 无估算时按速率外推：「%s」' % ('✅' if _x_ok else '✗', _t))
     ok = ok and _x_ok
+
+    # ★ rc57：只按时长的时间扫描 total=0（后端合法值）——
+    #   不能 max(1,total) 变成「10/1」；进度条按已用/估算总时长走。
+    app._prog_start('tscan', 60.0)
+    app._prog_t0 -= 30.0
+    app._ev_progress({'what': 'tscan', 'done': 10, 'total': 0, 'text': 'x'})
+    _t = app.lbl_prog.cget('text')
+    _d_ok = (u'时扫 10 点' in _t and u'10/1' not in _t
+             and app._bar_max == 60 and 29 <= app._bar_val <= 31)
+    print('   %s 时长模式 total=0 不显示 N/1（「%s」，条 %d/%d）'
+          % ('✅' if _d_ok else '✗', _t, app._bar_val, app._bar_max))
+    ok = ok and _d_ok
+    app._prog_reset()
+
+    # ★ rc57：后端早退（没有 *_done 事件）的 cmd_end 必须停表
+    app.scan_active = True
+    app._prog_start('scan', 100.0)
+    app._on_cmd_end('scan')
+    _ce_ok = (app.scan_active is False and app._prog_t0 is None
+              and app.lbl_prog.cget('text') == '')
+    print('   %s 扫描早退 cmd_end → 状态复位且停表' %
+          ('✅' if _ce_ok else '✗'))
+    ok = ok and _ce_ok
+    app.tscan_active = True
+    app._prog_start('tscan', 60.0)
+    app._on_cmd_end('tscan')
+    _te_ok = (app.tscan_active is False and app._prog_t0 is None
+              and app.lbl_prog.cget('text') == '')
+    print('   %s 时间扫描早退 cmd_end → 状态复位且停表' %
+          ('✅' if _te_ok else '✗'))
+    ok = ok and _te_ok
 
     _c_ok = (sp_gui._fmt_clock(0) == '0:00'
              and sp_gui._fmt_clock(65) == '1:05'
@@ -998,6 +1029,21 @@ def main():
     # 还原常用值，别把脏状态留给后面的用例
     app.var_wl.set('500'); app.var_slit.set('10')
     app.var_gr.set('2'); app.var_fl.set('1')
+
+    # ★ rc58：AUX2 的 NaN 与 Local 模式必须在界面就拒（后端同口径）
+    _sent_aux = []
+    app.send = _sent_aux.append
+    app.var_aux2.set('nan')
+    app.do_aux2()
+    chk(not _sent_aux, 'AUX2 填 nan → 界面拒绝下发')
+    _old_hm = app.var_hvmode.get()
+    app.var_hvmode.set('local')
+    app.var_aux2.set('1.0')
+    _sent_aux[:] = []
+    app.do_aux2()
+    chk(not _sent_aux, 'Local 模式下 AUX2 → 界面拒绝下发')
+    app.var_hvmode.set(_old_hm)
+    app.var_aux2.set('0')
 
     # 5b' ★ 2026-10-13（fun）：各步长每步耗时写进面板说明（lbl_step_time）
     _set('600', '700', '2', '1', '14')
@@ -1458,12 +1504,14 @@ def main():
         '时间扫描 SVG 含折线且 x 轴标注「时间 (s)」')
 
     # ⑤ 正常收尾：落盘路径 + 摘要含稳定性指标
-    app._handle({'t': 'tscan_done', 'file': 'x.csv', 'points': 5, 'fail': 0,
+    # ★ rc58：事件路径必须限数据目录，测试也用沙箱内的路径
+    _ts_file = os.path.join(sp_gui.CSV_DIR, 'x.csv')
+    app._handle({'t': 'tscan_done', 'file': _ts_file, 'points': 5, 'fail': 0,
                  'elapsed_s': 6.0, 'wl_nm': 656.3, 'bg': 0.0, 'aborted': False,
                  'discarded': False, 'mean': 9000.0, 'std': 20.0, 'cv': 0.22,
                  'min': 8960.0, 'max': 9040.0, 'first': 8990.0, 'last': 9010.0,
                  'drift_cps': 20.0, 'drift_pct': 0.22, 'slope': 1.7})
-    chk(app.tscan_active is False and app.tscan_state.file == 'x.csv',
+    chk(app.tscan_active is False and app.tscan_state.file == _ts_file,
         'tscan_done 收尾：退出扫描态并记录文件')
     s_txt = app._tscan_summary_text(app.tscan_state.meta)
     for kw in ('均值', 'CV', '漂移', '斜率', '模式 B', '数据文件'):
@@ -2100,6 +2148,11 @@ def main():
                _us.state_level(u''))
         chk10(_lv == ('err', 'warn', 'ok', 'idle'),
               '状态分级纯函数：失联 err / 暂停 warn / 扫描中 ok / 空 idle')
+        # ★ rc57：「已请求继续」是正常动作，不能因"已请求"被染成警告色；
+        #   「已请求暂停」仍要橙（靠"暂停"命中）。
+        _lv2 = (_us.state_level(u'已请求继续'), _us.state_level(u'已请求暂停'))
+        chk10(_lv2 == ('ok', 'warn'),
+              '状态分级：已请求继续 ok / 已请求暂停 warn')
         _ce = _rs(_us.UiState(scan_state_text=u'★ 与常驻服务失联', bottom_tab='scan'))
         chk10(_ce['lbl_bottom_state'][1] == _us.C_BAD,
               '底部行：失联 → 红字')
@@ -3947,6 +4000,22 @@ def main():
           and u'未读取' in app.lbl_caps_summary.cget('text')
           and app.lbl_caps_summary.cget('fg') == _us20.C_IDLE,
           '单色仪断开 / status 报未连 → 能力快照作废（不拿旧快照说在位）')
+
+    # ★ rc59：send 失败（sock=None）时启动类命令的忙态必须回滚
+    app.sock = None
+    app._sock_lost = False
+    app.scan_active = True
+    _send_fail_ok = (sp_gui.App.send(app, 'scan:x') is False
+                     and app.scan_active is False)
+    chk(_send_fail_ok, 'send 失败（sock=None）→ 扫描忙态回滚')
+
+    # ★ rc58：daemon 事件里的路径必须限数据目录（假服务端可伪造）
+    _before_path58 = app.scan_state.file
+    app._handle({'t': 'scan_done', 'file': r'C:\Windows\win.ini',
+                 'points': 5, 'peak_nm': 500})
+    chk(app.scan_state.file is None,
+        'daemon 事件文件路径越界 → 不采纳（实际 %r）' % app.scan_state.file)
+    app.scan_state.file = _before_path58
 
     ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok and _p8_ok and _p9_ok
     root.destroy()

@@ -2681,6 +2681,39 @@ def main():
                     sp_worker.emit = lambda obj: None
                 check('19k③★ hv:abc 给出可读报错（原来裸 float 抛异常，报成"命令异常"）',
                       u'不是合法数值' in _mhv2, _mhv2[-120:])
+                # ★ rc58：NaN 不能靠比较运算符蒙混过关
+                _ev19k = []
+                sp_worker.emit = _ev19k.append
+                try:
+                    sp_worker.dispatch(make_worker(FakeInstrument(), tmp), 'hv:nan')
+                    _mnan = u'\n'.join(e.get('msg', '') for e in _ev19k)
+                finally:
+                    sp_worker.emit = lambda obj: None
+                check('19k③★ hv:nan 被拒（不能写 AUX2 nan）',
+                      u'不是有限数值' in _mnan, _mnan[-120:])
+                # Local 下 aux2 直写也要被拒（与 hv 同口径）
+                _set19k('B', 'local')
+                _ev19k = []
+                sp_worker.emit = _ev19k.append
+                try:
+                    sp_worker.dispatch(make_worker(FakeInstrument(), tmp),
+                                       'aux2:9.05')
+                    _mlocal = u'\n'.join(e.get('msg', '') for e in _ev19k)
+                finally:
+                    sp_worker.emit = lambda obj: None
+                check('19k③★ Local 下 aux2 直写被拒（不能绕过面板高压）',
+                      u'AUX2 不控制高压' in _mlocal, _mlocal[-140:])
+                _set19k('B', 'remote')
+                _ev19k = []
+                sp_worker.emit = _ev19k.append
+                try:
+                    sp_worker.dispatch(make_worker(FakeInstrument(), tmp),
+                                       'aux2:nan')
+                    _man = u'\n'.join(e.get('msg', '') for e in _ev19k)
+                finally:
+                    sp_worker.emit = lambda obj: None
+                check('19k③★ aux2:nan 被拒（不能写 AUX2 nan）',
+                      u'不是有限数值' in _man, _man[-120:])
 
                 # ===== 场景 4：连续多次测试的模式状态一致性 =====
                 _set19k('B', 'remote')
@@ -3386,7 +3419,7 @@ def main():
             os.makedirs(base28, exist_ok=True)
             with io.open(os.path.join(base28, u'光学条件.json'), 'w',
                          encoding='utf-8') as _f:
-                _f.write(u'{"exit_slit": "6.5 格", "updated": "2026-10-07 09:00:00"}')
+                _f.write(u'{"exit_slit_manual": "6.5 格", "updated": "2026-10-07 09:00:00"}')
             with io.open(os.path.join(base28, u'暗本底基线.json'), 'w',
                          encoding='utf-8') as _f:
                 _f.write(u'{"n": 30, "mean": 946.9, "ts": "2026-10-07 10:51:40"}')
@@ -3426,6 +3459,43 @@ def main():
                 dict(back28, files={u'暗本底基线.json': u'{坏掉的 JSON'}))
             check('28f 内容不是合法 JSON → 拒绝（半截文件不许落盘）',
                   _b28f is None and u'JSON' in _e28f, str(_e28f))
+
+            # ★ rc58：只验 JSON 语法不够 —— 内容 schema 也要拦
+            _bad_cfg = lambda _n, _t: sp_config.parse_payload(
+                {'kind': sp_config.KIND, 'files': {_n: _t}})[1]
+            _e28g = _bad_cfg(u'暗本底基线.json', u'{"mean": 1, "hv": "x"}')
+            check('28g-rc58 基线 hv 是字符串 → 拒绝（否则扫描 abs(str) 永久失败）',
+                  u'hv' in _e28g, str(_e28g))
+            _e28h = _bad_cfg(
+                u'光学条件.json',
+                json.dumps({'exit_slit_manual': '12' + chr(10) + 'hv=-1000'}))
+            check('28h-rc58 出口缝含换行 → 拒绝（防 CSV 头注入）',
+                  u'控制字符' in _e28h, str(_e28h))
+            _e28i = _bad_cfg(u'光学条件.json', u'{"exit_slit": "6.5"}')
+            check('28i-rc58 光学条件未知字段 → 拒绝（schema 白名单）',
+                  u'不认识' in _e28i, str(_e28i))
+            _e28j = _bad_cfg(u'暗本底基线.json', u'{"mean": NaN}')
+            check('28j-rc58 基线 mean=NaN → 拒绝（json 允许 NaN，必须自己拦）',
+                  bool(_e28j), str(_e28j))
+
+            # ★ rc58：即使配置被手工改坏，后端写数据头时也要再兜一层
+            _w28m = make_worker(FakeInstrument(), tmp)
+            _exit_old = sp_optics.load().get('exit_slit_manual', '')
+            sp_optics.save(exit_slit_manual=u'12\nhv=-1000')
+            _ev28m = []
+            sp_worker.emit = _ev28m.append
+            try:
+                _meta28m = sp_worker.Worker._meta_line(_w28m, u'测试')
+            finally:
+                sp_worker.emit = lambda obj: None
+                sp_optics.save(exit_slit_manual=_exit_old)
+            check('28k-rc58 非法出口缝 → 数据头降级"未登记"，不产生非注释 hv 行',
+                  (chr(10) + 'hv=') not in _meta28m
+                  and u'出口缝刻度=未登记' in _meta28m
+                  and any(u'非法' in e.get('msg', '') for e in _ev28m),
+                  _meta28m[-120:])
+            _ok28n, _v28n = sp_paths.valid_exit_slit(u'12.5 格')
+            check('28l-rc58 正常出口缝文字仍可用（12.5 格）', _ok28n, str(_v28n))
 
             ok28, bad28b = sp_config.apply_files(base28, {
                 u'暗本底基线.json': u'{"n": 30, "mean": 111.1, "ts": "2026-10-08"}',
@@ -6195,6 +6265,12 @@ def main():
               for e in _ev56g),
           str([e.get('msg', '')[:40] for e in _ev56g if e.get('t') == 'issue'][:1]))
 
+    _sw56 = io.open(os.path.join(BASE, 'py32', 'sp_worker.py'),
+                    encoding='utf-8').read()
+    check('56i-rc58 续扫文件限 200 MB 且编码异常不崩',
+          'os.path.getsize(rp) > 200 * 1024 * 1024' in _sw56
+          and 'except (OSError, UnicodeError)' in _sw56)
+
     # 56d 终止在单点内生效：第 1 条记录采完后终止序号 +1，
     #     read_records 应在下一条记录前停（10 条只采 1 条）
     _f56d = FakeInstrument()
@@ -6246,6 +6322,31 @@ def main():
             os.remove(_lp56)
         except OSError:
             pass
+
+    # ★ rc58：失效锁清理必须先复核内容；release 也不能按 PID 误删别人的锁
+    _lp56c = _lk_sbx.lock_path('p0test2')
+    with io.open(_lp56c, 'w', encoding='utf-8') as f:
+        json.dump({'pid': 424242, 'owner': 'now'}, f)
+    _rm56c = _lk_sbx._clean_stale('p0test2',
+                                  {'pid': 424242, 'owner': 'old'})
+    check('56g 失效锁内容已被替换 → 不删（防 TOCTOU 删掉新活锁）',
+          _rm56c is False and os.path.exists(_lp56c))
+    try:
+        os.remove(_lp56c)
+    except OSError:
+        pass
+
+    _ok56h, _i56h = _lk_sbx.acquire('p0rel')
+    with io.open(_lk_sbx.lock_path('p0rel'), 'w', encoding='utf-8') as f:
+        json.dump({'pid': 1, 'owner': 'someone-else'}, f)
+    _lk_sbx.release('p0rel')
+    check('56h release 只删自己写下的那份（内容不符 → 不删）',
+          bool(_ok56h) and os.path.exists(_lk_sbx.lock_path('p0rel')))
+    _lk_sbx._HELD.pop('p0rel', None)
+    try:
+        os.remove(_lk_sbx.lock_path('p0rel'))
+    except OSError:
+        pass
 
     # ================================================================
     # 用例 57（2026-10-24 P1）：基线留底/标可疑、NaN 网关、停止身份、daemon 边界
@@ -6413,6 +6514,42 @@ def main():
     check('58c BREC=1 标准值 → 真的写下去了',
           'BREC 1' in _f58c.wr_log, repr(_f58c.wr_log[:4]))
 
+    # ★ rc58：tscan 采样间隔上限（无上限会把唯一命令线程挂死）
+    _ev58i = []
+    sp_worker.emit = _ev58i.append
+    try:
+        sp_worker.dispatch(make_worker(FakeInstrument(), tmp),
+                           'tscan:wl=cur,n=1,dur=0,interval=99999,nrec=1,'
+                           'bwth=14,bg_sub=0')
+    finally:
+        sp_worker.emit = lambda obj: None
+    check('58f-rc58 tscan interval=99999 → 拒绝（上限 3600 s）',
+          any(u'3600' in e.get('msg', '') for e in _ev58i),
+          str([e.get('msg', '')[:50] for e in _ev58i]))
+
+    # ★ rc58：OUTP/BCLK 会切断控制链路或打乱 1024-bin 口径 ⇒ 只读
+    sp_worker.emit = _ev58c.append
+    try:
+        for _k58, _v58 in (('OUTP', 0), ('BCLK', 1)):
+            _f58c.wr_log.clear()
+            _ev58c.clear()
+            _w58c.do_sr430_set({_k58: _v58})
+            check('58c2 %s=%s → 拒绝且不写（链路/口径固定）' % (_k58, _v58),
+                  any(u'只读' in e.get('msg', '')
+                      or u'禁止手动更改' in e.get('msg', '') for e in _ev58c)
+                  and not any(c.startswith(_k58) for c in _f58c.wr_log),
+                  '%r / %r' % ([e.get('msg', '')[:40] for e in _ev58c],
+                                _f58c.wr_log[:3]))
+    finally:
+        sp_worker.emit = lambda obj: None
+
+    # ★ rc58：长任务/间隔必须有上界
+    _sw58 = io.open(os.path.join(BASE, 'py32', 'sp_worker.py'),
+                    encoding='utf-8').read()
+    check('58d-rc58 aux1test 时长上限 600s 且循环可中止',
+          'min(secs, 600.0)' in _sw58 and u'AUX1 测试收到中止/终止' in _sw58)
+    check('58e-rc58 tscan interval 上限 3600s', 'interval > 3600.0' in _sw58)
+
     # 58d 日志轮转 + prune 兼容 .1
     _base58 = os.path.join(tmp, 'log58')
     _oldmax58 = sp_log.LOG_MAX_BYTES
@@ -6458,7 +6595,7 @@ def main():
     # ================================================================
     # 用例 59（2026-10-24 P3）：daemon 会话 token（opt-in 强制认证）
     # ================================================================
-    print('[59] P3：daemon 会话 token（默认不强制，set SPECTRO_REQUIRE_TOKEN=1 才强制）')
+    print('[59] P3/rc58：daemon 会话 token（默认强制，set SPECTRO_REQUIRE_TOKEN=0 才关闭）')
 
     _w59 = make_worker(FakeInstrument(), tmp)
     _hub59 = _dm57.Hub(_w59, token='tok-abc', require_token=True)
@@ -6518,6 +6655,32 @@ def main():
                    encoding='utf-8').read()
     check('59d 客户端与停止脚本都会先发 auth',
           'auth:' in _c59 and 'auth:' in _d59)
+    _d59src = io.open(os.path.join(BASE, 'py32', 'spectro_daemon.py'),
+                      encoding='utf-8').read()
+    check('59e daemon 默认强制认证（只有显式 SPECTRO_REQUIRE_TOKEN=0 才关闭）',
+          "SPECTRO_REQUIRE_TOKEN') != '0'" in _d59src)
+    _clients59 = {
+        'scan_guard.py': io.open(os.path.join(BASE, 'py32', 'scan_guard.py'),
+                                 encoding='utf-8').read(),
+        'aux1_test.py': io.open(os.path.join(BASE, 'tools', 'aux1_test.py'),
+                                encoding='utf-8').read(),
+        'repeat_test.py': io.open(os.path.join(BASE, 'tools', 'repeat_test.py'),
+                                  encoding='utf-8').read(),
+    }
+    check('59f 自带诊断客户端都会先发 auth（严格默认下不会失联）',
+          all('sp_lock.send_auth' in _txt for _txt in _clients59.values()),
+          str([k for k, v in _clients59.items() if 'sp_lock.send_auth' not in v]))
+    check('59g 认证前不入 client 列表 + 并发上限 + 不切 blocking',
+          'added = False' in _d59src and 'elif not added:' in _d59src
+          and 'MAX_CONN' in _d59src and 'c.setblocking(False)' not in _d59src
+          and 'select.select' in _d59src)
+    _sl59 = io.open(os.path.join(BASE, 'py32', 'sp_lock.py'),
+                    encoding='utf-8').read()
+    _stop59 = io.open(os.path.join(BASE, 'py32', 'sp_daemon_stop.py'),
+                      encoding='utf-8').read()
+    check('59h 会话 token 在用户私有目录（LOCALAPPDATA）',
+          'LOCALAPPDATA' in _sl59 and 'SpectroConsole' in _sl59
+          and 'sp_lock.read_session()' in _stop59)
 
     # ================================================================
     # 用例 60（2026-10-24 P1）：仪器连接开关后端
@@ -6771,6 +6934,12 @@ def main():
         check('61e 永久错误 %s → 快速失败（不等待）' % _code61,
               _ok61e is False and _w61e.sham_err == _code61 and _waits61e == [],
               'err=%s waits=%r' % (_w61e.sham_err, _waits61e))
+
+    # ★ rc58：探针脚本不能写死开发机路径，否则换机后单色仪永远 dll: 失败
+    _sp61 = io.open(os.path.join(BASE, 'py32', 'sham_probe.py'),
+                    encoding='utf-8').read()
+    check('61h sham_probe 走 sp_paths.DLL_DIR（不再写死 C:\\Users\\...）',
+          'sp_paths.DLL_DIR' in _sp61 and 'C:\\\\Users\\\\15418' not in _sp61)
 
     # ================================================================
     # 用例 62（2026-10-24 rc44）：按设备重连 + SR430 原因码

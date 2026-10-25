@@ -30,9 +30,14 @@
 前提：常驻服务在跑，**且已重启过**（`aux1test` 是 2026-09-27 新增命令，旧 daemon 不认）。
 """
 import json
+import os
 import socket
 import sys
 import time
+
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py32'))
+import sp_lock  # noqa: E402  rc58：默认强制认证
 
 HOST = '127.0.0.1'
 PORT = 47653
@@ -63,6 +68,7 @@ def main():
         print('  先双击 RUN_SPECTRO_GUI.bat 把服务拉起来。')
         return 2
     s.settimeout(1.0)
+    sp_lock.send_auth(s)                       # rc58：默认强制认证
     s.sendall(('aux1test:%g\n' % secs).encode('utf-8'))
     print('已发 aux1test:%g 命令 —— AUX1 每 3 秒翻一次（+5 V ↔ −5 V），'
           '每个电平保持 3 秒。\n' % secs)

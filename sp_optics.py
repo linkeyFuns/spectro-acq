@@ -17,6 +17,7 @@ import datetime
 import json
 import math
 import os
+import tempfile
 import time
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -202,6 +203,11 @@ SR430_PARAMS = [
 SR430_READONLY = {
     'AUX1': '触发同步输出（已接 trigger in）—— 采集时序内部使用，禁止手动更改',
     'AUX2': 'PMT 高压控制（HV = −AUX2 × 138.1）—— 请走高压通道，带上限校验',
+    # ★ rc58（安全加固）：这两项会把程序自己的控制/读数链路改坏。
+    #   OUTP=0 切到 RS232 ⇒ GPIB 失联，高压可能残留在 PMT 上；
+    #   BCLK=1 外部时钟 ⇒ 与固定的 1024-bin/窗口口径不一致，谱会静默错位。
+    'OUTP': '输出接口固定为 GPIB（0=RS232 会让程序失去控制链路）—— 禁止手动更改',
+    'BCLK': 'Bin 时钟源固定为内部（外部时钟会打乱 1024-bin 口径）—— 禁止手动更改',
 }
 FILE = os.path.join(BASE, '光学条件.json')
 
@@ -272,12 +278,22 @@ def atomic_write_text(path, text, encoding='utf-8'):
       要么看到新内容，永远看不到半个文件。
     """
     d = os.path.dirname(os.path.abspath(path)) or '.'
-    tmp = os.path.join(d, '.%s.tmp' % os.path.basename(path))
-    with open(tmp, 'w', encoding=encoding, newline='') as f:
-        f.write(text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    # ★ rc59：随机临时名 + O_EXCL 创建（mkstemp），避免固定 `.tmp` 被
+    #   预先放置符号链接/硬链接后跟随写入。
+    fd, tmp = tempfile.mkstemp(prefix='.%s.' % os.path.basename(path),
+                               suffix='.tmp', dir=d)
+    try:
+        with os.fdopen(fd, 'w', encoding=encoding, newline='') as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def save(**kw):

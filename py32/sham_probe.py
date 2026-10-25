@@ -25,9 +25,15 @@ def _log(stage, extra=''):
     except OSError:
         pass
 
-DLL_DIR = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24\LAB_work\LAB\2011andorSR430积分'
-os.environ['PATH'] = DLL_DIR + ';' + os.environ.get('PATH', '')
-os.add_dll_directory(DLL_DIR)
+# ★ rc58：不再写死开发机路径 —— 发布包/换目录后必须仍能找到 DLL。
+#   与 sp_worker 共用 sp_paths.DLL_DIR（环境变量 → <根>/dll → 开发工作区）。
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sp_paths  # noqa: E402
+
+DLL_DIR = sp_paths.DLL_DIR
+if os.path.isdir(DLL_DIR):
+    os.environ['PATH'] = DLL_DIR + ';' + os.environ.get('PATH', '')
+    os.add_dll_directory(DLL_DIR)
 
 
 def main():

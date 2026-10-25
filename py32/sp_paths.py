@@ -281,6 +281,25 @@ def valid_note(s):
                        u'空格与下划线请改成连字符' % '、'.join(repr(c) for c in bad))
     return True, t
 
+# ★ rc58（安全加固）：出口缝刻度会写进**每份 CSV 的数据头**。
+#   它必须禁 `= , # 换行 控制字符` —— 否则 `\nhv=...` 会伪造一条非注释
+#   条件行，让基线核对误判"条件一致"。
+EXIT_SLIT_RE = _re.compile(u'^[A-Za-z0-9\u4e00-\u9fff. +\\-]{1,20}$')
+
+
+def valid_exit_slit(s):
+    """出口缝刻度校验 → (ok, 规范化值|拒绝原因)。空串合法（未登记）。"""
+    t = str(s or '').strip()
+    if not t:
+        return True, ''
+    if len(t) > 20:
+        return False, u'出口缝刻度最长 20 字符（现在 %d）' % len(t)
+    if not EXIT_SLIT_RE.match(t):
+        return False, (u'出口缝刻度只允许字母/数字/中文/点/空格/连字符，'
+                       u'禁止 = , # 换行等字符（它要写进数据文件头）')
+    return True, t
+
+
 _PARSE_RE = _re.compile(
     r'^(?P<kind>' + '|'.join(KINDS) + r')'
     # params 段整体可选：新格式必有；老格式（kind 后直接是戳）没有。

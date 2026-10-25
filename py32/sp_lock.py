@@ -14,13 +14,20 @@ import ctypes.wintypes as w
 import json
 import os
 import sys
+import time
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCK = os.path.join(BASE, '.spectro_lock.json')
 # ★ 2026-10-24（P3）：daemon 每次启动写一份会话凭据（token/pid/port）。
-#   客户端连上后先发 `auth:<token>`；是否**强制**认证由 daemon 的
-#   SPECTRO_REQUIRE_TOKEN=1 决定（默认不强制，保持旧脚本兼容）。
-SESSION = os.path.join(BASE, '.spectro_session.json')
+#   客户端连上后先发 `auth:<token>`。
+# ★ rc58（安全加固）：**默认强制认证**；只有显式设 SPECTRO_REQUIRE_TOKEN=0
+#   才关闭（给旧外部脚本留一个明确的、可见的退路，而不是默认敞开）。
+# ★ rc59：会话 token 放在**当前用户的私有目录**（LOCALAPPDATA 默认 ACL 只给
+#   本用户），不再放在程序根目录 —— 发布到 Program Files / 多用户机器时，
+#   根目录的继承 ACL 可能让其他本地用户读到 token。
+_LA = os.environ.get('LOCALAPPDATA') or ''
+SESSION_DIR = os.path.join(_LA, 'SpectroConsole') if _LA else BASE
+SESSION = os.path.join(SESSION_DIR, '.spectro_session.json')
 
 
 def read_session():
@@ -31,6 +38,18 @@ def read_session():
         return d if isinstance(d, dict) else None
     except (OSError, ValueError):
         return None
+
+
+def session_token():
+    """当前 daemon 会话 token（没有就空串）。"""
+    return (read_session() or {}).get('token') or ''
+
+
+def send_auth(sock):
+    """连上 daemon 后先发 auth 行（所有自带客户端的唯一实现）。"""
+    tok = session_token()
+    if tok:
+        sock.sendall(('auth:%s\n' % tok).encode('utf-8'))
 
 
 def lock_path(name=None):
@@ -100,8 +119,11 @@ def _alive(pid):
         _K32.CloseHandle(h)
 
 
+_HELD = {}
+
+
 def holder(name=None):
-    """返回当前持锁者信息 dict，无锁或已失效返回 None（失效锁自动清理）"""
+    """返回当前持锁者信息 dict，无锁或已失效返回 None（失效锁安全清理）。"""
     try:
         with open(lock_path(name), 'r', encoding='utf-8') as f:
             info = json.load(f)
@@ -111,26 +133,76 @@ def holder(name=None):
     #   `int(info.get('pid'))` 对 null / [] / "abc" 会抛 AttributeError/ValueError，
     #   daemon 直接起不来）。没有可用 PID ⇒ 按失效锁处理。
     if not isinstance(info, dict):
-        _remove_lock(name)
+        _clean_stale(name, None)
         return None
     try:
         pid = int(info.get('pid', 0) or 0)
     except (TypeError, ValueError):
-        _remove_lock(name)
+        _clean_stale(name, None)
         return None
     alive = _alive(pid) if pid > 0 else False
     if alive is True or alive is None:
         # None = 判不了。宁可挡住（拒绝启动），也不冒"双开仪器"的风险。
         return info
-    _remove_lock(name)
+    _clean_stale(name, info)
     return None
 
 
-def _remove_lock(name=None):
+def _clean_stale(name, seen):
+    """清理失效锁：先拿 `.clean` 原子守卫，再复核内容仍是 seen 才删。
+
+    ★ rc58：旧实现只凭 holder() 读到的那一份内容就 os.remove ——
+      A 判死锁 → C 建新活锁 → A 删掉 C 的锁 → A 自己再建锁，两边都以为独占。
+      现在：① `.clean` 用 O_CREAT|O_EXCL 保证只有一个清理者；
+            ② 清理前重读锁文件，内容必须仍等于 seen（否则说明已被别人换掉）。
+    """
+    p = lock_path(name)
+    guard = p + '.clean'
     try:
-        os.remove(lock_path(name))
+        gfd = os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        # 清理者自己崩了会留下 .clean 守卫 —— 超过 30 s 视为陈旧并移除，
+        # 否则一次崩溃会让后续所有启动都报"正在清理"。
+        try:
+            if time.time() - os.path.getmtime(guard) > 30:
+                os.remove(guard)
+                return _clean_stale(name, seen)   # 守卫已清，立刻重试一次
+        except OSError:
+            pass
+        return False
     except OSError:
-        pass
+        return False
+    try:
+        try:
+            with open(p, 'r', encoding='utf-8') as f:
+                cur = json.load(f)
+        except (OSError, ValueError):
+            cur = None
+        if seen is not None:
+            if cur != seen:
+                return False                 # 已被别人换成新锁
+        elif isinstance(cur, dict):
+            # 之前读到坏锁：重读后若是活锁，别删
+            try:
+                _pid = int(cur.get('pid', 0) or 0)
+            except (TypeError, ValueError):
+                _pid = 0
+            if _pid > 0 and _alive(_pid) is not False:
+                return False
+        try:
+            os.remove(p)
+            return True
+        except OSError:
+            return False
+    finally:
+        try:
+            os.close(gfd)
+        except OSError:
+            pass
+        try:
+            os.remove(guard)
+        except OSError:
+            pass
 
 
 def acquire(owner, name=None):
@@ -146,12 +218,17 @@ def acquire(owner, name=None):
     h = holder(name)
     if h:
         return False, h
+    path = lock_path(name)
+    if os.path.exists(path + '.clean'):
+        return False, {'pid': 0, 'owner': 'unknown',
+                       'error': '另一个进程正在清理失效锁，请稍后重试'}
     info = {'pid': os.getpid(), 'owner': owner, 'ppid': os.getppid(),
             # ★ 2026-10-24（P1）：记录"是哪个可执行文件持的锁"。停止脚本强杀前
             #   据此核对 PID 身份 —— Windows 会复用 PID，旧锁残留时盲杀会打到
             #   无关进程（曾经可能杀掉 LabVIEW / 资源管理器）。
-            'exe': sys.executable}
-    path = lock_path(name)
+            'exe': sys.executable,
+            # ★ rc58：release() 用整份内容核对，PID 复用时不会误删别人的锁。
+            'created': time.time()}
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
@@ -171,17 +248,22 @@ def acquire(owner, name=None):
             pass
         return False, {'pid': 0, 'owner': 'unknown',
                        'error': '写锁失败：%r（无法确认是否独占仪器）' % (e,)}
+    _HELD[name] = info
     return True, info
 
 
 def release(name=None):
+    """释放本进程持有的锁：只有文件内容仍等于 acquire() 写下的那份才删。"""
+    expected = _HELD.pop(name, None)
+    if expected is None:
+        return
     p = lock_path(name)
     try:
         with open(p, 'r', encoding='utf-8') as f:
             info = json.load(f)
-        if isinstance(info, dict) and int(info.get('pid', 0) or 0) == os.getpid():
+        if info == expected:
             os.remove(p)
-    except (OSError, ValueError, TypeError, AttributeError):
+    except (OSError, ValueError, TypeError):
         pass
 
 

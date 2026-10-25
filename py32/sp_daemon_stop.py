@@ -18,6 +18,8 @@ import sys
 import time
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(BASE, 'py32'))
+import sp_lock  # noqa: E402  rc59：会话 token 在用户私有目录
 HOST = '127.0.0.1'
 PORT = 47653
 LOCK = os.path.join(BASE, '.spectro_lock.json')
@@ -178,12 +180,7 @@ def main():
         s.settimeout(5)
         s.connect((HOST, PORT))
         # ★ 2026-10-24（P3）：若开了强制认证，shutdown 前必须先 auth。
-        try:
-            with open(os.path.join(BASE, '.spectro_session.json'),
-                      'r', encoding='utf-8') as _sf:
-                _sess_stop = json.load(_sf)
-        except (OSError, ValueError):
-            _sess_stop = None
+        _sess_stop = sp_lock.read_session()
         if _sess_stop and _sess_stop.get('token'):
             s.sendall(('auth:%s\n' % _sess_stop['token']).encode('utf-8'))
         s.sendall(b'shutdown\n')

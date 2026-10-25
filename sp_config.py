@@ -21,7 +21,9 @@
    就能让程序把任意内容写到产品根目录下的任意路径。
 """
 import json
+import math
 import os
+import re
 
 import sp_optics  # 原子写唯一实现（同目录、纯标准库，见 sp_optics.atomic_write_text）
 
@@ -61,6 +63,111 @@ def make_payload(found, when=None):
             'files': dict(found)}
 
 
+# ★ rc58（安全加固）：配置包是外部文件。以前只验 JSON 语法 ——
+#   `hv` 写成字符串会让扫描 `abs(str)` 永久抛异常；出口缝带换行会伪造
+#   CSV 条件行。这里对三个文件做**内容 schema**，不合格整包拒绝。
+_CTRL_RE = re.compile(u'[\x00-\x1f\x7f]')
+_MAX_BYTES = {'光学条件.json': 256 * 1024,
+              '暗本底基线.json': 1024 * 1024,
+              '暗本底扫描基线.csv': 5 * 1024 * 1024}
+_OPTICS_KEYS = {'exit_slit_manual', 'trig_mode', 'hv_mode',
+                'hv_manual', 'updated', 'note'}
+
+
+def _safe_text(v, what, limit=200):
+    if not isinstance(v, str):
+        return '%s 必须是文本' % what
+    if len(v) > limit:
+        return '%s 太长（%d > %d）' % (what, len(v), limit)
+    if _CTRL_RE.search(v):
+        return '%s 含控制字符' % what
+    return ''
+
+
+def _finite(v):
+    try:
+        return math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False
+
+
+def _validate_optics(obj):
+    if not isinstance(obj, dict):
+        return '光学条件.json 不是 JSON 对象'
+    unknown = sorted(set(obj) - _OPTICS_KEYS)
+    if unknown:
+        return '光学条件.json 有不认识的字段：%s' % '、'.join(unknown)
+    _ok, _t, _h = False, '', ''
+    try:
+        _ok, _t, _h, _msgs = sp_optics.mode_validate(
+            obj.get('trig_mode'), obj.get('hv_mode'))
+    except Exception:                       # noqa: BLE001
+        _ok = False
+    if not _ok:
+        return '光学条件.json 的 trig_mode/hv_mode 不合法'
+    e = _safe_text(obj.get('exit_slit_manual', ''), 'exit_slit_manual', 40)
+    if e:
+        return e
+    if '=' in obj.get('exit_slit_manual', '') or \
+            ',' in obj.get('exit_slit_manual', '') or \
+            '#' in obj.get('exit_slit_manual', ''):
+        return 'exit_slit_manual 不能含 = , #（它要写进数据文件头）'
+    hvm = obj.get('hv_manual', '')
+    if hvm not in ('', None):
+        if not _finite(hvm):
+            return 'hv_manual 不是有限数值'
+        if abs(float(hvm)) > sp_optics.AUX2_MAX_V * sp_optics.HV_SCALE + 1:
+            return 'hv_manual 超出 PMT 高压上限'
+    for k in ('updated', 'note'):
+        e = _safe_text(obj.get(k, ''), k)
+        if e:
+            return e
+    return ''
+
+
+def _validate_baseline(obj):
+    if not isinstance(obj, dict):
+        return '暗本底基线.json 不是 JSON 对象'
+    for k in ('mean', 'std', 'cv', 'min', 'max'):
+        if k in obj and obj[k] is not None and not _finite(obj[k]):
+            return '暗本底基线.json 的 %s 不是有限数值' % k
+    if 'mean' in obj and _finite(obj['mean']) and float(obj['mean']) <= 0:
+        return '暗本底基线.json 的 mean 必须 > 0'
+    if 'n' in obj:
+        try:
+            if int(obj['n']) <= 0:
+                return '暗本底基线.json 的 n 必须 > 0'
+        except (TypeError, ValueError):
+            return '暗本底基线.json 的 n 不是整数'
+    if obj.get('hv') is not None and not _finite(obj.get('hv')):
+        return '暗本底基线.json 的 hv 不是有限数值'
+    if obj.get('hv_ok') is not None and not isinstance(obj.get('hv_ok'), bool):
+        return '暗本底基线.json 的 hv_ok 必须是 true/false/null'
+    e = _safe_text(obj.get('ts', ''), 'ts', 40)
+    if e:
+        return e
+    cond = obj.get('cond')
+    if cond is not None:
+        if not isinstance(cond, dict):
+            return '暗本底基线.json 的 cond 不是对象'
+        for k, v in cond.items():
+            if isinstance(v, str):
+                e = _safe_text(v, 'cond.%s' % k)
+                if e:
+                    return e
+            elif v is not None and not isinstance(v, (int, float, bool)):
+                return '暗本底基线.json 的 cond.%s 类型不支持' % k
+    return ''
+
+
+def _validate_scan_csv(txt):
+    if '\x00' in txt:
+        return '暗本底扫描基线.csv 含 NUL 字节'
+    if len(txt.splitlines()) > 200000:
+        return '暗本底扫描基线.csv 行数超过 200000'
+    return ''
+
+
 def parse_payload(obj):
     """校验一份已反序列化的配置包 → `(files|None, err)`。
 
@@ -81,11 +188,21 @@ def parse_payload(obj):
     for n, txt in sorted(files.items()):
         if not isinstance(txt, str):
             return None, '%s 的内容不是文本' % n
+        if len(txt.encode('utf-8')) > _MAX_BYTES.get(n, 5 * 1024 * 1024):
+            return None, '%s 超过大小上限 %d 字节' % (n, _MAX_BYTES.get(n, 0))
         if n.endswith('.json'):
             try:
-                json.loads(txt)          # 半截 / 损坏的 JSON 不许落盘
-            except ValueError as e:
+                parsed = json.loads(txt)      # 半截 / 损坏 / 过深嵌套都不许落盘
+            except (ValueError, RecursionError) as e:
                 return None, '%s 不是合法 JSON：%r' % (n, e)
+            err = (_validate_optics(parsed) if n == '光学条件.json'
+                   else _validate_baseline(parsed))
+            if err:
+                return None, err
+        else:
+            err = _validate_scan_csv(txt)
+            if err:
+                return None, err
     return files, ''
 
 

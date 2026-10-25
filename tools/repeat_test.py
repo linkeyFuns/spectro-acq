@@ -32,10 +32,15 @@ B（--pingpong）往复定位：在 WL 与 WL2 之间来回移动，每次从远
 """
 import argparse
 import json
+import os
 import socket
 import statistics
 import sys
 import time
+
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py32'))
+import sp_lock  # noqa: E402  rc58：默认强制认证
 
 HOST = '127.0.0.1'
 PORT = 47653
@@ -44,6 +49,7 @@ PORT = 47653
 class Client(object):
     def __init__(self, host=HOST, port=PORT):
         self.s = socket.create_connection((host, port), timeout=20)
+        sp_lock.send_auth(self.s)              # rc58：默认强制认证
         self.s.settimeout(1.0)
         self.buf = bytearray()
 

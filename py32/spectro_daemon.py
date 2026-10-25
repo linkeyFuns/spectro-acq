@@ -22,9 +22,11 @@ import hmac
 import json
 import os
 import secrets
+import select
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -49,6 +51,7 @@ IDLE_HV_OFF_S = 8         # 无客户端后多久把高压归零
 #   把 daemon 内存撑爆（仪器服务一死，高压就没人看管了）。
 MAX_CMD_LEN = 4096        # 现有最长命令（含参数）不到 500 字符
 MAX_PENDING = 200         # 待执行命令上限（防单客户端刷屏把队列撑爆）
+MAX_CONN = 16             # rc58：并发连接上限（每连接一个线程）
 
 
 def _write_session(token, port, require):
@@ -56,13 +59,21 @@ def _write_session(token, port, require):
     d = {'token': token, 'pid': os.getpid(), 'port': int(port),
          'require_token': bool(require),
          'started': datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+    tmp = ''
     try:
-        tmp = sp_lock.SESSION + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
+        _d = os.path.dirname(sp_lock.SESSION)
+        os.makedirs(_d, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix='.session.', suffix='.tmp', dir=_d)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
             json.dump(d, f, ensure_ascii=False)
         os.replace(tmp, sp_lock.SESSION)
         return True
     except OSError:
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
         return False
 
 
@@ -90,6 +101,7 @@ class Hub:
         self.pending = []
         self.last_client_gone = None
         self.client_count = 0
+        self.conn_count = 0            # 含未认证连接（rc58 并发上限）
         self.shutdown_event = threading.Event()   # 收到 shutdown 命令时置位
 
     def request_shutdown(self, why='客户端请求'):
@@ -124,12 +136,17 @@ class Hub:
                     if self._peer_gone(c):
                         dead.append(c)
                         continue
-                    # 非阻塞发送：能立刻写完就写完；写不完说明对端不读，摘掉它
-                    c.setblocking(False)
+                    # ★ rc58：不要临时 setblocking(False) —— 这根 socket
+                    #   同时被 client_thread 阻塞读，切模式会让读抛 BlockingIOError，
+                    #   长扫描被误判断开。改用 select 判可写后再阻塞发小事件。
                     try:
-                        c.sendall(line)
-                    finally:
-                        c.setblocking(True)
+                        _r, _w, _x = select.select([], [c], [], 0)
+                    except Exception:
+                        _w = []
+                    if not _w:
+                        dead.append(c)
+                        continue
+                    c.sendall(line)
                 except Exception:
                     dead.append(c)
             for d in dead:
@@ -147,24 +164,19 @@ class Hub:
 
     @staticmethod
     def _peer_gone(c):
-        """非阻塞判断对端是否已关闭。判断不出就返回 False（照常发送）。
+        """判断对端是否已关闭（不切换 blocking，避免与读线程抢模式）。
 
-        ★ 切非阻塞探测后必须恢复成**阻塞模式（无超时）**：
-          这根 socket 同时被 client_thread 用于阻塞读命令，
-          设了 timeout 会让安静的长任务客户端被误判断开（已踩过，见 emit 注释）。
+        ★ rc58：旧实现临时 setblocking(False)+recv(MSG_PEEK)，同一根 socket
+          正被 client_thread 阻塞读 ⇒ 可能抛 BlockingIOError 被当成断线。
+          现在用 select 判"可读"，可读时再 MSG_PEEK：
+            读到 b'' = 对端关闭；读到命令字节 = 连接正常（不消费）。
         """
         try:
-            c.setblocking(False)
-            try:
-                d = c.recv(1, socket.MSG_PEEK)
-                gone = (d == b'')          # 读到 b'' = 对端已正常关闭
-            except BlockingIOError:
-                gone = False               # 无数据可读 = 连接正常
-            except (OSError, socket.timeout, TimeoutError):
-                gone = True
-            finally:
-                c.setblocking(True)        # 恢复阻塞（无超时），别设 settimeout
-            return gone
+            _r, _w, _x = select.select([c], [], [], 0)
+            if not _r:
+                return False
+            d = c.recv(1, socket.MSG_PEEK)
+            return d == b''
         except Exception:
             return False
 
@@ -294,10 +306,16 @@ class Hub:
 
 def client_thread(hub, conn):
     f = conn.makefile('r', encoding='utf-8', errors='replace')
-    hub.add_client(conn, f)
-    # ★ 2026-10-24（P3）：token 认证。客户端可先发一行 `auth:<token>`；
-    #   默认**不强制**（兼容旧脚本），设 SPECTRO_REQUIRE_TOKEN=1 后未认证命令一律拒绝。
+    # ★ rc58：认证通过后才加入 client 列表 —— 未认证连接不能收到 status/log，
+    #   也不能触发一次仪器状态读（以前 add_client 在 auth 之前）。
     authed = not hub.require_token
+    added = False
+    if hub.require_token:
+        # ★ rc58：未认证连接最多占 15 秒，防止有人开满 16 个空连接把 GUI 挤掉。
+        conn.settimeout(15.0)
+    if authed:
+        hub.add_client(conn, f)
+        added = True
     try:
         while True:
             # ★ 2026-10-24（P1）：单行长度上限。超长行**整行丢弃**，不做截断后
@@ -325,6 +343,10 @@ def client_thread(hub, conn):
                     if not authed:
                         hub.emit({'t': 'issue',
                                   'msg': '客户端认证失败（token 不匹配）'})
+                    elif not added:
+                        conn.settimeout(None)      # 认证通过后恢复长任务静默
+                        hub.add_client(conn, f)
+                        added = True
                 continue
             if not authed:
                 hub.emit({'t': 'issue',
@@ -354,7 +376,10 @@ def client_thread(hub, conn):
         sp_log.write('daemon', '客户端命令循环异常（本连接将关闭）：%s: %s'
                      % (type(e).__name__, e))
     finally:
-        hub.drop_client(conn, f)
+        if added:
+            hub.drop_client(conn, f)
+        with hub.lock:
+            hub.conn_count = max(0, hub.conn_count - 1)
         try:
             conn.close()
         except Exception:
@@ -397,10 +422,11 @@ def main():
         print('日志清理：删除 %d 个超过 %d 天的旧日志（保留 %d 个）'
               % (_del, sp_log.KEEP_DAYS, _kept), flush=True)
 
-    # ★ 2026-10-24（P3）：会话 token（每次启动新生成）。强制开关默认**关**
-    #   （设 SPECTRO_REQUIRE_TOKEN=1 才强制），避免旧脚本/外部客户端连不上。
+    # ★ rc58（安全加固）：会话 token（每次启动新生成）。**默认强制认证**；
+    #   只有显式 SPECTRO_REQUIRE_TOKEN=0 才关闭。这样本机任意进程不能再直接
+    #   发 aux2/hv/shutdown —— 自带客户端都会先读会话文件并 auth。
     _token = secrets.token_hex(16)
-    _require = os.environ.get('SPECTRO_REQUIRE_TOKEN') == '1'
+    _require = os.environ.get('SPECTRO_REQUIRE_TOKEN') != '0'
     hub = Hub(sw.Worker(), token=_token, require_token=_require)
     sw.emit = hub.emit        # worker 内部所有事件改为广播给客户端
     w = hub.w
@@ -440,10 +466,24 @@ def main():
     if _write_session(_token, args.port, _require):
         hub.emit({'t': 'log', 'msg': '会话 token 已生成（强制认证=%s）'
                                      % ('开' if _require else '关')})
+    elif _require:
+        # ★ rc58：默认强制认证下，token 写不出来 = 客户端无法认证。
+        #   宁可拒绝启动，也不能静默退回"无认证可控制仪器"。
+        _msg = ('会话凭据写盘失败 —— 强制认证下客户端拿不到 token。'
+                '为避免服务在无认证状态下运行，本次不启动。\n'
+                '   检查程序目录写权限；确需关闭认证可设 SPECTRO_REQUIRE_TOKEN=0。')
+        hub.emit({'t': 'issue', 'msg': _msg})
+        print(_msg, flush=True)
+        try:
+            srv.close()
+        except OSError:
+            pass
+        sp_lock.release()
+        time.sleep(3)
+        sys.exit(5)
     else:
         hub.emit({'t': 'issue',
-                  'msg': '会话凭据写盘失败 —— 客户端无法自动认证；'
-                         '若开了强制认证会连不上'})
+                  'msg': '会话凭据写盘失败 —— 客户端无法自动认证（已显式关闭强制认证）'})
 
     hub.emit({'t': 'ready'})
     hub.emit({'t': 'log', 'msg': '常驻服务启动：%s 端口 %d（心跳 %d 秒）'
@@ -483,6 +523,22 @@ def main():
             except (socket.timeout, TimeoutError):
                 continue
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            with hub.lock:
+                if hub.conn_count >= MAX_CONN:
+                    _over = True
+                else:
+                    hub.conn_count += 1
+                    _over = False
+            if _over:
+                try:
+                    conn.sendall(('{"t":"issue","msg":"连接数已达上限，请稍后重试"}' + chr(10)).encode('utf-8'))
+                except Exception:
+                    pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                continue
             # ★★ 千万别在这里 conn.settimeout()（2026-09-23 踩到并回退）：
             #   这根 socket 同时被 client_thread 用于**阻塞读**命令。给它设超时后，
             #   客户端只要安静 5 秒（长任务本来就安静），读循环就抛 socket.timeout

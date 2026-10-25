@@ -2328,14 +2328,19 @@ class App:
             return
         el = self._prog_elapsed()
         done, total = self._prog_done, self._prog_total
-        # 扫描/时间扫描的任务名已在状态行（"扫描中 / 时间扫描中"），不再重复；
-        # 辅助任务（基线/标定/快检）的状态在别页，保留短名作上下文。
-        name = '' if self._prog_what in ('scan', 'tscan') else \
-            PROGRESS_LABELS.get(self._prog_what, self._prog_what)
+        # ★ rc57：所有任务都带短名。切到导出/维护页时底部状态行是空的（设计如此），
+        #   进度行是唯一上下文 —— 只写「20/51」看不出是波长扫描还是时间扫描。
+        #   删掉单独模式名后宽度够放这两个字（1280×678 / 125% 实测）。
+        name = PROGRESS_LABELS.get(self._prog_what, self._prog_what)
         parts = []
         if total > 0:
             parts.append(('%s %d/%d' % (name, done, total)) if name
                          else ('%d/%d' % (done, total)))
+        elif done > 0:
+            # ★ rc57：只按时长的时间扫描没有 total（后端发 0）——
+            #   以前被 max(1,total) 变成「10/1」，现在写「10 点」。
+            parts.append(('%s %d 点' % (name, done)) if name
+                         else ('%d 点' % done))
         elif name:
             parts.append(name)
         parts.append('用 %s' % _fmt_clock(el))
@@ -2373,6 +2378,9 @@ class App:
             return
         self._prog_last_s = s
         self._prog_render()
+        # ★ rc57：只按时长的时间扫描没有点数进度 ⇒ 进度条按"已用/估算总时长"走
+        if self._prog_total <= 0 and self._prog_est_s > 0:
+            self._prog_bar_set(s, int(self._prog_est_s))
 
     def _prog_reset(self, clear_text=True):
         """进度条归零（P3 收口，2026-10-21；★ rc55 同时停掉计时）。
@@ -3195,6 +3203,8 @@ class App:
             return None, '必须给停止条件：点数 n>0 或 时长>0'
         if n < 0 or dur < 0 or interval < 0:
             return None, '点数 / 时长 / 间隔都不能为负'
+        if interval > 3600:
+            return None, '采样间隔不能超过 3600 s'
         if n > MAX_SCAN_POINTS_GUI:
             return None, '点数不能超过上限 %d' % MAX_SCAN_POINTS_GUI
         if dur > MAX_TSCAN_DUR_GUI:
@@ -4274,6 +4284,10 @@ class App:
             return
         try:
             if src != 'mon':
+                _sz = os.path.getsize(ctx['file'])
+                if _sz > 200 * 1024 * 1024:
+                    raise OSError('文件 %.1f MB 超过 200 MB 导出上限'
+                                  % (_sz / (1024.0 * 1024.0)))
                 with open(ctx['file'], 'rb') as f:
                     data = f.read()
             if not data.startswith(b'\xef\xbb\xbf'):
@@ -5343,9 +5357,13 @@ class App:
         if not path:
             return
         try:
+            # ★ rc58：读之前先看大小 —— 外部 JSON 可能是几百 MB / 超深嵌套
+            if os.path.getsize(path) > 8 * 1024 * 1024:
+                messagebox.showerror('配置包太大', '超过 8 MB，拒绝读取')
+                return
             with open(path, 'r', encoding='utf-8') as f:
                 payload = json.load(f)
-        except (OSError, UnicodeError, ValueError) as e:
+        except (OSError, UnicodeError, ValueError, RecursionError) as e:
             messagebox.showerror('这个文件读不成配置包', repr(e))
             return
         files, err = sp_config.parse_payload(payload)
@@ -6029,13 +6047,20 @@ class App:
                                fg=sem_fg('readout'))
                 cur.pack(side='left')
                 var = tk.StringVar()
+                # ★ rc58：OUTP/BCLK 是链路/口径固定项，界面只读 ——
+                #   OUTP=0 会让 GPIB 失联、BCLK=1 会打乱 1024-bin 口径。
+                _ro = k in sp_optics.SR430_READONLY
                 e = tk.Entry(line, textvariable=var, width=9, justify='center',
-                             font=F_BODY)
+                             font=F_BODY,
+                             state='readonly' if _ro else 'normal',
+                             readonlybackground=C_DISABLED)
                 e.pack(side='left', padx=(6, 0))
                 # ④ const：硬件规格范围（改不了）⇒ 灰小字，与"仪器值/待写入"都不同
                 tk.Label(line, text='%g~%g' % (lo, hi), bg=C_BG, fg=sem_fg('const'),
                          font=sem_font('const')).pack(side='left', padx=(6, 0))
-                var.trace_add('write', lambda *a: self._sr_mark_dirty())
+                if not _ro:
+                    var.trace_add('write', lambda *a: self._sr_mark_dirty())
+                # 只读项也保留 var（只用于显示回读值），do_sr430_set 会跳过
                 self.sr_vars[k] = var
                 self.sr_rows[k] = (cur, e)
             # 右侧组只有 4 行，左边 7 行 —— 补一段有用的说明把高度找平，
@@ -6106,6 +6131,9 @@ class App:
     def do_sr430_set(self):
         parts = []
         for k, var in self.sr_vars.items():
+            # ★ rc58：链路/口径固定项不参与写入（后端也会拒绝）
+            if k in sp_optics.SR430_READONLY:
+                continue
             v = var.get().strip()
             if not v or v == (self.sr_shown.get(k) or '').strip():
                 continue                      # 空 或 与仪器一致 → 不用写
@@ -6148,6 +6176,14 @@ class App:
         except ValueError:
             self._log('AUX2 电压 %r 不是数字' % v, 'issue')
             return
+        if not math.isfinite(fv):
+            self._log('AUX2 电压 %r 不是有限数值（NaN/Inf），已拒绝' % v, 'issue')
+            return
+        # ★ rc58：Local 下面板电位器才是真实高压来源，与后端 do_hv/do_aux2 同口径
+        if self._is_local_mode():
+            self._log('增压方式 = Local（面板手动）：AUX2 不控制高压，已拒绝下发；'
+                      '请直接调面板电位器并登记实际高压', 'issue')
+            return
         if abs(fv) > lim:
             self._log('AUX2 %.3f V 超过上限 ±%.2f V（PMT 供电上限 1250 V），已拒绝'
                       % (fv, lim), 'issue')
@@ -6186,8 +6222,9 @@ class App:
             v = (vals.get(k) or '').strip()
             cur.config(text=v if v else '—')
             self.sr_shown[k] = v
-            if v and not self.sr_vars[k].get().strip():
-                self.sr_vars[k].set(v)        # 首次读取时回填输入框
+            _var = self.sr_vars.get(k)
+            if v and _var is not None and not _var.get().strip():
+                _var.set(v)                   # 首次读取时回填输入框（只读项无 var）
         a1 = (vals.get('AUX1') or '').strip()
         if a1:
             self.var_aux1.set(a1)
@@ -6342,6 +6379,11 @@ class App:
                     '回阶段①「连接与高压」页打开「仪器连接」开关（会自动把服务拉起来），\n'
                     '或直接重开本程序。')
             self._log('命令未发出（常驻服务未连接）：%s' % cmd, 'warn')
+            # ★ rc59：启动类命令是"先置忙再 send"；send 失败必须把忙态回滚，
+            #   否则界面会永久停在"扫描中/仪器忙"，直到重开程序。
+            if (self.scan_active or self.tscan_active or self.aux_task
+                    or self.pre.get('on') or self.monitoring):
+                self._disconnected('命令未发出（服务未连接）')
             return False
         # ★ 2026-10-24（P0）：协议是**一行一条命令**。命令里带换行 = 两条，
         #   第二条绕过本界面所有闸门（可直接是 terminate / shutdown）。
@@ -6853,11 +6895,17 @@ class App:
         """波长扫描结束"""
         self.scan_active = False
         self._scan_busy(False)
-        self.scan_state.file = ev.get('file')
+        # ★ rc58：事件里的路径来自 daemon（可被假服务端伪造）⇒ 必须限数据目录
+        _f = ev.get('file')
+        if _f and not _is_within(_f, CSV_DIR):
+            self._log('扫描完成事件的文件路径不在数据目录内，已忽略：%s' % _f, 'issue')
+            _f = None
+        self.scan_state.file = _f
         # ★ 2026-10-23：scan_done 事件 10-23 起自带 start/stop/step/nrec/bwth；
         #   这里再过一遍 _meta_from_done 只为**老后端 / 老数据**兜底（缺的才补，
         #   已有的不会被覆盖）。摘要从此不会再出现「步长 0 nm / BWTH 未记录」。
-        self.scan_state.meta = self._meta_from_done(dict(ev), ev.get('file'))
+        self.scan_state.meta = (self._meta_from_done(dict(ev), _f)
+                                if _f else dict(ev))
         try:                                   # P3：阶段灯的数据可用性
             if (ev.get('file') and os.path.exists(ev['file'])
                     and (ev.get('points') or 0) > 0):
@@ -6971,9 +7019,15 @@ class App:
             self._exp_flash_tscan = ''
             self._render_export_region()
         else:
-            self.tscan_state.file = ev.get('file')
+            # ★ rc58：同 scan_done，事件路径必须限数据目录
+            _f = ev.get('file')
+            if _f and not _is_within(_f, CSV_DIR):
+                self._log('时间扫描完成事件的文件路径不在数据目录内，已忽略：%s'
+                          % _f, 'issue')
+                _f = None
+            self.tscan_state.file = _f
             try:                               # P3：阶段灯的数据可用性
-                if (ev.get('file') and os.path.exists(ev['file'])
+                if (_f and os.path.exists(_f)
                         and (ev.get('points') or 0) > 0):
                     self._data_avail['tscan'] = True
             except Exception:                  # noqa: BLE001
@@ -6986,7 +7040,7 @@ class App:
                          ev.get('first') or 0, ev.get('last') or 0,
                          ev.get('drift_cps') or 0, ev.get('drift_pct') or 0,
                          ev.get('slope') or 0), 'ok')
-            self._log('数据：%s' % (ev.get('file') or '?'), 'scan')
+            self._log('数据：%s' % (_f or '?'), 'scan')
             self.var_tscan_state.set(
                 '时间扫描完成%s：%s 点 · 均值 %.0f cps · CV %.2f%% · 漂移 %+.2f%% · 用时 %s'
                 % (ab, ev.get('points'), ev.get('mean') or 0, ev.get('cv') or 0,
@@ -7008,9 +7062,17 @@ class App:
         不塞进来 —— 这些细节在状态行或顶栏读数里已有，不重复。
         辅助任务（基线/标定/快检）没有启动估算 ⇒ 按已完成点的平均速率外推剩余。
         """
-        done, total = ev.get('done', 0), max(1, ev.get('total', 1))
+        done = ev.get('done', 0)
+        # ★ rc57：total=0 是**合法的**（只按时长的时间扫描）——显示层保留 0，
+        #   不能 max 成 1（否则出现「10/1」）；进度条改用"已用/估算总时长"。
+        total = ev.get('total', 0) or 0
         _what = ev.get('what', '')
-        self._prog_bar_set(done, total)
+        if total > 0:
+            self._prog_bar_set(done, total)
+        elif (self._prog_t0 is not None and self._prog_what == _what
+              and self._prog_est_s > 0):
+            self._prog_bar_set(int(self._prog_elapsed()),
+                               int(self._prog_est_s))
         self._prog_update(_what, done, total)
 
     def _ev_baseline(self, ev):
@@ -7322,6 +7384,9 @@ class App:
         if head == 'scan' and self.scan_active:
             self.scan_active = False
             self.scan_paused = False
+            # ★ rc57：早退路径没有 *_done 事件，计时也必须在这里停 ——
+            #   否则状态写「已复位」，底部还在每秒刷「用/剩」。
+            self._prog_reset()
             try:
                 self._scan_busy(False)
             except Exception:                # noqa: BLE001
@@ -7334,6 +7399,7 @@ class App:
         elif head == 'tscan' and self.tscan_active:
             self.tscan_active = False
             self.tscan_paused = False
+            self._prog_reset()               # ★ rc57：同 scan，早退也要停表
             try:
                 self._tscan_busy(False)
             except Exception:                # noqa: BLE001
@@ -8242,6 +8308,17 @@ class App:
                                            '请确认它和工作区根目录的 sp_gui.py 在一起')
             return
         v = self.var_exit.get().strip()
+        # ★ rc58（安全加固）：这个值会写进每份 CSV 头 ⇒ 禁换行/等号/逗号，
+        #   否则可伪造一条非注释的 `hv=...` 条件行。
+        if sp_paths is None:
+            messagebox.showerror('不可用', '路径/校验模块 sp_paths 没加载上（发布包不完整？）')
+            return
+        _ok_es, _es = sp_paths.valid_exit_slit(v)
+        if not _ok_es:
+            messagebox.showwarning('出口缝刻度不能用', _es)
+            self._log('未登记出口缝刻度：%s' % _es, 'issue')
+            return
+        v = _es
         try:
             sp_optics.save(exit_slit_manual=v)
         except Exception as e:
