@@ -160,7 +160,8 @@ LOG_MAX_LINES = 3000        # 超过就丢最旧的，防长时间运行后内�
 # 且完整 text（当前 nm/cps/扣本底）在状态行或顶栏已有 —— 单行 1280 宽
 # 放不下两段长文本，会把状态行挤出屏幕。
 PROGRESS_LABELS = {'scan': u'扫描', 'tscan': u'时扫', 'darkbase': u'定基线',
-                   'darkscan': u'扫基线', 'wlcal': u'标定', 'hgcheck': u'快检'}
+                   'darkscan': u'扫基线', 'wlcal': u'标定', 'hgcheck': u'快检',
+                   'discscan': u'阈值扫描'}
 LOG_LEVEL_NAMES = tuple(_lv for _lv, _n, _c, _d in LOG_LEVELS)
 
 # ---- 写入 SR430 的输入值白名单（★ 2026-10-24 P0）----
@@ -6130,6 +6131,9 @@ class App:
         tk.Label(r_foot, text='只写有差异的项，写完自动回读核对。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
             side='left')
+        self.btn_discscan = self._btn(
+            r_foot, u'鉴别器阈值扫描…', self.do_discscan)
+        self._reg_busy_btn(self.btn_discscan, gate=self._need_sr430)
         self.btn_sr_apply = self._btn(
             r_foot, '应用修改（写后自动读回核对）', self.do_sr430_set,
             primary=True, side='right')
@@ -6142,6 +6146,139 @@ class App:
 
     def do_sr430_read(self):
         self.send('sr430:read')
+
+    def do_discscan(self):
+        """鉴别器阈值扫描：在小窗口里确认起止/步进，交给后端逐点改 DCLV。"""
+        if self._need_sr430():
+            self._log('SR430 未连接（或常驻服务断开）→ 不能做阈值扫描', 'issue')
+            return
+        busy, who = self._instr_busy()
+        if busy:
+            self._log('仪器忙（%s）→ 等它结束再做阈值扫描' % who, 'issue')
+            return
+        _ok_hv, _hvm = self._ask_hv_manual('本次鉴别器阈值扫描')
+        if not _ok_hv:
+            return
+        _lo = _hi = None
+        for _p in sp_optics.SR430_PARAMS:
+            if _p[0] == 'DCLV':
+                _lo, _hi = _p[3], _p[4]
+                break
+        if _lo is None:
+            self._log('SR430 参数表缺少 DCLV → 无法扫描', 'issue')
+            return
+        win = tk.Toplevel(self.root)
+        win.title('鉴别器阈值扫描')
+        win.configure(bg=C_BG)
+        win.transient(self.root)
+        win.resizable(False, False)
+        frm = tk.Frame(win, bg=C_BG)
+        frm.pack(fill='both', expand=True, padx=14, pady=12)
+        tk.Label(frm, text='逐点改 DCLV，看计数率随阈值怎么变；结束后自动恢复原 DCLV。',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+                 justify='left').pack(anchor='w', pady=(0, 8))
+        _vars = (tk.StringVar(value='-0.002'), tk.StringVar(value='-0.050'),
+                 tk.StringVar(value='0.002'), tk.StringVar(value='3'))
+        for _text, _var, _w in (('起始 V', _vars[0], 9),
+                                ('终止 V', _vars[1], 9),
+                                ('步进 V', _vars[2], 9),
+                                ('每点条数', _vars[3], 5)):
+            _r = tk.Frame(frm, bg=C_BG)
+            _r.pack(fill='x', pady=2)
+            tk.Label(_r, text=_text, bg=C_BG, fg=C_TEXT, font=F_BODY,
+                     width=9, anchor='w').pack(side='left')
+            tk.Entry(_r, textvariable=_var, width=_w, justify='center',
+                     font=F_BODY).pack(side='left')
+        tk.Label(frm, text='范围 %.3f ~ %.3f V；DCLV 分辨率 0.0002 V。\n'
+                           '建议先用遮光/有光两种状态各扫一次，确认平台段。' % (_lo, _hi),
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+                 justify='left').pack(anchor='w', pady=(8, 6))
+
+        def _start():
+            try:
+                _s = float(_vars[0].get())
+                _e = float(_vars[1].get())
+                _st = abs(float(_vars[2].get()))
+                _nr = int(float(_vars[3].get()))
+            except (ValueError, tk.TclError):
+                messagebox.showwarning('参数有误', '起止/步进/每点条数必须是数字', parent=win)
+                return
+            if not all(math.isfinite(x) for x in (_s, _e, _st)):
+                messagebox.showwarning('参数有误', '起止/步进必须是有限数值', parent=win)
+                return
+            if not (_lo <= _s <= _hi and _lo <= _e <= _hi):
+                messagebox.showwarning('参数有误', 'DCLV 起止必须在 %.3f~%.3f V 内'
+                                       % (_lo, _hi), parent=win)
+                return
+            _min_step = sp_optics.SR430_STEPS.get('DCLV', 0.0002)
+            if _st < _min_step:
+                messagebox.showwarning('参数有误', '步进不能小于 %.4f V' % _min_step,
+                                       parent=win)
+                return
+            _n = int(abs(_e - _s) / _st + 1e-9) + 1
+            if _n < 2 or _n > 200:
+                messagebox.showwarning('参数有误', '点数 %d 超出 2~200' % _n, parent=win)
+                return
+            if _nr < 1 or _nr > MAX_NREC_GUI:
+                messagebox.showwarning('参数有误', '每点条数 1~%d' % MAX_NREC_GUI,
+                                       parent=win)
+                return
+            _per = max(1.0, _nr * (self.rec_window + 1.0) + 0.3)
+            self.aux_task = u'鉴别器阈值扫描'
+            self._apply_busy_ui()
+            self._prog_start('discscan', _n * _per)
+            self.var_scan_state.set('鉴别器阈值扫描中：DCLV %.4f→%.4f V，%d 点'
+                                    % (_s, _e, _n))
+            self._log('启动鉴别器阈值扫描：DCLV %g→%g / 步进 %g / 每点 %d 条'
+                      % (_s, _e, _st, _nr), 'scan')
+            win.destroy()
+            self.send('discscan:start=%.6f,stop=%.6f,step=%.6f,nrec=%d,hv_manual=%g'
+                      % (_s, _e, _st, _nr, _hvm))
+
+        _bar = tk.Frame(frm, bg=C_BG)
+        _bar.pack(fill='x', pady=(4, 0))
+        self._btn(_bar, '开始扫描', _start, primary=True, side='right')
+        self._btn(_bar, '取消', win.destroy, side='right')
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
+
+    def _ev_discscan_done(self, ev):
+        """鉴别器阈值扫描结束：清忙态、恢复进度、给出摘要。"""
+        self.aux_task = None
+        self._prog_reset()
+        self._apply_busy_ui()
+        _rows = ev.get('rows') or []
+        _file = ev.get('file') or '?'
+        _end = ('终止（结果不完整）' if ev.get('terminated')
+                else ('中止（结果不完整）' if ev.get('aborted') else '完成'))
+        if not _rows:
+            self.var_scan_state.set('鉴别器阈值扫描%s：没有有效点' % _end)
+            self._log('鉴别器阈值扫描%s：没有有效点；DCLV 已尝试恢复原值'
+                      % _end, 'issue')
+            messagebox.showwarning(
+                '鉴别器阈值扫描',
+                '没有采到有效点（%s）。\n\nDCLV 已恢复原值；请检查 SR430 触发/高压/进光。'
+                % _end)
+            return
+        _cps = [r[1] for r in _rows if len(r) >= 2]
+        _lo = min(_cps) if _cps else 0.0
+        _hi = max(_cps) if _cps else 0.0
+        self.var_scan_state.set('鉴别器阈值扫描%s：%d 点，cps %.0f~%.0f'
+                                % (_end, len(_rows), _lo, _hi))
+        self._log('鉴别器阈值扫描%s：%d 点，cps %.0f~%.0f；原 DCLV 已恢复；数据：%s'
+                  % (_end, len(_rows), _lo, _hi, _file), 'ok')
+        messagebox.showinfo(
+            '鉴别器阈值扫描',
+            'DCLV %.4f → %.4f V，共 %d 点（%s）。\n'
+            '计数率范围：%.0f ~ %.0f cps。\n\n'
+            '扫描前的 DCLV 已恢复。\n'
+            '请打开 CSV 找“计数率随阈值变化平缓”的平台段；\n'
+            '不要只选最低 cps —— 那可能只是没信号/没触发。\n\n'
+            '数据：%s'
+            % (ev.get('start', 0), ev.get('stop', 0), len(_rows), _end,
+               _lo, _hi, _file))
 
     def do_sr430_set(self):
         parts = []
@@ -6550,6 +6687,7 @@ class App:
         'scan_done': '_ev_scan_done',
         'tscan_done': '_ev_tscan_done',
         'progress': '_ev_progress',
+        'discscan_done': '_ev_discscan_done',
         'baseline': '_ev_baseline',
         'baseline_scan': '_ev_baseline_scan',
         'wlcal': '_ev_wlcal',
@@ -7421,7 +7559,8 @@ class App:
                 pass
             self.var_tscan_state.set('后端已结束这条命令，但没有回报完成事件 → 界面已复位')
             self._log('★ 后端结束了时间扫描命令却没有完成事件 → 界面已复位。', 'warn')
-        elif head in ('darkbase', 'darkscan', 'wlcal', 'hgcheck') and self.aux_task:
+        elif head in ('darkbase', 'darkscan', 'wlcal', 'hgcheck',
+                      'discscan') and self.aux_task:
             # ★ 2026-10-09：辅助任务（暗本底基线 / 暗本底扫描 / 波长标定）同样会
             #   在前置条件不满足时**只打日志就 return**，不发 *_done 事件。
             #   界面若不复位，就会一直以为"正在测暗本底"，而且挡住后续所有启动。

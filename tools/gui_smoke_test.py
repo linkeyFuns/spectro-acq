@@ -4001,6 +4001,12 @@ def main():
           and app.lbl_caps_summary.cget('fg') == _us20.C_IDLE,
           '单色仪断开 / status 报未连 → 能力快照作废（不拿旧快照说在位）')
 
+    # ★ rc61：鉴别器阈值扫描入口与事件已接上
+    chk(app.btn_discscan.cget('text') == u'鉴别器阈值扫描…',
+        'SR430 页有「鉴别器阈值扫描…」按钮')
+    chk('discscan_done' in sp_gui.App._EVENT_HANDLERS,
+        'discscan_done 事件已登记分派')
+
     # ★ rc59：send 失败（sock=None）时启动类命令的忙态必须回滚
     app.sock = None
     app._sock_lost = False

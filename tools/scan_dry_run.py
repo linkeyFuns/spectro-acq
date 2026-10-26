@@ -174,6 +174,10 @@ class FakeInstrument:
         self.std = {'OUTP?': 1.0, 'TRLV?': -0.2, 'TRSL?': 1.0, 'DCLV?': -0.002,
                     'DCSL?': 1.0, 'BCLK?': 0.0, 'BOFF?': 0.0, 'ACMD?': 0.0,
                     'BREC?': 1.0, 'RSCN?': 1.0}
+        self.dclv = -0.002        # rc61：阈值扫描会改它并读回
+        self.dcsl = 1
+        self.trlv = -0.2
+        self.trsl = 1
 
     # --- 模拟 GPIB ---
     def wr(self, c):
@@ -182,6 +186,10 @@ class FakeInstrument:
             self.aux1 = float(c.split()[1])
         elif c.startswith('BWTH'):
             self.bwth = int(c.split()[1])
+        elif c.startswith('DCLV'):
+            self.dclv = float(c.split()[1])
+        elif c.startswith('TRLV'):
+            self.trlv = float(c.split()[1])
         elif c == 'CLRS':
             # SCAN? = 自上次 CLRS 起已累加条数（真机语义）——
             # 桩必须跟着归零，否则"残留计数抵消新计数"的 bug 测不出来
@@ -214,6 +222,10 @@ class FakeInstrument:
             #   真机上两者必然一致（set_bwth 会回读校验），所以按真值返回。
             #   （用例 29 要比对"基线 BWTH vs 当前 BWTH"，桩若不自洽就测不出来）
             return '%d' % self.bwth
+        if c.startswith('DCLV?'):
+            return '%.6f' % self.dclv
+        if c.startswith('TRLV?'):
+            return '%.6f' % self.trlv
         if c.startswith('MCSS?'):
             return self.mcss
         return '0'
@@ -3229,11 +3241,12 @@ def main():
             check('26a 命令可枚举（%d 条，含新增 help / mode / hgcheck / accept / '
                   'wl:state / instr:on / disconnect / instr:off / connect:*）'
                   % len(_cmds26),
-                  len(_cmds26) == 33 and any(n == 'help' for n, _f in _cmds26)
+                  len(_cmds26) == 34 and any(n == 'help' for n, _f in _cmds26)
                   and any(n == 'mode' for n, _f in _cmds26)
                   and any(n == 'hgcheck' for n, _f in _cmds26)
                   and any(n == 'accept' for n, _f in _cmds26)
                   and any(n == 'wl:state' for n, _f in _cmds26)
+                  and any(n == 'discscan' for n, _f in _cmds26)
                   and any(n == 'instr:on' for n, _f in _cmds26)
                   and any(n == 'disconnect' for n, _f in _cmds26)
                   and any(n == 'instr:off' for n, _f in _cmds26)
@@ -6501,7 +6514,7 @@ def main():
     _w58c = make_worker(_f58c, tmp)
     _ev58c = []
     sp_worker.emit = _ev58c.append
-    for _k58, _v58 in (('BREC', 1024), ('RSCN', 2), ('BOFF', 5)):
+    for _k58, _v58 in (('BREC', 2), ('RSCN', 2), ('BOFF', 5)):
         _f58c.wr_log.clear()
         _ev58c.clear()
         _w58c.do_sr430_set({_k58: _v58})
@@ -6540,6 +6553,59 @@ def main():
                   and not any(c.startswith(_k58) for c in _f58c.wr_log),
                   '%r / %r' % ([e.get('msg', '')[:40] for e in _ev58c],
                                 _f58c.wr_log[:3]))
+    finally:
+        sp_worker.emit = lambda obj: None
+
+    # ★ rc61：SR430 参数范围/步进 + 鉴别器阈值扫描 + 条件留痕
+    _f61 = FakeInstrument()
+    _w61 = make_worker(_f61, tmp)
+    _ev61 = []
+    sp_worker.emit = _ev61.append
+    try:
+        _f61.wr_log.clear()
+        _w61.do_sr430_set({'TRLV': 1.5})
+        check('61i TRLV=1.5 V 可下发（手册 ±2 V，旧代码 ±0.3 会误拒）',
+              any(c.startswith('TRLV 1.5') for c in _f61.wr_log),
+              repr(_f61.wr_log[:3]))
+        _f61.wr_log.clear()
+        _w61.do_sr430_set({'DCLV': 0.0025})
+        check('61i DCLV 按 0.2 mV 步进量化（0.0025 → 0.0024/0.0026）',
+              any(c.startswith('DCLV 0.0024') or c.startswith('DCLV 0.0026')
+                  for c in _f61.wr_log), repr(_f61.wr_log[:3]))
+        _f61.wr_log.clear()
+        _w61.do_sr430_set({'BOFF': 17})
+        check('61i BOFF=17 仍被拒（1024-bin 口径固定，且步进 16）',
+              not any(c.startswith('BOFF') for c in _f61.wr_log),
+              repr(_f61.wr_log[:3]))
+        _now61 = _w61._cond_now()
+        _ml61 = sp_worker.Worker._meta_line(_w61, u'测试')
+        _pc61 = sp_worker._parse_cond_text(_ml61)
+        check('61j 鉴别器/触发设置进条件快照与数据头（可读回）',
+              _now61.get('dclv') is not None and _now61.get('trlv') is not None
+              and _pc61.get('dclv') is not None and _pc61.get('trlv') is not None,
+              '%r / %r' % (_now61, _ml61[-120:]))
+        check('61j DCLV 变了 → 条件比对报差异（防两套电子学设置混用）',
+              any(u'鉴别器阈值' in d[0] for d in
+                  _w61.cond_diff(dict(_now61, dclv='-0.0500'))))
+
+        _ev61.clear()
+        _f61.dclv = -0.002
+        _w61.do_discscan(-0.002, -0.010, 0.002, 2)
+        _done61 = [e for e in _ev61 if e.get('t') == 'discscan_done']
+        _d61 = _done61[-1] if _done61 else {}
+        check('61k 阈值扫描产生 5 点、写 CSV、结束后恢复原 DCLV',
+              len(_d61.get('rows') or []) == 5
+              and os.path.isfile(_d61.get('file') or '')
+              and abs(_f61.dclv - (-0.002)) < 1e-9,
+              'rows=%d file=%r dclv=%r'
+              % (len(_d61.get('rows') or []), _d61.get('file'), _f61.dclv))
+        _hdr61 = io.open(_d61.get('file'), encoding='utf-8').read()
+        check('61k 阈值扫描 CSV 头含 DCLV_scan 与原值说明',
+              'DCLV_scan' in _hdr61 and 'dclv_v,cps' in _hdr61)
+        _ev61.clear()
+        _w61.do_discscan(-0.002, 0.400, 0.002, 1)
+        check('61k 阈值扫描起止越界 → 拒绝', any(u'DCLV 起止' in e.get('msg', '')
+                                                 for e in _ev61))
     finally:
         sp_worker.emit = lambda obj: None
 

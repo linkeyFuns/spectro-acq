@@ -60,6 +60,12 @@ COND_FIELDS = (
     #   拿旧基线去扣同样没意义（与高压/狭缝同口径：只提醒，不拦）。
     ('trig_mode', '触发方式',   ''),
     ('hv_mode',   '增压方式',   ''),
+    # ★ rc61：鉴别器/触发设置会直接改变计数率与触发阈值，
+    #   不写进条件就无法判断"两份数据是不是同一套电子学设置"。
+    ('dclv',      '鉴别器阈值', 'V'),
+    ('dcsl',      '鉴别器沿',   ''),
+    ('trlv',      '触发电平',   'V'),
+    ('trsl',      '触发沿',     ''),
 )
 
 
@@ -82,6 +88,11 @@ def _parse_cond_text(text):
         # 登记值可能是 '0（登记于 2026-09-23 09:50）' ⇒ 只取第一个 token
         ('exit_slit', r'出口缝刻度=([^\s（(]+)'),
         ('bwth',      r'BWTH=(\d+)'),
+        # ★ rc61：鉴别器/触发设置（数据头由 _meta_line 写入）
+        ('dclv',      r'DCLV=(-?[\d.]+)'),
+        ('dcsl',      r'DCSL=(\d)'),
+        ('trlv',      r'TRLV=(-?[\d.]+)'),
+        ('trsl',      r'TRSL=(\d)'),
         # 波长标定配置版本（2026-10-19 加）：值形如 '2026-10-19 22:45'（去空格后）
         ('wl_cal',    r'wlcal=([0-9T:.\-]+)'),
     )
@@ -2700,6 +2711,174 @@ class Worker:
         emit({'t': 'log', 'msg': 'AUX1 已回静止值 %g V ✅' % AUX1_REST})
         emit({'t': 'log', 'msg': '判读：表针跟着 ±5 V 跳 → AUX1 输出正常，问题在那根短线或 '
                                  'TRIGGER 接口；表针不动 → AUX1 输出坏'})
+    @long_task
+    def do_discscan(self, start=-0.002, stop=-0.050, step=0.002,
+                    nrec=3, hv_manual=0.0):
+        """鉴别器阈值扫描（rc61）：逐点改 DCLV、采计数，结束后恢复原 DCLV。
+
+        目的：找“计数率随阈值变化平缓”的平台段，选一个既压暗计数、
+        又不明显损失信号的 DCLV。**不自动改设置**，只出 CSV 与建议。
+        """
+        seq0 = self.abort_seq
+        term0 = self.terminate_seq
+        try:
+            start, stop, step = float(start), float(stop), abs(float(step))
+            nrec = int(nrec)
+            self.hv_manual = float(hv_manual or 0.0)
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': '阈值扫描参数不是数字'})
+            return
+        if not all(math.isfinite(x) for x in (start, stop, step, self.hv_manual)):
+            emit({'t': 'issue', 'msg': '阈值扫描参数必须是有限数值'})
+            return
+        _lo, _hi = None, None
+        for _p in sp_optics.SR430_PARAMS:
+            if _p[0] == 'DCLV':
+                _lo, _hi = _p[3], _p[4]
+                break
+        if _lo is None:
+            emit({'t': 'issue', 'msg': 'SR430 参数表缺少 DCLV，无法扫描'})
+            return
+        if not (_lo <= start <= _hi and _lo <= stop <= _hi):
+            emit({'t': 'issue', 'msg': 'DCLV 起止必须在 %.3f~%.3f V 内' % (_lo, _hi)})
+            return
+        _res = sp_optics.SR430_STEPS.get('DCLV', 0.0002)
+        if step < _res:
+            emit({'t': 'issue', 'msg': '步进不能小于 %.4f V（DCLV 分辨率）'
+                                       % _res})
+            return
+        for _name, _val in (('起始', start), ('终止', stop), ('步进', step)):
+            _k = _val / _res
+            if abs(_k - round(_k)) > 1e-6:
+                emit({'t': 'issue',
+                      'msg': '%s %.4f V 不是 DCLV 分辨率 %.4f V 的整数倍'
+                             % (_name, _val, _res)})
+                return
+        if abs(stop - start) < step * 0.5:
+            emit({'t': 'issue', 'msg': '起止至少相差一个步进（至少 2 个点）'})
+            return
+        if nrec < 1 or nrec > MAX_NREC:
+            emit({'t': 'issue', 'msg': 'nrec 超出允许范围 1~%d' % MAX_NREC})
+            return
+        _sign = 1.0 if stop >= start else -1.0
+        n_pts = int(abs(stop - start) / step + 1e-9) + 1
+        if n_pts < 2 or n_pts > 200:
+            emit({'t': 'issue', 'msg': '扫描点数 %d 超出允许范围 2~200' % n_pts})
+            return
+        if self.mon.get('on'):
+            emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再做阈值扫描'})
+            return
+        if not self.gpib_ok:
+            emit({'t': 'issue', 'msg': 'SR430 未连接'})
+            return
+        if not self._task_mode_begin(u'鉴别器阈值扫描'):
+            return
+        try:
+            _orig = float(self.qy('DCLV?'))
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': '读不到当前 DCLV，无法保证扫描后恢复 → 已取消'})
+            return
+        if not math.isfinite(_orig):
+            emit({'t': 'issue', 'msg': '当前 DCLV 不是有限值 → 已取消'})
+            return
+        _hv, _ = self._hv_known()
+        if _hv is None or abs(_hv) < 20:
+            emit({'t': 'issue', 'msg': '当前高压未知/未加：阈值扫描的计数率可能只是暗噪声，'
+                                       '结果仅作相对比较'})
+        os.makedirs(SNAP_DIR, exist_ok=True)
+        _path = unique_path(os.path.join(SNAP_DIR, 'discscan_%s.csv' % _stamp()))
+        rows = []
+        aborted = terminated = False
+        failed_run = 0
+        _t0 = time.time()
+        self.task_name = u'鉴别器阈值扫描'
+        emit({'t': 'log', 'msg': '鉴别器阈值扫描：DCLV %.4f → %.4f V，步进 %.4f，'
+                                 '每点 %d 条（结束后恢复原值 %.4f）'
+                                 % (start, stop, step, nrec, _orig)})
+        try:
+            with open(_path, 'w', encoding='utf-8') as f:
+                f.write('# %s\n' % self._meta_line(u'鉴别器阈值扫描'))
+                f.write('# DCLV_scan start=%.4f stop=%.4f step=%.4f nrec=%d '
+                        'original=%.4f（DCLV 逐点变化）\n'
+                        % (start, stop, step, nrec, _orig))
+                f.write('dclv_v,cps,total_counts,records,elapsed_s\n')
+                f.flush()
+                for i in range(n_pts):
+                    if self.terminated(term0):
+                        terminated = True
+                        emit({'t': 'log', 'msg': '收到「终止」→ 阈值扫描立即停止'})
+                        break
+                    if self.aborted(seq0):
+                        aborted = True
+                        emit({'t': 'log', 'msg': '收到中止 → 阈值扫描停止'})
+                        break
+                    v = start + _sign * step * i
+                    if ((_sign > 0 and v > stop + 1e-9)
+                            or (_sign < 0 and v < stop - 1e-9)):
+                        break
+                    self.wr('DCLV %.4f' % v)
+                    time.sleep(0.25)
+                    try:
+                        _back = float(self.qy('DCLV?'))
+                    except (TypeError, ValueError):
+                        _back = None
+                    if _back is None or abs(_back - v) > 0.0006:
+                        emit({'t': 'issue',
+                              'msg': 'DCLV 写入 %.4f 后读回 %r 不一致 → 停止扫描'
+                                     % (v, _back)})
+                        aborted = True
+                        break
+                    got = self.read_records(nrec, term0)
+                    if got is None:
+                        failed_run += 1
+                        emit({'t': 'log', 'msg': '  DCLV %.4f V 读数失败（连续 %d）'
+                                                 % (v, failed_run)})
+                        if failed_run >= 3:
+                            emit({'t': 'issue',
+                                  'msg': '连续 3 个阈值点读不到计数 → 停止扫描'})
+                            aborted = True
+                            break
+                        continue
+                    failed_run = 0
+                    counts, n_got = got
+                    total = sum(counts)
+                    span = n_got * self.rec_window
+                    cps = (total / span) if span > 0 else 0.0
+                    el = time.time() - _t0
+                    rows.append([round(v, 6), round(cps, 2), total, n_got])
+                    f.write('%.4f,%.2f,%d,%d,%.2f\n' % (v, cps, total, n_got, el))
+                    f.flush()
+                    emit({'t': 'progress', 'what': 'discscan',
+                          'done': i + 1, 'total': n_pts,
+                          'text': 'DCLV %.4f V  %.0f cps' % (v, cps)})
+                    if self.terminated(term0):
+                        terminated = True
+                        break
+        finally:
+            # 无论成功/失败/中止，都要把仪器恢复到扫描前的 DCLV
+            try:
+                self.wr('DCLV %.4f' % _orig)
+                time.sleep(0.20)
+                _rb = self.qy('DCLV?')
+                _okr = False
+                try:
+                    _okr = abs(float(_rb) - _orig) <= 0.0006
+                except (TypeError, ValueError):
+                    pass
+                if _okr:
+                    emit({'t': 'log', 'msg': '已恢复扫描前 DCLV = %.4f V（读回 %s）'
+                                             % (_orig, _rb)})
+                else:
+                    emit({'t': 'issue', 'msg': '★ DCLV 恢复可能失败：写入 %.4f，读回 %r'
+                                               ' —— 请手动核对 SR430 面板'
+                                               % (_orig, _rb)})
+            except Exception as e:                    # noqa: BLE001
+                emit({'t': 'issue', 'msg': '恢复 DCLV 时异常：%r（请手动核对）' % (e,)})
+            self.task_name = ''
+        emit({'t': 'discscan_done', 'file': _path, 'rows': rows,
+              'start': start, 'stop': stop, 'step': step, 'nrec': nrec,
+              'original': _orig, 'aborted': aborted, 'terminated': terminated,
+              'ok': bool(rows) and not terminated})
     def do_hv(self, volts):
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
@@ -2867,6 +3046,16 @@ class Worker:
                              '—— 已拒绝写入 %g'
                              % (cn, _strict[k], _strict[k], val)})
                 continue
+            # ★ rc61：按硬件步进量化（TRLV 1 mV / DCLV 0.2 mV）——
+            #   用户/脚本给更细的值时不静默下发一个仪器会自己取整的数。
+            _step = sp_optics.SR430_STEPS.get(k)
+            if _step and k not in _strict:
+                _raw = val
+                val = round(val / _step) * _step
+                if abs(val - _raw) > _step * 1e-6:
+                    emit({'t': 'log',
+                          'msg': '%s 按 %.4g 步进取整：%g → %g'
+                                 % (cn, _step, _raw, val)})
             sval = ('%d' % val) if typ is int else ('%.6g' % val)
             with self.io_lock:
                 self.wr('%s %s' % (k, sval))
@@ -3955,6 +4144,12 @@ class Worker:
         except Exception:
             pass
         parts.append('BWTH=%s bins=%d window=%.3fs' % (self.qy('BWTH?') or '?', NBINS, self.rec_window))
+        # ★ rc61：鉴别器/触发设置也是测量条件（与 COND_FIELDS 成对维护）
+        _dc = self._disc_cond()
+        if _dc:
+            parts.append('DCLV=%s DCSL=%s TRLV=%s TRSL=%s'
+                         % (_dc.get('dclv', '?'), _dc.get('dcsl', '?'),
+                            _dc.get('trlv', '?'), _dc.get('trsl', '?')))
         # ---- 波长标定配置版本（2026-10-19）：配置更新 ⇒ 波长映射变了，
         #   与旧数据/旧基线不可直接比（_parse_cond_text ↔ 本处成对，用例 29 钉死）
         try:
@@ -3975,6 +4170,21 @@ class Worker:
     #        唯一的例外仍是高压严重不符时不再扣减（那是数据正确性问题，
     #        该分支原本就在 do_scan 里，见那里的注释）。
     # ============================================================
+
+    def _disc_cond(self):
+        """读 SR430 鉴别器/触发设置 → 条件字段（读不到的项不出现）。"""
+        out = {}
+        for cmd, key, kind in (('DCLV?', 'dclv', 'f4'), ('DCSL?', 'dcsl', 'i'),
+                               ('TRLV?', 'trlv', 'f3'), ('TRSL?', 'trsl', 'i')):
+            try:
+                v = self.qy(cmd)
+                if v is None:
+                    continue
+                out[key] = ('%.4f' % float(v)) if kind == 'f4' else (
+                    ('%.3f' % float(v)) if kind == 'f3' else ('%d' % int(float(v))))
+            except (TypeError, ValueError):
+                continue
+        return out
 
     def _cond_now(self):
         """采集**当前**测量条件 → dict（读不到的项不出现）。
@@ -4012,6 +4222,7 @@ class Worker:
                 d['bwth'] = str(int(_b))
         except Exception:
             pass
+        d.update(self._disc_cond())
         # 标定配置版本：与 _meta_line 的 wlcal= 成对（成对维护，改一侧跑用例 29）
         try:
             d['wl_cal'] = (wl_cal.load().get('updated') or '').replace(' ', 'T')
@@ -6995,6 +7206,26 @@ def _c_mon_start(w, arg):
 @command('mon:stop')
 def _c_mon_stop(w, arg):
     w.mon_stop()
+
+
+# ------------------------------- 鉴别器阈值扫描 -------------------------------
+@command('discscan', 'prefix')
+def _c_discscan(w, arg):
+    """鉴别器阈值扫描：`discscan:start=-0.002,stop=-0.050,step=0.002,nrec=3[,hv_manual=-1000]`
+
+    逐点改 DCLV、采计数，结束后恢复原 DCLV；结果写 discscan_*.csv。
+    """
+    p = parse_kv(arg)
+    try:
+        _start = float(p.get('start', -0.002))
+        _stop = float(p.get('stop', -0.050))
+        _step = float(p.get('step', 0.002))
+        _nrec = int(float(p.get('nrec', 3)))
+        _hvm = float(p.get('hv_manual', 0) or 0)
+    except (TypeError, ValueError):
+        emit({'t': 'issue', 'msg': 'discscan 参数格式不对'})
+        return
+    w.do_discscan(_start, _stop, _step, _nrec, _hvm)
 
 
 # ------------------------------- 基线 ----------------------------------
