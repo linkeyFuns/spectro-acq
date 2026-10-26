@@ -4001,11 +4001,57 @@ def main():
           and app.lbl_caps_summary.cget('fg') == _us20.C_IDLE,
           '单色仪断开 / status 报未连 → 能力快照作废（不拿旧快照说在位）')
 
+    # ★ rc62：高压慢升入口（归零仍立即）
+    app.scan_active = app.tscan_active = False
+    app.aux_task = None
+    app.monitoring = False
+    app.pre = {'on': False, 'left': 0, 'vals': []}
+    app.var_hvmode.set('remote')
+    _hv_sent = []
+    app.send = _hv_sent.append
+    app.var_hv_rate.set('100')
+    app.do_hv(-1000)
+    chk(_hv_sent == ['hv:-1000,ramp=100'],
+        '高压慢升发 ramp 参数（实际 %r）' % (_hv_sent,))
+    _hv_sent[:] = []
+    app.do_hv(0)
+    chk(_hv_sent == ['hv:0'], '高压归零仍立即（实际 %r）' % (_hv_sent,))
+    _hv_sent[:] = []
+    app.var_hv_rate.set('5')
+    app.do_hv(-1000)
+    chk(not _hv_sent, '升压速率 5 V/s（越界）→ 拒绝下发')
+    app.var_hv_rate.set('100')
+
     # ★ rc61：鉴别器阈值扫描入口与事件已接上
     chk(app.btn_discscan.cget('text') == u'鉴别器阈值扫描…',
         'SR430 页有「鉴别器阈值扫描…」按钮')
     chk('discscan_done' in sp_gui.App._EVENT_HANDLERS,
         'discscan_done 事件已登记分派')
+    chk(app.btn_dispsync.cget('text') == u'面板同步…',
+        'SR430 页有「面板同步…」按钮（打开画面）')
+    app._handle({'t': 'sr430cfg', 'vals': {
+        'HSCL': '0', 'VSCL': '1', 'CURS': '1', 'CURW': '123',
+        'CURM': '0', 'GRID': '1', 'KCLK': '0', 'ALRM': '1',
+        'OUTP': '1', 'TRLV': '-0.2', 'TRSL': '1', 'DCLV': '-0.002',
+        'DCSL': '1', 'BCLK': '0', 'BWTH': '14', 'BREC': '1',
+        'RSCN': '1', 'BOFF': '0', 'ACMD': '0', 'AUX1': '0',
+        'AUX2': '7.24'}})
+    chk(u'网格 开' in app.lbl_display.cget('text')
+        and u'按键音 关' in app.lbl_display.cget('text'),
+        'sr430cfg 的面板显示摘要已渲染（%s）' % app.lbl_display.cget('text'))
+    # ★ rc64：面板同步按钮打开画面（不是“点一下直接发固定值”）
+    app._link_on = True
+    app._stat_sr430 = True
+    app.do_sr430_display()
+    _panel_tops = [w for w in app.root.winfo_children()
+                   if isinstance(w, tk.Toplevel)
+                   and w.title() == u'SR430 面板显示同步']
+    chk(bool(_panel_tops), '「面板同步…」打开面板同步画面')
+    for _w in _panel_tops:
+        try:
+            _w.destroy()
+        except tk.TclError:
+            pass
 
     # ★ rc59：send 失败（sock=None）时启动类命令的忙态必须回滚
     app.sock = None

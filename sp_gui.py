@@ -4987,6 +4987,12 @@ class App:
             _b = self._btn(bar3, text, cb)
             self._hv_btns.append(_b)
             self._reg_busy_btn(_b, gate=self._hv_gate)
+        # ★ rc62：升压斜坡速率（归零始终立即，安全优先）
+        self.var_hv_rate = tk.StringVar(value='100')
+        tk.Label(bar3, text='升压速率 V/s', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(8, 2))
+        tk.Entry(bar3, textvariable=self.var_hv_rate, width=5,
+                 justify='center', font=F_BODY).pack(side='left')
         # 三态状态行（未开高压 / 工作点 / 偏离）与"增压方式后果"紧跟按钮，
         # 不再留空行 —— 未知时渲染表会给中性的"—（未读取）"。
         self.lbl_hv_warn = tk.Label(f2, text='', bg=C_BG, fg=C_BAD,
@@ -6041,6 +6047,11 @@ class App:
         tk.Label(row_hint, textvariable=self.var_panel, bg=C_BG,
                  fg=sem_fg('readout'),
                  font=sem_font('readout')).pack(side='left')
+        # ★ rc63：前面板显示/本地偏好（只读；同步按钮只写 GRID/CURS/KCLK/ALRM）
+        self.lbl_display = tk.Label(head, text='面板显示：—', bg=C_BG,
+                                    fg=sem_fg('note'), font=sem_font('note'),
+                                    anchor='w')
+        self.lbl_display.pack(fill='x', padx=SEC_PAD_X, pady=(0, SEC_PAD_Y))
 
         row = tk.Frame(box, bg=C_BG)
         row.pack(fill='x', padx=6)
@@ -6128,15 +6139,18 @@ class App:
         # 框架④：写入（改动集中在这里提交，写后自动回读核对）
         foot = self._section(box, '写入', pady=(0, 2))
         r_foot = self._row(foot, pady=(6, 6))
-        tk.Label(r_foot, text='只写有差异的项，写完自动回读核对。',
+        tk.Label(r_foot, text='只写差异项，写后回读核对。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
             side='left')
         self.btn_discscan = self._btn(
-            r_foot, u'鉴别器阈值扫描…', self.do_discscan)
+            r_foot, u'鉴别器阈值扫描…', self.do_discscan, width='fit')
         self._reg_busy_btn(self.btn_discscan, gate=self._need_sr430)
+        self.btn_dispsync = self._btn(
+            r_foot, u'面板同步…', self.do_sr430_display, width='fit')
+        self._reg_busy_btn(self.btn_dispsync, gate=self._need_sr430)
         self.btn_sr_apply = self._btn(
             r_foot, '应用修改（写后自动读回核对）', self.do_sr430_set,
-            primary=True, side='right')
+            primary=True, side='right', width='fit')
         self._reg_busy_btn(self.btn_sr_apply, gate=self._need_sr430)
 
     def _sr_mark_dirty(self):
@@ -6280,6 +6294,148 @@ class App:
             % (ev.get('start', 0), ev.get('stop', 0), len(_rows), _end,
                _lo, _hi, _file))
 
+    def do_sr430_display(self):
+        """打开 SR430 前面板同步画面（只改显示/本地偏好，不改采集数据）。"""
+        if self._need_sr430():
+            self._log('SR430 未连接（或常驻服务断开）→ 不能同步面板显示', 'issue')
+            return
+        _old = getattr(self, '_panel_sync_win', None)
+        try:
+            if _old is not None and _old.winfo_exists():
+                _old.lift()
+                _old.focus_force()
+                return
+        except tk.TclError:
+            pass
+        vals = dict(getattr(self, '_sr_vals', {}) or {})
+
+        def _onoff(_k, _def='0'):
+            return (vals.get(_k) or _def).strip() == '1'
+
+        win = tk.Toplevel(self.root)
+        self._panel_sync_win = win
+        win.title('SR430 面板显示同步')
+        win.configure(bg=C_BG)
+        win.transient(self.root)
+        win.resizable(False, False)
+        frm = tk.Frame(win, bg=C_BG)
+        frm.pack(fill='both', expand=True, padx=14, pady=12)
+        tk.Label(frm, text='把 SR430 前面板调成便于现场对照的状态（只影响显示，不改数据）',
+                 bg=C_BG, fg=C_TEXT, font=F_BODY, anchor='w',
+                 justify='left').pack(fill='x', pady=(0, 8))
+
+        # 模拟面板小屏：当前读数（等宽，黑白高对比，但只占一小块）
+        screen = tk.Label(frm, text='', bg=C_TEXT, fg=C_CARD, font=F_MONO,
+                          justify='left', anchor='nw', padx=10, pady=8)
+        screen.pack(fill='x', pady=(0, 8))
+        self._panel_screen = screen
+
+        self._panel_ro = tk.Label(frm, text='', bg=C_BG, fg=sem_fg('note'),
+                                  font=sem_font('note'), anchor='w')
+        self._panel_ro.pack(fill='x')
+
+        box = tk.Frame(frm, bg=C_BG)
+        box.pack(fill='x', pady=(8, 4))
+        self._panel_vars = {}
+        _items = (
+            ('GRID', u'网格', True),
+            ('CURS', u'光标', True),
+            ('KCLK', u'按键音', False),
+            ('ALRM', u'报警', True),
+        )
+        for i, (_k, _txt, _rec) in enumerate(_items):
+            v = tk.BooleanVar(value=_onoff(_k, '1' if _rec else '0'))
+            self._panel_vars[_k] = v
+            tk.Checkbutton(box, text=_txt, variable=v, font=F_BTN,
+                           bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                           selectcolor=C_CARD, anchor='w',
+                           padx=2).grid(row=i // 2, column=i % 2,
+                                        sticky='w', padx=(0, 26), pady=3)
+        tk.Label(frm, text='只同步这四项；HSCL / VSCL / CURM 语义未确认，程序不写。',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+                 anchor='w', justify='left').pack(fill='x', pady=(2, 8))
+
+        bar = tk.Frame(frm, bg=C_BG)
+        bar.pack(fill='x')
+        self._btn(bar, '读取当前', self._panel_read, side='left')
+        self._btn(bar, '恢复推荐', lambda: self._panel_recommend(), side='left')
+        self._btn(bar, '同步到仪器', self._panel_sync_send, primary=True,
+                  side='right')
+        self._btn(bar, '关闭', win.destroy, side='right')
+        self._panel_refresh_vars = True
+        self._update_panel_dialog(vals)
+        try:
+            win.grab_set()
+        except tk.TclError:
+            pass
+        self.do_sr430_read()          # 打开时顺手刷新一次真实值
+
+    def _panel_read(self):
+        """显式读取：允许用仪器当前值覆盖画面里的勾选。"""
+        self._panel_refresh_vars = True
+        self.do_sr430_read()
+
+    def _panel_recommend(self):
+        """推荐：网格开、光标开、按键音关、报警开。"""
+        for _k, _v in (('GRID', True), ('CURS', True),
+                       ('KCLK', False), ('ALRM', True)):
+            try:
+                self._panel_vars[_k].set(_v)
+            except (KeyError, tk.TclError):
+                pass
+
+    def _panel_sync_send(self):
+        """把画面里的勾选状态发给后端（只写四项显示项）。"""
+        try:
+            _pairs = ','.join('%s=%d' % (_k, 1 if self._panel_vars[_k].get() else 0)
+                              for _k in ('GRID', 'CURS', 'KCLK', 'ALRM'))
+        except (KeyError, tk.TclError):
+            return
+        self.send('sr430:display:' + _pairs)
+        self._log('已请求同步 SR430 面板显示：%s' % _pairs, 'info')
+
+    def _update_panel_dialog(self, vals):
+        """用一次 sr430cfg 快照刷新面板同步画面（幂等）。"""
+        _w = getattr(self, '_panel_sync_win', None)
+        if _w is None:
+            return
+        try:
+            if not _w.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        _onoff = {u'0': u'关', u'1': u'开'}
+        _d = lambda _k: _onoff.get((vals.get(_k) or '').strip(), '—')
+        _curw = (vals.get('CURW') or '—').strip()
+        _screen = (
+            u'SR430 前面板读数\n'
+            u'────────────────\n'
+            u'网格       %s\n'
+            u'光标       %s   bin %s\n'
+            u'按键音     %s\n'
+            u'报警       %s\n'
+            u'HSCL %s / VSCL %s'
+            % (_d('GRID'), _d('CURS'), _curw, _d('KCLK'), _d('ALRM'),
+               (vals.get('HSCL') or '—').strip(),
+               (vals.get('VSCL') or '—').strip()))
+        try:
+            self._panel_screen.config(text=_screen)
+            self._panel_ro.config(
+                text=u'只读：HSCL %s · VSCL %s · 光标 bin %s · CURM %s'
+                     % ((vals.get('HSCL') or '—').strip(),
+                        (vals.get('VSCL') or '—').strip(), _curw,
+                        (vals.get('CURM') or '—').strip()))
+        except (tk.TclError, AttributeError):
+            pass
+        if getattr(self, '_panel_refresh_vars', False):
+            self._panel_refresh_vars = False
+            for _k in ('GRID', 'CURS', 'KCLK', 'ALRM'):
+                try:
+                    self._panel_vars[_k].set(
+                        (vals.get(_k) or ('1' if _k != 'KCLK' else '0')).strip() == '1')
+                except (KeyError, tk.TclError):
+                    pass
+
     def do_sr430_set(self):
         parts = []
         for k, var in self.sr_vars.items():
@@ -6370,6 +6526,7 @@ class App:
     def _fill_sr430(self, ev):
         """用仪器读回值刷新面板"""
         vals = ev.get('vals') or {}
+        self._sr_vals = dict(vals)
         for k, (cur, _e) in self.sr_rows.items():
             v = (vals.get(k) or '').strip()
             cur.config(text=v if v else '—')
@@ -6390,6 +6547,19 @@ class App:
         #   不再自己拼文本、自己 configure（那是"两边各判一套"的根源）。
         self._sr_aux2 = a2
         self._sr_hv = ev.get('hv')
+        _onoff = {'0': u'关', '1': u'开'}
+        _d = lambda _k: _onoff.get((vals.get(_k) or '').strip(), '—')
+        try:
+            self.lbl_display.config(
+                text=u'面板显示：网格 %s · 光标 %s（bin %s）· 按键音 %s · 报警 %s'
+                     u' · HSCL %s / VSCL %s'
+                     % (_d('GRID'), _d('CURS'), (vals.get('CURW') or '—').strip(),
+                        _d('KCLK'), _d('ALRM'),
+                        (vals.get('HSCL') or '—').strip(),
+                        (vals.get('VSCL') or '—').strip()))
+        except (tk.TclError, AttributeError):
+            pass
+        self._update_panel_dialog(vals)
         self._render_hv_region()
         # 仪器状态行（点「读取配置」时刷新；字段含义见 SR430_通信与参数实测.md）
         scan = (vals.get('SCAN') or '').strip()
@@ -8024,7 +8194,24 @@ class App:
         if self._hv_buttons_gated():
             self._log('增压方式 = Local（面板手动）→ 程序不控 AUX2，高压命令未发送', 'issue')
             return
-        self.send('hv:%s' % v)
+        if v == 0:
+            # 归零是安全动作：不套斜坡，立即下发
+            self._log('高压归零（立即）', 'warn')
+            self.send('hv:0')
+            return
+        try:
+            _rate = float(self.var_hv_rate.get())
+        except (ValueError, tk.TclError):
+            self._log('升压速率 %r 不是数字 → 高压命令未发送'
+                      % self.var_hv_rate.get(), 'issue')
+            return
+        if not math.isfinite(_rate) or not (10 <= _rate <= 300):
+            self._log('升压速率应在 10~300 V/s（现在 %r）→ 高压命令未发送'
+                      % self.var_hv_rate.get(), 'issue')
+            return
+        self._log('高压慢升：目标 %s V，速率 %.0f V/s（约 %.1f s）'
+                  % (v, _rate, abs(v) / _rate), 'scan')
+        self.send('hv:%s,ramp=%g' % (v, _rate))
 
     def do_once(self):
         # ★ 2026-10-09：预检期间禁止插单次读数 —— sample 事件不带"是谁要的"标记，

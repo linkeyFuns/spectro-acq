@@ -178,6 +178,9 @@ class FakeInstrument:
         self.dcsl = 1
         self.trlv = -0.2
         self.trsl = 1
+        # rc63：前面板显示/本地偏好（同步命令会改其中 4 个）
+        self.disp = {'HSCL': '0', 'VSCL': '1', 'CURS': '1', 'CURW': '1',
+                     'CURM': '0', 'GRID': '1', 'KCLK': '1', 'ALRM': '1'}
 
     # --- 模拟 GPIB ---
     def wr(self, c):
@@ -190,6 +193,8 @@ class FakeInstrument:
             self.dclv = float(c.split()[1])
         elif c.startswith('TRLV'):
             self.trlv = float(c.split()[1])
+        elif c.split()[0] in self.disp and len(c.split()) >= 2:
+            self.disp[c.split()[0]] = c.split()[1]
         elif c == 'CLRS':
             # SCAN? = 自上次 CLRS 起已累加条数（真机语义）——
             # 桩必须跟着归零，否则"残留计数抵消新计数"的 bug 测不出来
@@ -226,6 +231,8 @@ class FakeInstrument:
             return '%.6f' % self.dclv
         if c.startswith('TRLV?'):
             return '%.6f' % self.trlv
+        if c.endswith('?') and c[:-1] in self.disp:
+            return self.disp[c[:-1]]
         if c.startswith('MCSS?'):
             return self.mcss
         return '0'
@@ -3286,7 +3293,9 @@ def main():
                 ('darkbase:7', 'do_darkbase', (7,)),
                 ('aux1test', 'do_aux1_test', (40.0,)),
                 ('aux1test:12.5', 'do_aux1_test', (12.5,)),
-                ('hv:-1000', 'do_hv', (-1000.0,)),
+                ('hv:-1000', 'do_hv', (-1000.0, 0.0)),
+                ('hv:-1000,ramp=100', 'do_hv', (-1000.0, 100.0)),
+                ('sr430:display:GRID=1', 'do_sr430_display', ({'GRID': '1'},)),
                 ('wlcal', 'do_wlcal', (253.65, 2.0, 0.1)),
                 ('wlcal:546.07,1.5,0.05', 'do_wlcal', (546.07, 1.5, 0.05)),
                 # ★ 2026-10-19：hv_manual 混写不能把位置参数挤掉（改前 float('hv_manual=-1000')
@@ -6553,6 +6562,48 @@ def main():
                   and not any(c.startswith(_k58) for c in _f58c.wr_log),
                   '%r / %r' % ([e.get('msg', '')[:40] for e in _ev58c],
                                 _f58c.wr_log[:3]))
+    finally:
+        sp_worker.emit = lambda obj: None
+
+    # ★ rc62：高压斜坡计划（纯函数，不碰仪器）
+    _st62, _rt62 = sp_worker.hv_ramp_plan(0, 1000, 100)
+    check('62a 斜坡计划：0→1000 V @100 V/s，50 段、末段精确到 1000',
+          len(_st62) == 50 and abs(_st62[-1] - 1000) < 1e-9
+          and abs(_rt62 - 100) < 1e-9)
+    _st62b, _rt62b = sp_worker.hv_ramp_plan(1000, 0, 100)
+    check('62a 斜坡计划：1000→0 V 同样逐段下降、末段为 0',
+          len(_st62b) == 50 and _st62b[-1] == 0)
+    _st62c, _rt62c = sp_worker.hv_ramp_plan(0, 1000, 1)
+    check('62a 速率过慢时自动提到 20 s 内完成（1 V/s → 50 V/s）',
+          abs(_rt62c - 50) < 1e-9 and abs(_st62c[-1] - 1000) < 1e-9)
+    _st62d, _rt62d = sp_worker.hv_ramp_plan(0, 1000, 9999)
+    check('62a 速率过快时夹到 300 V/s', abs(_rt62d - 300) < 1e-9)
+
+    # ★ rc63：面板显示快照 + 同步（只允许 GRID/CURS/KCLK/ALRM）
+    _f63 = FakeInstrument()
+    _w63 = make_worker(_f63, tmp)
+    _ev63 = []
+    sp_worker.emit = _ev63.append
+    try:
+        _w63.do_sr430_display({'GRID': 1, 'CURS': 1, 'KCLK': 0, 'ALRM': 1})
+        check('63a 面板显示同步只写 4 个允许项，并读回一致',
+              all(k in _f63.wr_log for k in ('GRID 1', 'CURS 1',
+                                              'KCLK 0', 'ALRM 1')),
+              repr(_f63.wr_log[-6:]))
+        check('63a 面板显示同步后读回值正确',
+              _f63.disp['GRID'] == '1' and _f63.disp['KCLK'] == '0')
+        _ev63.clear()
+        _f63.wr_log.clear()
+        _w63.do_sr430_display({'HSCL': 1})
+        check('63a HSCL/VSCL 等语义未确认项 → 拒绝写入',
+              any(u'不支持' in e.get('msg', '') for e in _ev63)
+              and not any(c.startswith('HSCL') for c in _f63.wr_log))
+        _w63.do_sr430_read()
+        _cfg63 = [e for e in _ev63 if e.get('t') == 'sr430cfg']
+        check('63a sr430cfg 带上 HSCL/VSCL/CURS/CURW/GRID/KCLK/ALRM',
+              bool(_cfg63) and all(k in (_cfg63[-1].get('vals') or {})
+                                   for k in ('HSCL', 'VSCL', 'CURS', 'CURW',
+                                             'GRID', 'KCLK', 'ALRM')))
     finally:
         sp_worker.emit = lambda obj: None
 

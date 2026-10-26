@@ -273,6 +273,35 @@ SR430_PARAMS = sp_optics.SR430_PARAMS
 SR430_READONLY = sp_optics.SR430_READONLY
 AUX2_MAX_V = sp_optics.AUX2_MAX_V        # ≈ 9.05 V（PMT 1250 V 上限反推）
 
+HV_RAMP_MAX_S = 20.0       # rc62：高压斜坡最长 20 s（再长会拖慢急停归零）
+HV_RAMP_STEP_S = 0.2       # 每段间隔
+
+
+def hv_ramp_plan(cur_mag, target_mag, rate_v_s,
+                 step_s=HV_RAMP_STEP_S, max_s=HV_RAMP_MAX_S):
+    """高压斜坡计划 → (各段目标绝对值列表, 实际速率 V/s)。
+
+    以 |HV| 为对象（PMT 高压恒为负），最后一步必须精确到 target。
+    速率夹在 10~300 V/s；总时长超过 max_s 时自动提高速率到刚好 max_s。
+    """
+    try:
+        cur = max(0.0, float(cur_mag))
+        target = max(0.0, float(target_mag))
+        rate = float(rate_v_s)
+    except (TypeError, ValueError):
+        return ([target], 0.0)
+    if not math.isfinite(rate) or rate <= 0:
+        return ([target], 0.0)
+    rate = min(300.0, max(10.0, rate))
+    diff = abs(target - cur)
+    if diff < 0.5:
+        return ([target], rate)
+    if diff / rate > max_s:
+        rate = diff / max_s
+    n = max(1, int(math.ceil((diff / rate) / step_s)))
+    return ([cur + (target - cur) * (i + 1) / n for i in range(n)], rate)
+
+
 os.environ['PATH'] = DLL_DIR + ';' + os.environ.get('PATH', '')
 os.add_dll_directory(DLL_DIR)
 
@@ -2879,7 +2908,7 @@ class Worker:
               'start': start, 'stop': stop, 'step': step, 'nrec': nrec,
               'original': _orig, 'aborted': aborted, 'terminated': terminated,
               'ok': bool(rows) and not terminated})
-    def do_hv(self, volts):
+    def do_hv(self, volts, ramp_v_s=0.0):
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
             return
@@ -2926,9 +2955,44 @@ class Worker:
                                                  AUX2_MAX_V, HV_SCALE)})
             return
         aux2 = v / HV_SCALE
+        try:
+            _ramp = float(ramp_v_s or 0.0)
+        except (TypeError, ValueError):
+            _ramp = 0.0
+        if not math.isfinite(_ramp) or _ramp <= 0:
+            _ramp = 0.0
+        wrote = True
+        if _ramp > 0 and v >= 0.5:
+            # ★ rc62：慢升/慢降。目标为 0 时仍走下面的立即归零 ——
+            #   归零是安全动作，不能被斜坡拖慢。
+            try:
+                _cur2 = float(self.qy('AUX2?'))
+            except (TypeError, ValueError):
+                emit({'t': 'issue',
+                      'msg': '读不到当前 AUX2，无法计算斜坡起点 → 本次未改高压'})
+                return
+            _cur_mag = abs(_cur2) * HV_SCALE
+            _steps, _rate = hv_ramp_plan(_cur_mag, v, _ramp)
+            emit({'t': 'log',
+                  'msg': '高压慢%s：%.0f → %.0f V，约 %.1f s（%d 段，%.0f V/s）'
+                         % ('升' if v > _cur_mag else '降', _cur_mag, v,
+                            len(_steps) * HV_RAMP_STEP_S, len(_steps), _rate)})
+            for _m in _steps:
+                with self.io_lock:
+                    _ok = self.wr('AUX2 %.3f' % (_m / HV_SCALE))
+                if not _ok:
+                    wrote = False
+                    emit({'t': 'issue',
+                          'msg': '★ 斜坡中途写入 AUX2 失败（目标 %.0f V）—— 已停止，'
+                                 '请人工确认当前高压' % _m})
+                    break
+                time.sleep(HV_RAMP_STEP_S)
+            time.sleep(0.3)
+        else:
+            with self.io_lock:
+                wrote = self.wr('AUX2 %.3f' % aux2)
+                time.sleep(1.5)
         with self.io_lock:
-            wrote = self.wr('AUX2 %.3f' % aux2)
-            time.sleep(1.5)
             back = self.qy('AUX2?')
         # ★ 2026-10-24（P0）：写成功 ≠ 高压到位。GPIB 写返回码和回读值缺一不可 ——
         #   以前两者都没查，写失败时仍打「已设 … 高压约 −1000 V」并落操作日志，
@@ -2968,6 +3032,10 @@ class Worker:
             #   ERRS? = 错误状态字节 · CURW? = 光标所在 bin 号（面板 "Y = .. cnts" 看的就是这个 bin）
             for k in ('SCAN', 'LOCL', 'ERRS', 'CURW'):
                 vals[k] = self.qy(k + '?')
+            # ★ rc63：前面板显示/本地偏好（只读；不写 HSCL/VSCL/CURM 这类
+            #   语义未确认的寄存器；GRID/CURS/KCLK/ALRM 的同步走专用命令）
+            for k in ('HSCL', 'VSCL', 'CURS', 'CURM', 'GRID', 'KCLK', 'ALRM'):
+                vals[k] = self.qy(k + '?')
         # 光标那根柱子的计数 —— 直接对上 SR430 面板显示的 "Y = .. cnts"
         cursor_cnts = None
         try:
@@ -2999,6 +3067,47 @@ class Worker:
               'aux2_max': AUX2_MAX_V, 'hv_scale': HV_SCALE,
               'cursor_cnts': cursor_cnts,
               'peak_bin': self.last_peak_bin, 'peak_bin_idx': self.last_peak_idx})
+
+    def do_sr430_display(self, pairs):
+        """同步 SR430 前面板显示偏好（只写 GRID/CURS/KCLK/ALRM，0/1）。
+
+        只影响面板显示，不影响采集数据；HSCL/VSCL/CURM 语义未确认，禁止写。
+        """
+        if self._monitor_guard(u'同步 SR430 面板显示'):
+            return
+        if not self.gpib_ok:
+            emit({'t': 'issue', 'msg': 'SR430 未连接，无法同步面板显示'})
+            return
+        allowed = {'GRID', 'CURS', 'KCLK', 'ALRM'}
+        for k, v in pairs.items():
+            k = str(k).strip().upper()
+            if k not in allowed:
+                emit({'t': 'issue',
+                      'msg': '面板显示项 %s 不支持（只允许 %s；HSCL/VSCL/CURM 语义未确认）'
+                             % (k, '/'.join(sorted(allowed)))})
+                continue
+            try:
+                val = int(float(v))
+            except (TypeError, ValueError):
+                emit({'t': 'issue', 'msg': '%s 的值 %r 不是 0/1' % (k, v)})
+                continue
+            if val not in (0, 1):
+                emit({'t': 'issue', 'msg': '%s 只允许 0/1（收到 %r）' % (k, v)})
+                continue
+            with self.io_lock:
+                self.wr('%s %d' % (k, val))
+                time.sleep(0.15)
+                back = self.qy(k + '?')
+            try:
+                ok = int(float(back)) == val
+            except (TypeError, ValueError):
+                ok = False
+            if ok:
+                emit({'t': 'log', 'msg': '面板显示 %s → %d ✅' % (k, val)})
+            else:
+                emit({'t': 'issue',
+                      'msg': '面板显示 %s 写入 %d 后读回 %r，不一致' % (k, val, back)})
+        self.do_sr430_read()
 
     def do_sr430_set(self, pairs):
         """逐项写入配置，每项写后立即读回核对（不核对=不知道有没有生效）"""
@@ -7509,14 +7618,23 @@ def _c_hv(w, arg):
     if not arg:
         emit({'t': 'log', 'msg': '未知命令 hv（少了参数，应写成 hv:-1000）'})
         return
+    _ramp = 0.0
+    _head = arg
+    if ',' in arg:
+        _head = arg.split(',', 1)[0]
+        _p = parse_kv(arg)
+        try:
+            _ramp = float(_p.get('ramp', 0) or 0)
+        except (TypeError, ValueError):
+            _ramp = 0.0
     try:
-        _v = float(arg)
+        _v = float(_head)
     except (TypeError, ValueError):
         # ★ 2026-10-20：原来这里裸 float(arg) —— `hv:abc` 会一路抛到 dispatch，
         #   报的是"命令异常"，看不出是自己打错了参数。
         emit({'t': 'issue', 'msg': u'高压设定 %r 不是合法数值（应写成 hv:-1000）' % (arg,)})
         return
-    w.do_hv(_v)
+    w.do_hv(_v, _ramp)
 
 
 @command('optics', 'prefix')
@@ -7542,6 +7660,9 @@ def _c_sr430(w, arg):
     body = (arg or '').strip()
     if body.startswith('read'):
         w.do_sr430_read()
+        return
+    if body.startswith('display'):
+        w.do_sr430_display(parse_kv(body[7:].lstrip(':').strip()))
         return
     if body.startswith('set'):
         w.do_sr430_set(parse_kv(body[3:].lstrip(':').strip()))
