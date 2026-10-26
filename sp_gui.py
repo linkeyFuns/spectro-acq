@@ -770,11 +770,26 @@ class App:
         self._write_heartbeat()
         self._refresh_data_avail()      # 只查一次完成凭证（120ms 路径不读盘）
         self._build_ui()
+        self._check_package_integrity()   # ★ rc60：清单核对（只告警）
         self._spawn_worker()
         self.root.after(100, self._drain)
         self.root.protocol('WM_DELETE_WINDOW', self.on_close)
 
     # ---------- 布局 ----------
+    def _check_package_integrity(self):
+        """按包内清单核对源码/二进制；不一致只告警，不阻止启动（rc60）。"""
+        if sp_paths is None:
+            return
+        try:
+            _issues = sp_paths.verify_manifest()
+        except Exception:                     # noqa: BLE001
+            return
+        if _issues:
+            self._log('⚠ 发布包完整性：%d 项与清单不一致（清单只防误拷，不防定向篡改）'
+                      % len(_issues), 'warn')
+            for _s in _issues[:5]:
+                self._log('  · %s' % _s, 'warn')
+
     def _write_heartbeat(self):
         """启动心跳：让 bat 判断"界面是否真的起来了"，失败时好显示错误"""
         try:

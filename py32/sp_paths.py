@@ -29,6 +29,7 @@ DLL 目录的三级回退
 
 按顺序取第一个**真实存在**的目录，所以开发环境的行为完全不变。
 """
+import hashlib
 import os
 
 # 本文件在 <根目录>/py32/ 下
@@ -407,3 +408,51 @@ def describe():
 if __name__ == '__main__':
     for k, v in describe().items():
         print('%-16s %s' % (k, v))
+
+# ============================================================
+#  发布包完整性（★ rc60 P3）
+# ============================================================
+def verify_manifest(base=None):
+    """按 MANIFEST/BINARY_MANIFEST 校验包内文件 → [问题描述, ...]。
+
+    ★ 只做**告警**，不阻止启动：清单本身也在可写目录里，能改代码的人
+      也能改清单；它的价值是发现"拷错/漏拷/半截更新"，不是防定向篡改。
+    ★ 没有清单（开发树）→ 返回空列表。
+    """
+    base = os.path.abspath(base or BASE)
+    issues = []
+    for name in ('MANIFEST.sha256', 'BINARY_MANIFEST.sha256'):
+        mp = os.path.join(base, name)
+        if not os.path.isfile(mp):
+            continue
+        try:
+            with open(mp, 'r', encoding='utf-8') as f:
+                for ln, line in enumerate(f, 1):
+                    line = line.rstrip(chr(13) + chr(10))
+                    if not line.strip():
+                        continue
+                    parts = line.split('  ', 1)
+                    if len(parts) != 2:
+                        issues.append('%s:%d 格式不对' % (name, ln))
+                        continue
+                    want, rel = parts[0].strip().lower(), parts[1].strip()
+                    fp = os.path.abspath(os.path.join(base, rel))
+                    try:
+                        if os.path.commonpath([fp, base]) != base:
+                            issues.append('%s: 路径越界 %s' % (name, rel))
+                            continue
+                    except ValueError:
+                        issues.append('%s: 路径非法 %s' % (name, rel))
+                        continue
+                    if not os.path.isfile(fp):
+                        issues.append('%s: 缺文件' % rel)
+                        continue
+                    h = hashlib.sha256()
+                    with open(fp, 'rb') as bf:
+                        for chunk in iter(lambda: bf.read(1024 * 1024), b''):
+                            h.update(chunk)
+                    if h.hexdigest() != want:
+                        issues.append('%s: 内容不一致' % rel)
+        except OSError as e:
+            issues.append('%s 读不了：%r' % (name, e))
+    return issues

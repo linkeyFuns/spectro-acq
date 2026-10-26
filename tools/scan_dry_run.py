@@ -6681,6 +6681,37 @@ def main():
     check('59h 会话 token 在用户私有目录（LOCALAPPDATA）',
           'LOCALAPPDATA' in _sl59 and 'SpectroConsole' in _sl59
           and 'sp_lock.read_session()' in _stop59)
+    _gui59 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+    check('59i daemon 独占端口 + 启动清单核对 + 退出请求中止',
+          'SO_EXCLUSIVEADDRUSE' in _d59src
+          and 'verify_manifest(BASE)' in _d59src
+          and 'w.abort_seq += 1' in _d59src)
+    check('59j GUI 启动也做清单核对（只告警）',
+          'verify_manifest()' in _gui59
+          and '_check_package_integrity' in _gui59)
+
+    # 59k 清单核对：正确/篡改/越界/缺文件
+    import hashlib as _hl59
+    _mf59 = os.path.join(tmp, 'mf59')
+    os.makedirs(_mf59, exist_ok=True)
+    _af59 = os.path.join(_mf59, 'a.txt')
+    with io.open(_af59, 'w', encoding='utf-8') as f:
+        f.write('hello')
+    _dg59 = _hl59.sha256(b'hello').hexdigest()
+    with io.open(os.path.join(_mf59, 'MANIFEST.sha256'), 'w',
+                 encoding='utf-8') as f:
+        f.write(('%s  a.txt' % _dg59) + chr(10))
+    check('59k 清单一致 → 无问题', sp_paths.verify_manifest(_mf59) == [])
+    with io.open(_af59, 'w', encoding='utf-8') as f:
+        f.write('hacked')
+    _is59 = sp_paths.verify_manifest(_mf59)
+    check('59k 文件被改 → 报内容不一致',
+          any(u'内容不一致' in x for x in _is59), str(_is59))
+    with io.open(os.path.join(_mf59, 'MANIFEST.sha256'), 'w',
+                 encoding='utf-8') as f:
+        f.write(('%s  ../outside.txt' % _dg59) + chr(10))
+    _is59b = sp_paths.verify_manifest(_mf59)
+    check('59k 清单路径越界 → 拒绝', any(u'越界' in x for x in _is59b), str(_is59b))
 
     # ================================================================
     # 用例 60（2026-10-24 P1）：仪器连接开关后端

@@ -37,6 +37,7 @@ sys.path.insert(0, BASE)                       # 根目录：sp_log（统一日�
 
 import sp_lock          # noqa: E402
 import sp_log           # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
+import sp_paths         # noqa: E402  rc60：发布包清单核对
 import sp_worker as sw  # noqa: E402
 
 HOST = '127.0.0.1'
@@ -432,7 +433,13 @@ def main():
     w = hub.w
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    # ★ rc60：Windows 上用**独占端口**，防止本机别的进程用 SO_REUSEADDR
+    #   绑同一端口来劫持/冒充服务（GUI 连上后会先发 auth）。
+    #   非 Windows / 老 Python 退回 SO_REUSEADDR。
+    if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         srv.bind((HOST, args.port))
     except OSError as e:
@@ -484,6 +491,17 @@ def main():
     else:
         hub.emit({'t': 'issue',
                   'msg': '会话凭据写盘失败 —— 客户端无法自动认证（已显式关闭强制认证）'})
+
+    # ★ rc60：清单核对（只告警；开发树没有清单就跳过）
+    try:
+        _mi = sp_paths.verify_manifest(BASE)
+    except Exception as e:                            # noqa: BLE001
+        _mi = ['清单核对异常：%r' % e]
+    if _mi:
+        hub.emit({'t': 'issue',
+                  'msg': '发布包完整性：%d 项与清单不一致（只告警，不阻止启动）' % len(_mi)})
+        for _s in _mi[:5]:
+            hub.emit({'t': 'issue', 'msg': '  · %s' % _s})
 
     hub.emit({'t': 'ready'})
     hub.emit({'t': 'log', 'msg': '常驻服务启动：%s 端口 %d（心跳 %d 秒）'
@@ -551,6 +569,17 @@ def main():
     finally:
         hub.emit({'t': 'log', 'msg': '服务退出：归零高压并释放连接'})
         _remove_session(_token)
+        # ★ rc60：退出时如果还有长任务在跑，先请求中止/终止，让它在下一个
+        #   检查点退出，再走 quit 的归零流程（不无限等，避免服务关不掉）。
+        try:
+            if getattr(w, 'task_running', False):
+                w.abort_seq += 1
+                w.terminate_seq += 1
+                hub.emit({'t': 'issue',
+                          'msg': '服务退出时仍有任务在跑 → 已请求中止/终止；'
+                                 '当前点可能未落盘，请核对数据文件'})
+        except Exception:
+            pass
         try:
             w.quit()
         except Exception:

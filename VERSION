@@ -1,10 +1,20 @@
-1.19.1-rc59
+1.19.1-rc60
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.19.1-rc60（2026-10-26 · P3 收尾：启动清单核对 + 独占端口 + 退出中止）
+  · `sp_paths.verify_manifest()`：按 `MANIFEST.sha256` / `BINARY_MANIFEST.sha256`
+    逐个核对源码与二进制（含路径越界/缺文件/内容不一致）；GUI 与 daemon 启动时
+    只告警不阻止（清单本身可写，价值是发现误拷/漏拷/半截更新；开发树无清单跳过）。
+  · daemon 监听改用 `SO_EXCLUSIVEADDRUSE`（Windows），防止同端口被别的进程
+    `SO_REUSEADDR` 抢占；非 Windows 退回 `SO_REUSEADDR`。已实测关闭后立即可重绑。
+  · `shutdown` 时若仍有长任务在跑：先置 abort/terminate 序号再走 quit 归零，
+    并在日志说明"当前点可能未落盘，请核对数据文件"。
+  · 干跑新增 59i/59j/59k：独占端口/清单核对调用、清单一致/篡改/路径越界；
+    实际用新 helper 核对当前发布包 → 0 项不一致。
 1.19.1-rc59（2026-10-25 · 会话凭据私有化 + 发送失败回滚 + 原子写收尾）
   · 会话 token 从程序根目录迁到当前用户私有目录
     `%LOCALAPPDATA%\SpectroConsole\`（默认 ACL 只给本用户），
