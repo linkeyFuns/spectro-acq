@@ -1,0 +1,61 @@
+%%{init: {'flowchart': {'padding': 15, 'nodeSpacing': 28, 'rankSpacing': 44}, 'themeVariables': {'fontFamily': 'Microsoft YaHei, SimHei, sans-serif'}}}%%
+flowchart TB
+    subgraph GUI["展示层 · 64位 Python 3.13"]
+        style GUI fill:#e1f5fe,stroke:#01579b,stroke-width:2px
+        gui_main["sp_gui.py 主界面<br/>6阶段11页 · 状态灯 · 进度条"]
+        gui_sup["sp_style / sp_uistate<br/>样式常量 · 单向数据流"]
+        gui_cfg["sp_config<br/>配置导入导出"]
+    end
+    subgraph PROTO["进程间协议"]
+        style PROTO fill:#fff3e0,stroke:#e65100,stroke-width:2px
+        proto["TCP 127.0.0.1:47653<br/>JSON 一行一事件<br/>认证token · 串行队列 · 看门狗"]
+    end
+    subgraph BACK["后端常驻 · 32位 Python"]
+        style BACK fill:#f3e5f5,stroke:#7b1fa2,stroke-width:2px
+        daemon["spectro_daemon.py<br/>Hub：事件广播 + 命令队列"]
+        worker["sp_worker.py<br/>@command 命令注册表"]
+        lock["sp_lock<br/>单实例锁 · 看门狗"]
+    end
+    subgraph DOM["领域支撑 · 32位（共享）"]
+        style DOM fill:#e8f5e9,stroke:#2e7d32,stroke-width:2px
+        optics["sp_optics<br/>出口缝刻度 · 工作模式（两侧共用）"]
+        bins["sp_bins<br/>1024-bin 读数唯一实现"]
+        cal["sp_wavelength_cal<br/>Hg/Ar 波长标定"]
+        peaks["sp_peaks<br/>峰位 · FWHM · 显著性"]
+        base["sp_paths / sp_log<br/>路径唯一来源 · 统一日志"]
+    end
+    subgraph HW["仪器层 · 硬件"]
+        style HW fill:#fce4ec,stroke:#c2185b,stroke-width:2px
+        mono["Andor Shamrock SR-500i<br/>单色仪 USB/FTDI"]
+        sr430["Stanford SR430<br/>多通道定标器 GPIB"]
+        hv["PMT 高压电源<br/>AUX2 模拟输出遥控"]
+        pwr["Ascent 60K 放电电源<br/>HiPIMS 触发源"]
+    end
+    subgraph DATA["数据产物"]
+        style DATA fill:#ede7f6,stroke:#4527a0,stroke-width:2px
+        csv["波长/时间扫描谱 CSV"]
+        js["基线 · 光学条件 JSON"]
+        logf["诊断/业务日志"]
+    end
+
+    gui_sup --> gui_main
+    gui_cfg --> gui_main
+    gui_main --> proto
+    proto --> daemon
+    daemon --> worker
+    worker --> lock
+    worker --> optics
+    worker --> bins
+    worker --> cal
+    worker --> peaks
+    worker --> base
+    worker --> mono
+    worker --> sr430
+    worker --> hv
+    pwr -.-> sr430
+    worker --> csv
+    worker --> js
+    daemon --> logf
+
+    note["设计要点：界面(64位)与后端(32位)必须分离——仪器SDK(ShamrockCIF.dll / gpib-32.dll)均为32位，64位Python无法加载；两侧仅经 TCP/JSON 通信，禁止互相import。安全三道闸：①上限校验(AUX2_MAX_V≈9.05V→1250V) ②Local以登记值为准 ③看门狗无客户端8秒归零。数据流：硬件触发→SR430定标→1024-bin读数→峰提取/标定→CSV谱+基线JSON"]
+    style note fill:#eceff1,stroke:#546e7a,stroke-width:1px

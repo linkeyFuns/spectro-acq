@@ -1,0 +1,109 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" font-family="Microsoft YaHei, SimHei, sans-serif">
+<rect x="0" y="0" width="1600" height="900" fill="#ffffff"/>
+<defs><filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#000000" flood-opacity="0.16"/></filter><marker id="ah" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L7,3 L0,6 Z" fill="#78909c"/></marker><marker id="ahd" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L7,3 L0,6 Z" fill="#d81b60"/></marker></defs>
+<text x="34" y="28" font-size="22" font-weight="bold" fill="#0d1b2a">等离子体发射光谱采集系统 · 软件架构（纯软件栈）</text>
+<text x="34" y="46" font-size="12.5" fill="#546e7a">64 位界面 ↔ 32 位常驻后端 · 领域支撑模块与数据持久化 · 不含仪器硬件</text>
+<line x1="1160" y1="22" x2="1206" y2="22" stroke="#78909c" stroke-width="2" marker-end="url(#ah)"/>
+<text x="1214" y="26" font-size="12" fill="#455a64">调用 / 数据流</text>
+<rect x="30" y="62" width="1540" height="96" rx="12" ry="12" fill="#e3f2fd" stroke="#1565c0" stroke-width="2" opacity="0.45"/>
+<circle cx="52" cy="84" r="13" fill="#1565c0"/>
+<text x="52" y="89" font-size="15" font-weight="bold" fill="#ffffff" text-anchor="middle">1</text>
+<text x="74" y="84" font-size="15" font-weight="bold" fill="#1565c0">展示层 · 64 位 Python 3.13（界面）</text>
+<rect x="30" y="182" width="1540" height="96" rx="12" ry="12" fill="#fff3e0" stroke="#ef6c00" stroke-width="2" opacity="0.45"/>
+<circle cx="52" cy="204" r="13" fill="#ef6c00"/>
+<text x="52" y="209" font-size="15" font-weight="bold" fill="#ffffff" text-anchor="middle">2</text>
+<text x="74" y="204" font-size="15" font-weight="bold" fill="#ef6c00">进程间协议</text>
+<rect x="30" y="302" width="1540" height="96" rx="12" ry="12" fill="#f3e5f5" stroke="#8e24aa" stroke-width="2" opacity="0.45"/>
+<circle cx="52" cy="324" r="13" fill="#8e24aa"/>
+<text x="52" y="329" font-size="15" font-weight="bold" fill="#ffffff" text-anchor="middle">3</text>
+<text x="74" y="324" font-size="15" font-weight="bold" fill="#8e24aa">后端常驻 · 32 位 Python（守护进程 + 引擎）</text>
+<rect x="30" y="422" width="1540" height="96" rx="12" ry="12" fill="#e8f5e9" stroke="#2e7d32" stroke-width="2" opacity="0.45"/>
+<circle cx="52" cy="444" r="13" fill="#2e7d32"/>
+<text x="52" y="449" font-size="15" font-weight="bold" fill="#ffffff" text-anchor="middle">4</text>
+<text x="74" y="444" font-size="15" font-weight="bold" fill="#2e7d32">领域支撑模块 · 32 位</text>
+<rect x="30" y="542" width="1540" height="96" rx="12" ry="12" fill="#ede7f6" stroke="#5e35b1" stroke-width="2" opacity="0.45"/>
+<circle cx="52" cy="564" r="13" fill="#5e35b1"/>
+<text x="52" y="569" font-size="15" font-weight="bold" fill="#ffffff" text-anchor="middle">5</text>
+<text x="74" y="564" font-size="15" font-weight="bold" fill="#5e35b1">数据与持久化</text>
+<path d="M420.5,123.0 L442.5,123.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M811.0,123.0 L789.0,123.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M1179.5,123.0 L789.0,123.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M615.8,150.0 L800.0,216.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M800.0,270.0 L308.7,336.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M543.3,363.0 L565.3,363.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M1034.7,363.0 L1056.7,363.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M612.3,390.0 L185.8,456.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M706.1,390.0 L431.5,456.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M753.1,390.0 L677.2,456.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M846.9,390.0 L922.8,456.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M893.9,390.0 L1168.5,456.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M987.7,390.0 L1414.2,456.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M1414.2,510.0 L1291.3,576.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M800.0,390.0 L800.0,394.0 L44.0,394.0 L44.0,559.0 L308.7,559.0 L308.7,576.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M800.0,390.0 L800.0,394.0 L53.0,394.0 L53.0,559.0 L800.0,559.0 L800.0,576.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M800.0,390.0 L800.0,394.0 L1552.0,394.0 L1552.0,559.0 L1291.3,559.0 L1291.3,576.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<rect x="74" y="96" width="346" height="54" rx="8" ry="8" fill="#ffffff" stroke="#1565c0" stroke-width="2" filter="url(#sh)"/>
+<text x="247" y="119.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_uistate</text>
+<text x="247" y="137.0" font-size="11.5" fill="#62707b" text-anchor="middle">单向数据流 · 快照 / 渲染</text>
+<rect x="442" y="96" width="346" height="54" rx="8" ry="8" fill="#f0f7ff" stroke="#1565c0" stroke-width="3" filter="url(#sh)"/>
+<text x="615" y="119.0" font-size="14.5" font-weight="bold" fill="#0d1b2a" text-anchor="middle">sp_gui.py 主界面</text>
+<text x="615" y="137.0" font-size="11.5" fill="#62707b" text-anchor="middle">6 阶段 11 页 · 事件分发</text>
+<rect x="811" y="96" width="346" height="54" rx="8" ry="8" fill="#ffffff" stroke="#1565c0" stroke-width="2" filter="url(#sh)"/>
+<text x="984" y="119.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_style</text>
+<text x="984" y="137.0" font-size="11.5" fill="#62707b" text-anchor="middle">样式常量 · 字号白名单</text>
+<rect x="1179" y="96" width="346" height="54" rx="8" ry="8" fill="#ffffff" stroke="#1565c0" stroke-width="2" filter="url(#sh)"/>
+<text x="1352" y="119.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_config</text>
+<text x="1352" y="137.0" font-size="11.5" fill="#62707b" text-anchor="middle">配置导入 / 导出</text>
+<rect x="520" y="216" width="560" height="54" rx="8" ry="8" fill="#ffffff" stroke="#ef6c00" stroke-width="2" filter="url(#sh)"/>
+<text x="800" y="239.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">TCP 127.0.0.1:47653</text>
+<text x="800" y="257.0" font-size="11.5" fill="#62707b" text-anchor="middle">JSON 一行一事件 · 认证 · 串行队列 · 看门狗</text>
+<rect x="74" y="336" width="469" height="54" rx="8" ry="8" fill="#ffffff" stroke="#8e24aa" stroke-width="2" filter="url(#sh)"/>
+<text x="308" y="359.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">spectro_daemon.py</text>
+<text x="308" y="377.0" font-size="11.5" fill="#62707b" text-anchor="middle">Hub：事件广播 + 命令队列</text>
+<rect x="565" y="336" width="469" height="54" rx="8" ry="8" fill="#faf0ff" stroke="#8e24aa" stroke-width="3" filter="url(#sh)"/>
+<text x="799" y="359.0" font-size="14.5" font-weight="bold" fill="#0d1b2a" text-anchor="middle">sp_worker.py</text>
+<text x="799" y="377.0" font-size="11.5" fill="#62707b" text-anchor="middle">@command 命令注册表（核心引擎）</text>
+<rect x="1056" y="336" width="469" height="54" rx="8" ry="8" fill="#ffffff" stroke="#8e24aa" stroke-width="2" filter="url(#sh)"/>
+<text x="1291" y="359.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_lock</text>
+<text x="1291" y="377.0" font-size="11.5" fill="#62707b" text-anchor="middle">单实例锁 · 看门狗</text>
+<rect x="74" y="456" width="223" height="54" rx="8" ry="8" fill="#ffffff" stroke="#2e7d32" stroke-width="2" filter="url(#sh)"/>
+<text x="185" y="479.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_optics</text>
+<text x="185" y="497.0" font-size="11.5" fill="#62707b" text-anchor="middle">光学件量程 · 模式</text>
+<rect x="319" y="456" width="223" height="54" rx="8" ry="8" fill="#ffffff" stroke="#2e7d32" stroke-width="2" filter="url(#sh)"/>
+<text x="431" y="479.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_bins</text>
+<text x="431" y="497.0" font-size="11.5" fill="#62707b" text-anchor="middle">1024-bin 读数</text>
+<rect x="565" y="456" width="223" height="54" rx="8" ry="8" fill="#ffffff" stroke="#2e7d32" stroke-width="2" filter="url(#sh)"/>
+<text x="677" y="479.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_wavelength_cal</text>
+<text x="677" y="497.0" font-size="11.5" fill="#62707b" text-anchor="middle">Hg / Ar 标定</text>
+<rect x="810" y="456" width="223" height="54" rx="8" ry="8" fill="#ffffff" stroke="#2e7d32" stroke-width="2" filter="url(#sh)"/>
+<text x="922" y="479.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_peaks</text>
+<text x="922" y="497.0" font-size="11.5" fill="#62707b" text-anchor="middle">峰位 · FWHM · 显著性</text>
+<rect x="1056" y="456" width="223" height="54" rx="8" ry="8" fill="#ffffff" stroke="#2e7d32" stroke-width="2" filter="url(#sh)"/>
+<text x="1168" y="479.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_curve</text>
+<text x="1168" y="497.0" font-size="11.5" fill="#62707b" text-anchor="middle">曲线几何</text>
+<rect x="1302" y="456" width="223" height="54" rx="8" ry="8" fill="#ffffff" stroke="#2e7d32" stroke-width="2" filter="url(#sh)"/>
+<text x="1414" y="479.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_paths / sp_log</text>
+<text x="1414" y="497.0" font-size="11.5" fill="#62707b" text-anchor="middle">路径 · 日志唯一来源</text>
+<rect x="74" y="576" width="469" height="54" rx="8" ry="8" fill="#ffffff" stroke="#5e35b1" stroke-width="2" filter="url(#sh)"/>
+<text x="308" y="599.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">暗本底基线 / 光学条件 JSON</text>
+<text x="308" y="617.0" font-size="11.5" fill="#62707b" text-anchor="middle">任务内快照 · 条件核对</text>
+<rect x="565" y="576" width="469" height="54" rx="8" ry="8" fill="#ffffff" stroke="#5e35b1" stroke-width="2" filter="url(#sh)"/>
+<text x="799" y="599.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">波长 / 时间扫描谱 CSV</text>
+<text x="799" y="617.0" font-size="11.5" fill="#62707b" text-anchor="middle">spectrum_ / timescan_ · cps_sigma</text>
+<rect x="1056" y="576" width="469" height="54" rx="8" ry="8" fill="#ffffff" stroke="#5e35b1" stroke-width="2" filter="url(#sh)"/>
+<text x="1291" y="599.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">诊断 / 业务日志</text>
+<text x="1291" y="617.0" font-size="11.5" fill="#62707b" text-anchor="middle">日志 / 操作日志.md</text>
+<rect x="30" y="660" width="1540" height="214" rx="12" ry="12" fill="#eceff1" stroke="#78909c" stroke-width="1.5"/>
+<text x="48" y="690" font-size="14.5" font-weight="bold" fill="#0d1b2a">设计要点 · 双进程分离的根因</text>
+<text x="48" y="716" font-size="12.5" fill="#37474f">仪器 SDK（ShamrockCIF.dll / gpib-32.dll）均为 32 位，64 位 Python 无法加载 ——</text>
+<text x="48" y="738" font-size="12.5" fill="#37474f">这是界面与后端必须拆成两个进程的根本原因；两侧仅经 TCP 127.0.0.1:47653</text>
+<text x="48" y="760" font-size="12.5" fill="#37474f">的 JSON 事件流通信，禁止互相 import。后端常驻长期持有仪器连接，防单色仪休眠。</text>
+<text x="812" y="690" font-size="14.5" font-weight="bold" fill="#0d1b2a">单向数据流 · 职责边界</text>
+<text x="812" y="716" font-size="12.5" fill="#37474f">① 界面只发命令与读状态（事实源 → UiState 快照 → render 映射，禁止到处 configure）；</text>
+<text x="812" y="738" font-size="12.5" fill="#37474f">② 所有仪器动作由 32 位后端执行，界面零直连硬件；</text>
+<text x="812" y="760" font-size="12.5" fill="#37474f">③ 改 worker 重启 daemon，改 GUI 重启界面进程（旧进程跑旧逻辑且无提示）。</text>
+<line x1="800" y1="674" x2="800" y2="766" stroke="#b0bec5" stroke-width="1"/>
+<line x1="46" y1="784" x2="1554" y2="784" stroke="#cfd8dc" stroke-width="1"/>
+<text x="800" y="812" font-size="12.5" fill="#263238" text-anchor="middle"><tspan font-weight="bold">数据流：</tspan>GUI 发命令 → daemon 入队 → worker 执行 → 领域模块计算 → CSV / JSON / 日志；事件反向广播回 GUI 渲染</text>
+<text x="800" y="838" font-size="12.5" fill="#263238" text-anchor="middle"><tspan font-weight="bold">模块边界：</tspan>sp_peaks 为峰位 / FWHM / 显著性唯一实现，sp_bins 为 1024-bin 读数唯一实现，sp_paths 为路径与时间戳唯一来源</text>
+</svg></body></html>

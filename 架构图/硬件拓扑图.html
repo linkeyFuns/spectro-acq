@@ -1,0 +1,87 @@
+<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" font-family="Microsoft YaHei, SimHei, sans-serif">
+<rect x="0" y="0" width="1600" height="900" fill="#ffffff"/>
+<defs><filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#000000" flood-opacity="0.16"/></filter><marker id="ah" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L7,3 L0,6 Z" fill="#78909c"/></marker><marker id="ahd" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L7,3 L0,6 Z" fill="#d81b60"/></marker></defs>
+<text x="34" y="28" font-size="22" font-weight="bold" fill="#0d1b2a">等离子体发射光谱采集系统 · 硬件与网络拓扑</text>
+<text x="34" y="46" font-size="12.5" fill="#546e7a">工控机 ↔ 单色仪 / 定标器 / 高压 / 放电电源 · USB · GPIB · AUX 模拟控制</text>
+<line x1="1160" y1="22" x2="1206" y2="22" stroke="#78909c" stroke-width="2" marker-end="url(#ah)"/>
+<text x="1214" y="26" font-size="12" fill="#455a64">信号 / 控制连接</text>
+<line x1="1160" y1="40" x2="1206" y2="40" stroke="#d81b60" stroke-width="2" stroke-dasharray="7,5" marker-end="url(#ahd)"/>
+<text x="1214" y="44" font-size="12" fill="#455a64">外部触发</text>
+<rect x="40" y="70" width="380" height="170" rx="12" ry="12" fill="#e3f2fd" stroke="#1565c0" stroke-width="2" opacity="0.45"/>
+<circle cx="62" cy="92" r="13" fill="#1565c0"/>
+<text x="62" y="97" font-size="15" font-weight="bold" fill="#ffffff" text-anchor="middle">1</text>
+<text x="84" y="92" font-size="14" font-weight="bold" fill="#1565c0">工控机 Lab PC · i5-4210U / 8GB</text>
+<rect x="60" y="100" width="340" height="46" rx="8" ry="8" fill="#ffffff" stroke="#1565c0" stroke-width="2" filter="url(#sh)"/>
+<text x="230" y="119.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_gui.py（64 位）</text>
+<text x="230" y="137.0" font-size="11.5" fill="#62707b" text-anchor="middle">界面 · 6 阶段 11 页</text>
+<rect x="60" y="156" width="340" height="46" rx="8" ry="8" fill="#ffffff" stroke="#8e24aa" stroke-width="2" filter="url(#sh)"/>
+<text x="230" y="175.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">spectro_daemon.py（32 位）</text>
+<text x="230" y="193.0" font-size="11.5" fill="#62707b" text-anchor="middle">独占 USB · 命令队列 · 看门狗</text>
+<text x="60.0" y="224.0" font-size="11" fill="#62707b" text-anchor="start">USB/FTDI → 单色仪 · GPIB → SR430</text>
+<text x="60.0" y="240.0" font-size="11" fill="#62707b" text-anchor="start">两进程仅经 TCP 127.0.0.1:47653 通信</text>
+<rect x="1150" y="60" width="260" height="150" rx="12" ry="12" fill="#f3e5f5" stroke="#8e24aa" stroke-width="2" opacity="0.45"/>
+<circle cx="1172" cy="82" r="13" fill="#8e24aa"/>
+<text x="1172" y="87" font-size="15" font-weight="bold" fill="#ffffff" text-anchor="middle">2</text>
+<text x="1194" y="82" font-size="14" font-weight="bold" fill="#8e24aa">PMT 高压</text>
+<rect x="1170" y="100" width="220" height="80" rx="8" ry="8" fill="#ffffff" stroke="#8e24aa" stroke-width="2" filter="url(#sh)"/>
+<text x="1280" y="136.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">SR-ASZ-0053</text>
+<text x="1280" y="154.0" font-size="11.5" fill="#62707b" text-anchor="middle">AUX2 0–9V ⇒ ≤1250V</text>
+<rect x="40" y="290" width="1520" height="150" rx="12" ry="12" fill="#fce4ec" stroke="#d81b60" stroke-width="2" opacity="0.45"/>
+<circle cx="62" cy="312" r="13" fill="#d81b60"/>
+<text x="62" y="317" font-size="15" font-weight="bold" fill="#ffffff" text-anchor="middle">3</text>
+<text x="84" y="312" font-size="14" font-weight="bold" fill="#d81b60">仪器链 · 光源 → 分光 → 探测 → 计数</text>
+<rect x="84" y="324" width="220" height="80" rx="8" ry="8" fill="#ffffff" stroke="#d81b60" stroke-width="2" filter="url(#sh)"/>
+<text x="194" y="360.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">Ascent 60K 放电电源</text>
+<text x="194" y="378.0" font-size="11.5" fill="#62707b" text-anchor="middle">HiPIMS · 800V / 150A</text>
+<rect x="326" y="324" width="220" height="80" rx="8" ry="8" fill="#ffffff" stroke="#d81b60" stroke-width="2" filter="url(#sh)"/>
+<text x="436" y="360.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">HiPIMS 靶 / 等离子体</text>
+<text x="436" y="378.0" font-size="11.5" fill="#62707b" text-anchor="middle">Ar/N₂ 放电发光</text>
+<rect x="568" y="324" width="220" height="80" rx="8" ry="8" fill="#ffffff" stroke="#d81b60" stroke-width="2" filter="url(#sh)"/>
+<text x="678" y="360.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">收光镜 + 光纤</text>
+<text x="678" y="378.0" font-size="11.5" fill="#62707b" text-anchor="middle">ME-OPT-0007</text>
+<rect x="810" y="324" width="220" height="80" rx="8" ry="8" fill="#ffffff" stroke="#d81b60" stroke-width="2" filter="url(#sh)"/>
+<text x="920" y="360.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">Andor Shamrock SR-500i</text>
+<text x="920" y="378.0" font-size="11.5" fill="#62707b" text-anchor="middle">500mm · 双光栅 · 电动狭缝</text>
+<rect x="1052" y="324" width="220" height="80" rx="8" ry="8" fill="#ffffff" stroke="#d81b60" stroke-width="2" filter="url(#sh)"/>
+<text x="1162" y="360.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">PMT</text>
+<text x="1162" y="378.0" font-size="11.5" fill="#62707b" text-anchor="middle">R928 · SR-ASM-0047</text>
+<rect x="1294" y="324" width="220" height="80" rx="8" ry="8" fill="#ffffff" stroke="#d81b60" stroke-width="2" filter="url(#sh)"/>
+<text x="1404" y="360.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">Stanford SR430</text>
+<text x="1404" y="378.0" font-size="11.5" fill="#62707b" text-anchor="middle">1024-bin · 门控计数</text>
+<path d="M304.0,364.0 L326.0,364.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M546.0,364.0 L568.0,364.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M788.0,364.0 L810.0,364.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M1030.0,364.0 L1052.0,364.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M1272.0,364.0 L1294.0,364.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<path d="M300.0,240.0 L300.0,265.0 L920.0,265.0 L920.0,290.0 L920.0,324.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<text x="470.0" y="258.0" font-size="11" fill="#455a64" text-anchor="middle">USB / FTDI</text>
+<path d="M360.0,240.0 L360.0,278.0 L1404.0,278.0 L1404.0,290.0 L1404.0,324.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<text x="720.0" y="271.0" font-size="11" fill="#455a64" text-anchor="middle">GPIB · gpib-32.dll</text>
+<path d="M420.0,150.0 L1150.0,150.0" fill="none" stroke="#78909c" stroke-width="1.7" marker-end="url(#ah)"/>
+<text x="640.0" y="142.0" font-size="11" fill="#455a64" text-anchor="middle">AUX2 模拟输出</text>
+<path d="M1280.0,180.0 L1280.0,290.0 L1162.0,290.0 L1162.0,324.0" fill="none" stroke="#d81b60" stroke-width="1.7" marker-end="url(#ahd)"/>
+<text x="1300.0" y="248.0" font-size="11" fill="#d81b60" text-anchor="middle">高压供电</text>
+<path d="M194.0,404.0 L194.0,460.0 L1404.0,460.0 L1404.0,404.0" fill="none" stroke="#d81b60" stroke-width="1.7" marker-end="url(#ahd)" stroke-dasharray="7,5"/>
+<text x="560.0" y="452.0" font-size="11" fill="#d81b60" text-anchor="middle">外部触发（Ascent → SR430）</text>
+<rect x="30" y="490" width="1540" height="360" rx="12" ry="12" fill="#eceff1" stroke="#78909c" stroke-width="1.5"/>
+<line x1="800" y1="506" x2="800" y2="834" stroke="#b0bec5" stroke-width="1"/>
+<line x1="46" y1="670" x2="1554" y2="670" stroke="#cfd8dc" stroke-width="1"/>
+<text x="48" y="510" font-size="14.5" font-weight="bold" fill="#0d1b2a">① 光路与信号链</text>
+<text x="48" y="538" font-size="12.5" fill="#37474f">Ascent 60K 放电 → 靶面等离子体发光 → 收光镜收集 → 光纤传输</text>
+<text x="48" y="560" font-size="12.5" fill="#37474f">→ 入射缝 → 光栅分光 → 出射缝 → PMT 光电转换 → SR430 门控计数</text>
+<text x="48" y="582" font-size="12.5" fill="#37474f">→ GPIB 回传 PC。</text>
+<text x="48" y="604" font-size="12.5" fill="#37474f">单色仪 Czerny-Turner：f=500mm，双光栅，电动狭缝 + 滤光片轮。</text>
+<text x="818" y="510" font-size="14.5" font-weight="bold" fill="#0d1b2a">② 通信与接口</text>
+<text x="818" y="538" font-size="12.5" fill="#37474f">USB / FTDI：主机控单色仪（波长 / 光栅 / 狭缝），daemon 独占。</text>
+<text x="818" y="560" font-size="12.5" fill="#37474f">GPIB（gpib-32.dll）：主机 ⇄ SR430，读写计数与状态。</text>
+<text x="818" y="582" font-size="12.5" fill="#37474f">AUX1：触发 / 门控（内部自触发为下降沿）；AUX2：模拟输出控高压。</text>
+<text x="818" y="604" font-size="12.5" fill="#37474f">两进程仅经 TCP 127.0.0.1:47653 通信，GUI 不直连仪器。</text>
+<text x="48" y="690" font-size="14.5" font-weight="bold" fill="#0d1b2a">③ 安全铁律</text>
+<text x="48" y="718" font-size="12.5" fill="#37474f">AUX1 / AUX2 严禁互换 —— 互换会烧 PMT。</text>
+<text x="48" y="740" font-size="12.5" fill="#37474f">Local（面板电位器）下停程序 / 停 daemon 都不撤销真实高压，收仪器前必须看面板表。</text>
+<text x="48" y="762" font-size="12.5" fill="#37474f">降光靠关小入缝 / 加 ND / 降高压，不靠调 BWTH；600nm 以上先做阶次分离。</text>
+<text x="818" y="690" font-size="14.5" font-weight="bold" fill="#0d1b2a">④ 关键参数</text>
+<text x="818" y="718" font-size="12.5" fill="#37474f">SR-500i：500mm Czerny-Turner，1200 l/mm @300/850nm，波长 200–800nm</text>
+<text x="818" y="740" font-size="12.5" fill="#37474f">SR430：1024 bin，T_BIN = 1.31072ms；PMT R928 响应截止 ≈900nm</text>
+<text x="818" y="762" font-size="12.5" fill="#37474f">高压 AUX2 上限 9.05V ⇒ ≤1250V；SDK / 驱动均为 32 位</text>
+</svg></body></html>
