@@ -445,9 +445,9 @@ def do_monitor():
     rows = []
     t0 = time.time()
     os.makedirs(SNAP_DIR, exist_ok=True)
-    # ★ 2026-10-20：时间戳统一 sp_paths.stamp()（秒级）+ unique_path 兜底
+    # ★ rc68：统一走 sp_paths.monitor_name（与后端/GUI 同一份命名实现）
     csv_path = sp_paths.unique_path(os.path.join(
-        SNAP_DIR, 'monitor_%s.csv' % sp_paths.stamp()))
+        SNAP_DIR, sp_paths.monitor_name(None, st=sp_paths.stamp()) + '.csv'))
     f = open(csv_path, 'w', encoding='utf-8')
     f.write('elapsed_s,cps,total_counts,peak_bin_counts\n')
 
@@ -586,9 +586,10 @@ def do_darkbase(n=30):
     info('   范围 %.0f ~ %.0f cps' % (st['min'], st['max']))
     info('=' * 58)
     os.makedirs(SNAP_DIR, exist_ok=True)
-    # ★ 2026-10-20：秒级时间戳 + unique_path（分钟级 + open('w') 会静默覆盖）
+    # ★ rc68：命名走 sp_paths（参数段记实际有效点数，与后端 do_darkbase 同口径）
     path = sp_paths.unique_path(os.path.join(
-        SNAP_DIR, 'darkbase_%s.csv' % sp_paths.stamp()))
+        SNAP_DIR, sp_paths.darkbase_name(None, n=len(vals),
+                                         st=sp_paths.stamp()) + '.csv'))
     _o = io.StringIO()
     _o.write('# 暗本底基线 %s  n=%d  mean=%.1f std=%.1f cv=%.2f%%\n'
              % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'),

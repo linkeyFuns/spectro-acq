@@ -906,6 +906,16 @@ def main():
     for kw in ('扫描参数', '结果', '口径说明', '模式 B', '数据文件'):
         chk(kw in txt, '摘要含「%s」' % kw)
 
+    # ★ rc69：nrec 请求 3 / 实际 1 → 摘要必须点名，不能只写 nrec=3
+    _base69 = {'points': 2, 'fail': 0, 'skip': 0, 'elapsed_s': 1.0,
+               'peak_nm': 401.0, 'peak_cps': 100.0, 'bg': 0.0,
+               'start': 400.0, 'stop': 402.0, 'step': 1.0}
+    _t69 = app._summary_text(dict(_base69, nrec=3, nrec_got=[1]))
+    chk(u'实际每点 1 条' in _t69 and u'未按请求累加' in _t69,
+        '摘要点名 nrec 实际条数（请求 3 / 实际 1）')
+    _t69b = app._summary_text(dict(_base69, nrec=3, nrec_got=[3]))
+    chk(u'实际每点' not in _t69b, 'nrec 真生效时摘要不画蛇添足')
+
     # 5f 导出按钮走"取消路径"不崩
     for name, fn in (('曲线图', app.do_export_svg), ('数据', app.do_export_csv),
                      ('摘要', app.do_export_summary)):
@@ -1081,6 +1091,54 @@ def main():
         % (sent[-1][:96] if sent else '（没发出命令）'))
     app.scan_active = False
     app._scan_busy(False)
+
+    # ★ rc67：扫描前预览文件名 + 同一套数据不重复保存
+    _pp, _perr = app._scan_params()
+    chk(_perr is None, 'rc67 取扫描参数用于预览（%r）' % (_perr,))
+    _ok_prev, _pv_stamp, _pv_path = app._scan_preview(_pp, u'复测', False)
+    _pv_name = os.path.basename(_pv_path or '')
+    chk(_ok_prev and len(_pv_stamp) == 14 and _pv_stamp.isdigit(),
+        '扫描前预览：拿到 14 位戳（实际 %r）' % (_pv_stamp,))
+    chk(os.path.dirname(_pv_path) == sp_gui.CSV_DIR
+        and _pv_name.startswith('spectrum_')
+        and '_bwth%d_' % _pp['bwth'] in _pv_name
+        and _pv_stamp in _pv_name
+        and _pv_name.endswith(u'_复测.csv')
+        and '_gr' not in _pv_name,
+        '扫描前预览：名字含参数段/戳/备注且在数据目录（%s）' % _pv_name)
+    chk(sp_gui.sp_paths is not None and _pv_path == sp_gui.sp_paths.spectrum_target(
+            sp_gui.CSV_DIR, _pp['start'], _pp['stop'], _pp['step'],
+            gr=None, bwth=_pp['bwth'], nrec=_pp['nrec'],
+            trig=app.var_trig.get().strip().upper(),
+            note=u'复测', st=_pv_stamp),
+        '预览走 sp_paths.spectrum_target（与后端落盘同一份命名实现）')
+    # 命令里必须带上预览定的戳 —— 否则后端会另起一个，预览名就不是真名
+    _sent2 = []
+    app.send = _sent2.append
+    app.scan_active = False
+    _orig_prev = app._scan_preview
+    app._scan_preview = lambda p, note, auto: (True, '20260101000000', '')
+    try:
+        app.do_scan_start()
+    finally:
+        app._scan_preview = _orig_prev
+    chk(bool(_sent2) and 'stamp=20260101000000' in _sent2[-1],
+        '开始扫描的命令带上预览戳：%s'
+        % (_sent2[-1][-42:] if _sent2 else '（没发出命令）'))
+    app.scan_active = False
+    app._scan_busy(False)
+    # 同一套数据不重复保存：内容相同（只差"生成时间"）→ 跳过；真变了 → 另存 _2
+    _dup = os.path.join(sp_gui.CSV_DIR, 'spectrum_dup_test')
+    _s1, _p1 = app._write_derived(
+        _dup + u'_摘要.txt', u'生成时间：2026-10-26 10:00:00\n正文\n')
+    _s2, _p2 = app._write_derived(
+        _dup + u'_摘要.txt', u'生成时间：2026-10-26 10:05:00\n正文\n')
+    chk(_s1 == 'new' and _s2 == 'skip' and _p1 == _p2,
+        '同一份派生件再导一次 → 跳过，不生成 _2 副本（%r/%r）' % (_s1, _s2))
+    _s3, _p3 = app._write_derived(
+        _dup + u'_摘要.txt', u'生成时间：x\n正文改过\n')
+    chk(_s3 == 'new2' and _p3 != _p2,
+        '内容真的变了 → 另存 _2（绝不覆盖）：%s' % os.path.basename(_p3))
 
     # 5k' ★ 2026-10-07：暗本底分离 + 暂停按钮
     cap = []
@@ -4027,6 +4085,21 @@ def main():
         'SR430 页有「鉴别器阈值扫描…」按钮')
     chk('discscan_done' in sp_gui.App._EVENT_HANDLERS,
         'discscan_done 事件已登记分派')
+    # ★ rc68：阈值扫描的 state 段要在界面上说清"为什么没跑完"
+    app._ev_discscan_done({'rows': [[-0.002, 100.0, 10, 1]],
+                           'file': 'discscan_demo.csv', 'start': -0.002,
+                           'stop': -0.010, 'step': 0.002, 'nrec': 2,
+                           'aborted': False, 'terminated': False,
+                           'state': 'fail2'})
+    chk(u'2 点读数失败' in app.var_scan_state.get(),
+        'state=fail2 → 界面点名失败点数（%s）' % app.var_scan_state.get())
+    app._ev_discscan_done({'rows': [[-0.002, 100.0, 10, 1]],
+                           'file': 'discscan_demo.csv', 'start': -0.002,
+                           'stop': -0.010, 'step': 0.002, 'nrec': 2,
+                           'aborted': False, 'terminated': False,
+                           'state': 'incomplete'})
+    chk(u'未完成' in app.var_scan_state.get(),
+        'state=incomplete → 界面说"未完成"（%s）' % app.var_scan_state.get())
     chk(app.btn_dispsync.cget('text') == u'面板同步…',
         'SR430 页有「面板同步…」按钮（打开画面）')
     app._handle({'t': 'sr430cfg', 'vals': {
@@ -4048,6 +4121,47 @@ def main():
                    and w.title() == u'SR430 面板显示同步']
     chk(bool(_panel_tops), '「面板同步…」打开面板同步画面')
     for _w in _panel_tops:
+        try:
+            _w.destroy()
+        except tk.TclError:
+            pass
+
+    # ★ rc65：AUX 只读诊断（按钮 + 事件 + 异常红字 + 画面）
+    chk(app.btn_auxdiag.cget('text') == u'AUX 诊断…',
+        'SR430 页有「AUX 诊断…」按钮')
+    chk('auxstat' in sp_gui.App._EVENT_HANDLERS,
+        'auxstat 事件已登记分派')
+    app._handle({'t': 'auxstat', 'trig_mode': 'A', 'hv_mode': 'remote',
+                 'busy': False,
+                 'vals': {'AUX1': '5.000000', 'AUX2': '-7.240000',
+                          'MCSS': '0', 'SCAN': '0', 'LOCL': '0'}})
+    _a1t = app.lbl_aux1_note.cget('text')
+    chk(app.lbl_aux1_note.cget('fg') == sp_style.C_ERR
+        and u'模式 A' in _a1t,
+        '模式 A 下 AUX1≠0 → AUX1 行红字点名原因（%s）' % _a1t)
+    app._handle({'t': 'auxstat', 'trig_mode': 'B', 'hv_mode': 'remote',
+                 'busy': False,
+                 'vals': {'AUX1': '0.000000', 'AUX2': '-7.240000',
+                          'MCSS': '0', 'SCAN': '0', 'LOCL': '0'}})
+    chk(app.lbl_aux1_note.cget('fg') != sp_style.C_ERR
+        and u'只读' in app.lbl_aux1_note.cget('text'),
+        '恢复正常电平 → AUX1 行回到说明灰字')
+    _aux_sent = []
+    app.send = _aux_sent.append
+    app.do_aux_diag()
+    _aux_tops = [w for w in app.root.winfo_children()
+                 if isinstance(w, tk.Toplevel)
+                 and w.title() == u'SR430 AUX 诊断（只读）']
+    chk(bool(_aux_tops), '「AUX 诊断…」打开只读诊断画面')
+    chk(_aux_sent == ['auxstat'],
+        '诊断画面只发 auxstat（只读，不写 AUX 电平；实际 %r）' % (_aux_sent,))
+    _aux_actual = app._aux_diag_rows['AUX2'][0].cget('text')
+    chk(u'-7.240 V' in _aux_actual and u'-1000 V' in _aux_actual,
+        '诊断画面显示 AUX2 实测与换算高压（%s）' % _aux_actual)
+    chk(app._aux_diag_status.cget('fg') == sp_style.C_OK,
+        '两项都正常 → 诊断总状态为绿色（%s）'
+        % app._aux_diag_status.cget('text'))
+    for _w in _aux_tops:
         try:
             _w.destroy()
         except tk.TclError:

@@ -288,6 +288,30 @@ def grating_fit_note(g, nm0, nm1):
                    % (g, _grating_blaze().get(g, 0), lo, hi, why))
 
 
+def scan_param_warnings(start, stop, step, bg_sub='none', has_baseline=False):
+    """扫描启动前的风险提示（**只提示、不阻断**）→ [中文提示, ...]。
+
+    ★ 2026-10-27（现场报告）：两个"看着像没光"的坑必须在开始前说清：
+      ① 窄波段找线/标定用大步长 —— 谱线落在采样点之间，量到的是斜坡不是峰；
+      ② 已有暗本底却选「不扣」—— 弱信号（几百 cps）会被几百 cps 的本底淹没。
+    纯函数、不碰 tkinter；阈值口径集中在这里，GUI 只负责显示。
+    """
+    out = []
+    try:
+        _span = abs(float(stop) - float(start))
+        _step = abs(float(step))
+    except (TypeError, ValueError):
+        return out
+    # 铁律：找线/标定 step ≤ 0.1 nm。全谱粗扫（跨度 >100 nm）不受此限。
+    if _step > 0.1 + 1e-12 and _span <= 100.0:
+        out.append(u'⚠ 步长 %g nm 偏大：窄波段找线/标定建议 step ≤ 0.1 nm，'
+                   u'否则谱线可能落在采样点之间（看着像没光）' % _step)
+    if str(bg_sub) == 'none' and has_baseline:
+        out.append(u'⚠ 已有暗本底基线，但本次选了「不扣」：'
+                   u'弱信号会被本底淹没')
+    return out
+
+
 # ==================== 内部小工具（纯函数）====================
 def _label_of(table, key, fallback):
     """在 ((key, 中文名), ...) 表里查标签。"""

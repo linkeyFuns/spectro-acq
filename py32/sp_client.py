@@ -120,11 +120,15 @@ def main():
     # ★ 长任务的静默阈值（2026-09-23 修）：扫描每点实测 6.7 秒，比原来的 3 秒长，
     #   所以按命令类型放宽，避免客户端在扫描中途误判"命令结束"而脱钩。
     #   真正的收尾依据是服务端的 cmd_end（以及 scan_done 等 *_done 事件）。
-    _LONG = ('scan', 'wlcal', 'base', 'darkbase', 'mon', 'monitor', 'setup')
+    #   ★ rc69 真机：换光栅是 SDK **阻塞调用 56~62 秒**，60 秒阈值会把正常换栅
+    #     误判成掉线（实测跨 575 nm 扫描时客户端在换栅中途断开，daemon 仍在跑）。
+    #     放宽到 180 秒，覆盖换栅 + 慢 SDK；--timeout 仍是最终上限。
+    _LONG = ('scan', 'tscan', 'wlcal', 'base', 'darkbase', 'darkscan',
+             'hgcheck', 'accept', 'mon', 'monitor', 'setup', 'discscan')
     silence_limit = 3.0
     if any(cmd == c or cmd.startswith(c + ':') or cmd.startswith(c + ' ')
            for c in _LONG):
-        silence_limit = 60.0
+        silence_limit = 180.0
 
     t0 = time.time()
     idle = 0.0
@@ -156,8 +160,12 @@ def main():
                       % (now - t0, '  ' if ev.get('ok', True) else '! ',
                          ev.get('name', ''), ev.get('value', '')))
             elif t == 'status':
-                print('%6.1fs  SR430=%s 单色仪=%s 高压=%.0f V'
-                      % (now - t0, ev.get('sr430'), ev.get('sham'), ev.get('hv', 0)))
+                # ★ rc69：刚重启 / 未连接时 hv 可能是 None（未知），
+                #   以前直接 %.0f 会 TypeError 崩在打印上。未知就写"未知"。
+                _hv = ev.get('hv')
+                _hv_s = ('%.0f V' % _hv) if isinstance(_hv, (int, float)) else u'未知'
+                print('%6.1fs  SR430=%s 单色仪=%s 高压=%s'
+                      % (now - t0, ev.get('sr430'), ev.get('sham'), _hv_s))
             elif t == 'sample':
                 extra = ''
                 if 'total' in ev:
@@ -172,6 +180,14 @@ def main():
             elif t == 'baseline':
                 print('%6.1fs  基线 %.0f ± %.0f cps (CV %.1f%%) → %s'
                       % (now - t0, ev['mean'], ev['std'], ev['cv'], ev['file']))
+            elif t == 'baseline_scan':
+                print('%6.1fs  暗本底扫描基线：%d 点 %.1f→%.1f nm，均值 %.1f cps'
+                      '（中位 %.1f，min/max %.1f/%.1f）→ %s%s'
+                      % (now - t0, ev.get('n', 0), ev.get('wl_min', 0),
+                         ev.get('wl_max', 0), ev.get('mean', 0),
+                         ev.get('median', 0), ev.get('min', 0),
+                         ev.get('max', 0), ev.get('file', ''),
+                         ('；归档 %s' % ev['arch']) if ev.get('arch') else ''))
             elif t == 'wlcal':
                 print('%6.1fs  标定 峰位 %.4f nm  Δ=%+.4f nm → %s'
                       % (now - t0, ev['peak_nm'], ev['delta'], ev['file']))
@@ -198,6 +214,21 @@ def main():
                 print('            %-18s %s → 高压 %.0f V（上限 %.2f V）'
                       % ('AUX2', (v.get('AUX2') or '-').strip(),
                          ev.get('hv', 0), ev.get('aux2_max', 0)))
+            elif t == 'auxstat':
+                v = ev.get('vals') or {}
+                _hv = ev.get('hv')
+                _hv = float(_hv) if _hv is not None else 0.0
+                _lag = '   [快照可能滞后]' if ev.get('busy') else ''
+                print('%6.1fs  AUX 只读诊断: 触发 %s | 增压 %s | 高压 %.0f V (%s)%s'
+                      % (now - t0, ev.get('trig_mode', '?'),
+                         ev.get('hv_mode', '?'), _hv, ev.get('hv_src', '?'),
+                         _lag))
+                print('            AUX1 %-11s  AUX2 %-11s  MCSS %-4s  SCAN %-4s  LOCL %s'
+                      % ((v.get('AUX1') or '-').strip(),
+                         (v.get('AUX2') or '-').strip(),
+                         (v.get('MCSS') or '-').strip(),
+                         (v.get('SCAN') or '-').strip(),
+                         (v.get('LOCL') or '-').strip()))
             elif t == 'summary':
                 print('%6.1fs  自检 %s' % (now - t0,
                                           '全绿 ✅' if ev.get('ok') else

@@ -366,6 +366,7 @@ from sp_optics import (          # noqa: E402,F401  光学件取值唯一来源
 from sp_uistate import (      # noqa: E402,F401  光栅判据唯一来源
     suggest_grating,
     grating_fit_note,
+    scan_param_warnings,
 )
 
 
@@ -686,6 +687,13 @@ class App:
         #   **事实容器** —— 只在这里存，显示由 sp_uistate.render_hv_mode_region 决定。
         self._sr_aux2 = ''      # 最近一次读回的 AUX2 实测（字符串，原样显示）
         self._sr_hv = None      # 后端按 AUX2 换算的高压（V）；None = 还没读过
+        # ★ rc65：AUX 只读诊断的事实容器（键 = AUX1/AUX2/MCSS/SCAN/LOCL）
+        self._aux_vals = {}
+        self._aux_diag = None
+        self._aux_diag_ts = ''
+        self._aux_diag_busy = False
+        # ★ rc66（修②）：这次答复用的是不是"上一次的值"（后端抢不到 io_lock 时）
+        self._aux_diag_stale = False
         self._mode_reg_ts = ''   # 「登记于 …」的时间戳（缓存，避免每 120ms 读盘）
         self._hv_region_state = None   # 该区渲染结果的差异缓存（幂等，只在变化时写控件）
         # P2「单色仪与光路」区的事实容器（显示由 render_optics_region 决定）：
@@ -2913,6 +2921,65 @@ class App:
         if not on:
             self.scan_paused = False
 
+    def _scan_preview(self, p, note, auto_gr):
+        """扫描前预览文件命名（★ rc67，fun 要求）→ (是否继续, 戳, 预览路径)。
+
+        名字由 `sp_paths.spectrum_target` 生成 —— 与后端落盘**同一份实现**，
+        所以预览到的就是真正会写的那个名字（同名撞车时也含 `_2`）。
+        戳在这里定下来、随 `stamp=` 发给后端 ⇒ 后端不会再另起一个时间戳。
+
+        ⚠ BWTH 选「自动」时，文件名里的 bwth 段由**实测光强**决定，
+          这里只能按当前估计显示 —— 对话框里会明确标出来。
+        """
+        _v = getattr(self, 'var_trig', None)
+        _trig = str(_v.get() if _v is not None else 'B').strip().upper()
+        if _trig not in ('A', 'B'):
+            _trig = 'B'
+        _stamp = time.strftime('%Y%m%d%H%M%S')
+        _bw = p['bwth'] if p['bwth'] >= 0 else DEFAULT_BWTH
+        try:
+            _path = sp_paths.spectrum_target(
+                CSV_DIR, p['start'], p['stop'], p['step'],
+                gr=('auto' if auto_gr else None), bwth=_bw, nrec=p['nrec'],
+                trig=_trig, note=note, st=_stamp)
+        except Exception as e:                     # noqa: BLE001
+            self._log(u'文件名预览失败（不影响扫描）：%r' % (e,), 'warn')
+            return True, '', ''
+        _bg = {'scan': u'扣扫描基线', 'fixed': u'扣定波长基线'}.get(
+            str(p.get('bg_sub')), u'不扣')
+        _lines = [
+            u'将保存为：',
+            u'    %s' % os.path.basename(_path),
+            u'',
+            u'目录  %s' % os.path.dirname(_path),
+            u'波段  %g → %g nm，步长 %g nm，共 %d 点'
+            % (p['start'], p['stop'], p['step'], p['n']),
+            u'每点  nrec %d 条 · BWTH %s'
+            % (p['nrec'], ('%d' % _bw) if p['bwth'] >= 0
+               else u'自动（当前估计 %d）' % _bw),
+            u'光栅  %s' % (u'按波长自动换（分界 %g nm）' % p['gr_switch']
+                          if auto_gr else u'沿用「单色仪与光路」页所选'),
+            u'暗本底  %s' % _bg,
+            u'触发  %s' % (u'模式 A · 外部 TTL' if _trig == 'A'
+                          else u'模式 B · 内部 AUX1'),
+        ]
+        if p['bwth'] < 0:
+            _lines.append(u'')
+            _lines.append(u'⚠ BWTH 选了自动：文件名里的 bwth 以实测选档为准')
+        # ★ rc69（现场报告）：大步长踩不到线心 / 已有基线却不扣 —— 只提示不拦
+        for _w in scan_param_warnings(p['start'], p['stop'], p['step'],
+                                      p.get('bg_sub'),
+                                      bool(self._bg_fixed or self._bg_scan)):
+            _lines.append(u'')
+            _lines.append(_w)
+        _lines.append(u'')
+        _lines.append(u'开始扫描吗？')
+        if not messagebox.askokcancel(u'扫描前确认（文件命名）',
+                                      u'\n'.join(_lines)):
+            self._log(u'已取消（扫描前预览）', 'issue')
+            return False, '', ''
+        return True, _stamp, _path
+
     def do_scan_start(self):
         p, err = self._scan_params()
         if err:
@@ -2999,10 +3066,17 @@ class App:
         # ★ 2026-10-07：bg_sub 不再写死 1，改由界面上的「暗本底」单选决定
         #   2=用已存基线（默认）/1=现场重采/0=不扣
         # ★ 2026-10-10：gr_switch>0 由后端按波长分段自动换光栅（见「光栅策略」）
+        # ★ rc67：扫描前预览文件命名 —— 取消则一个命令都不发（停在发送之前）。
+        _ok_prev, _stamp, _prev_path = self._scan_preview(p, _note, auto_gr)
+        if not _ok_prev:
+            return
         args = ('start=%g,stop=%g,step=%g,nrec=%d,bwth=%d,grating=0,gr_switch=%g,'
                 'hv_manual=%g,bg_sub=%s,save_bins=%d,note=%s'
                 % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth'],
                    p.get('gr_switch', 0.0), _hvman, p['bg_sub'], p['save_bins'], _note))
+        if _stamp:
+            # 预览定下的戳 ⇒ 后端不会再另起一个（否则预览的名字不是最终名字）
+            args += ',stamp=%s' % _stamp
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0          # ★ 扫描峰值按"本次扫描"重新计（否则会带进扫描前单次读数/监测的旧峰值）
         self.peak_nm = None      # ★ rc41：峰位与峰值同生命周期
@@ -3030,6 +3104,9 @@ class App:
         self._exp_flash_scan = ''
         self._render_export_region()
         self._log('启动扫描：%s' % args, 'scan')
+        if _prev_path:
+            self._log(u'文件：%s（预览已确认）' % os.path.basename(_prev_path),
+                      'scan')
         if p['save_bins']:
             self._log('本次额外保存每点的 1024 个 bin（3D 矩阵，含时间轴表头）→ '
                       '文件较大，扫描完会另行提示文件名', 'scan')
@@ -4288,7 +4365,11 @@ class App:
             for _el, _cps, _tot, _pb in ctx['rows']:
                 _lines.append('%.1f,%d,%d,%d' % (_el, _cps, _tot, _pb))
             data = ('\n'.join(_lines) + '\n').encode('utf-8')
-            init_name = 'monitor_%s.csv' % time.strftime('%Y%m%d_%H%M%S')
+            # ★ rc68：派生件与主数据同 stem；CSV 副本按规范进 _excel ——
+            #   以前用新戳另起 monitor_<戳>.csv，会被当成又一份主数据。
+            _base = (os.path.basename(self._mon_csv) if self._mon_csv else
+                     'monitor_%s' % time.strftime('%Y%m%d%H%M%S'))
+            init_name = _base + '_excel.csv'
         else:
             init_name = os.path.basename(ctx['file'])
         path = filedialog.asksaveasfilename(
@@ -4323,7 +4404,10 @@ class App:
                 messagebox.showinfo('还没有摘要', '先跑一次光路监测。')
                 return
             body = self._mon_summary_text(ctx['rows'])
-            init_name = 'monitor_%s_摘要.txt' % time.strftime('%Y%m%d_%H%M%S')
+            # ★ rc68：摘要跟主数据同 stem（与曲线图/全套导出同一口径）
+            _base = (os.path.basename(self._mon_csv) if self._mon_csv else
+                     'monitor_%s' % time.strftime('%Y%m%d%H%M%S'))
+            init_name = _base + '_摘要.txt'
         else:
             if not ctx['meta']:
                 messagebox.showinfo('还没有摘要',
@@ -4405,7 +4489,7 @@ class App:
                 self._log('导出全套：建输出目录失败 %r' % (e,), 'err')
                 return
         # ---- ② 三件各自独立写（unique_path 防撞，绝不覆盖已有数据）----
-        ok, bad = self._bundle_write3(stem, src, ctx)
+        ok, bad, skipped = self._bundle_write3(stem, src, ctx)
         # ---- ③ 回执（silent 时只写日志，不抢焦点）----
         if bad:
             self._log('导出全套：%d 件成功（%s）；%s 失败 —— 已写出的保留，'
@@ -4415,10 +4499,69 @@ class App:
             if not silent:
                 self._export_flash(src, u'导出不全（见日志）')
             return
-        self._log('导出全套：%s（%d 件，与主数据同目录同 stem）'
-                  % ('、'.join(ok), len(ok)), 'ok')
+        # ★ rc67：内容没变的那几件不算"又存了一遍" —— 明确说出来，
+        #   免得人以为目录里应该多出三件。
+        _skip_txt = (u'；%d 件已存在且内容相同，未重复保存（%s）'
+                     % (len(skipped), '、'.join(skipped))) if skipped else ''
+        self._log('导出全套：%d 件新写（%s）%s（与主数据同目录同 stem）'
+                  % (len(ok), '、'.join(ok) or u'无', _skip_txt),
+                  'ok' if ok else 'info')
         if not silent:
-            self._export_flash(src, u'已导出全套（%d 件）' % len(ok))
+            self._export_flash(src, u'已导出全套（%d 件）' % len(ok) if ok
+                               else u'三件都已在，无新增')
+
+    #: 派生件里的"生成时间"行 —— 比内容时要把它归一化掉（见 _derived_same）
+    _GEN_TIME_RE = re.compile(u'生成时间：[^\\r\\n]*')
+
+    @classmethod
+    def _derived_same(cls, old, new):
+        """两段派生件正文是否**同一份数据**（忽略"生成时间"那一行）。
+
+        ★ rc67（fun：一套数据不要重复保存）：「生成时间」记的是导出时刻、
+          不是数据本身 —— 不归一化的话，同一份数据每点一次导出都判成
+          "内容不同"，于是被反复存成 _2/_3。
+        ★ 换行也要归一：文本模式写盘在 Windows 上会把 \\n 变成 \\r\\n，
+          读回来的字节与内存里的正文天然差这一层。
+        """
+        def _n(s):
+            return cls._GEN_TIME_RE.sub(u'生成时间：*',
+                                        s.replace(u'\r\n', u'\n'))
+        return _n(old) == _n(new)
+
+    def _write_derived(self, target, data):
+        """写派生件：内容与已有件相同就不写（同一套数据不重复保存）。
+
+        ★ rc67（fun）：以前每次「导出全套」都走 unique_path ⇒ 自动导出过的
+          一套数据再点一次，就多出 _2/_3 三件 —— 同一份数据在目录里存好几遍。
+          现在先比内容：一样就跳过；不一样（重采过 / 图样式改过）才另存 _2。
+          两条都不违背"绝不覆盖已有数据"。
+        返回 (状态, 实际路径)，状态 ∈ 'new'（新写）/ 'skip'（已存在且相同）/
+        'new2'（已存在但不同 → 另存 _2）。
+        """
+        _is_bin = isinstance(data, bytes)
+        path = target
+        if os.path.exists(target):
+            try:
+                with open(target, 'rb') as fh:
+                    cur = fh.read()
+                new = data if _is_bin else data.encode('utf-8')
+                if _is_bin:
+                    same = cur == new
+                else:
+                    same = self._derived_same(cur.decode('utf-8', 'replace'),
+                                              data)
+                if same:
+                    return 'skip', target
+            except OSError:
+                pass
+            path = sp_paths.unique_path(target)
+        if _is_bin:
+            with open(path, 'wb') as fh:
+                fh.write(data)
+        else:
+            with open(path, 'w', encoding='utf-8') as fh:
+                fh.write(data)
+        return ('new' if path == target else 'new2'), path
 
     def _bundle_write3(self, stem, src, ctx):
         """写 B 层三件（曲线 SVG / 摘要 TXT / Excel 副本 CSV）。
@@ -4427,18 +4570,20 @@ class App:
         同一套写入逻辑 —— "哪件缺补哪件、已有不碰、unique_path 防撞"的
         语义必须只有一份实现。
 
+        ★ rc67：同一套数据**不重复保存** —— 已存在且内容相同的那件直接跳过
+          （见 _write_derived），不再无脑生成 _2 副本。
+
         ctx = _export_ctx(src) 的返回值（pts / file / meta / rows）。
-        返回 (ok_names, bad_list)；bad_list 元素为 (件名, 错误 repr)。
+        返回 (ok_names, bad_list, skipped_names)；bad_list 元素为 (件名, 错误 repr)。
         """
-        ok, bad = [], []
+        ok, bad, skipped = [], [], []
         # 曲线 SVG（与屏幕上同一份几何，走 _curve_plot_svg）
         try:
             if not ctx['pts']:
                 raise ValueError(u'曲线上没有点')
-            p = sp_paths.unique_path(stem + u'_曲线.svg')
-            with open(p, 'w', encoding='utf-8') as fh:
-                fh.write(self._curve_plot_svg(src=src))
-            ok.append(os.path.basename(p))
+            _st, p = self._write_derived(stem + u'_曲线.svg',
+                                         self._curve_plot_svg(src=src))
+            (skipped if _st == 'skip' else ok).append(os.path.basename(p))
         except Exception as e:                     # noqa: BLE001
             bad.append((u'曲线图', repr(e)))
         # 摘要 TXT（与手动「导出摘要」同一套文字）
@@ -4453,10 +4598,8 @@ class App:
                 if not ctx['meta']:
                     raise ValueError(u'没有摘要元信息（没跑完）')
                 body = self._summary_text(ctx['meta'])
-            p = sp_paths.unique_path(stem + u'_摘要.txt')
-            with open(p, 'w', encoding='utf-8') as fh:
-                fh.write(body)
-            ok.append(os.path.basename(p))
+            _st, p = self._write_derived(stem + u'_摘要.txt', body)
+            (skipped if _st == 'skip' else ok).append(os.path.basename(p))
         except Exception as e:                     # noqa: BLE001
             bad.append((u'摘要', repr(e)))
         # Excel 副本 CSV（补 BOM，双击不乱码；列名/表头与主文件一致）
@@ -4479,13 +4622,11 @@ class App:
                     data = fh.read()
             if not data.startswith(b'\xef\xbb\xbf'):
                 data = b'\xef\xbb\xbf' + data
-            p = sp_paths.unique_path(stem + u'_excel.csv')
-            with open(p, 'wb') as fh:
-                fh.write(data)
-            ok.append(os.path.basename(p))
+            _st, p = self._write_derived(stem + u'_excel.csv', data)
+            (skipped if _st == 'skip' else ok).append(os.path.basename(p))
         except Exception as e:                     # noqa: BLE001
             bad.append((u'Excel 副本', repr(e)))
-        return ok, bad
+        return ok, bad, skipped
 
     # ---------- 批量补导出（★ 2026-10-22 P3）----------
     def _csv_head_fields(self, path):
@@ -4606,7 +4747,7 @@ class App:
                 st.meta = self._meta_from_done(d, p)
                 self.scan_state = st
                 ctx = self._export_ctx('scan')
-                ok, bad = self._bundle_write3(stem, 'scan', ctx)
+                ok, bad, _skip = self._bundle_write3(stem, 'scan', ctx)
                 if bad:
                     n_bad += 1
                     self._log(u'批量补导出：%s 有 %d 件失败（%s）—— 已写出的保留'
@@ -4785,6 +4926,23 @@ class App:
                 m['gr_switch'], m.get('gr_switches', 0))
         else:
             _grline = u'本次未换光栅'
+        # ★ rc69：请求 nrec vs **实际**每点条数。仪器不接受 RSCN>1 时会按 1 条采，
+        #   只写 nrec=8 会让人误以为信噪比真提升了；这里把事实写进摘要。
+        _nr_req = m.get('nrec')
+        try:
+            _nr_req_i = int(_nr_req) if _nr_req else 0
+        except (TypeError, ValueError):
+            _nr_req_i = 0
+        _nr_got = sorted(set(int(x) for x in (m.get('nrec_got') or [])
+                             if str(x).strip().lstrip('-').isdigit()))
+        _nr_got_txt = u'/'.join(str(x) for x in _nr_got)
+        if _nr_req_i and _nr_got and _nr_got != [_nr_req_i]:
+            _nrec_line = u'%d（实际每点 %s 条 —— 仪器未按请求累加）' % (
+                _nr_req_i, _nr_got_txt)
+        elif _nr_req_i:
+            _nrec_line = str(_nr_req_i)
+        else:
+            _nrec_line = u'（未记录）'
         lines = [
             '波长扫描摘要',
             '生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -4793,7 +4951,7 @@ class App:
             '波长范围：%g → %g nm' % (nm0, nm1),
             '步长    ：%s' % (u'%g nm' % step if step else u'（未记录）'),
             '点数    ：%s' % m.get('points', '?'),
-            'nrec    ：%s' % (m.get('nrec', '?') if m.get('nrec') else '（未记录）'),
+            'nrec    ：%s' % _nrec_line,
             'BWTH    ：%s' % (bwth if bwth else '（未记录）'),
             '',
             '— 采集条件 —',
@@ -6113,8 +6271,14 @@ class App:
         tk.Entry(r1, textvariable=self.var_aux1, width=10, justify='center',
                  state='readonly', readonlybackground=C_DISABLED,
                  font=F_BODY).pack(side='left', padx=(10, 4))
-        tk.Label(r1, text='V   只读 · 采集时序内部使用，禁止手动改', bg=C_BG,
-                 fg=C_ERR, font=F_BODY_B).pack(side='left')
+        self.lbl_aux1_note = tk.Label(
+            r1, text='V · 只读 · 采集时序内部使用',
+            bg=C_BG, fg=sem_fg('note'), font=sem_font('note'), anchor='w')
+        self.lbl_aux1_note.pack(side='left')
+        # ★ rc65：AUX 只读诊断（不写任何电平；异常时本行转红并给短因）
+        self.btn_auxdiag = self._btn(
+            r1, u'AUX 诊断…', self.do_aux_diag, width='fit', side='right')
+        self._reg_busy_btn(self.btn_auxdiag, gate=self._need_sr430)
 
         tk.Frame(aux, bg=C_LINE, height=1).pack(fill='x', padx=6, pady=2)
 
@@ -6265,8 +6429,17 @@ class App:
         self._apply_busy_ui()
         _rows = ev.get('rows') or []
         _file = ev.get('file') or '?'
-        _end = ('终止（结果不完整）' if ev.get('terminated')
-                else ('中止（结果不完整）' if ev.get('aborted') else '完成'))
+        _st = ev.get('state') or ''
+        if ev.get('terminated'):
+            _end = '终止（结果不完整）'
+        elif ev.get('aborted'):
+            _end = '中止（结果不完整）'
+        elif _st == 'incomplete':
+            _end = '未完成（结果不完整）'
+        elif _st.startswith('fail'):
+            _end = '完成（%s 点读数失败）' % _st[4:]
+        else:
+            _end = '完成'
         if not _rows:
             self.var_scan_state.set('鉴别器阈值扫描%s：没有有效点' % _end)
             self._log('鉴别器阈值扫描%s：没有有效点；DCLV 已尝试恢复原值'
@@ -6436,6 +6609,238 @@ class App:
                 except (KeyError, tk.TclError):
                     pass
 
+    # ---------- AUX 只读诊断（★ rc65，方案 E）----------
+    def do_aux_diag(self):
+        """打开 AUX 诊断画面（只读：不写 AUX1/AUX2，也不改接线）。"""
+        if self._need_sr430():
+            self._log('SR430 未连接（或常驻服务断开）→ 不能读取 AUX 状态',
+                      'issue')
+            return
+        _old = getattr(self, '_aux_diag_win', None)
+        try:
+            if _old is not None and _old.winfo_exists():
+                _old.lift()
+                _old.focus_force()
+                return
+        except tk.TclError:
+            pass
+
+        win = tk.Toplevel(self.root)
+        self._aux_diag_win = win
+        win.title('SR430 AUX 诊断（只读）')
+        win.configure(bg=C_BG)
+        win.transient(self.root)
+        win.resizable(False, False)
+        frm = tk.Frame(win, bg=C_BG)
+        frm.pack(fill='both', expand=True, padx=14, pady=12)
+        tk.Label(frm, text='只读：不会写 AUX1/AUX2，也不会改变接线。',
+                 bg=C_BG, fg=C_TEXT, font=F_BODY, anchor='w').pack(
+            fill='x', pady=(0, 4))
+        tk.Label(frm,
+                 text='接线：AUX1 → TRIGGER（模式 B 回环）｜'
+                      ' AUX2 → PMT Remote In',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+                 anchor='w').pack(fill='x')
+
+        self._aux_diag_mode = tk.Label(frm, text='当前模式：—', bg=C_BG,
+                                       fg=sem_fg('note'),
+                                       font=sem_font('note'), anchor='w')
+        self._aux_diag_mode.pack(fill='x', pady=(6, 2))
+        self._aux_diag_status = tk.Label(frm, text='— 尚未读数', bg=C_BG,
+                                         fg=sem_fg('note'), font=F_BODY_B,
+                                         anchor='w')
+        self._aux_diag_status.pack(fill='x', pady=(0, 8))
+
+        self._aux_diag_rows = {}
+        for _k in ('AUX1', 'AUX2'):
+            block = tk.Frame(frm, bg=C_BG)
+            block.pack(fill='x', pady=(0, 8))
+            block.grid_columnconfigure(2, weight=1)
+            tk.Label(block, text=_k, bg=C_BG, fg=C_TEXT, font=F_BODY_B,
+                     width=6, anchor='w').grid(row=0, column=0, sticky='w')
+            _actual = tk.Label(block, text='—', bg=C_CARD, width=22,
+                               anchor='center', relief='sunken',
+                               font=sem_font('readout'),
+                               fg=sem_fg('readout'))
+            _actual.grid(row=0, column=1, sticky='w', padx=(6, 10))
+            _expected = tk.Label(block, text='', bg=C_BG, fg=sem_fg('note'),
+                                 font=sem_font('note'), anchor='w',
+                                 justify='left', wraplength=380)
+            _expected.grid(row=0, column=2, sticky='w')
+            _level = tk.Label(block, text='', bg=C_BG, fg=sem_fg('note'),
+                              font=F_BODY_B, anchor='e')
+            _level.grid(row=0, column=3, sticky='e', padx=(10, 0))
+            _detail = tk.Label(block, text='', bg=C_BG, fg=sem_fg('note'),
+                               font=sem_font('note'), anchor='w',
+                               justify='left', wraplength=620)
+            _detail.grid(row=1, column=0, columnspan=4, sticky='w',
+                         pady=(2, 0))
+            self._aux_diag_rows[_k] = (_actual, _expected, _level, _detail)
+
+        tk.Frame(frm, bg=C_LINE, height=1).pack(fill='x', pady=(2, 8))
+        bar = tk.Frame(frm, bg=C_BG)
+        bar.pack(fill='x')
+        self._btn(bar, '刷新（只读）', self.do_aux_diag_refresh, side='left')
+        self._aux_diag_ts_lbl = tk.Label(bar, text='尚未读数', bg=C_BG,
+                                         fg=sem_fg('note'),
+                                         font=sem_font('note'), anchor='w')
+        self._aux_diag_ts_lbl.pack(side='left', padx=(8, 0))
+        self._btn(bar, '关闭', win.destroy, side='right')
+
+        self._render_aux_dialog()
+        # ★ rc66（修②）：采集进行中**也取一次** —— 后端就地答复（抢不到锁就给
+        #   旧快照并标 stale），比"等任务结束再刷新"有用得多。
+        self.do_aux_diag_refresh()
+
+    def do_aux_diag_refresh(self):
+        """AUX 诊断取数（只读命令 auxstat）。
+
+        ★ rc66（修②）：仪器忙**也照发** —— 后端现在把 auxstat 就地执行
+          （不进命令队列），忙时用缓存值 + busy=True 立刻答复。
+          以前这里直接拒绝刷新，于是"快照可能滞后"的标记永远不亮，
+          长任务里看到的 AUX 状态是几十分钟前的旧值，显示却一切正常。
+        """
+        if self._need_sr430():
+            self._log('SR430 未连接 → 不能刷新 AUX 诊断', 'issue')
+            return
+        busy, who = self._instr_busy()
+        try:
+            self._aux_diag_ts_lbl.config(
+                text=(u'读取中…（%s 进行中，答复可能是旧快照）' % who)
+                if busy else u'读取中…')
+        except (tk.TclError, AttributeError):
+            pass
+        self.send('auxstat')
+
+    def _ev_auxstat(self, ev):
+        """AUX 只读诊断回报 → 更新事实、AUX1 短提示与诊断画面。"""
+        vals = dict(ev.get('vals') or {})
+        self._aux_vals.update(vals)
+        self._aux_diag_ts = time.strftime('%H:%M:%S')
+        self._aux_diag_busy = bool(ev.get('busy'))
+        self._aux_diag_stale = bool(ev.get('stale'))
+        # ★ rc66（修②）："采集中"这个判据要同时看后端任务与界面自己的状态 ——
+        #   AUX1 恰好停在门控电平（±5 V）时，只有在采集中才不算异常。
+        _acq = self._aux_diag_busy or (self._acquirer() != 'idle')
+        self._update_aux_diag(self._aux_vals,
+                              trig=ev.get('trig_mode'),
+                              hv=ev.get('hv_mode'),
+                              acquiring=_acq)
+
+    def _update_aux_diag(self, vals=None, trig=None, hv=None,
+                         acquiring=None):
+        """按最新读数重算 AUX 诊断，并同步 AUX1 行短提示 + 诊断画面。"""
+        if sp_optics is None:
+            return
+        if vals is None:
+            vals = self._aux_vals
+        for _k in ('AUX1', 'AUX2'):
+            if _k in vals:
+                self._aux_vals[_k] = vals.get(_k)
+        _t = (trig or (self.var_trig.get() if getattr(self, 'var_trig', None)
+                       else '')).strip().upper()
+        _h = (hv or (self.var_hvmode.get() if getattr(self, 'var_hvmode', None)
+                     else '')).strip().lower()
+        _reg = None
+        if _h == 'local':
+            try:
+                _reg = sp_optics.get_hv_manual()
+            except Exception:                    # noqa: BLE001
+                _reg = None
+        if acquiring is None:
+            acquiring = self._acquirer() != 'idle'
+        try:
+            self._aux_diag = sp_optics.aux_diagnose(
+                _t, _h, self._aux_vals.get('AUX1'),
+                self._aux_vals.get('AUX2'), registered=_reg,
+                acquiring=acquiring)
+        except Exception:                        # noqa: BLE001
+            self._aux_diag = None
+        _row1 = None
+        if self._aux_diag:
+            for _r in self._aux_diag['rows']:
+                if _r['key'] == 'AUX1':
+                    _row1 = _r
+                    break
+        _lb = getattr(self, 'lbl_aux1_note', None)
+        if _lb is not None:
+            try:
+                if _row1 is not None and _row1['level'] in ('bad', 'warn'):
+                    _icon = u'✕' if _row1['level'] == 'bad' else u'⚠'
+                    _lb.config(text=u'V · %s %s' % (_icon, _row1['short']),
+                               fg=(C_ERR if _row1['level'] == 'bad'
+                                   else C_WARN), font=F_BODY_B)
+                elif _row1 is not None and _row1['level'] == 'unknown':
+                    _lb.config(text=u'V · ⚠ %s' % _row1['short'],
+                               fg=C_WARN, font=F_BODY_B)
+                else:
+                    _lb.config(text=u'V · 只读 · 采集时序内部使用',
+                               fg=sem_fg('note'), font=sem_font('note'))
+            except tk.TclError:
+                pass
+        self._render_aux_dialog()
+
+    def _render_aux_dialog(self):
+        """把当前 AUX 诊断快照画进诊断画面（幂等）。"""
+        _w = getattr(self, '_aux_diag_win', None)
+        if _w is None:
+            return
+        try:
+            if not _w.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        _d = self._aux_diag
+        _lv = (_d or {}).get('level')
+        _st_map = {
+            'ok': (u'✅ AUX 状态正常', C_OK),
+            'unknown': (u'⚠ 有读数不可用', C_WARN),
+            'warn': (u'⚠ 有需要注意的项', C_WARN),
+            'bad': (u'✕ 有异常，先排查再采集', C_ERR),
+        }
+        _st, _fg = _st_map.get(_lv, (u'— 尚未读数', sem_fg('note')))
+        _lv_txt = {'ok': u'✅ 正常', 'warn': u'⚠ 注意',
+                   'bad': u'✕ 异常', 'unknown': u'— 未读到'}
+        try:
+            if _d:
+                self._aux_diag_mode.config(
+                    text=u'当前模式：触发 %s ｜ 增压 %s'
+                         % (sp_optics.trig_mode_label(_d['trig_mode']),
+                            sp_optics.hv_mode_label(_d['hv_mode'])))
+                self._aux_diag_status.config(text=_st, fg=_fg)
+            else:
+                self._aux_diag_mode.config(text=u'当前模式：—')
+                self._aux_diag_status.config(text=_st, fg=_fg)
+            for _row in (_d or {}).get('rows', []):
+                _w4 = self._aux_diag_rows.get(_row['key'])
+                if not _w4:
+                    continue
+                _a, _e, _l, _det = _w4
+                _a.config(text=_row['actual_text'])
+                _e.config(text=u'应为 ' + _row['expected'])
+                _c = {'ok': C_OK, 'warn': C_WARN,
+                      'bad': C_ERR}.get(_row['level'], sem_fg('note'))
+                _l.config(text=_lv_txt.get(_row['level'], '—'), fg=_c)
+                _det.config(text=_row['detail'], fg=_c)
+            if not _d:
+                for _a, _e, _l, _det in self._aux_diag_rows.values():
+                    _a.config(text='—')
+                    _e.config(text=u'应为 —')
+                    _l.config(text='—', fg=sem_fg('note'))
+                    _det.config(text=u'点「刷新（只读）」读取仪器当前值。',
+                                fg=sem_fg('note'))
+            if self._aux_diag_ts:
+                _tail = (u'（后端任务进行中，快照可能滞后）'
+                         if self._aux_diag_busy else '')
+                if getattr(self, '_aux_diag_stale', False):
+                    _tail += u'；本次用的是上一次的值'
+                self._aux_diag_ts_lbl.config(
+                    text=u'上次读数 %s%s' % (self._aux_diag_ts, _tail))
+            else:
+                self._aux_diag_ts_lbl.config(text=u'尚未读数')
+        except (tk.TclError, AttributeError, KeyError):
+            pass
+
     def do_sr430_set(self):
         parts = []
         for k, var in self.sr_vars.items():
@@ -6560,6 +6965,11 @@ class App:
         except (tk.TclError, AttributeError):
             pass
         self._update_panel_dialog(vals)
+        # ★ rc65：SR430 配置读回里也带 AUX1/AUX2，顺手刷新只读诊断
+        self._aux_diag_ts = time.strftime('%H:%M:%S')
+        self._aux_diag_busy = False
+        self._aux_diag_stale = False
+        self._update_aux_diag(vals)
         self._render_hv_region()
         # 仪器状态行（点「读取配置」时刷新；字段含义见 SR430_通信与参数实测.md）
         scan = (vals.get('SCAN') or '').strip()
@@ -6849,6 +7259,8 @@ class App:
         'field': '_ev_field',
         'summary': '_ev_summary',
         'sr430cfg': '_ev_sr430cfg',
+        # ★ rc65：AUX 只读诊断（与 sr430cfg 分开，刷新只要 5 条查询）
+        'auxstat': '_ev_auxstat',
         'sample': '_ev_sample',
         'mon': '_ev_mon',
         'tick': '_ev_tick',

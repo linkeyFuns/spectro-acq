@@ -154,6 +154,15 @@ class FakeInstrument:
         self.aux1 = 0.0
         self.aux2 = 7.24           # → 高压 ≈ -1000 V（过前置检查）
         self.scan_count = 0
+        # ★ rc66（修①）：SR430 的 RSCN（每轮累加记录数）建模。
+        #   真机语义：一次 arm(SSCN) 收 RSCN 条记录，收满进 DONE；
+        #   RSCN=1 时第 2 个触发一律被忽略 —— 这正是"nrec>1 静默退化成 1 条"
+        #   的现场（老桩无条件给 n 条，所以这个 bug 在自测里一直测不出来）。
+        self.rscn = 1              # 当前 RSCN 值
+        self.arm_records = 999     # 本次 arm 能收几条（SSCN 时按 RSCN 定）
+        self.accum_n = 1           # 内存里当前累加了几条记录
+        self.ignore_rscn = False   # 置 True 模拟"仪器只认 RSCN=1"
+        self.reject_rscn = False   # 置 True 模拟"仪器根本不收 RSCN 写入"
         self.nbins = scan_len
         self.no_trigger = False    # 置 True 模拟"触发没被接受"
         # ★ 2026-10-23：链路自检先解卡 —— 假仪器要能模拟"忙碌/PAUS 解卡"
@@ -193,14 +202,21 @@ class FakeInstrument:
             self.dclv = float(c.split()[1])
         elif c.startswith('TRLV'):
             self.trlv = float(c.split()[1])
+        elif c.startswith('RSCN') and len(c.split()) >= 2:
+            # ★ rc66（修①）：RSCN = 每轮累加记录数
+            if not self.reject_rscn:
+                self.rscn = int(c.split()[1])
         elif c.split()[0] in self.disp and len(c.split()) >= 2:
             self.disp[c.split()[0]] = c.split()[1]
         elif c == 'CLRS':
             # SCAN? = 自上次 CLRS 起已累加条数（真机语义）——
             # 桩必须跟着归零，否则"残留计数抵消新计数"的 bug 测不出来
             self.scan_count = 0
+            self.accum_n = 0
         elif c == 'SSCN':
-            self.scan_count += 1
+            self.arm_records = 1 if self.ignore_rscn else self.rscn
+            self.scan_count += self.arm_records
+            self.accum_n = self.arm_records
         elif c == 'PAUS':
             self.mcss = self.mcss_after_paus
         return True
@@ -214,6 +230,9 @@ class FakeInstrument:
             return 0 if self.no_trigger else self.scan_count
         if c.startswith('BWTH?'):
             return float(self.bwth)
+        if c.startswith('RSCN?'):
+            # ★ rc66：RSCN 要反映**实际写入的值**（写入被拒时仍读回 1）
+            return float(self.rscn)
         if c in self.std:
             return self.std[c]
         return None
@@ -221,6 +240,14 @@ class FakeInstrument:
     def qy(self, c):
         if c.startswith('AUX2?'):
             return '%.6f' % self.aux2
+        if c.startswith('AUX1?'):
+            return '%.6f' % self.aux1
+        if c.startswith('SCAN?'):
+            return '%d' % (0 if self.no_trigger else self.scan_count)
+        if c.startswith('RSCN?'):
+            return '%d' % self.rscn
+        if c.startswith('LOCL?'):
+            return '0'
         if c.startswith('BWTH?'):
             # ★ 2026-10-08 修：这里原本**写死 '16'**，而 fv('BWTH?') 返回的是
             #   self.bwth —— 同一个量两个来源给出不同答案，桩自身不自洽。
@@ -237,8 +264,14 @@ class FakeInstrument:
             return self.mcss
         return '0'
 
-    def _read_bina(self):
+    def _read_bina(self, mult=None):
         # 造一条"看起来像光谱"的 bin 数据：单峰 + 与波长的关系
+        # ★ rc66（修①）：mult = 当前累加了几条记录 —— 真机里 RSCN>1 时
+        #   内存里是**几条记录之和**，所以 cps 的分母必须跟着条数走。
+        #   桩不模拟这个累加，"采 3 条的 cps" 会被算成 1/3，
+        #   分母对不对就测不出来了。
+        if mult is None:
+            mult = self.accum_n
         peak_wl = 546.07
         amp = 500.0 * (1.0 - min(abs(self.wl - peak_wl) / 400.0, 1.0))
         base = 20.0 + 30.0 * (800.0 - min(self.wl, 800.0)) / 600.0
@@ -247,7 +280,7 @@ class FakeInstrument:
             v = base
             if abs(i - 500) <= 3:
                 v += amp
-            vals.append(int(round(v)))
+            vals.append(int(round(v * mult)))
         return vals
 
     def read_once(self, **kw):
@@ -256,7 +289,7 @@ class FakeInstrument:
         #   （桩要自洽：否则会出现"SCAN? 没动但读到计数"这种现实中不成立的状态）
         if self.no_trigger:
             return 0.0, 0
-        vals = self._read_bina()
+        vals = self._read_bina(1)
         # ★ 2026-09-26：窗口不再是固定常量，按当前档位算
         win = sp_worker.NBINS * sp_worker.BIN_WIDTH[self.bwth]
         return sum(vals) / win, sum(vals)
@@ -278,7 +311,18 @@ def make_worker(fake, snap_dir):
     w._read_bins = fake._read_bina
     # ★ 提速后窗口等待改成了轮询 SCAN?（真实实现里有 time-based deadline，
     #   自测里 sleep 被压成 0 也仍会空转），这里直接按假仪器状态返回。
-    w._wait_records = lambda n, **kw: (None if fake.no_trigger else n)
+    # ★ rc66（修①）：按"仪器这次 arm 到底能收几条"判 —— 收不到就是收不到
+    #   （None = 超时）。以前这里无条件返回 n，桩比真机大方，
+    #   "nrec>1 静默退化成 1 条"这个 bug 在自测里因此一直测不出来。
+    # ★ rc69：假 _wait_records 也要认 term0 —— 真实现现在每轮先看终止，
+    #   桩忽略它会让"终止立即返回"的回归用例失真。
+    def _fake_wait_records(n, **kw):
+        _t0 = kw.get('term0')
+        if _t0 is not None and w.terminated(_t0):
+            return None
+        return None if fake.no_trigger else (
+            n if n <= fake.arm_records else None)
+    w._wait_records = _fake_wait_records
     w.read_once = fake.read_once
     # ★ 故意**不打桩** read_records：让它用真实现，这样能验证
     #   CLRS→SSCN→AUX1 ±5 的真实命令序列与 SCAN? 判据（这是扫描的核心）。
@@ -581,7 +625,8 @@ def _fp_one(path):
 def main():
     tmp = tempfile.mkdtemp(prefix='scan_dry_')
     patch_snapshot(tmp)
-    # 让日志写到临时文件，别动 操作日志.md
+    # 让日志写到临时文件，别动 操作日志.md（rc69：保留原件，用来验证 BASE 现算）
+    _real_log_to_file = sp_worker.log_to_file
     sp_worker.log_to_file = lambda msg: None
     # 压掉 emit 的 JSON 噪声（自测只看断言结果）
     sp_worker.emit = lambda obj: None
@@ -1576,15 +1621,30 @@ def main():
                   done_d and done_d.get('discarded') is False
                   and done_d.get('aborted') is True, str(done_d)[:90])
 
-            # 15e 中止且不足 3 点 → 丢弃（否则会留一堆垃圾 CSV）
+            # 15e ★ rc67（fun：中途没扫完的异常数据也要保存）：
+            #     中止/终止时**不到 3 点也保留**，并在文件名上标原因；
+            #     只有"正常跑完却不足 3 点"才按老规矩丢弃（那种多半是参数/光路不对）。
             before_e = snap(tmp)
             wk_e, done_e, _ = run_tscan({'wl': 'cur', 'n': 100, 'dur': 0, 'tag': 'tse'},
                                         hooks=abort_after(2))
             tse = new_data_csvs(tmp, before_e, 'timescan')
-            check('15e 中止时有效点 <3 → 文件被删除', len(tse) == 0, '实际 %d 个' % len(tse))
-            check('15e 事件里明确 discarded=True、file=None',
-                  done_e and done_e.get('discarded') is True
-                  and done_e.get('file') is None, str(done_e)[:90])
+            check('15e 中止且不足 3 点 → 文件仍保留（数据不白扔）',
+                  len(tse) == 1, '实际 %d 个' % len(tse))
+            check('15e 文件名标 _aborted（一眼看出不完整）',
+                  bool(tse) and (sp_paths.parse_name(tse[0]) or {}).get('state')
+                  == 'aborted', str(tse[:2]))
+            check('15e 事件里 discarded=False、file 指向那份文件',
+                  done_e and done_e.get('discarded') is False
+                  and bool(done_e.get('file')), str(done_e)[:90])
+            # 15e' 正常跑完但只有 2 点 → 仍按老规矩丢弃（不留垃圾 CSV）
+            before_e2 = snap(tmp)
+            _wk_e2, done_e2, _ = run_tscan({'wl': 'cur', 'n': 2, 'dur': 0,
+                                            'tag': 'tse2'})
+            tse2 = new_data_csvs(tmp, before_e2, 'timescan')
+            check('15e 正常跑完但 <3 点 → 仍丢弃（老规矩不丢）',
+                  len(tse2) == 0 and bool(done_e2)
+                  and done_e2.get('discarded') is True,
+                  'files=%r %s' % (tse2, str(done_e2)[:60]))
 
             # 15f 统计口径：给递增数据，验证漂移/首末算对方向
             fk_f = FakeInstrument()
@@ -3245,15 +3305,18 @@ def main():
             #   这个数字**故意写死**：加命令就要改这里 —— 它钉的是"新命令有没有
             #   真的登记进 COMMANDS"，忘登记的话后端收不到、界面按钮点了没反应。
             # ★ 2026-10-24（rc44）：33 = + `connect:sr430` / `connect:mono`（只重试缺失设备）
+            # ★ 2026-10-26（rc65）：35 = + `auxstat`（AUX 只读诊断）
             check('26a 命令可枚举（%d 条，含新增 help / mode / hgcheck / accept / '
-                  'wl:state / instr:on / disconnect / instr:off / connect:*）'
+                  'wl:state / instr:on / disconnect / instr:off / connect:* / '
+                  'auxstat）'
                   % len(_cmds26),
-                  len(_cmds26) == 34 and any(n == 'help' for n, _f in _cmds26)
+                  len(_cmds26) == 35 and any(n == 'help' for n, _f in _cmds26)
                   and any(n == 'mode' for n, _f in _cmds26)
                   and any(n == 'hgcheck' for n, _f in _cmds26)
                   and any(n == 'accept' for n, _f in _cmds26)
                   and any(n == 'wl:state' for n, _f in _cmds26)
                   and any(n == 'discscan' for n, _f in _cmds26)
+                  and any(n == 'auxstat' for n, _f in _cmds26)
                   and any(n == 'instr:on' for n, _f in _cmds26)
                   and any(n == 'disconnect' for n, _f in _cmds26)
                   and any(n == 'instr:off' for n, _f in _cmds26)
@@ -3289,6 +3352,7 @@ def main():
                 ('mon:start', 'mon_start', ()),
                 ('mon:stop', 'mon_stop', ()),
                 ('status', 'send_status', ()),
+                ('auxstat', 'do_aux_stat', ()),
                 ('darkbase', 'do_darkbase', (30,)),
                 ('darkbase:7', 'do_darkbase', (7,)),
                 ('aux1test', 'do_aux1_test', (40.0,)),
@@ -6604,6 +6668,566 @@ def main():
               bool(_cfg63) and all(k in (_cfg63[-1].get('vals') or {})
                                    for k in ('HSCL', 'VSCL', 'CURS', 'CURW',
                                              'GRID', 'KCLK', 'ALRM')))
+    finally:
+        sp_worker.emit = lambda obj: None
+
+    # ★ rc65：AUX 只读诊断（纯函数判定 + auxstat 事件）
+    _d65a = sp_optics.aux_diagnose('A', 'remote', '0', '-7.24')
+    check('65a 模式 A + AUX1=0 V → 静止位正常（不会与外部 TTL 抢线）',
+          _d65a['level'] == 'ok'
+          and _d65a['rows'][0]['level'] == 'ok'
+          and u'静止位' in _d65a['rows'][0]['short'])
+    _d65b = sp_optics.aux_diagnose('A', 'remote', '5', '-7.24')
+    check('65a 模式 A + AUX1=5 V → 判异常（与外部 TTL 抢线）',
+          _d65b['level'] == 'bad'
+          and _d65b['rows'][0]['level'] == 'bad'
+          and u'抢' in _d65b['rows'][0]['detail'])
+    _d65c = sp_optics.aux_diagnose('B', 'remote', '0', '-7.24')
+    check('65a 模式 B 空闲 + AUX1=0 V → 正常',
+          _d65c['level'] == 'ok' and _d65c['rows'][0]['level'] == 'ok')
+    _d65d = sp_optics.aux_diagnose('B', 'remote', '5', '-7.24',
+                                   acquiring=False)
+    check('65a 模式 B 空闲却停在 +5 V → 提醒上次采集可能未收尾',
+          _d65d['rows'][0]['level'] == 'warn'
+          and u'未收尾' in _d65d['rows'][0]['detail'])
+    _d65e = sp_optics.aux_diagnose('B', 'remote', '5', '-7.24',
+                                   acquiring=True)
+    check('65a 采集进行中 +5 V 门控 → 不误报',
+          _d65e['rows'][0]['level'] == 'ok'
+          and u'门控' in _d65e['rows'][0]['detail'])
+    _d65f = sp_optics.aux_diagnose('B', 'remote', '2.3', '-7.24')
+    check('65a 模式 B + AUX1=2.3 V（非 0/±5）→ 判异常',
+          _d65f['rows'][0]['level'] == 'bad'
+          and u'并接' in _d65f['rows'][0]['detail'])
+    _d65g = sp_optics.aux_diagnose('B', 'local', '0', '2.5',
+                                   registered=-1000)
+    check('65a Local 下 AUX2 有残留 → 提醒切回 Remote 会立即加压',
+          _d65g['rows'][1]['level'] == 'warn'
+          and u'切回 Remote' in _d65g['rows'][1]['detail']
+          and u'≈ −345 V' in _d65g['rows'][1]['detail'])
+    _d65h = sp_optics.aux_diagnose('B', 'remote', '0', '0')
+    check('65a Remote + AUX2=0 → 高压未开（不当作正常）',
+          _d65h['rows'][1]['level'] == 'warn'
+          and _d65h['rows'][1]['short'] == u'高压未开')
+    _d65i = sp_optics.aux_diagnose('B', 'remote', '0', None)
+    check('65a Remote 下 AUX2 读不到 → 高压未知判异常（不得推 0 V）',
+          _d65i['rows'][1]['level'] == 'bad'
+          and _d65i['level'] == 'bad')
+    _d65j = sp_optics.aux_diagnose('B', 'remote', '0', '9.5')
+    check('65a AUX2 超过 ±9.05 V 上限 → 判异常',
+          _d65j['rows'][1]['level'] == 'bad'
+          and u'上限' in _d65j['rows'][1]['detail'])
+    _d65k = sp_optics.aux_diagnose('B', 'remote', None, '-7.24')
+    check('65a AUX1 读数不可用 → 标"未读到"，不冒充 0 V',
+          _d65k['rows'][0]['level'] == 'unknown'
+          and _d65k['level'] == 'unknown')
+    _d65l = sp_optics.aux_diagnose('B', 'local', '0', '0')
+    check('65a Local 未登记高压 → 诊断里明确说"尚未登记"',
+          _d65l['rows'][1]['level'] == 'ok'
+          and u'尚未登记' in _d65l['rows'][1]['detail'])
+
+    _f65 = FakeInstrument()
+    _w65 = make_worker(_f65, tmp)
+    _ev65 = []
+    sp_worker.emit = _ev65.append
+    try:
+        _f65.wr_log.clear()
+        _w65.do_aux_stat()
+        _a65 = [e for e in _ev65 if e.get('t') == 'auxstat']
+        check('65b auxstat 回报 AUX1/AUX2/MCSS/SCAN/LOCL 与当前模式',
+              bool(_a65)
+              and all(k in (_a65[-1].get('vals') or {})
+                      for k in ('AUX1', 'AUX2', 'MCSS', 'SCAN', 'LOCL'))
+              and _a65[-1].get('trig_mode') in ('A', 'B')
+              and _a65[-1].get('hv_mode') in ('remote', 'local'),
+              repr(_a65[-1] if _a65 else None))
+        check('65b auxstat 只读：没有向 SR430 写任何命令',
+              not _f65.wr_log, repr(_f65.wr_log[:3]))
+        _ev65.clear()
+        _w65.task_running = True
+        _w65.do_aux_stat()
+        _a65b = [e for e in _ev65 if e.get('t') == 'auxstat']
+        check('65b 长任务中 auxstat 回报 busy=True（界面据此标快照滞后）',
+              bool(_a65b) and _a65b[-1].get('busy') is True)
+    finally:
+        sp_worker.emit = lambda obj: None
+
+    # ★ rc66（修①）：每点多累加 nrec 条 —— SR430 的 RSCN>1
+    #   老 bug：RSCN=1 ⇒ 一次 arm 只收 1 条 ⇒ 第 2 条起 SCAN? 不再增长
+    #   ⇒ read_records 静默 break（k≥1 时还不报错）⇒ nrec>1 退化成 1 条，
+    #   而数据看上去完全正常（分母跟着实际条数走）。
+    _f66a = FakeInstrument()
+    _w66a = make_worker(_f66a, tmp)
+    _ev66 = []
+    sp_worker.emit = _ev66.append
+    try:
+        _f66a.wr_log.clear()
+        _r66 = _w66a.read_records(3)
+        _i_rscn = _f66a.wr_log.index('RSCN 3')
+        _i_ss = _f66a.wr_log.index('SSCN')
+        _i_r1 = _f66a.wr_log.index('RSCN 1')
+        check('66a nrec=3 → 先写 RSCN 3 再上膛（一次 arm 收 3 条）',
+              _i_rscn < _i_ss, repr(_f66a.wr_log[:8]))
+        check('66a nrec=3 → 真的采到 3 条（不再是退化的 1 条）',
+              _r66 is not None and _r66[1] == 3,
+              'got=%s' % (_r66[1] if _r66 else None))
+        check('66a 采完把 RSCN 恢复成 1（否则单次读数/光路监测会卡住）',
+              _i_r1 > _i_ss and _f66a.rscn == 1,
+              'rscn=%r' % _f66a.rscn)
+        check('66a 多条累加正常时不该报 issue',
+              not [e for e in _ev66 if e.get('t') == 'issue'],
+              repr([e.get('msg') for e in _ev66 if e.get('t') == 'issue']))
+        # 分母跟着**实际**条数走：3 条累加的谱 = 3 倍单条 ⇒ cps 必须与 nrec=1 相同
+        _f66a2 = FakeInstrument()
+        _w66a2 = make_worker(_f66a2, tmp)
+        _r1 = _w66a2.read_records(1)
+        _cps1 = sum(_r1[0]) / (_r1[1] * _w66a2.rec_window)
+        _f66a3 = FakeInstrument()
+        _w66a3 = make_worker(_f66a3, tmp)
+        _r3 = _w66a3.read_records(3)
+        _cps3 = sum(_r3[0]) / (_r3[1] * _w66a3.rec_window)
+        # 容差 0.1%：桩里 bin 是整数，round(v*3) 与 3*round(v) 会有 ±1 的差
+        # （几个峰 bin），这属数值噪声；真错（分母没跟着条数走）是 3 倍量级。
+        check('66a 采 3 条的 cps 与采 1 条一致（分母跟着实际条数走）',
+              abs(_cps1 - _cps3) <= 1e-3 * max(1.0, abs(_cps1)),
+              '%.6f vs %.6f' % (_cps1, _cps3))
+    finally:
+        sp_worker.emit = lambda obj: None
+
+    # 66b：仪器只认 RSCN=1（老 bug 的现场）→ 必须报 issue，不能静默退化
+    _f66b = FakeInstrument()
+    _f66b.ignore_rscn = True
+    _w66b = make_worker(_f66b, tmp)
+    _ev66b = []
+    sp_worker.emit = _ev66b.append
+    try:
+        _r66b = _w66b.read_records(3)
+        _iss66b = [e.get('msg', '') for e in _ev66b if e.get('t') == 'issue']
+        check('66b 仪器只收 1 条时必须报 issue（不能静默退化）',
+              any(u'没采到' in m for m in _iss66b), repr(_iss66b))
+        check('66b 退化后按**实际**条数计（got=1，不是 3）',
+              _r66b is not None and _r66b[1] == 1,
+              'got=%s' % (_r66b[1] if _r66b else None))
+    finally:
+        sp_worker.emit = lambda obj: None
+
+    # 66c：仪器根本不收 RSCN 写入（读回仍是 1）→ 报 issue + 永久降级
+    _f66c = FakeInstrument()
+    _f66c.reject_rscn = True
+    _w66c = make_worker(_f66c, tmp)
+    _ev66c = []
+    sp_worker.emit = _ev66c.append
+    try:
+        _r66c = _w66c.read_records(3)
+        _iss66c = [e.get('msg', '') for e in _ev66c if e.get('t') == 'issue']
+        check('66c RSCN 写不进去（读回 1）→ 报 issue 并按 1 条采',
+              any(u'未接受 RSCN' in m for m in _iss66c)
+              and _r66c is not None and _r66c[1] == 1, repr(_iss66c))
+        _f66c.wr_log.clear()
+        _w66c.read_records(3)
+        check('66c 确认不可用后不再重试（长扫描里不刷屏）',
+              not any(c.startswith('RSCN 3') for c in _f66c.wr_log),
+              repr(_f66c.wr_log[:6]))
+    finally:
+        sp_worker.emit = lambda obj: None
+
+    # ★ rc66（修②）：auxstat 必须在长任务进行中也能答复
+    _f66d = FakeInstrument()
+    _w66d = make_worker(_f66d, tmp)
+    _ev66d = []
+    sp_worker.emit = _ev66d.append
+    _hold = threading.Event()
+    _rel = threading.Event()
+
+    def _holder66():
+        _w66d.io_lock.acquire()
+        _hold.set()
+        _rel.wait(10)
+        _w66d.io_lock.release()
+
+    try:
+        _w66d.do_aux_stat()               # 先取一次正常值（填缓存）
+        _norm = [e for e in _ev66d if e.get('t') == 'auxstat']
+        _th66 = threading.Thread(target=_holder66)
+        _th66.start()
+        _hold.wait(5)
+        _ev66d.clear()
+        _t066 = time.time()
+        _w66d.do_aux_stat()
+        _dt66 = time.time() - _t066
+        _busy66 = [e for e in _ev66d if e.get('t') == 'auxstat']
+        check('66d 仪器被占着时 auxstat 仍答复（不排队等任务结束）',
+              bool(_busy66) and _busy66[-1].get('busy') is True
+              and _busy66[-1].get('stale') is True,
+              repr(_busy66[-1] if _busy66 else None))
+        check('66d 抢不到锁时不拖长（1 s 内答复）', _dt66 < 1.0, '%.2f s' % _dt66)
+        check('66d 答复里带的是上一次的值（标 stale）',
+              bool(_norm) and bool(_busy66)
+              and (_busy66[-1].get('vals') or {}).get('AUX1')
+              == (_norm[-1].get('vals') or {}).get('AUX1'),
+              repr(_busy66[-1].get('vals') if _busy66 else None))
+    finally:
+        _rel.set()
+        try:
+            _th66.join(5)
+        except Exception:
+            pass
+        sp_worker.emit = lambda obj: None
+
+    # 66e：daemon 必须把 auxstat 放在 push 之前就地执行（不排队）
+    _sd66 = io.open(os.path.join(BASE, 'py32', 'spectro_daemon.py'),
+                     encoding='utf-8').read()
+    _i_aux66 = _sd66.find("if cmd == 'auxstat':")
+    _i_push66 = _sd66.find('hub.push(cmd)')
+    check('66e daemon 把 auxstat 放在 push 之前就地执行（不排进队列）',
+          0 <= _i_aux66 < _i_push66,
+          'auxstat@%d push@%d' % (_i_aux66, _i_push66))
+    _sg66 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+    check('66e 界面忙时也照发 auxstat（不再直接拒绝刷新）',
+          u'仪器忙（%s）：等任务结束再刷新' not in _sg66)
+
+    # ★ rc67（fun）：一套数据不重复保存 / 扫描前预览文件名 / 中断数据也保存并标原因
+    print('')
+    print('[67] 扫描存盘：文件名状态段 / 预览戳 / 中断留数据')
+    # 67a 命名工具：状态段插在"戳之前"，备注与派生部件都还解析得出来
+    _n67 = sp_paths.with_state(
+        sp_paths.spectrum_name(400, 420, 2, bwth=14, note=u'复测',
+                               st='20261026223015') + '.csv', 'aborted')
+    _p67 = sp_paths.parse_name(os.path.basename(_n67))
+    check('67a 状态段插在戳之前（备注/条件段仍可解析）',
+          _p67 is not None and _p67['state'] == 'aborted'
+          and _p67['note'] == u'复测' and _p67['bwth'] == 14,
+          repr(_p67))
+    check('67a 全 bin 件跟着改名后仍是派生件（不会被当主数据）',
+          sp_paths.is_derived(_n67.replace('.csv', '_bins.csv'))
+          and sp_paths.parse_name(
+              os.path.basename(_n67.replace('.csv', '_bins.csv')))['part']
+          == 'bins')
+    check('67a 不认识的命名不动（不硬改别人的文件）',
+          sp_paths.with_state('random.csv', 'aborted') == 'random.csv')
+    check('67a 撞名区分号加在状态段上（名字仍可解析，不会变成 _2_3）',
+          (sp_paths.parse_name(os.path.basename(
+              sp_paths.with_state(_n67, 'aborted-2'))) or {}).get('state')
+          == 'aborted')
+
+    def _scan67(w, **kw):
+        ev = []
+        sp_worker.emit = ev.append
+        d = {'start': 400, 'stop': 403, 'step': 1, 'nrec': 1,
+             'bg_sub': 'none', 'bwth': 14, 'note': u'复测'}
+        d.update(kw)
+        w.do_scan(d)
+        dn = [e for e in ev if e.get('t') == 'scan_done']
+        return (dn[0] if dn else {}), ev
+
+    def _stop_at67(w, n, which='abort'):
+        _rr = w.read_records
+        _c = [0]
+
+        def rr(nrec, term0=None):
+            _c[0] += 1
+            if _c[0] == n:
+                if which == 'term':
+                    w.terminate_seq += 1
+                else:
+                    w.abort_seq += 1
+                w.abort_at = time.time()
+            return _rr(nrec, term0)
+        w.read_records = rr
+        return w
+
+    try:
+        # 67b 正常跑完 → 文件名**不该**带状态段
+        _d67b, _ = _scan67(make_worker(FakeInstrument(), tmp),
+                           tag='ok67b')
+        _f67b = _d67b.get('file') or ''
+        check('67b 完整跑完 → 文件名没有状态段',
+              bool(_f67b) and sp_paths.parse_name(
+                  os.path.basename(_f67b))['state'] is None,
+              os.path.basename(_f67b))
+
+        # 67c 中止 → 数据保留 + 文件名标 aborted + 备注还在
+        _w67c = _stop_at67(make_worker(FakeInstrument(), tmp), 2)
+        _d67c, _ev67c = _scan67(_w67c, tag='ab67c')
+        _f67c = _d67c.get('file') or ''
+        _pn67c = sp_paths.parse_name(os.path.basename(_f67c)) or {}
+        check('67c 中止 → 已采数据仍然落盘（文件存在且有点）',
+              bool(_f67c) and os.path.exists(_f67c)
+              and (_d67c.get('points') or 0) >= 1,
+              '%s points=%s' % (os.path.basename(_f67c), _d67c.get('points')))
+        check('67c 中止 → 文件名标 _aborted（备注保留）',
+              _pn67c.get('state') == 'aborted' and _pn67c.get('note') == u'复测',
+              os.path.basename(_f67c))
+        check('67c 完成凭证跟着用新名字（不会指向旧名）',
+              os.path.exists(os.path.splitext(_f67c)[0] + '_done.json'),
+              _f67c)
+
+        # 67d 终止 → 标 terminated
+        _w67d = _stop_at67(make_worker(FakeInstrument(), tmp), 2, 'term')
+        _d67d, _ = _scan67(_w67d, tag='tm67d')
+        _f67d = _d67d.get('file') or ''
+        check('67d 终止 → 文件名标 _terminated',
+              (sp_paths.parse_name(os.path.basename(_f67d)) or {}).get('state')
+              == 'terminated', os.path.basename(_f67d))
+
+        # 67e 有点失败但跑完全程 → 标 failN
+        _w67e = make_worker(FakeInstrument(), tmp)
+        _rr67e = _w67e.read_records
+        _c67e = [0]
+
+        def _rr_e(nrec, term0=None):
+            _c67e[0] += 1
+            return None if _c67e[0] == 2 else _rr67e(nrec, term0)
+        _w67e.read_records = _rr_e
+        _d67e, _ = _scan67(_w67e, tag='fl67e')
+        _f67e = _d67e.get('file') or ''
+        check('67e 有点失败但跑完 → 文件名标 failN',
+              (sp_paths.parse_name(os.path.basename(_f67e)) or {}).get('state')
+              == 'fail1', os.path.basename(_f67e))
+
+        # 67f 预览戳：传进来就必须用它；格式不对一律拒绝（路径穿越防线）
+        _d67f, _ = _scan67(make_worker(FakeInstrument(), tmp),
+                           stamp='20260101020304', tag='st67f')
+        _f67f = _d67f.get('file') or ''
+        check('67f 扫描用界面预览定的戳（stamp=）',
+              '_20260101020304_' in os.path.basename(_f67f)
+              or os.path.basename(_f67f).endswith('_20260101020304.csv'),
+              os.path.basename(_f67f))
+        _ev67g = []
+        sp_worker.emit = _ev67g.append
+        _w67g = make_worker(FakeInstrument(), tmp)
+        _w67g.do_scan({'start': 400, 'stop': 403, 'step': 1, 'nrec': 1,
+                       'bg_sub': 'none', 'bwth': 14,
+                       'stamp': '../../evil'})
+        check('67f 非法 stamp 一律拒绝（不发版、不建文件）',
+              any('stamp' in e.get('msg', '')
+                  for e in _ev67g if e.get('t') == 'issue')
+              and not [e for e in _ev67g if e.get('t') == 'scan_done'],
+              repr([e.get('msg') for e in _ev67g if e.get('t') == 'issue']))
+
+        # 67h 文件尾行无条件写（中途没扫完时最需要"采了几个点/为什么停"）
+        if _f67c and os.path.exists(_f67c):
+            _txt67 = io.open(_f67c, encoding='utf-8').read()
+            check('67h 中途停下也写尾行摘要（ok/fail/aborted/terminated）',
+                  '# ok=' in _txt67 and 'aborted=1' in _txt67
+                  and 'terminated=' in _txt67,
+                  _txt67.strip().splitlines()[-1][:80])
+
+        # 67i 从 _aborted 文件续扫并把点补全 → 去掉标记（名字必须与事实一致）
+        _w67i = make_worker(FakeInstrument(), tmp)
+        _d67i, _ = _scan67(_w67i, resume=1, resume_from=_f67c)
+        _f67i = _d67i.get('file') or ''
+        check('67i 从 _aborted 续扫跑完 → 去掉中断标记',
+              bool(_f67i) and '_aborted' not in os.path.basename(_f67i)
+              and os.path.basename(_f67i).startswith('spectrum_'),
+              os.path.basename(_f67i))
+        check('67i 去掉标记后仍是规范名（可被续扫/导出认出来）',
+              (sp_paths.parse_name(os.path.basename(_f67i)) or {}).get('state')
+              is None)
+    finally:
+        sp_worker.emit = lambda obj: None
+
+    # ★ rc68：鉴别器阈值扫描纳入命名规范（参数段可解析 / 中断留痕）
+    print('')
+    print('[68] 阈值扫描命名：DCLV 参数段 / 中断状态段')
+
+    def _disc68(w, start=-0.002, stop=-0.010, step=0.002, nrec=2):
+        ev = []
+        sp_worker.emit = ev.append
+        w.do_discscan(start, stop, step, nrec)
+        dn = [e for e in ev if e.get('t') == 'discscan_done']
+        return (dn[0] if dn else {}), ev
+
+    def _stop_disc68(w, n, which='abort'):
+        _rr = w.read_records
+        _c = [0]
+
+        def rr(nrec, term0=None):
+            _c[0] += 1
+            if _c[0] == n:
+                if which == 'term':
+                    w.terminate_seq += 1
+                else:
+                    w.abort_seq += 1
+                w.abort_at = time.time()
+            return _rr(nrec, term0)
+        w.read_records = rr
+        return w
+
+    try:
+        # 68a 完整跑完：规范名 + 参数段可解析 + 无状态段
+        _f68a = FakeInstrument()
+        _f68a.dclv = -0.002
+        _d68a, _ev68a = _disc68(make_worker(_f68a, tmp))
+        _f68a_name = os.path.basename(_d68a.get('file') or '')
+        _p68a = sp_paths.parse_name(_f68a_name) or {}
+        check('68a 规范名：类型/DCLV 起止/步进/nrec 全部可解析',
+              _p68a.get('kind') == 'discscan'
+              and (_p68a.get('dclv_start'), _p68a.get('dclv_stop'),
+                   _p68a.get('dclv_step'), _p68a.get('nrec'))
+              == (-0.002, -0.01, 0.002, 2), _f68a_name)
+        check('68a 完整跑完 → 文件名无状态段', _p68a.get('state') is None,
+              _f68a_name)
+        check('68a 电压字段不占波长字段（start/stop/step 仍为 None）',
+              (_p68a.get('start'), _p68a.get('stop'), _p68a.get('step'))
+              == (None, None, None), repr(_p68a))
+
+        # 68b 中止 → 数据保留 + 文件名标 aborted
+        _d68b, _ = _disc68(_stop_disc68(make_worker(FakeInstrument(), tmp), 2))
+        _f68b = _d68b.get('file') or ''
+        _p68b = sp_paths.parse_name(os.path.basename(_f68b)) or {}
+        check('68b 中止 → 已采数据仍然落盘 + 文件名标 _aborted',
+              bool(_f68b) and os.path.exists(_f68b)
+              and _p68b.get('state') == 'aborted'
+              and len(_d68b.get('rows') or []) >= 1,
+              '%s state=%r rows=%d'
+              % (os.path.basename(_f68b), _p68b.get('state'),
+                 len(_d68b.get('rows') or [])))
+
+        # 68c 终止 → 标 terminated
+        _d68c, _ = _disc68(_stop_disc68(make_worker(FakeInstrument(), tmp), 2,
+                                        'term'))
+        _f68c = _d68c.get('file') or ''
+        check('68c 终止 → 文件名标 _terminated',
+              (sp_paths.parse_name(os.path.basename(_f68c)) or {}).get('state')
+              == 'terminated', os.path.basename(_f68c))
+
+        # 68d 有点失败但跑完全程 → 标 failN
+        _w68d = make_worker(FakeInstrument(), tmp)
+        _rr68d = _w68d.read_records
+        _c68d = [0]
+
+        def _rr_d(nrec, term0=None):
+            _c68d[0] += 1
+            return None if _c68d[0] == 2 else _rr68d(nrec, term0)
+        _w68d.read_records = _rr_d
+        _d68d, _ = _disc68(_w68d)
+        _f68d = _d68d.get('file') or ''
+        check('68d 单点失败但跑完 → 文件名标 fail1',
+              (sp_paths.parse_name(os.path.basename(_f68d)) or {}).get('state')
+              == 'fail1' and _d68d.get('state') == 'fail1',
+              os.path.basename(_f68d))
+
+        # 68e done 事件带回 state（界面据此说清"为什么没跑完"）
+        check('68e discscan_done 事件带 state 字段',
+              'state' in _d68a and _d68a.get('state') == ''
+              and _d68b.get('state') == 'aborted'
+              and _d68c.get('state') == 'terminated',
+              'ok=%r ab=%r term=%r' % (_d68a.get('state'), _d68b.get('state'),
+                                       _d68c.get('state')))
+
+        # 68f/68g 其余落盘点不再自拼名字（防回潮：命名只有 sp_paths 一处）
+        _sg68 = io.open(os.path.join(BASE, 'sp_gui.py'),
+                        encoding='utf-8').read()
+        _sc68 = io.open(os.path.join(BASE, 'py32', 'spectro_console.py'),
+                        encoding='utf-8').read()
+        _swc68 = io.open(os.path.join(BASE, 'py32', 'sp_wavelength_cal.py'),
+                         encoding='utf-8').read()
+        _sf68 = io.open(os.path.join(BASE, 'tools', 'filter_sweep_report.py'),
+                        encoding='utf-8').read()
+        check('68f GUI 监测「另存数据/摘要」不再另起主数据名',
+              "'monitor_%s.csv' % time.strftime" not in _sg68
+              and "'monitor_%s_摘要.txt' % time.strftime" not in _sg68)
+        check('68f 控制台监测/暗本底 + 独立标定都走 sp_paths 命名',
+              "'monitor_%s.csv'" not in _sc68
+              and "'darkbase_%s.csv'" not in _sc68
+              and "'wlcal_%s_%.2fnm.csv'" not in _swc68)
+        check('68g 滤光片扫描报表用 parse_name 取戳（新旧格式都认）',
+              'sp_paths.parse_name' in _sf68
+              and r"wlcal_(\d{8})_(\d{6})" not in _sf68)
+    finally:
+        sp_worker.emit = lambda obj: None
+
+    # ★ rc69（现场报告 2026-10-27）：大步长提示 / nrec 实际条数留痕 / 操作日志隔离
+    print('')
+    print('[69] 现场报告补丁：扫描前提示 / nrec 留痕 / 操作日志隔离')
+    import sp_uistate as _us69
+    _w69 = _us69.scan_param_warnings(400, 410, 2.0, 'none', True)
+    check('69a 窄波段 step2 → 提示可能踩不到线心',
+          any(u'步长' in w and u'0.1' in w for w in _w69), repr(_w69))
+    check('69a 宽波段 step1 → 不提示步长',
+          not any(u'步长' in w for w in
+                  _us69.scan_param_warnings(200, 1000, 1.0, 'none', True)))
+    check('69a 已有基线却选不扣 → 提示弱信号被本底淹没',
+          any(u'不扣' in w for w in _w69), repr(_w69))
+    check('69a 扣基线 → 不提示本底',
+          not any(u'不扣' in w for w in
+                  _us69.scan_param_warnings(400, 500, 0.1, 'scan', True)))
+
+    def _scan69(w, **kw):
+        ev = []
+        sp_worker.emit = ev.append
+        d = {'start': 400, 'stop': 402, 'step': 1, 'nrec': 3,
+             'bg_sub': 'none', 'bwth': 14}
+        d.update(kw)
+        w.do_scan(d)
+        dn = [e for e in ev if e.get('t') == 'scan_done']
+        return (dn[0] if dn else {}), ev
+
+    try:
+        _d69, _ = _scan69(make_worker(FakeInstrument(), tmp))
+        _f69 = _d69.get('file') or ''
+        _t69 = (io.open(_f69, encoding='utf-8').read()
+                if _f69 and os.path.exists(_f69) else '')
+        check('69b nrec=3 真采 3 条 → scan_done.nrec_got=[3]',
+              _d69.get('nrec_got') == [3], repr(_d69.get('nrec_got')))
+        check('69b CSV 尾行写 nrec_req=3 nrec_got=3',
+              '# nrec_req=3 nrec_got=3' in _t69,
+              _t69.strip().splitlines()[-2:] if _t69 else '')
+
+        _f69d = FakeInstrument()
+        _f69d.ignore_rscn = True
+        _d69d, _ev69d = _scan69(make_worker(_f69d, tmp))
+        _f69d_path = _d69d.get('file') or ''
+        _t69d = (io.open(_f69d_path, encoding='utf-8').read()
+                 if _f69d_path and os.path.exists(_f69d_path) else '')
+        check('69c 仪器只收 1 条 → scan_done.nrec_got=[1]（不冒充 3 条）',
+              _d69d.get('nrec_got') == [1], repr(_d69d.get('nrec_got')))
+        check('69c CSV 尾行写明 nrec_req=3 nrec_got=1',
+              '# nrec_req=3 nrec_got=1' in _t69d,
+              _t69d.strip().splitlines()[-2:] if _t69d else '')
+        check('69c 退化时仍报 issue（不静默）',
+              any(u'没采到' in e.get('msg', '') for e in _ev69d
+                  if e.get('t') == 'issue'), '')
+
+        # 操作日志：路径必须按 BASE 现算 —— 自测/演练换 BASE 时不能写真实日志
+        _l69a = tempfile.mkdtemp(prefix='log69a_')
+        _l69b = tempfile.mkdtemp(prefix='log69b_')
+        _b69 = sp_worker.BASE
+        try:
+            sp_worker.BASE = _l69a
+            _real_log_to_file(u'隔离测试A')
+            sp_worker.BASE = _l69b
+            _real_log_to_file(u'隔离测试B')
+        finally:
+            sp_worker.BASE = _b69
+        _pa69 = os.path.join(_l69a, '操作日志.md')
+        _pb69 = os.path.join(_l69b, '操作日志.md')
+        _ta69 = io.open(_pa69, encoding='utf-8').read() if os.path.exists(_pa69) else ''
+        _tb69 = io.open(_pb69, encoding='utf-8').read() if os.path.exists(_pb69) else ''
+        check('69d 操作日志按 BASE 现算（A/B 各落各的，不串）',
+              u'隔离测试A' in _ta69 and u'隔离测试B' in _tb69
+              and u'隔离测试B' not in _ta69, repr((_ta69, _tb69)))
+
+        _sg69 = io.open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+        check('69e 扫描预览接入 scan_param_warnings（提示不阻断）',
+              'scan_param_warnings(' in _sg69 and u'开始扫描吗？' in _sg69)
+
+        # ★ rc69 真机探针：长 nrec 单点内终止曾被"等待 SCAN?"拖住 4.4 s。
+        #   现在 _wait_records 每轮先看终止；命中立即返回 None。
+        _w69f = make_worker(FakeInstrument(), tmp)
+        _w69f.terminate_seq += 1          # term0 = 旧值，当前已终止
+        _r69f = _w69f._wait_records(100, term0=_w69f.terminate_seq - 1)
+        check('69f _wait_records 命中终止立即返回 None（不再等满超时窗）',
+              _r69f is None)
+        _sw69 = io.open(os.path.join(BASE, 'py32', 'sp_worker.py'),
+                        encoding='utf-8').read()
+        check('69f read_records 把 term0 传进 _wait_records',
+              '_wait_records(k + 1, term0=term0)' in _sw69
+              and '_wait_records(k + 1, extra=EXT_TRIG_WAIT_S,\n'
+                  '                                                term0=term0)' in _sw69)
+        check('69f 终止时不把当前点计入 fail（scan/discscan/darkscan/tscan 四处）',
+              _sw69.count('if self.terminated(term0):') >= 4)
     finally:
         sp_worker.emit = lambda obj: None
 

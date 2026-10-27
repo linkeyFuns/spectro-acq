@@ -469,10 +469,11 @@ def main():
     print('=' * 66)
 
     os.makedirs(OUTDIR, exist_ok=True)
-    # ★ 2026-10-20：秒级时间戳 + unique_path。以前是分钟级 + open('w')：
-    #   同一 center 一分钟内重跑一次，**静默覆盖**上一份标定原始数据。
+    # ★ rc68：命名走 sp_paths（wlcal_wl<中心>nm_step<步长>nm_<戳>），
+    #   与后端 do_wlcal 同一份实现；老格式 wlcal_<戳>_<中心>nm 由 parse_name 容错。
     csv_path = sp_paths.unique_path(os.path.join(
-        OUTDIR, 'wlcal_%s_%.2fnm.csv' % (sp_paths.stamp(), args.center)))
+        OUTDIR, sp_paths.wlcal_name(args.center, args.step,
+                                    st=sp_paths.stamp()) + '.csv'))
     _o = io.StringIO()
     _o.write('# Hg 波长标定  nominal_nm=%.4f  span=%.2f  step=%.3f  '
              'slit_um=10  grating=1  bwth=%d  bg_wl=%.2f  bg_cps=%.0f\n'

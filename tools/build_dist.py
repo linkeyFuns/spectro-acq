@@ -703,7 +703,10 @@ py32\\python.exe tools\\check_dist_drift.py
 | `spectrum_*.csv` | 波长扫描谱 |
 | `spectrum_*_bins.csv` | **1024 个时间切片的全 bin 矩阵**（勾了「存全 bin」才有） |
 | `timescan_*.csv` | 单波长时间序列 |
+| `monitor_*.csv` | 光路监测 |
 | `wlcal_*.csv` / `darkbase_*.csv` | 波长标定 / 暗本底 |
+| `darkscan_*.csv` | 逐波长暗本底归档 |
+| `discscan_*.csv` | 鉴别器阈值扫描 |
 
 每个 CSV **头部都带完整元数据**（当时的波长、狭缝、光栅、高压、门宽、累加次数…），
 单看文件就能追溯当时怎么设的。
@@ -1117,8 +1120,11 @@ def main(argv=None):
         f.write(u'所有测量数据落在这一层：\n'
                 u'  spectrum_*.csv   波长扫描谱\n'
                 u'  timescan_*.csv   单波长时间序列\n'
+                u'  monitor_*.csv    光路监测\n'
                 u'  wlcal_*.csv      波长标定\n'
                 u'  darkbase_*.csv   暗本底\n'
+                u'  darkscan_*.csv   逐波长暗本底归档\n'
+                u'  discscan_*.csv   鉴别器阈值扫描\n'
                 u'程序会自动建这个目录；这里的 _说明.txt 只是为了方便拷包时目录不丢。\n')
     print('  + 现场验证_SR430快照\\')
 

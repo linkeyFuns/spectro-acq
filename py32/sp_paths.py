@@ -122,8 +122,11 @@ import re as _re
 #: 任务类型白名单（全单词、小写、不缩写）
 #: ★ 2026-10-23 加 'hgcheck'（汞灯特征峰快检）——新任务类型一律在此登记，
 #:   否则 _PARSE_RE 认不出、is_derived/parse_name 对它的产物一律按"不是规范名"处理。
+#: ★ 2026-10-27（rc68）加 'discscan'（鉴别器阈值扫描）—— 此前它写裸
+#:   `discscan_<戳>.csv`，parse_name 认不出，导出/续扫那套按规范名找数据的
+#:   逻辑会把它当"非本程序文件"。
 KINDS = ('spectrum', 'timescan', 'monitor', 'darkbase', 'darkscan', 'wlcal',
-         'hgcheck')
+         'hgcheck', 'discscan')
 
 #: 派生件后缀白名单（新增一律登记，禁自造；glob 排除也用它）
 #: ★ 2026-10-23 加 `_报告`：汞灯快检的测试报告（快检的主数据是 .csv，
@@ -193,6 +196,67 @@ def spectrum_name(start, stop, step, gr=None, bwth=None, nrec=None,
     return _join('spectrum', params, _cond(gr, bwth, nrec, trig), st, note)
 
 
+def spectrum_target(dir_, start, stop, step, gr=None, bwth=None, nrec=None,
+                    trig=None, note=None, st=None):
+    """波长扫描目标路径 —— **后端落盘与界面预览共用同一份命名实现**。
+
+    ★ rc67：以前"拼名 + unique_path"只写在 sp_worker.do_scan 里。界面要做
+      "扫描前预览文件名"就只能自己再抄一遍 —— 两边一旦漂移，预览的名字与
+      真正落盘的名字对不上，比不预览更糟。现在只有这一份实现：只要参数
+      相同（含 st 戳），谁调都得到同一个路径。
+
+    返回绝对路径；同名已存在时按 `unique_path` 自动加 `_2`（绝不覆盖已有数据），
+    所以预览里看到的就是真正会写的那个名字。
+    """
+    fname = spectrum_name(start, stop, step, gr=gr, bwth=bwth, nrec=nrec,
+                          trig=trig, note=note, st=st) + '.csv'
+    return unique_path(os.path.join(dir_, fname))
+
+
+#: 中途没扫完时写进文件名状态段的白名单（`state` 段，见 parse_name）
+STATES = ('aborted', 'terminated', 'incomplete', 'fail')
+
+
+def with_state(path, state):
+    """在 `<戳>` 之前插入一个状态段（aborted / terminated / incomplete / fail5）。
+
+    ★ rc67：中途没扫完的数据也要保存，并让人一眼从文件名看出原因。
+      状态段放在**戳之前**（参数段尾部），不放名字最后 —— 放最后就落到
+      "备注"位了：已有备注时会出现两段自由文本，parse_name 直接解析失败，
+      导出/续扫那些按规范名找主数据的地方就会当它不存在。
+
+    `state` 为空 → 原样返回；命名不像本程序的规范名 → 也原样返回（不硬改）。
+    """
+    if not state:
+        return path
+    d, base = os.path.split(str(path))
+    root, ext = os.path.splitext(base)
+    # 戳可能**不在最后**（后面还有备注 / _bins 部件）⇒ 找"戳 + 分隔符"，
+    # 不能锚在末尾。
+    m = _re.search(r'_(?P<stamp>\d{14}|\d{8}_\d{6})(?=_|$)', root)
+    if not m:
+        return str(path)
+    new = '%s_%s_%s%s' % (root[:m.start()], str(state), root[m.start() + 1:], ext)
+    return os.path.join(d, new) if d else new
+
+
+def clean_state(path):
+    """去掉文件名里的状态段 —— 续扫把这套数据补完了，就不再是"不完整"。
+
+    ★ rc67：从一份 `_aborted` 文件续扫并且**跑完了全部点**时用。
+      名字必须与事实一致：已经补全的数据还挂着"中断"标记，下次找数据的人
+      会把它当成残缺件排除掉。
+    命名不像本程序的规范名 → 原样返回（不动别人的文件）。
+    """
+    d, base = os.path.split(str(path))
+    root, ext = os.path.splitext(base)
+    new = _re.sub(r'_(?:aborted|terminated|incomplete|fail\d+)(?:-\d+)?'
+                  r'(?=_\d{14}(?:_|$)|_\d{8}_\d{6}(?:_|$))', '', root, count=1)
+    if new == root:
+        return str(path)
+    return os.path.join(d, new + ext) if d else new + ext
+
+
 def timescan_name(wl, n=0, dur=0.0, gr=None, bwth=None, nrec=None,
                   trig=None, note=None, st=None):
     """时间扫描：timescan_wl546nm_n500_<戳>（仅限时则写 dur60s）"""
@@ -230,6 +294,20 @@ def darkscan_name(start, stop, step, bwth=None, note=None, st=None):
     """暗本底扫描：darkscan_200-800nm_step10nm_<戳>"""
     params = ['%s-%snm' % (_num(start), _num(stop)), 'step%snm' % _num(step)]
     return _join('darkscan', params, _cond(None, bwth, None, None), st, note)
+
+
+def discscan_name(start, stop, step, nrec=None, note=None, st=None):
+    """鉴别器阈值扫描：discscan_dclv-0.002to-0.05V_step0.002V_nrec3_<戳>
+
+    ★ 2026-10-27（rc68）：DCLV 是**带正负号的电压**，起止仍用 `-` 会与负号
+      连成 `-0.002--0.05`，人和解析器都难切。这里用 `to` 作起止分隔符：
+      `dclv<起>to<止>V`。步长段用 `V` 单位，`parse_name` 按单位落到
+      `dclv_start/dclv_stop/dclv_step`，不会和波长扫描的 nm 字段混用。
+      nrec 是阈值扫描的信噪比口径（每点累加几条），>1 时才写。
+    """
+    params = ['dclv%sto%sV' % (_num(start), _num(stop)),
+              'step%sV' % _num(step)]
+    return _join('discscan', params, _cond(None, None, nrec, None), st, note)
 
 
 def wlcal_name(center, step, note=None, st=None):
@@ -328,6 +406,14 @@ _SEG_RES = {
     'bwth':  _re.compile(r'^bwth(\d{1,2})$'),
     'nrec':  _re.compile(r'^nrec(\d+)$'),
     'trig':  _re.compile(r'^trig([AB])$'),
+    # ★ rc68：鉴别器阈值扫描的 DCLV 起止（`to` 分隔，兼容负电压）与步长。
+    #   字段单独命名（dclv_*），不与波长扫描的 nm 起止/步长混用。
+    'dclv':  _re.compile(r'^dclv(-?\d+(?:\.\d+)?)to(-?\d+(?:\.\d+)?)V$'),
+    'vstep': _re.compile(r'^step(\d+(?:\.\d+)?)V$'),
+    # ★ rc67：状态段 —— 中途没扫完的数据在文件名里直接标原因（见 with_state）。
+    #   `-N` 是撞名时的区分号（同一秒里同参数的另一份数据），解析时只认前面的词，
+    #   所以名字仍然可解析（加在名字最后会变成"备注 + 多余段"，就解不出来了）。
+    'state': _re.compile(r'^(aborted|terminated|incomplete|fail(\d+))(?:-\d+)?$'),
 }
 
 
@@ -335,7 +421,8 @@ def parse_name(filename):
     """数据文件名 → dict；无法识别返回 None（调用方按"不是规范名"处理）。
 
     返回 {'kind','start','stop','step','wl','n','dur','grating','bwth',
-          'nrec','trig','stamp','note','part','ext'}，缺项的字段为 None。
+          'nrec','trig','state','dclv_start','dclv_stop','dclv_step',
+          'stamp','note','part','ext'}，缺项的字段为 None。
 
     · 新格式按段序 + key 定式解析；
     · 老格式容错：`spectrum_20261021_230802_gui230750.csv` → kind/stamp 照解、
@@ -353,7 +440,8 @@ def parse_name(filename):
            'ext': m.group('ext'),
            'start': None, 'stop': None, 'step': None, 'wl': None,
            'n': None, 'dur': None, 'grating': None, 'bwth': None,
-           'nrec': None, 'trig': None}
+           'nrec': None, 'trig': None, 'state': None,
+           'dclv_start': None, 'dclv_stop': None, 'dclv_step': None}
     for seg in (m.group('params') or '').split('_'):
         if not seg:
             continue
@@ -379,6 +467,13 @@ def parse_name(filename):
                 out['nrec'] = int(sm.group(1))
             elif key == 'trig':
                 out['trig'] = sm.group(1)
+            elif key == 'dclv':
+                out['dclv_start'] = float(sm.group(1))
+                out['dclv_stop'] = float(sm.group(2))
+            elif key == 'vstep':
+                out['dclv_step'] = float(sm.group(1))
+            elif key == 'state':
+                out['state'] = sm.group(1)
             break
     return out
 

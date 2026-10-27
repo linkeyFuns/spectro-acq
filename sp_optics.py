@@ -75,6 +75,144 @@ def hv_workpoint_state(hv):
     return 'off_point', '高压 %.0f V 偏离工作点 −1000 V —— 计数率与其他次不可比' % v
 
 
+# ============================================================
+#  AUX 只读诊断（★ 2026-10-26 方案 E）
+#
+#  AUX1 已接 TRIGGER（模式 B 的回环触发源；模式 A 必须停在 0 V），
+#  AUX2 已接 PMT Remote In。两路都不能当通用辅助 IO 自由改。
+#  这里只根据"已经读回的值 + 当前模式"判断是否接错/残留，**不写任何寄存器**。
+# ============================================================
+AUX1_REST = 0.0          # 静止值
+AUX1_GATE_ON = 5.0       # 采集开门
+AUX1_GATE_OFF = -5.0     # 采集关门
+AUX1_TOL_V = 0.05        # 判"停在 0 V"的容差
+AUX_GATE_TOL_V = 0.2     # 判"停在 ±5 V 门控电平"的容差
+
+
+def _aux_num(v):
+    try:
+        f = float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _aux_row(key, val, actual, expected, level, short, detail):
+    return {'key': key, 'name': key, 'actual': val, 'actual_text': actual,
+            'expected': expected, 'level': level, 'short': short,
+            'detail': detail}
+
+
+def aux_diagnose(trig_mode, hv_mode, aux1, aux2, registered=None,
+                 acquiring=False):
+    """AUX1/AUX2 只读诊断 → dict(level, rows, trig_mode, hv_mode)。
+
+    level ∈ 'ok' | 'unknown' | 'warn' | 'bad'。
+    rows 每项：key / actual / actual_text / expected / level / short / detail。
+
+    ★ 纯函数：不读仪器、不写寄存器。
+    """
+    t = (trig_mode or '').strip().upper()
+    if t not in _TRIG_KEYS:
+        t = TRIG_DEFAULT
+    h = (hv_mode or '').strip().lower()
+    if h not in _HV_KEYS:
+        h = HV_DEFAULT
+    a1 = _aux_num(aux1)
+    a2 = _aux_num(aux2)
+    rows = []
+
+    exp1 = ('0.000 V（静止）' if t == 'A'
+            else '0 V 静止；采集时 ±5 V')
+    if a1 is None:
+        rows.append(_aux_row('AUX1', None, '—（未读到）', exp1, 'unknown',
+                             'AUX1 读数不可用',
+                             'GPIB 没有返回 AUX1? —— 先确认 SR430 连接与地址。'))
+    elif abs(a1 - AUX1_REST) <= AUX1_TOL_V:
+        rows.append(_aux_row('AUX1', a1, '%.3f V' % a1, exp1, 'ok',
+                             '静止位 0 V',
+                             'AUX1 停在 0 V，不会与外部 TTL 抢线。'))
+    elif t == 'A':
+        rows.append(_aux_row('AUX1', a1, '%.3f V' % a1, exp1, 'bad',
+                             '模式 A 下必须为 0 V',
+                             '模式 A 用外部 TTL 触发；AUX1 有输出会与外部触发源'
+                             '抢同一条 TRIGGER 线。'))
+    else:
+        at_gate = min(abs(a1 - AUX1_GATE_ON),
+                      abs(a1 - AUX1_GATE_OFF)) <= AUX_GATE_TOL_V
+        if at_gate and acquiring:
+            rows.append(_aux_row('AUX1', a1, '%.3f V' % a1, exp1, 'ok',
+                                 '采集中：门控电平',
+                                 '任务进行中，AUX1 正在输出门控脉冲（+5 / −5 V），'
+                                 '属正常。'))
+        elif at_gate:
+            rows.append(_aux_row('AUX1', a1, '%.3f V' % a1, exp1, 'warn',
+                                 '停在 ±5 V 门控电平',
+                                 '没有任务时 AUX1 应回 0 V；停在 ±5 V 说明上一次'
+                                 '采集可能未收尾，再跑一次单次读数可复位。'))
+        else:
+            rows.append(_aux_row('AUX1', a1, '%.3f V' % a1, exp1, 'bad',
+                                 'AUX1 电平异常',
+                                 '既不是 0 V 也不是 ±5 V；检查是否有外部设备'
+                                 '并接在 AUX1 / TRIGGER 线上。'))
+
+    if h == 'local':
+        exp2 = '0 V（Local 不参与高压）'
+        try:
+            _reg = float(registered) if registered not in (None, '') else None
+        except (TypeError, ValueError):
+            _reg = None
+        if _reg is not None and not math.isfinite(_reg):
+            _reg = None
+        _reg_txt = ('实际高压按登记值 %.0f V' % _reg if _reg
+                    else '尚未登记实际高压')
+        if a2 is None:
+            rows.append(_aux_row('AUX2', None, '—（未读到）', exp2, 'ok',
+                                 '读数不可用（不影响 Local）',
+                                 'Local 用面板电位器；AUX2 读数不参与高压判定，'
+                                 + _reg_txt + '。'))
+        elif abs(a2) <= 0.01:
+            rows.append(_aux_row('AUX2', a2, '%.3f V' % a2, exp2, 'ok',
+                                 '0 V（Local 下无作用）',
+                                 'AUX2 停在 0 V；当前高压由面板电位器决定，'
+                                 + _reg_txt + '。'))
+        else:
+            _est = -abs(a2) * HV_SCALE
+            rows.append(_aux_row('AUX2', a2, '%.3f V' % a2, exp2, 'warn',
+                                 'Local 下有残留电平',
+                                 '当前 Local 不受影响；但切回 Remote 会立刻按'
+                                 ' %.3f V 加压（≈ −%.0f V），切换前先归零。'
+                                 % (a2, abs(_est))))
+    else:
+        exp2 = '−%.3f V ≈ −1000 V' % (abs(HV_WORK_V) / HV_SCALE)
+        if a2 is None:
+            rows.append(_aux_row('AUX2', None, '—（未读到）', exp2, 'bad',
+                                 'AUX2 读不到 ⇒ 高压未知',
+                                 'Remote 下高压只能由 AUX2 换算；读不到不能当作'
+                                 ' 0 V，先查 GPIB。'))
+        elif abs(a2) > AUX2_MAX_V + 1e-9:
+            rows.append(_aux_row('AUX2', a2, '%.3f V' % a2, exp2, 'bad',
+                                 'AUX2 超过安全上限',
+                                 '%.3f V 超过 ±%.2f V（PMT 1250 V 上限），'
+                                 '必须立即降回。' % (a2, AUX2_MAX_V)))
+        else:
+            hv = -abs(a2) * HV_SCALE
+            st, txt = hv_workpoint_state(hv)
+            _lv = 'ok' if st == 'ok' else 'warn'
+            _short = {'ok': '在工作点', 'off': '高压未开',
+                      'low': '未达工作点',
+                      'off_point': '偏离工作点'}.get(st, st)
+            rows.append(_aux_row('AUX2', a2,
+                                 '%.3f V → %.0f V' % (a2, hv), exp2, _lv,
+                                 _short, txt))
+
+    _rank = {'ok': 0, 'unknown': 1, 'warn': 2, 'bad': 3}
+    _worst = max(rows, key=lambda r: _rank.get(r['level'], 1))['level']
+    return {'level': _worst, 'rows': rows,
+            'trig_mode': t, 'hv_mode': h,
+            'aux1': a1, 'aux2': a2}
+
+
 def hv_effective(hv_mode, aux2, registered):
     """按增压方式给出生效高压 → (V 或 None, 来源)。
 

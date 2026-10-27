@@ -371,6 +371,20 @@ def client_thread(hub, conn):
             #    apply_control 只是改 Worker 上的计数器/布尔位，必须立刻做。
             if sw.apply_control(hub.w, cmd):
                 continue
+            # ★★ rc66（修②）：auxstat 必须**就地**执行，不能进命令队列。
+            #   它是纯只读诊断（不写任何寄存器），代价只有 5 条查询；
+            #   排队的话，扫描几十分钟里问它，答复要等到任务结束 ——
+            #   那时界面拿到的是几十分钟前的旧值，却显示"一切正常"，
+            #   "快照可能滞后"的标记也就永远不亮。
+            #   执行期间只短暂抢 io_lock（AUX_STAT_WAIT_S），抢不到就用
+            #   缓存值 + busy=True 答复，不会把长任务堵住。
+            if cmd == 'auxstat':
+                try:
+                    sw.dispatch(hub.w, cmd)
+                except Exception as e:
+                    hub.emit({'t': 'issue', 'msg': 'auxstat 执行异常：%r' % (e,)})
+                hub.emit({'t': 'cmd_end', 'cmd': cmd})
+                continue
             hub.push(cmd)
     except Exception as e:
         # ★ 2026-10-08：原来整段静默 —— 客户端"莫名掉线"时没有任何线索可查。

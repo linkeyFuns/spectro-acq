@@ -54,6 +54,12 @@ def main():
     check('darkscan',
           P.darkscan_name(200, 800, 10, bwth=14, st=st),
           'darkscan_200-800nm_step10nm_bwth14_%s' % st)
+    check('discscan 负电压起止',
+          P.discscan_name(-0.002, -0.05, 0.002, nrec=3, st=st),
+          'discscan_dclv-0.002to-0.05V_step0.002V_nrec3_%s' % st)
+    check('discscan nrec=1 不写',
+          P.discscan_name(-0.002, -0.05, 0.002, nrec=1, st=st),
+          'discscan_dclv-0.002to-0.05V_step0.002V_%s' % st)
     check('wlcal',
           P.wlcal_name(253.65, 0.1, st=st), 'wlcal_wl253.65nm_step0.1nm_%s' % st)
 
@@ -66,6 +72,7 @@ def main():
         ('monitor', P.monitor_name(546.1, st=st)),
         ('darkbase', P.darkbase_name(546.1, n=30, st=st)),
         ('darkscan', P.darkscan_name(200, 800, 10, bwth=14, st=st)),
+        ('discscan', P.discscan_name(-0.002, -0.05, 0.002, nrec=3, st=st)),
         ('wlcal', P.wlcal_name(253.65, 0.1, st=st)),
     ]
     for kind, name in cases:
@@ -89,6 +96,13 @@ def main():
     check('rt gr=2 解析为 int', d2['grating'], 2)
     check('rt 无备注 note=None', d2['note'], None)
     check('rt nrec=1 不写', d2['nrec'], None)
+    d3 = P.parse_name(P.discscan_name(-0.002, -0.05, 0.002, nrec=3,
+                                      st=st) + '.csv')
+    check('rt discscan 电压字段',
+          (d3['dclv_start'], d3['dclv_stop'], d3['dclv_step'], d3['nrec']),
+          (-0.002, -0.05, 0.002, 3))
+    check('rt discscan 不占用波长字段',
+          (d3['start'], d3['stop'], d3['step']), (None, None, None))
 
     # ---- 3. 老格式容错 ----
     d = P.parse_name('spectrum_20261021_230802_gui230750.csv')

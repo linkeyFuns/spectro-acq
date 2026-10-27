@@ -90,6 +90,7 @@ li{margin:5px 0;}
 <li><a href="#sr430-aux">七之三、SR430 配置面板与 AUX 输出（改错会出事故）</a></li>
 <li><a href="#b-rc61">七之三b、鉴别器阈值扫描：找计数平台（★ rc61）</a></li>
 <li><a href="#csr430-rc6364">七之三c、SR430 前面板显示同步画面（★ rc63/64）</a></li>
+<li><a href="#daux-rc65">七之三d、AUX 只读诊断：先看接线对不对（★ rc65）</a></li>
 <li><a href="#_30">七之四、单波长时间扫描：看光强随时间怎么变（稳定性 / 漂移）</a></li>
 <li><a href="#_36">八、数据管理</a></li>
 <li><a href="#_37">九、故障速查</a></li>
@@ -1672,7 +1673,8 @@ py32\python.exe -u py32\sp_client.py --timeout 1800 \
   ⇒ 因此<strong>跑第二遍会覆盖第一遍</strong>。这是有意为之，它表示"当前条件下该扣的那张表"。
   但<strong>排查时常常要连跑好几遍</strong>（换高压 / 换狭缝 / 换参数），这时传 <code>tag=</code>：
   除正式件外，还会在 <code>现场验证_SR430快照\</code> 另存一份
-  <code>darkscan_&lt;tag&gt;_&lt;时间戳&gt;.csv</code>，<strong>不会被后面的覆盖</strong>（2026-10-08 加）。</li>
+  <code>darkscan_&lt;起&gt;-&lt;止&gt;nm_step&lt;步长&gt;nm_bwth&lt;档&gt;_&lt;时间戳&gt;.csv</code>（<code>tag</code> 写进文件内
+  <code># tag=</code> 行，不拼进文件名），<strong>不会被后面的覆盖</strong>（2026-10-08 加）。</li>
 <li>★★ <strong>基线必须与本次测量"同条件"</strong>（2026-10-08 起程序自动核对）：
   程序会把<strong>基线里记下的条件</strong>与<strong>当前实际条件</strong>逐项比对 ——
   <strong>高压</strong>（PMT 增益随它变）、<strong>光路</strong>（光栅位 / 入缝 / 滤光片位 / 出口摆镜）、
@@ -1733,6 +1735,10 @@ py32\python.exe -u py32\sp_client.py --timeout 1800 \
 <blockquote>
 <p><strong>要信噪比请加 <code>nrec</code>，不要拉 BWTH。</strong> 单次窗口拉长对泊松噪声只有 1/√t 的收益，
 而 nrec 是 1/√n 且不占仪器准备时间 —— nrec=3 比把窗口拉长 3 倍更快。</p>
+<p>★ <strong>rc69：nrec 实际条数留痕。</strong> 每次扫描的 CSV 尾行会写
+<code># nrec_req=&lt;请求&gt; nrec_got=&lt;实际&gt;</code>。若 SR430 不接受 RSCN&gt;1，程序按 1 条采并报
+issue，尾行写 <code>nrec_got=1</code>，摘要也会点名"实际每点 1 条" —— 不会再让
+<code>nrec=8</code> 的文件头看着像真累加了 8 条。</p>
 <p>⚠️ <strong>更正史</strong>：本节曾长期写"每点 6.7 s / 粗扫 33 分钟"（2026-09-26 提速前的数字，
 用 ASCII 逐 bin 读数，光读数就 2.52 s/点）；提速后实测 2.48 s/点（301 点 12.4 分钟）；
 2026-10-07 又因自动选档封顶，把弱光场景的 7.5 s/点拉回 2.4 s/点。<strong>以本版为准</strong>。</p>
@@ -2047,9 +2053,10 @@ py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.002,stop=-0.050,ste
 <ul>
 <li>程序逐点改 <code>DCLV</code>、采计数，<strong>结束后自动恢复扫描前的 DCLV</strong>；
   中途中止/终止也会在 <code>finally</code> 里恢复。</li>
-<li>结果写到 <code>现场验证_SR430快照\discscan_&lt;时间戳&gt;.csv</code>，列：
+<li>结果写到 <code>现场验证_SR430快照\discscan_dclv&lt;起&gt;to&lt;止&gt;V_step&lt;步长&gt;V_&lt;时间戳&gt;.csv</code>
+  （如 <code>discscan_dclv-0.002to-0.05V_step0.002V_nrec3_20261027093000.csv</code>），列：
   <code>dclv_v,cps,total_counts,records,elapsed_s</code>；文件头带当前波长/高压/光栅/
-  BWTH/触发等条件。</li>
+  BWTH/触发等条件。中止/终止时数据保留，文件名在戳前标 <code>_aborted</code>/<code>_terminated</code>。</li>
 <li>界面上只给摘要（cps 范围、文件路径），<strong>不会自动改设置</strong>：请打开 CSV，
   看 cps 随 DCLV 变化的曲线，选一个“已经进入平台、再往负走 cps 不再明显下降”
   的阈值；不要只挑 cps 最低的点（那可能只是没进光/没触发）。</li>
@@ -2084,6 +2091,39 @@ py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.002,stop=-0.050,ste
 <p><code>CURS</code> 只是“光标开/关”，<strong>不是</strong>光标位置；<code>CURW</code> 是光标当前所在 bin
 （只读）。所以同步后光标仍停在面板原来的位置，程序不会替你移动它。</p>
 </blockquote>
+<h3 id="daux-rc65">七之三d、AUX 只读诊断：先看接线对不对（★ rc65）</h3>
+<p>AUX1 和 AUX2 的用途是<strong>接线定死的</strong>：AUX1 接了 TRIGGER（模式 B 的回环触发源），
+AUX2 接了 PMT 的 Remote In。现场最常见的问题是“上次采集没回 0 V”“模式 A 下
+AUX1 还有输出”“Local 下 AUX2 留着残留电平”，光看画面上的数字不容易发现。</p>
+<p><strong>入口</strong>：<code>SR430 配置</code> 页 → AUX 区 → <strong>「AUX 诊断…」</strong>。
+画面<strong>只读</strong>：打开它、点「刷新（只读）」都不会写 AUX1/AUX2，也不会改接线。</p>
+<p>画面分两行：</p>
+<table>
+<thead>
+<tr>
+<th>项</th>
+<th>正常应为</th>
+<th>判异常的情形</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>AUX1</strong></td>
+<td>静止 <strong>0 V</strong>；采集时短暂 +5 / −5 V</td>
+<td>模式 A 下不是 0 V（会与外部 TTL 抢 TRIGGER 线）；模式 B 空闲却停在 ±5 V（上次采集可能未收尾）；既不是 0 也不是 ±5 V（检查是否并接了别的设备）</td>
+</tr>
+<tr>
+<td><strong>AUX2</strong></td>
+<td>Remote：<strong>−7.241 V ≈ −1000 V</strong>；Local：<strong>0 V</strong>（不参与高压）</td>
+<td>Remote 下 0 V（高压未开，PMT 无增益）、读不到（高压未知，<strong>不能当作 0 V</strong>）、超过 ±9.05 V（超过 PMT 1250 V 上限）；Local 下有残留电平（切回 Remote 会立刻按该值加压，切换前先归零）</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>异常时，SR430 页 AUX1 那一行会<strong>直接红字写短因</strong>，不打开诊断画面也能看到。</li>
+<li>长任务进行中会标注“快照可能滞后”；「刷新」在仪器忙时不会排队，等任务结束再点。</li>
+<li>等价命令行：<code>auxstat</code>（只读，不写任何寄存器）。</li>
+</ul>
 <h3 id="_30">七之四、单波长时间扫描：看光强<strong>随时间</strong>怎么变（稳定性 / 漂移）</h3>
 <p><strong>和波长扫描（§七之一）不是一回事</strong>，别混：</p>
 <table>
@@ -2353,15 +2393,71 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <td><code>wl中心nm_step步长nm</code></td>
 <td><code>wlcal_wl253.65nm_step0.1nm_20261022093000.csv</code></td>
 </tr>
+<tr>
+<td>hgcheck（汞灯特征峰快检）</td>
+<td><code>n线数_step步长nm</code></td>
+<td><code>hgcheck_n4_step0.05nm_grAuto_bwth14_20261023103000.csv</code></td>
+</tr>
+<tr>
+<td>discscan（鉴别器阈值扫描）</td>
+<td><code>dclv起始to终止V_step步长V</code></td>
+<td><code>discscan_dclv-0.002to-0.05V_step0.002V_nrec3_20261027093000.csv</code></td>
+</tr>
 </tbody>
 </table>
 <p>条件段只写非默认值（<code>gr1</code>/<code>gr2</code>/<code>grAuto</code>、<code>bwth14</code>、<code>nrec3</code>、<code>trigA</code>）；
 完整实验条件（高压、狭缝、滤光片、暗本底模式等）以 <strong>CSV 文件头为唯一权威</strong>。
 2026-10-22 之前落的盘是老格式（<code>spectrum_20261021_230802_gui230750.csv</code>），
 <strong>不改名</strong>，新旧名字程序都能认。</p>
+<p>鉴别器阈值扫描的起止是<strong>带正负号的电压</strong>，所以用 <code>to</code> 而不是 <code>-</code> 分隔
+（<code>dclv-0.002to-0.05V</code>），否则 <code>-0.002--0.05</code> 人和程序都难切。</p>
+<p><strong>状态段</strong>（中断/异常专用，★ rc67/rc68）：扫描没跑完时，文件名会在 <code>&lt;戳&gt;</code> 前
+多一段，不打开文件就知道为什么短：</p>
+<table>
+<thead>
+<tr>
+<th>状态段</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>_aborted</code></td>
+<td>点了「中止」（当前点采完就停；已采点保留，可用续扫接上）</td>
+</tr>
+<tr>
+<td><code>_terminated</code></td>
+<td>点了「终止」（当前点作废）</td>
+</tr>
+<tr>
+<td><code>_incomplete</code></td>
+<td>其他原因提前停（例如连续读数失败自动熔断）</td>
+</tr>
+<tr>
+<td><code>_failN</code></td>
+<td>全部点都跑到了，但有 N 个点失败</td>
+</tr>
+</tbody>
+</table>
+<p>完整跑完的扫描<strong>没有</strong>状态段。数据一直逐点落盘，中途停了也不丢；从一份
+<code>_aborted</code> 文件续扫并把点补全后，程序会去掉状态段（名字与事实一致）。
+时间扫描同理：<strong>中止/终止时哪怕不足 3 点也会保留</strong>（以前会删掉文件）；
+只有"正常跑完却不足 3 点"才按老规矩丢弃。鉴别器阈值扫描（discscan）
+同样在这三种情况下标状态段，数据保留、原因可见。</p>
 <p><strong>备注段</strong>（可选）：扫描页参数区末尾的「备注」框，≤20 字符，只允许字母/数字/中文/
 点/连字符（多词用连字符，如 <code>样品A-第3次</code>）。它替代原来那串没有信息量的
 界面启动时刻，写实验语义用。填错会在点「开始扫描」时被拦下并说明原因。</p>
+<p><strong>扫描前预览文件名</strong>（★ rc67）：点「开始扫描」会先弹确认框，列出<strong>将要写出的
+文件名</strong>（含目录）与本次参数（波段/步长/点数、nrec、BWTH、光栅策略、暗本底、
+触发方式）。名字由与后端同一份命名代码生成 —— 看到的就是真正会写的那个
+（同一秒撞名时也含 <code>_2</code>）；点「取消」则一个命令都不发。</p>
+<blockquote>
+<p>⚠ BWTH 选「自动」时，名字里的 <code>bwth</code> 段由<strong>实测光强</strong>决定，确认框会注明
+"以实测选档为准"，实际文件名可能与预览里的档位数字不同。</p>
+<p>⚠ <strong>rc69</strong>：预览还会点名两类"看着像没光"的参数 ——
+窄波段找线却用 <code>step &gt; 0.1 nm</code>（谱线可能落在采样点之间，量到的是斜坡）；
+已有暗本底基线却选「不扣」（弱信号会被本底淹没）。<strong>只提示，不拦</strong>。</p>
+</blockquote>
 <p><strong>夜里扫完（界面关着）</strong>：扫描结束时会顺手写一份 <code>&lt;前缀&gt;_done.json</code> 完成
 凭证（点数/峰位/结束波长等）。早上重开界面，「导出全套」会自动找到最近一次
 扫描的数据并重建曲线，补导三件——产物完整性不再依赖界面当晚开着。</p>
@@ -2410,6 +2506,9 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <p><strong>「导出全套」按钮</strong>（「导出数据」阶段）：先在页内选数据类型，再一次点击写齐
 上面中间三件——不弹对话框、不挑目录，直接落在主数据旁边。某件失败只记日志，
 已写出的保留，再点一次补（不会覆盖）。</p>
+<p>★ <strong>同一套数据不会重复保存</strong>（★ rc67）：再点一次「导出全套」时，<strong>内容没变的
+那件直接跳过</strong>（不会生成 <code>_2</code> 副本）；只有内容真的变了（数据重采过、图样式
+改过）才另存 <code>_2</code>。日志会写明"几件新写 / 几件已存在未重复保存"。</p>
 <p><strong>「完成后自动导出」</strong>在「导出数据 → 偏好」区，默认开：正常扫完自动导；
 被中止/终止的扫描不导（数据不完整）。勾选状态存在 <code>gui_prefs.json</code>，重启保留。</p>
 <p>波长扫描 / 时间扫描 / 光路监测都在同一个导出页里选；三件与各自的主记录同

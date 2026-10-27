@@ -88,8 +88,16 @@ def parse_csv(path):
     else:
         snr = None
 
-    m = re.search(r'wlcal_(\d{8})_(\d{6})', os.path.basename(path))
-    stamp = '%s %s' % (m.group(1), m.group(2)) if m else ''
+    # ★ rc68：戳统一走 sp_paths.parse_name（新格式 14 位 / 老格式带下划线都认）。
+    #   以前只认老格式 `wlcal_20261021_153835`，2026-10-22 之后的文件在这张
+    #   表里时间列是空的（数据本身没问题，只是报表少一列可读信息）。
+    _pn = sp_paths.parse_name(os.path.basename(path))
+    _raw = (_pn or {}).get('stamp') or ''
+    if re.match(r'^\d{14}$', _raw):
+        stamp = '%s-%s-%s %s:%s:%s' % (_raw[:4], _raw[4:6], _raw[6:8],
+                                       _raw[8:10], _raw[10:12], _raw[12:])
+    else:
+        stamp = _raw.replace('_', ' ')
     return {
         'file': os.path.basename(path),
         'path': path,

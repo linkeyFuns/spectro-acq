@@ -35,7 +35,7 @@ import sp_peaks  # noqa: E402  谱线峰值指标的唯一实现（纯函数，�
 import sp_log  # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
 DLL_DIR = sp_paths.DLL_DIR        # 三级回退：环境变量 → <根>/dll → 开发工作区旧位置
 SNAP_DIR = sp_paths.SNAP_DIR
-LOG_PATH = sp_paths.LOG_PATH
+LOG_PATH = sp_paths.LOG_PATH      # 兼容外部引用；log_to_file 实际按 BASE 现算（rc69）
 
 HV_SCALE = sp_optics.HV_SCALE      # 与界面共用同一换算（见 sp_optics.py）
 
@@ -254,9 +254,10 @@ PMT_RESP_MAX_NM = sp_optics.PMT_RESP_MAX_NM
 #   ⚠️ 边界：AUX1 是 DC 电平靠 GPIB 命令制造边沿，边沿时刻精度只有 ms 级 ⇒ 只能做
 #      **链路验证**，不能做时间分辨测量（真实寿命测量须由 HiPIMS 触发定义 t=0）。
 #   ⚠️ 别改成 > ±10 V（AUX 输出上限）；TRLV 门限本身只能在 ±2 V 内设。
-AUX1_REST = 0.0        # 静止值：不采集时必须停在这里
-AUX1_GATE_ON = 5.0     # 采集开门（脉冲前沿）
-AUX1_GATE_OFF = -5.0   # 采集关门（脉冲后沿）
+# ★ 2026-10-26：电平常量移到 sp_optics（与界面 AUX 诊断共用一份），这里只做别名
+AUX1_REST = sp_optics.AUX1_REST        # 静止值：不采集时必须停在这里
+AUX1_GATE_ON = sp_optics.AUX1_GATE_ON  # 采集开门（脉冲前沿）
+AUX1_GATE_OFF = sp_optics.AUX1_GATE_OFF  # 采集关门（脉冲后沿）
 # ★ 2026-10-20：模式 A（外部 TTL 触发）每点额外的等待余量（秒）。
 #   自触发时边沿由程序自己制造，等 1 个窗口 + 0.3 s 足够；外部触发的时刻
 #   不受程序控制，至少要留够一个外部周期（HiPIMS 放电通常几十 Hz~kHz）。
@@ -266,6 +267,10 @@ EXT_TRIG_WAIT_S = 3.0
 #   模式 A 里程序**不能**自己触发 ⇒ 必须留出操作者按触发器 / 等放电同步的时间。
 #   等不到**不算链路故障**（那多半只是没人触发）⇒ 判「未判定」。
 CHAIN_EXT_TRIG_WAIT_S = 30.0
+# ★ rc66（修②）：AUX 只读诊断（auxstat）在长任务进行中，最多等 io_lock 这么久。
+#   抢不到锁就先用上一次的缓存值 + busy=True（= 快照可能滞后），
+#   绝不能排在命令队列队尾等到任务结束 —— 那时拿到的已经是几十分钟前的旧值。
+AUX_STAT_WAIT_S = 0.15
 
 # --- SR430 参数表：统一取自共享模块 sp_optics ---
 # 界面（64 位）与后端（32 位）共用同一份定义，避免两侧白名单/值域不一致。
@@ -325,16 +330,22 @@ def log_to_file(msg):
       长期留存），sp_log 是**过程**（排障）。刻意不合并 —— 合并只会让两边都变难读。
     ★ 2026-10-08：写失败不再静默。磁盘满 / 目录只读时日志会凭空消失，
       而"日志写不出来"恰恰是最需要知道的事。
+    ★ rc69（2026-10-27）：路径在**调用时**从 BASE 现算，不再用 import 时定死的
+      LOG_PATH。自测/演练会把 sp_worker.BASE 换到临时目录，但 LOG_PATH 仍是
+      真实路径 ⇒ 忘了打桩的一次 `do_scan` 就会把"从来没有过的扫描摘要"写进
+      真实操作日志（2026-10-26 23:20 那 6 条无 CSV 对应的记录就是这类污染）。
     """
+    log_path = os.path.join(BASE, '操作日志.md')
     try:
-        with open(LOG_PATH, 'a', encoding='utf-8') as f:
+        with open(log_path, 'a', encoding='utf-8') as f:
             f.write('- %s  %s\n'
                     % (datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'), msg))
     except OSError as e:
         if not _LOG_ERR_ONCE:
             _LOG_ERR_ONCE.append(1)
             try:
-                sys.stderr.write('sp_worker: 操作日志写入失败（%s）：%s\n' % (e, LOG_PATH))
+                sys.stderr.write('sp_worker: 操作日志写入失败（%s）：%s\n'
+                                 % (e, log_path))
                 sys.stderr.flush()
             except Exception:
                 pass
@@ -530,6 +541,15 @@ class Worker:
         #   一行数据都不落盘、且没有任何异常）。
         #   RLock 让同一线程可重复获取，语义正确且不改变跨线程互斥。
         self.io_lock = threading.RLock()
+        # ★ rc66（修①）："每点多累加 n 条"（SR430 的 RSCN>1）在**本次会话**里
+        #   是否可用。读回 RSCN? 对不上 ⇒ 仪器不认这个值 ⇒ 永久降级为 1 条，
+        #   免得每个点都刷一条 issue。
+        self._multi_rec_ok = True
+        # 已经就"多条累加不可用"解释过没有（避免长扫描里刷屏）
+        self._multi_rec_warned = False
+        # ★ rc66（修②）：AUX 只读诊断的上一份读数 —— 长任务占着 io_lock 时
+        #   用它当"旧快照"答复，而不是干等。
+        self._aux_cache = {}
         self.keepalive_th = None
         self.keepalive_stop = threading.Event()
         self.cancel = False           # 协作式中止（保留兼容）
@@ -1748,15 +1768,22 @@ class Worker:
         except (TypeError, ValueError):
             return None
 
-    def _wait_records(self, n_want, extra=0.30, poll=0.05):
+    def _wait_records(self, n_want, extra=0.30, poll=0.05, term0=None):
         """轮询 `SCAN?` 直到已累加条数 ≥ n_want（替代"固定睡满窗口 + 0.5 s"）。
 
         `SCAN?` 手册原文 = 已累加记录条数 ⇒ 这是"采满了没有"的硬判据：
         比固定延时既快（采满即走），又可靠（没采上能立刻发现并报出来）。
         返回实际条数（int）；超时返回 None。
+
+        ★ rc69 真机探针发现：长 nrec 单点内按「终止」要 4.4 s 才停 ——
+          因为这里只等 SCAN?，不看终止；n_want 越大，超时窗口越长
+          （n_want × (窗口+轮询)）。现在每轮先看终止，命中就立刻返回 None。
+          调用方收到 None 后再用 `terminated(term0)` 区分"终止"与"超时"。
         """
         deadline = time.time() + n_want * (self.rec_window + poll) + extra
         while time.time() < deadline:
+            if term0 is not None and self.terminated(term0):
+                return None
             sc = self.fv('SCAN?')
             if sc is not None and sc >= n_want:
                 return int(sc)
@@ -2815,10 +2842,13 @@ class Worker:
             emit({'t': 'issue', 'msg': '当前高压未知/未加：阈值扫描的计数率可能只是暗噪声，'
                                        '结果仅作相对比较'})
         os.makedirs(SNAP_DIR, exist_ok=True)
-        _path = unique_path(os.path.join(SNAP_DIR, 'discscan_%s.csv' % _stamp()))
+        _path = unique_path(os.path.join(
+            SNAP_DIR, sp_paths.discscan_name(start, stop, step, nrec=nrec,
+                                             st=_stamp()) + '.csv'))
         rows = []
         aborted = terminated = False
         failed_run = 0
+        fail_pts = 0
         _t0 = time.time()
         self.task_name = u'鉴别器阈值扫描'
         emit({'t': 'log', 'msg': '鉴别器阈值扫描：DCLV %.4f → %.4f V，步进 %.4f，'
@@ -2859,7 +2889,14 @@ class Worker:
                         break
                     got = self.read_records(nrec, term0)
                     if got is None:
+                        # ★ rc69：终止优先，不把当前点算成"读数失败"
+                        if self.terminated(term0):
+                            terminated = True
+                            emit({'t': 'log',
+                                  'msg': '收到「终止」请求 → 当前阈值点作废不落盘'})
+                            break
                         failed_run += 1
+                        fail_pts += 1
                         emit({'t': 'log', 'msg': '  DCLV %.4f V 读数失败（连续 %d）'
                                                  % (v, failed_run)})
                         if failed_run >= 3:
@@ -2904,9 +2941,19 @@ class Worker:
             except Exception as e:                    # noqa: BLE001
                 emit({'t': 'issue', 'msg': '恢复 DCLV 时异常：%r（请手动核对）' % (e,)})
             self.task_name = ''
+        # ★ rc68：阈值扫描的落盘名也走命名规范（参数段可解析），
+        #   没跑完的照 scan/tscan 的口径在戳前标状态段 —— 数据保留、原因可见。
+        _state = _discscan_state(terminated, aborted, len(rows), fail_pts, n_pts)
+        if _state and os.path.exists(_path):
+            _was = os.path.basename(_path)
+            _path, _ = _rename_with_state(_path, None, _state)
+            if os.path.basename(_path) != _was:
+                emit({'t': 'log', 'msg': u'文件名标注 _%s（未完整跑完，数据已保留）'
+                                         % _state})
         emit({'t': 'discscan_done', 'file': _path, 'rows': rows,
               'start': start, 'stop': stop, 'step': step, 'nrec': nrec,
               'original': _orig, 'aborted': aborted, 'terminated': terminated,
+              'state': _state,
               'ok': bool(rows) and not terminated})
     def do_hv(self, volts, ramp_v_s=0.0):
         if not self.gpib_ok:
@@ -3067,6 +3114,60 @@ class Worker:
               'aux2_max': AUX2_MAX_V, 'hv_scale': HV_SCALE,
               'cursor_cnts': cursor_cnts,
               'peak_bin': self.last_peak_bin, 'peak_bin_idx': self.last_peak_idx})
+
+    def do_aux_stat(self):
+        """AUX 只读诊断：读 AUX1/AUX2 + 采集状态，**不写任何电平**。
+
+        与 do_sr430_read 分开：这里只发 5 条查询，诊断画面刷新快，
+        也不会因为某个参数读取失败而整轮拿不到 AUX 值。
+
+        ★ rc66（修②）：这条命令必须能在**长任务进行中**给出答复。
+          原来它排在 daemon 的命令队列队尾 ⇒ 扫描几十分钟里问它，
+          答复要等到任务结束 ⇒ 界面上的"快照可能滞后"标记永远不亮，
+          看起来一切正常，其实显示的是几十分钟前的旧值。
+          现在：io_lock 最多等 AUX_STAT_WAIT_S；抢不到就用上一次的缓存值
+          并把 busy 置 True（= 快照可能滞后），照样立刻答复。
+        """
+        if not self.gpib_ok:
+            emit({'t': 'issue', 'msg': 'SR430 未连接，读不到 AUX 状态'})
+            return
+        vals = {}
+        busy = bool(getattr(self, 'task_running', False))
+        got_lock = (self.io_lock.acquire(blocking=False)
+                    or self.io_lock.acquire(True, AUX_STAT_WAIT_S))
+        try:
+            if got_lock:
+                for k in ('AUX1', 'AUX2', 'MCSS', 'SCAN', 'LOCL'):
+                    vals[k] = self.qy(k + '?')
+                self._aux_cache = dict(vals)
+            else:
+                # 仪器正被长任务占着（多半正在采集那一段）⇒ 用上一次读到的值，
+                # 并明确告诉界面"这是旧快照"。
+                vals = dict(getattr(self, '_aux_cache', None) or {})
+                busy = True
+        finally:
+            if got_lock:
+                self.io_lock.release()
+        try:
+            _t, _h = self._mode_now()
+        except Exception:                            # noqa: BLE001
+            _t, _h = sp_optics.TRIG_DEFAULT, sp_optics.HV_DEFAULT
+        _reg = None
+        if _h == 'local':
+            try:
+                _reg = sp_optics.get_hv_manual()
+            except Exception:                        # noqa: BLE001
+                _reg = None
+        try:
+            _a2 = float((vals.get('AUX2') or '').strip())
+        except (TypeError, ValueError):
+            _a2 = None
+        _hv, _src = sp_optics.hv_effective(_h, _a2, _reg)
+        emit({'t': 'auxstat', 'vals': vals, 'trig_mode': _t, 'hv_mode': _h,
+              'hv': _hv, 'hv_src': _src, 'aux2_max': AUX2_MAX_V,
+              'busy': bool(busy),
+              'stale': bool(not got_lock),
+              'task': bool(getattr(self, 'task_running', False))})
 
     def do_sr430_display(self, pairs):
         """同步 SR430 前面板显示偏好（只写 GRID/CURS/KCLK/ALRM，0/1）。
@@ -3770,6 +3871,13 @@ class Worker:
                 time.sleep(0.6)
                 got = self.read_records(nrec, term0)
                 if got is None:
+                    # ★ rc69：终止优先，不把当前点当"读数失败跳过"
+                    if self.terminated(term0):
+                        terminated = True
+                        emit({'t': 'log',
+                              'msg': '收到「终止」请求 → %.1f nm 当前点作废不落盘'
+                                     '（已采 %d 点保留）' % (w, len(rows))})
+                        break
                     emit({'t': 'log', 'msg': '  %.1f nm 读数失败，跳过' % w})
                     continue
                 counts, n_got = got
@@ -5390,6 +5498,9 @@ class Worker:
         'tag': '',            # 文件名后缀（如 'coarse' / 'fine'）
         'note': '',           # ★ 2026-10-22 P2：用户备注，进文件名（白名单校验，见 valid_note）
         'resume_from': '',    # 指定要续扫的 CSV 路径（留空 = 新建）
+        # ★ rc67：界面"扫描前预览文件名"时定下的戳（14 位数字）。
+        #   传进来就用它，保证**预览的名字 = 真正落盘的名字**；留空 = 后端自己取当前时间。
+        'stamp': '',
     }
 
     def _switch_grating(self, target, seq0, term0, stage=''):
@@ -5701,6 +5812,10 @@ class Worker:
                                            % ('定波长' if bg_mode == 'fixed' else '扫描')})
                 bg_mode = 'none'
             else:
+                # ★ rc69：把实际来源写进数据头。以前 bg_src 停在初始化的
+                #   'none'，于是 bg_mode=scan 的文件头却是 bg_src=none，
+                #   与真正的扣减来源自相矛盾。
+                bg_src = src0
                 emit({'t': 'log', 'msg': '暗本底 = %s' % src0})
                 b = self.load_baseline('scan' if bg_mode == 'scan' else 'fixed')
                 if b and b.get('age_h') is not None and b['age_h'] > 12:
@@ -5756,11 +5871,17 @@ class Worker:
         #   不打开文件就知道扫的是什么。tag 暂停拼接：GUI 的"备注输入框"属 P2，
         #   开放用户输入前必须先做双端白名单校验（方案问题 #3：路径穿越）。
         _gr_seg = 'auto' if gr_sw > 0 else (c['grating'] if c['grating'] in (1, 2) else None)
-        fname = (sp_paths.spectrum_name(start, stop, step, gr=_gr_seg,
-                                        bwth=self.bwth, nrec=nrec,
-                                        trig=self.trig_mode, st=_stamp(),
-                                        note=_note) + '.csv')
-        csv_path = unique_path(os.path.join(SNAP_DIR, fname))
+        # ★ rc67：界面"扫描前预览文件名"用的也是 sp_paths.spectrum_target，
+        #   并把预览时的戳用 `stamp=` 传回来 ⇒ 预览里看到的名字就是落盘的名字。
+        #   戳只接受 14 位数字（让客户端随便给名字等于开放路径穿越）。
+        _st = str(c.get('stamp') or '').strip()
+        if _st and not re.match(r'^\d{14}$', _st):
+            emit({'t': 'issue',
+                  'msg': u'扫描被拒绝：stamp 必须是 14 位数字（收到 %r）' % _st})
+            return
+        csv_path = sp_paths.spectrum_target(
+            SNAP_DIR, start, stop, step, gr=_gr_seg, bwth=self.bwth, nrec=nrec,
+            trig=self.trig_mode, note=_note, st=_st or None)
         done = {}
         if c['resume'] and c.get('resume_from'):
             rp = os.path.abspath(os.path.expanduser(str(c['resume_from'])))
@@ -5992,6 +6113,7 @@ class Worker:
         self.task_name = '波长扫描'          # task_running 由 @long_task 管（见装饰器注释）
         ok_pts = fail_pts = skip_pts = 0
         consec_fail = 0              # 连续读数失败（与时间扫描同口径，见下）
+        got_set = set()              # 实际每点采到的记录条数（rc69：留痕用）
         bg_peak = 0.0            # 峰点处用的基线值（逐波长扣减时不是常数）
         t_start = time.time()
         peak_nm, peak_cps = None, 0.0
@@ -6099,6 +6221,14 @@ class Worker:
                     tot = self.read_records(nrec, term0)
                     t_c = time.time()
                     if tot is None:
+                        # ★ rc69：终止不是"读数失败"。长 nrec 单点内按终止时，
+                        #   _wait_records 立即返回 None；这里直接按终止收尾，
+                        #   不把当前点计入 fail（否则尾行会写 fail=1 误导）。
+                        if self.terminated(term0):
+                            emit({'t': 'log',
+                                  'msg': '收到「终止」请求 → %.3f nm 当前点作废不落盘'
+                                         '（已采 %d 点保留）' % (w, ok_pts)})
+                            break
                         fail_pts += 1
                         consec_fail += 1
                         emit({'t': 'log', 'msg': '  %.3f nm 读数失败，跳过（连续第 %d 次）'
@@ -6139,6 +6269,7 @@ class Worker:
                                      % (w, t_b - t_a, tm[0], tm[1], tm[2], t_c - t_a)})
 
                     counts, n_got = tot
+                    got_set.add(int(n_got))
                     total = sum(counts)
                     span = n_got * self.rec_window
                     cps = total / span if span > 0 else 0.0
@@ -6193,17 +6324,47 @@ class Worker:
                               '当前 %.2f nm → %.0f cps'
                               % (idx + 1, n_tasks, el / 60.0, w, cps)})
 
-                if new_peak := (peak_nm is not None):
+                # ★ rc67：结尾摘要**无条件写**（以前只在测到峰时才写）——
+                #   中途没扫完时，这份文件最需要的恰恰是"采了几个点 / 为什么停"。
+                _ab = bool(self.aborted(seq0)) or self._pre_task_abort
+                _tm = bool(self.terminated(term0))
+                f.write('# ok=%d fail=%d skip=%d total_elapsed_s=%.1f '
+                        'aborted=%d terminated=%d\n'
+                        % (ok_pts, fail_pts, skip_pts, time.time() - t_start,
+                           int(_ab), int(_tm)))
+                # ★ rc69：请求条数 vs **实际**条数 —— nrec 静默退化时，
+                #   光看头部 nrec=8 会以为真的累加了 8 条；尾行把事实钉死。
+                #   续扫一个点都没补时 got_set 为空，不写这一行（免得出现 nrec_got=0）。
+                if got_set:
+                    f.write('# nrec_req=%d nrec_got=%s\n'
+                            % (nrec, ','.join(str(x) for x in sorted(got_set))))
+                if peak_nm is not None:
                     f.write('# peak_nm=%.4f peak_cps_bg_sub=%.1f bg_mode=%s bg_at_peak=%.1f\n'
                             % (peak_nm, peak_cps, bg_mode, bg_peak))
-                    f.write('# ok=%d fail=%d skip=%d total_elapsed_s=%.1f\n'
-                            % (ok_pts, fail_pts, skip_pts, time.time() - t_start))
         finally:
             self.task_name = ''
             if bins_f:
                 bins_f.close()
 
         el = time.time() - t_start
+        # ★ rc67：中途没扫完 / 有点失败 → 文件名里直接标原因（数据照样保留）。
+        #   放在这里改名：文件都关了、done.json 与 scan_done 还没写 ⇒
+        #   后面所有引用都用新名字，界面上看到的就是带原因的那个。
+        _state = _scan_state(self, seq0, term0, ok_pts, skip_pts, fail_pts, n_tasks)
+        if os.path.exists(csv_path):
+            _new = (sp_paths.with_state(csv_path, _state) if _state
+                    else sp_paths.clean_state(csv_path))
+            if _new != csv_path:
+                _was = os.path.basename(csv_path)
+                csv_path, bins_path = _rename_with_state(csv_path, bins_path,
+                                                         _state)
+                if _state:
+                    emit({'t': 'log', 'msg': '这份数据不完整（%s）→ 文件名已标注：%s'
+                                             % (_state, os.path.basename(csv_path))})
+                else:
+                    emit({'t': 'log', 'msg': '续扫已补完全部点 → 去掉文件名里的中断标记：'
+                                             '%s → %s'
+                                             % (_was, os.path.basename(csv_path))})
         emit({'t': 'log', 'msg': '═' * 58})
         emit({'t': 'log', 'msg': '扫描结束：成功 %d 点，失败 %d，跳过 %d，用时 %.1f 分钟'
                                  % (ok_pts, fail_pts, skip_pts, el / 60.0)})
@@ -6256,6 +6417,8 @@ class Worker:
                 #   不是事后从文件名反推。
                 'start': start, 'stop': stop, 'step': step,
                 'nrec': nrec, 'bwth': self.bwth,
+                # ★ rc69：请求条数 vs 实际条数（nrec 静默退化时一眼能看出来）
+                'nrec_got': sorted(got_set),
                 'peak_nm': peak_nm, 'peak_cps': peak_cps,
                 'wl_end': wl_end, 'gr_end': gr_end,
                 'gr_switch': gr_sw, 'gr_switches': sw_count,
@@ -6277,6 +6440,8 @@ class Worker:
               #   不必再从文件名或 CSV 头反推（老文件/改过名的照样对）。
               'start': start, 'stop': stop, 'step': step,
               'nrec': nrec, 'bwth': self.bwth,
+              # ★ rc69：请求条数 vs 实际条数（摘要据此点名"实际每点 N 条"）
+              'nrec_got': sorted(got_set),
               'wl_nm': wl_end,
               # ★ 2026-10-13：转塔**实际所在**的光栅（None=读不到）——
               #   界面据此同步「单色仪与光路」页的下拉，见上方注释。
@@ -6651,6 +6816,13 @@ class Worker:
 
                     got = self.read_records(nrec, term0)
                     if got is None:
+                        # ★ rc69：终止优先，不把当前点算成"读数失败"
+                        if self.terminated(term0):
+                            terminated = True
+                            emit({'t': 'log',
+                                  'msg': '收到「终止」请求 → 第 %d 点作废不落盘'
+                                         '（已采 %d 点保留）' % (idx + 1, len(rows))})
+                            break
                         fail_pts += 1
                         consec_fail += 1
                         emit({'t': 'log', 'msg': '  第 %d 点读数失败（连续第 %d 次）'
@@ -6721,8 +6893,11 @@ class Worker:
 
         el = time.time() - t_start
 
-        # ---- 少于 3 点：文件没有分析价值，直接丢弃（避免留一堆垃圾 CSV）----
-        if len(rows) < 3:
+        # ---- 少于 3 点：**正常跑完**却没有分析价值 → 丢弃（避免留一堆垃圾 CSV）----
+        # ★ rc67：中止/终止留下的数据不丢（fun：中途没扫完的也要保存并标注原因）。
+        #   那种情况文件会带 _aborted / _terminated 状态段，人一眼就知道点不够
+        #   是因为被砍了，不是因为"扫了个空"。
+        if len(rows) < 3 and not (aborted or terminated):
             try:
                 os.remove(csv_path)
             except OSError:
@@ -6743,12 +6918,23 @@ class Worker:
                                           else ('（已中止）' if aborted else ''))})
             return
 
+        # ★ rc67：被中止/终止（或有点失败）→ 文件名标原因，数据照留。
+        _state = ('terminated' if terminated
+                  else ('aborted' if aborted
+                        else ('fail%d' % fail_pts if fail_pts > 0 else '')))
+        if _state and os.path.exists(csv_path):
+            csv_path, _ = _rename_with_state(csv_path, None, _state)
+            emit({'t': 'log', 'msg': '这份数据不完整（%s）→ 文件名已标注：%s'
+                                     % (_state, os.path.basename(csv_path))})
+
         # ---- 统计：均值 / CV / 首末漂移 / 最小二乘斜率 ----
         ys = [r[1] for r in rows]
         xs = [r[0] for r in rows]
         nn = len(ys)
         mean = sum(ys) / nn
-        var = sum((y - mean) ** 2 for y in ys) / (nn - 1)
+        # ★ rc67：nn=1（扫了一点就被砍）时原来的 /(nn-1) 会 ZeroDivisionError ——
+        #   数据保住了却在统计这一步崩掉，等于白保。
+        var = (sum((y - mean) ** 2 for y in ys) / (nn - 1)) if nn > 1 else 0.0
         std = var ** 0.5
         cv = (std / mean * 100.0) if abs(mean) > 1e-9 else 0.0
         k = min(3, nn)
@@ -6799,10 +6985,26 @@ class Worker:
         ★ 2026-10-20：与 read_once 同 —— 采集时序按**触发方式**分支。
           模式 B（内部自触发）：CLRS → SSCN → AUX1 +5 → 等 → AUX1 −5（下降沿）→ 等窗口 → PAUS
           模式 A（外部 TTL）：CLRS → SSCN → 等外部边沿 → 等窗口 → PAUS（不碰 AUX1）
+
+        ★★ 2026-10-26（修①）：nrec>1 曾经**静默退化成 1 条**。
+          根因：SR430 的 RSCN=1 ⇒ 一次 arm(SSCN) 只做 1 条记录，做完进 DONE，
+          后续触发一律忽略 ⇒ 第 2 条起 `SCAN?` 不再增长 ⇒ 旧代码直接 break
+          （k≥1 时还不发任何告警）⇒ 用户要的"每点累加 n 条"根本没发生，
+          而数据看上去完全正常（分母跟着实际条数走）。
+          现在：nrec>1 时先把 RSCN 设成 nrec（ACMD=0=加 ⇒ 一次 arm 收 n 条、
+          仪器内累加），采完恢复 RSCN=1；**任何一条没采到都必须报出来**，
+          绝不再静默退化。
+          ⚠ cps 分母跟着实际条数走（cps = Σbins ÷ (got × 窗口)），
+            所以退化时数据仍然正确，只是信噪比按 1 条算 —— 这也是为什么
+            这个 bug 以前"看着没事"。
         """
         _tg = getattr(self, 'trig_mode', sp_optics.TRIG_DEFAULT) or sp_optics.TRIG_DEFAULT
         acc = None
         got = 0
+        _want = max(1, int(nrec))
+        if _want > 1 and not getattr(self, '_multi_rec_ok', True):
+            _want = 1
+        _rscn_changed = False
         with self.io_lock:
             if not self.gpib_ok:
                 return None
@@ -6819,17 +7021,35 @@ class Worker:
             _t = [time.time()]
             self.wr('CLRS')
             time.sleep(0.15)
+            # ★ rc66（修①）：把"每轮累加记录数"设成 nrec —— 一次 arm 就能收 n 条。
+            #   写在 CLRS 之后：SR430 的采集类参数要仪器处在 CLEAR 态才收。
+            if _want > 1:
+                self.wr('RSCN %d' % _want)
+                _rv = self.fv('RSCN?')
+                if _rv is None or int(_rv) != _want:
+                    # 仪器不认这个值 ⇒ 多条累加在这台机器上根本用不了，
+                    # 永久降级（否则每个点都要重试 + 报一次）。
+                    self._multi_rec_ok = False
+                    emit({'t': 'issue',
+                          'msg': 'SR430 未接受 RSCN=%d（读回 %s）→ 本点按 1 条采集。'
+                                 '这台仪器不支持"每点多累加"；要更高信噪比请改用'
+                                 '更大的 BWTH（更长的采集窗口）。'
+                                 % (_want, '无回应' if _rv is None else int(_rv))})
+                    _want = 1
+                else:
+                    _rscn_changed = True
             self.wr('SSCN')
             time.sleep(0.20)
             _t.append(time.time())          # _t[1] = 准备（CLRS+SSCN）完结
             try:
-                for k in range(nrec):
+                for k in range(_want):
                     # ★ 2026-10-24（P0）：只认终止（立即停）；中止按定义要等当前点采完。
                     if term0 is not None and self.terminated(term0):
                         break
                     if _tg == 'A':
                         # 外部触发：只等边沿，不碰 AUX1（免得抢线）
-                        sc = self._wait_records(k + 1, extra=EXT_TRIG_WAIT_S)
+                        sc = self._wait_records(k + 1, extra=EXT_TRIG_WAIT_S,
+                                                term0=term0)
                     else:
                         self.wr('AUX1 %g' % AUX1_GATE_ON)
                         time.sleep(SCAN_GATE_S)   # ★ 2026-10-20：0.15 → 0.03（手册 10 ns）
@@ -6837,8 +7057,12 @@ class Worker:
                         # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
                         #   改为轮询 SCAN?（采满即走）。这条判据本身就是
                         #   "触发被接受了没有" 的硬证据，一举两得。
-                        sc = self._wait_records(k + 1)
+                        sc = self._wait_records(k + 1, term0=term0)
                     if sc is None:
+                        # ★ rc69：终止命中时不再当成"读数失败"刷 issue；
+                        #   当前点由 do_scan 按"终止 → 当前点作废"处理。
+                        if term0 is not None and self.terminated(term0):
+                            break
                         if k == 0:
                             emit({'t': 'issue',
                                   'msg': (u'模式 A（外部 TTL）：%.1f s 内没等到触发边沿 → '
@@ -6846,6 +7070,21 @@ class Worker:
                                           % (EXT_TRIG_WAIT_S + self.rec_window)) if _tg == 'A'
                                          else u'SCAN? 未增长 → 本次触发未被接受，'
                                               u'检查 AUX1→TRIGGER 接线是否在位'})
+                        else:
+                            # ★ rc66（修①）：第 2 条起采不到 —— 这正是"nrec>1
+                            #   静默退化"的老现场。必须报出来 + 把少了多少条
+                            #   写清楚，让人一眼看出这点的信噪比不是 nrec 条。
+                            emit({'t': 'issue',
+                                  'msg': u'第 %d/%d 条记录没采到（SCAN? 停在 %d）'
+                                         u'→ 本点按 %d 条计，信噪比低于预期'
+                                         % (k + 1, _want, got, got)})
+                            if not self._multi_rec_warned:
+                                self._multi_rec_warned = True
+                                emit({'t': 'issue',
+                                      'msg': u'SR430 多条累加疑似不生效（RSCN=%d）'
+                                             u'→ 后续各点会重试；若一直这样，'
+                                             u'每点条数 nrec 在本仪器上不可用'
+                                             % _want})
                         break
                     got = sc
             finally:
@@ -6856,6 +7095,11 @@ class Worker:
             _t.append(time.time())          # _t[2] = 触发等待 + 收尾完结
             vals = self._read_bins()
             _t.append(time.time())          # _t[3] = 读数完结
+            # ★ rc66（修①）：恢复 RSCN=1 —— **必须放在读数之后**：
+            #   恢复失败时的补救动作要先 CLRS（有些固件只在 CLEAR 态收 RSCN），
+            #   而 CLRS 会把刚采到的累加数据清掉。
+            if _rscn_changed:
+                self._restore_rscn()
         self.last_timing = (_t[1] - _t[0], _t[2] - _t[1], _t[3] - _t[2])
         if not vals or len(vals) != NBINS:
             return None
@@ -6868,6 +7112,32 @@ class Worker:
         self.last_peak_bin = max(vals)
         self.last_peak_idx = vals.index(self.last_peak_bin) + 1
         return vals, got
+
+    def _restore_rscn(self):
+        """把 SR430 的 RSCN 恢复成 1（标准配置）。必须在 io_lock 内调用。
+
+        ★ rc66（修①）：为什么必须恢复 ——
+          RSCN 决定"一次 arm 收几条"。留在 nrec 上会让**别的**采集路径
+          行为全变：单次读数与光路监测每点只发一次触发，SR430 会一直等
+          第 2 条 ⇒ 表现为"读数/监测卡住不动"。标准配置就是 RSCN=1
+          （do_setup 与连接自检都按这个口径）。
+        """
+        self.wr('RSCN 1')
+        rv = self.fv('RSCN?')
+        if rv is not None and int(rv) == 1:
+            return
+        # 有些固件只在 CLEAR 态收 RSCN ⇒ 先 CLRS 再写。
+        # （此时数据已经读走了，清掉不心疼。）
+        self.wr('CLRS')
+        time.sleep(0.05)
+        self.wr('RSCN 1')
+        time.sleep(0.05)
+        rv = self.fv('RSCN?')
+        if rv is None or int(rv) != 1:
+            emit({'t': 'issue',
+                  'msg': u'RSCN 没能恢复成 1（读回 %s）→ 请在 SR430 面板上把'
+                         u'「每轮记录数」设回 1，否则单次读数与光路监测会卡住'
+                         % ('无回应' if rv is None else int(rv))})
 
     # ---------- 监测 ----------
     def mon_start(self):
@@ -7143,6 +7413,82 @@ def _write_done_json(csv_path, info):
     return path
 
 
+def _scan_state(w, seq0, term0, ok_pts, skip_pts, fail_pts, total):
+    """这次扫描的文件名该带什么状态段 → '' 表示"完整跑完、无需标注"。
+
+    ★ rc67（fun）：中途没扫完的异常数据也要保存，并在文件名上简单标原因。
+      只放**一个**状态段（详细原因在 CSV 尾行和日志里）：
+        terminated  用户点「终止」（当前点作废）
+        aborted     用户点「中止」（当前点采完就停）
+        incomplete  其他原因提前停下（如连续读数失败熔断）
+        failN       所有点都跑到了，但有 N 个点失败
+    """
+    if w.terminated(term0):
+        return 'terminated'
+    if w.aborted(seq0):
+        return 'aborted'
+    if ok_pts + skip_pts + fail_pts < total:
+        return 'incomplete'
+    if fail_pts > 0:
+        return 'fail%d' % fail_pts
+    return ''
+
+
+def _discscan_state(terminated, aborted, ok_pts, fail_pts, total):
+    """鉴别器阈值扫描的文件名状态段（口径同 _scan_state）→ '' = 完整跑完。"""
+    if terminated:
+        return 'terminated'
+    if aborted:
+        return 'aborted'
+    if ok_pts + fail_pts < total:
+        return 'incomplete'
+    if fail_pts > 0:
+        return 'fail%d' % fail_pts
+    return ''
+
+
+def _rename_with_state(csv_path, bins_path, state):
+    """给主数据（+ 全 bin 件）改名加/去状态段 → (新主路径, 新 bins 路径)。
+
+    `state` 为空 = 去掉已有的状态段（续扫补完了）。
+    改不动（被 Excel 占着等）就保留原名 + 记 issue：数据在，标不上只是少个提示，
+    绝不能因为改名失败把已经写好的数据弄丢。
+    """
+    new = (sp_paths.with_state(csv_path, state) if state
+           else sp_paths.clean_state(csv_path))
+    if new == csv_path:
+        return csv_path, bins_path
+    # ★ 目标名已被占用（同一秒里同参数的另一份数据）⇒ 给**状态段**加区分号。
+    #   不能像别处那样在名字末尾加 _2/_3：源名本身可能已带 _N，再叠一层会变成
+    #   `..._aborted_<戳>_2_3.csv` —— parse_name 解不出来，导出/续扫就认不出它。
+    if state:
+        _n = 2
+        while os.path.exists(new) and _n < 100:
+            new = sp_paths.with_state(csv_path, '%s-%d' % (state, _n))
+            _n += 1
+    if os.path.exists(new):
+        emit({'t': 'issue',
+              'msg': '文件名标注跳过：目标名已被占用（%s）—— 数据仍按原名保存'
+                     % os.path.basename(new)})
+        return csv_path, bins_path
+    try:
+        os.replace(csv_path, new)
+    except OSError as e:
+        emit({'t': 'issue', 'msg': '文件名标注失败（数据仍按原名保存）：%r' % (e,)})
+        return csv_path, bins_path
+    if not bins_path:
+        return new, bins_path
+    new_bins = new.replace('.csv', '_bins.csv')
+    if not os.path.exists(bins_path):
+        return new, new_bins
+    try:
+        os.replace(bins_path, new_bins)
+    except OSError as e:
+        emit({'t': 'issue', 'msg': '全 bin 文件改名失败：%r' % (e,)})
+        return new, bins_path
+    return new, new_bins
+
+
 def parse_kv(arg):
     """`'start=200,stop=800'` → `{'start': '200', 'stop': '800'}`。
 
@@ -7291,6 +7637,12 @@ def _c_wl_state(w, arg):
 @command('status')
 def _c_status(w, arg):
     w.send_status()
+
+
+@command('auxstat')
+def _c_auxstat(w, arg):
+    """AUX 只读诊断（AUX1/AUX2 实测 + 当前模式；不写寄存器）。"""
+    w.do_aux_stat()
 
 
 # ------------------------------- 读数 ----------------------------------
