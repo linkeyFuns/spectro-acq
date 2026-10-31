@@ -883,10 +883,10 @@ def main():
         case_4()
         def case_5():
             nonlocal c, e, f, fake, w
-            print('[5] 前置条件全部只提醒、不拦（摆镜/狭缝/高压）')
-            # ★2026-10-07 fun 要求：出口摆镜与入缝宽度**也不用硬拦**。
-            #   理由与高压一样——这些条件不对时测量本身仍可能有意义
-            #   （侧出对比实验、缝宽影响实验、杂散光/暗本底测量）。
+            print('[5] 前置条件：摆镜硬拦；入缝/高压只提醒')
+            # ★ 2026-10-07 fun：入缝/高压不对也不硬拦（侧出对比、缝宽实验仍有意义）。
+            # ★ 2026-10-31 rc74：摆镜=0 改为硬拦 —— 断电回落 0 时扫出来的是无光数据；
+            #   确要测无光/直通配置时显式传 flipper0=1。
             fake = FakeInstrument()
             fake.flipper2 = 0                     # 摆镜不在 1
             fake.slit_um = 25.0                   # 入缝 25 µm（不是 10）
@@ -904,20 +904,41 @@ def main():
                          if f.startswith('spectrum_')
                          and not sp_paths.is_derived(f)])
             m5 = '\n'.join(e.get('msg', '') for e in ev5)
-            sp_worker.emit = _e5
-            check('★ 三个条件全不对时仍然扫完并出文件',
-                  after == before + 1 and any(c.startswith('SSCN') for c in fake.wr_log),
+            check('★ 摆镜=0 → 扫描拒绝（不出文件、不触发采集）',
+                  after == before and not any(c.startswith('SSCN') for c in fake.wr_log),
                   '文件 %d→%d，SSCN %d 次'
                   % (before, after, sum(1 for c in fake.wr_log if c.startswith('SSCN'))))
-            check('★ 摆镜不对时提醒"PMT 收不到光"（说清后果）',
-                  '摆镜' in m5 and '收不到' in m5, m5[-100:])
+            check('★ 摆镜拒绝时点名归位命令（说清后果）',
+                  '扫描已拒绝' in m5 and 'flipper_home' in m5, m5[-120:])
+
+            # 摆镜正常、只把入缝/高压设错 → 仍然扫完，并逐条提醒
+            fake2 = FakeInstrument()
+            fake2.flipper2 = 1
+            fake2.slit_um = 25.0
+            fake2.aux2 = 0.0
+            ev5b = []
+            sp_worker.emit = ev5b.append
+            w2b = make_worker(fake2, tmp)
+            before2 = len([f for f in os.listdir(tmp)
+                           if f.startswith('spectrum_')
+                           and not sp_paths.is_derived(f)])
+            w2b.do_scan({'start': 200, 'stop': 204, 'step': 2, 'nrec': 1,
+                         'bwth': 14, 'bg_sub': 0, 'tag': 'silthv5'})
+            after2 = len([f for f in os.listdir(tmp)
+                          if f.startswith('spectrum_')
+                          and not sp_paths.is_derived(f)])
+            m5b = '\n'.join(e.get('msg', '') for e in ev5b)
+            sp_worker.emit = _e5
+            check('★ 入缝/高压不对（摆镜=1）时仍扫完并出文件',
+                  after2 == before2 + 1 and any(c.startswith('SSCN') for c in fake2.wr_log),
+                  '文件 %d→%d' % (before2, after2))
             check('★ 入缝不对时提醒"与 10 µm 不可比"',
-                  '入缝' in m5 and '不可直接比较' in m5, m5[-100:])
+                  '入缝' in m5b and '不可直接比较' in m5b, m5b[-100:])
             check('★ 高压不对时提醒"PMT 无增益、不可与有高压比较"',
-                  '高压' in m5 and '无增益' in m5, m5[-100:])
-            check('★ 三条提醒都以 issue 级别发出（红色）',
-                  sum(1 for e in ev5 if e.get('t') == 'issue' and '★' in e.get('msg', '')) >= 3,
-                  'issue 数 %d' % sum(1 for e in ev5
+                  '高压' in m5b and '无增益' in m5b, m5b[-100:])
+            check('★ 两条提醒都以 issue 级别发出（红色）',
+                  sum(1 for e in ev5b if e.get('t') == 'issue' and '★' in e.get('msg', '')) >= 2,
+                  'issue 数 %d' % sum(1 for e in ev5b
                                       if e.get('t') == 'issue' and '★' in e.get('msg', '')))
 
             # ---------- 用例 6：触发未被接受 ----------
@@ -2267,8 +2288,9 @@ def main():
                   bool(d_hv) and '不能与有高压' not in m_hv, m_hv[-70:])
             check('19e 有高压时明确报一行"条件正常"（摆镜/狭缝/高压都OK）',
                   '条件正常' in m_hv, m_hv[-90:])
-            # 摆镜 / 入缝 也不拦（fun 16:33："出口摆镜和入缝宽度也不用硬拦"）
-            def scan_with_optics(fp, slit, tag):
+            # 摆镜：rc74 起硬拦；入缝仍只提醒（fun 16:33："出口摆镜和入缝宽度也不用硬拦"
+            # 的旧口径已被 2026-10-31 的安全审查收窄到"摆镜必须=1"）
+            def scan_with_optics(fp, slit, tag, extra=None):
                 ev = []
                 sp_worker.emit = ev.append
                 wq = make_worker(FakeInstrument(), tmp)
@@ -2278,17 +2300,23 @@ def main():
                 wq.cif.ShamrockGetAutoSlitWidth = \
                     staticmethod(lambda dev, s2, ref: (setattr(ref._obj, 'value', slit)
                                                         or sp_worker.SHAMROCK_OK))
-                wq.do_scan({'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
-                            'bwth': 14, 'bg_sub': 'none', 'tag': tag})
+                cfg = {'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+                       'bwth': 14, 'bg_sub': 'none', 'tag': tag}
+                if extra:
+                    cfg.update(extra)
+                wq.do_scan(cfg)
                 done = [e for e in ev if e.get('t') == 'scan_done']
                 msgs = '\n'.join(e.get('msg', '') for e in ev)
                 return (done[0] if done else {}), msgs
 
             d_fp, m_fp = scan_with_optics(0, 10.0, 'fpoff')
-            check('19e★ 摆镜不在 1 时仍能扫完（不再硬拦）',
-                  bool(d_fp), 'points=%s' % d_fp.get('points'))
-            check('19e 摆镜不对时有红色提醒并说明收不到光',
-                  '收不到' in m_fp, m_fp[-90:])
+            check('19e★ 摆镜不在 1 时扫描被拒绝（rc74 硬拦）',
+                  not d_fp and '扫描已拒绝' in m_fp, m_fp[-90:])
+            check('19e 摆镜拒绝时点名归位命令（flipper_home）',
+                  'flipper_home' in m_fp, m_fp[-90:])
+            d_fp2, m_fp2 = scan_with_optics(0, 10.0, 'fpoff-allow', {'flipper0': 1})
+            check('19e 摆镜=0 + flipper0=1 → 显式放行并扫完',
+                  bool(d_fp2) and '显式放行' in m_fp2, m_fp2[-90:])
             d_sl, m_sl = scan_with_optics(1, 25.0, 'slitwide')
             check('19e★ 入缝 25 µm 时仍能扫完（不再硬拦）',
                   bool(d_sl), 'points=%s' % d_sl.get('points'))
@@ -8139,6 +8167,58 @@ def main():
     check('70f 第二条扫描不再预热（一次性）',
           _d70f.get('points') == 3
           and not any(u'首次扫描预热' in e.get('msg', '') for e in _ev70f))
+
+    print('[71] 采集前置守卫：摆镜硬拦 / DCLV 告警 / 重试参数（rc74）')
+
+    # 71a：摆镜=0 → 拒绝扫描
+    _f71a = FakeInstrument()
+    _f71a.flipper2 = 0
+    _d71a, _ev71a = _scan70(make_worker(_f71a, tmp))
+    check('71a 摆镜=0 → 扫描拒绝（无 scan_done，issue 点名归位命令）',
+          (not _d71a) and any(u'扫描已拒绝' in e.get('msg', '')
+                              for e in _ev71a if e.get('t') == 'issue'),
+          'done=%r' % (_d71a,))
+
+    # 71b：显式 flipper0=1 → 只告警放行
+    _f71b = FakeInstrument()
+    _f71b.flipper2 = 0
+    _d71b, _ev71b = _scan70(make_worker(_f71b, tmp), flipper0=1)
+    check('71b flipper0=1 → 告警放行，扫描照常完成',
+          _d71b.get('points') == 3
+          and any(u'显式放行' in e.get('msg', '') for e in _ev71b
+                  if e.get('t') == 'issue'),
+          'points=%r' % (_d71b.get('points'),))
+
+    # 71c：DCLV=-0.002 → 告警但不拦
+    _f71c = FakeInstrument()
+    _f71c.dclv = -0.002
+    _d71c, _ev71c = _scan70(make_worker(_f71c, tmp))
+    check('71c DCLV=−2 mV → 告警（标准 −4 mV），扫描照常',
+          _d71c.get('points') == 3
+          and any(u'鉴别器阈值' in e.get('msg', '') for e in _ev71c
+                  if e.get('t') == 'issue'),
+          'points=%r' % (_d71c.get('points'),))
+
+    # 71d：retry=3 → 前两次失败后补齐
+    _f71d = FakeInstrument()
+    _f71d.fail_arms = 2
+    _d71d, _ev71d = _scan70(make_worker(_f71d, tmp), retry=3, retry_gap=0)
+    check('71d retry=3 → 连失 2 次后补上，3 点全在',
+          _d71d.get('points') == 3 and _d71d.get('fail') == 0,
+          'points=%r fail=%r' % (_d71d.get('points'), _d71d.get('fail')))
+    check('71d 重试次数按本次参数（日志写 1/3、2/3）',
+          sum(1 for e in _ev71d if e.get('t') == 'log'
+              and u'立即重试' in e.get('msg', '')) == 2,
+          repr([e.get('msg') for e in _ev71d if u'立即重试' in e.get('msg', '')]))
+
+    # 71e：retry=0 → 偶发一次失败不再重试
+    _f71e = FakeInstrument()
+    _f71e.fail_arms = 1
+    _d71e, _ev71e = _scan70(make_worker(_f71e, tmp), retry=0)
+    check('71e retry=0 → 一次失败即记 fail，不重试',
+          _d71e.get('fail') == 1
+          and not any(u'立即重试' in e.get('msg', '') for e in _ev71e),
+          'fail=%r' % (_d71e.get('fail'),))
 
     print()
     print('=' * 64)

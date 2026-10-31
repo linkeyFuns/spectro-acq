@@ -814,6 +814,25 @@ class Worker:
             return v
         return settle_for(getattr(self, '_last_move_nm', None))
 
+    def _dclv_guard(self, what):
+        """鉴别器阈值提示（rc74）：−2 mV 落在高压引线干扰的分布峰顶。
+
+        标准工作点是 −0.004 V。−2 mV 下远端本底可到几十 kcps 且与波长无关；
+        扫描里还会在个别整点位置出现"固定伪峰"（2026-10-30 的六条即此，
+        机制是移波后 1–2 s 的电学 EMI 瞬态）。只告警、不拦：阈值仍归操作者。
+        """
+        try:
+            v = float(self.qy('DCLV?'))
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(v):
+            return
+        if v > -0.003 + 1e-9:
+            emit({'t': 'issue', 'msg': '★ 鉴别器阈值 DCLV=%.4f V（高于 −0.003 V）：标准工作点'
+                                       '是 −0.004 V。−2 mV 会放进高压引线干扰（本底可达几十 kcps'
+                                       '且与波长无关），%s数据不宜作定量/认线。'
+                                       % (v, what)})
+
     # ---------- Shamrock ----------
     def probe_shamrock(self, timeout=120):
         """单色仪探测。
@@ -5568,6 +5587,13 @@ class Worker:
     SCAN_DEFAULTS = {
         'start': 200.0, 'stop': 800.0, 'step': 2.0,
         'nrec': 1,            # 每点累加记录数（越大信噪比越高、越慢）
+        # ★ rc74：本点读数失败的重试（默认与全局常量一致，行为不变）。
+        #   0.02 nm 细扫建议显式传 retry=3,retry_gap=1.5 —— 现场细扫仍偶发丢 1–3 点。
+        'retry': SCAN_READ_RETRY,
+        'retry_gap': SCAN_READ_RETRY_GAP_S,
+        # ★ rc74：摆镜不在 1（侧出→PMT）时一律拒绝扫描；确要测无光/直通配置时
+        #   显式传 flipper0=1（只告警放行，数据头会写明这次是无光配置）。
+        'flipper0': 0,
         'bwth': DEFAULT_BWTH,  # ★ 采集窗口档位（0~19）。14 = 按 50000 cps 预算；
                                #   光更强可减小（更快），有弱信号段可加大（更稳）。
                                #   传 -1 表示"按实测光强自动选"（见 pick_bwth）。
@@ -5710,6 +5736,12 @@ class Worker:
                                                % (k, v, c[k])})
         start, stop, step = c['start'], c['stop'], c['step']
         nrec = max(1, int(c['nrec']))
+        # ★ rc74：本点重试可按次覆盖（细扫建议 retry=3,retry_gap=1.5）；默认不变。
+        _retry_n = max(0, min(int(c['retry']), 5))
+        _retry_gap = max(0.0, min(float(c['retry_gap']), 5.0))
+        if _retry_n != SCAN_READ_RETRY or abs(_retry_gap - SCAN_READ_RETRY_GAP_S) > 1e-9:
+            emit({'t': 'log', 'msg': '本点重试：最多 %d 次 / 间隔 %.2f s（本次显式设置）'
+                                     % (_retry_n, _retry_gap)})
         # ★ 2026-10-24（P0）：nrec 有上限。它与单点耗时成正比，而 read_records
         #   整段独占 io_lock —— 过大的 nrec 会让"取消"长时间不生效。
         if nrec > MAX_NREC:
@@ -5832,9 +5864,17 @@ class Worker:
         hv = self._aux2_hv()
 
         if fp.value != 1:
-            emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（常规是 1 侧出）—— 扫描继续。'
-                                       '若摆镜不在出射位置，「PMT 收不到单色仪的光」，'
-                                       '读到的只是杂散光；请确认这是你有意选的配置。' % fp.value})
+            if bool(int(c.get('flipper0') or 0)):
+                emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（非 1 侧出）—— 已按 '
+                                           'flipper0=1 显式放行；本次只代表无光/直通配置，'
+                                           '不能当信号强度用。' % fp.value})
+            else:
+                emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（应为 1 侧出 → PMT）→ 扫描已拒绝。'
+                                           '先停 daemon，再跑 `py32\\python.exe py32\\flipper_home.py '
+                                           '--port 1 --slit 10` 归位；确要测无光/直通配置请显式'
+                                           '传 flipper0=1。' % fp.value})
+                return
+        self._dclv_guard(u'扫描')
         if abs(sw.value - STD_SLIT) > 0.5:
             emit({'t': 'issue', 'msg': '★ 入缝 %.1f µm（常规 10 µm）—— 扫描继续。'
                                        '缝宽影响信号强度与分辨率，「与10 µm 的数据不可直接比较」。'
@@ -6350,7 +6390,8 @@ class Worker:
                     time.sleep(self._settle_wait(c))
                     t_b = time.time()
 
-                    _res = self._read_point_resilient(w, nrec, term0)
+                    _res = self._read_point_resilient(w, nrec, term0,
+                                                      retry=_retry_n, retry_gap=_retry_gap)
                     t_c = time.time()
                     if _res[0] is None:
                         # ★ rc69：终止不是"读数失败"。长 nrec 单点内按终止时，
@@ -6641,6 +6682,7 @@ class Worker:
         'dur': 0.0,        # 目标时长（秒，<=0 = 不限时长，只看点数）
         'interval': 0.0,   # 每个采样点之间的额外等待（秒），想拉长时间跨度又不想存太多点时用
         'nrec': 1,         # 每点累加记录数（越大越稳、越慢）
+        'flipper0': 0,     # rc74：摆镜≠1 时拒绝；显式 1 = 只告警放行（无光/直通实验）
         'bwth': DEFAULT_BWTH,
         'grating': 0,      # 0 = 不动；1/2 = 先切光栅（耗时 56~62 s）
         'settle': 0.0,     # settle：0=按位移量自动（2026-10-20）；>0=强制（wl=cur 时不消耗）
@@ -6797,9 +6839,17 @@ class Worker:
         fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
         hv = self._aux2_hv()
         if fp.value != 1:
-            emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（常规是 1 侧出）—— 时间扫描继续。'
-                                       '摆镜不在出射位置则 PMT 收不到光，读到的只是杂散光。'
-                                       % fp.value})
+            if bool(int(c.get('flipper0') or 0)):
+                emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（非 1 侧出）—— 已按 '
+                                           'flipper0=1 显式放行；本次只代表无光/直通配置，'
+                                           '不能当信号强度用。' % fp.value})
+            else:
+                emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（应为 1 侧出 → PMT）→ 时间扫描'
+                                           '已拒绝。先停 daemon，再跑 `py32\\python.exe '
+                                           'py32\\flipper_home.py --port 1 --slit 10` 归位；'
+                                           '确要测无光/直通配置请显式传 flipper0=1。' % fp.value})
+                return
+        self._dclv_guard(u'时间扫描')
         # ★ 2026-10-20：与 do_scan 共用 _hv_preflight（原来这里是一份独立抄写，
         #   措辞略有不同 ⇒ 同一件事两处维护，改一处必然漏另一处）。
         _hv_ok, _hv_eff = self._hv_preflight(hv, u'时间扫描')
@@ -7138,8 +7188,11 @@ class Worker:
         log_to_file('时间扫描 %.2f nm：%d 点，均值 %.0f cps（CV %.2f%%），漂移 %+.2f%%，用时 %.1f 分钟'
                     % (wl_act, nn, mean, cv, drift_pct, el / 60.0))
 
-    def _read_point_resilient(self, w, nrec, term0):
+    def _read_point_resilient(self, w, nrec, term0, retry=None, retry_gap=None):
         """采一个点，带**本点级**重试：读数失败重来、饱和点静置后重测。
+
+        retry / retry_gap：本次扫描的覆盖值（rc74）。None = 走全局常量
+        （SCAN_READ_RETRY / SCAN_READ_RETRY_GAP_S），默认行为不变。
 
         返回 (counts, n_got, sat, read_tries, sat_tries)：
           · counts / n_got —— 最终结果（None 表示所有读数尝试都失败）
@@ -7153,16 +7206,26 @@ class Worker:
           （掉线/没进光）会在每个点都失败 ⇒ 交给 TSCAN_MAX_FAIL 熔断。
         """
         nrec = max(1, int(nrec))
+        try:
+            _retry = SCAN_READ_RETRY if retry is None else int(retry)
+        except (TypeError, ValueError):
+            _retry = SCAN_READ_RETRY
+        _retry = max(0, min(_retry, 5))
+        try:
+            _gap = SCAN_READ_RETRY_GAP_S if retry_gap is None else float(retry_gap)
+        except (TypeError, ValueError):
+            _gap = SCAN_READ_RETRY_GAP_S
+        _gap = max(0.0, min(_gap, 5.0))
         tries = 0
         tot = None
         while True:
             tot = self.read_records(nrec, term0)
-            if tot is not None or self.terminated(term0) or tries >= SCAN_READ_RETRY:
+            if tot is not None or self.terminated(term0) or tries >= _retry:
                 break
             tries += 1
             emit({'t': 'log', 'msg': u'  %.4f nm 读数失败 → 立即重试（%d/%d）'
-                                     % (w, tries, SCAN_READ_RETRY)})
-            time.sleep(SCAN_READ_RETRY_GAP_S)
+                                     % (w, tries, _retry)})
+            time.sleep(_gap)
         if tot is None:
             return None, 0, None, tries, 0
         counts, n_got = tot
