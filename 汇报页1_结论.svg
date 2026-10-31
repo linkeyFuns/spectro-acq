@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1000" viewBox="0 0 2000 1000">
+<style>
+ text{font-family:"Microsoft YaHei","Segoe UI",Arial,sans-serif}
+ .kpi{font-size:64px;font-weight:700;fill:#990000}
+ .kpil{font-size:22px;fill:#5b6672}
+ .h{font-size:30px;font-weight:600;fill:#1f2329}
+ .b{font-size:26px;fill:#1f2329}
+ .s{font-size:21px;fill:#5b6672}
+ .n{font-size:18px;fill:#8a94a0}
+ .tk{font-size:18px;fill:#44505f}
+ .grid{stroke:#eceff3}
+ .ax{stroke:#a8b0ba}
+</style>
+<rect width="2000" height="1000" fill="#ffffff"/>
+<rect x="60" y="30" width="600" height="160" rx="6" fill="#fbfbfc" stroke="#e3e6ea"/>
+<rect x="60" y="30" width="6" height="160" fill="#990000"/>
+<text class="kpi" x="92" y="128">&lt;0.04 nm</text>
+<text class="kpil" x="92" y="164">峰宽（仪器线宽 0.14 nm）</text>
+<rect x="700" y="30" width="600" height="160" rx="6" fill="#fbfbfc" stroke="#e3e6ea"/>
+<rect x="700" y="30" width="6" height="160" fill="#990000"/>
+<text class="kpi" x="732" y="128">+14 kcps</text>
+<text class="kpil" x="732" y="164">加性幅度，与入射光强无关</text>
+<rect x="1340" y="30" width="600" height="160" rx="6" fill="#fbfbfc" stroke="#e3e6ea"/>
+<rect x="1340" y="30" width="6" height="160" fill="#990000"/>
+<text class="kpi" x="1372" y="128">+0.10 nm</text>
+<text class="kpil" x="1372" y="164">换光栅后整体平移 = 两片零点差</text>
+<text class="b" x="60" y="260">六个“线”不是谱线：宽度比仪器线宽窄 5–7 倍，位置随光栅角走，幅度不随光源与光强变。</text>
+<text class="b" x="60" y="306">它们是色散之后、由固定光学面（出口缝 / 摆镜 / PMT 窗口，或两镜之一）送入 PMT 的一小束镜面反光。</text>
+<rect x="60" y="370" width="1180" height="560" fill="#fbfbfc" stroke="#e3e6ea"/>
+<line class="grid" x1="60" y1="930.0" x2="1240" y2="930.0"/>
+<text class="tk" x="50" y="936.0" text-anchor="end">0</text>
+<line class="grid" x1="60" y1="802.7" x2="1240" y2="802.7"/>
+<text class="tk" x="50" y="808.7" text-anchor="end">5000</text>
+<line class="grid" x1="60" y1="675.5" x2="1240" y2="675.5"/>
+<text class="tk" x="50" y="681.5" text-anchor="end">1 万</text>
+<line class="grid" x1="60" y1="548.2" x2="1240" y2="548.2"/>
+<text class="tk" x="50" y="554.2" text-anchor="end">1.5 万</text>
+<line class="grid" x1="60" y1="420.9" x2="1240" y2="420.9"/>
+<text class="tk" x="50" y="426.9" text-anchor="end">2 万</text>
+<line class="ax" x1="60.0" y1="930" x2="60.0" y2="936"/>
+<text class="tk" x="60.0" y="960" text-anchor="middle">377.5</text>
+<line class="ax" x1="296.0" y1="930" x2="296.0" y2="936"/>
+<text class="tk" x="296.0" y="960" text-anchor="middle">377.7</text>
+<line class="ax" x1="532.0" y1="930" x2="532.0" y2="936"/>
+<text class="tk" x="532.0" y="960" text-anchor="middle">377.9</text>
+<line class="ax" x1="768.0" y1="930" x2="768.0" y2="936"/>
+<text class="tk" x="768.0" y="960" text-anchor="middle">378.1</text>
+<line class="ax" x1="1004.0" y1="930" x2="1004.0" y2="936"/>
+<text class="tk" x="1004.0" y="960" text-anchor="middle">378.3</text>
+<line class="ax" x1="1240.0" y1="930" x2="1240.0" y2="936"/>
+<text class="tk" x="1240.0" y="960" text-anchor="middle">378.5</text>
+<polyline points="178.0,800.9 201.6,746.9 225.2,788.7 248.8,769.2 272.4,785.0 296.0,749.0 319.6,705.9 343.2,726.2 366.8,774.1 390.4,818.9 414.0,830.4 437.6,774.4 461.2,813.6 484.8,739.2 508.4,726.5 532.0,740.4 555.6,830.5 579.2,750.0 602.8,760.5 626.4,698.9 650.0,410.6 673.6,781.3 697.2,812.4 720.8,814.2 744.4,802.6 768.0,799.9 791.6,766.4 815.2,808.6 838.8,821.2 886.0,829.9 909.6,764.3 933.2,811.3 956.8,818.3 980.4,823.3 1004.0,764.8 1027.6,768.6 1051.2,812.3 1074.8,831.8 1098.4,822.8 1122.0,819.2" fill="none" stroke="#990000" stroke-width="3.0" />
+<circle cx="178.0" cy="800.9" r="3.6" fill="#990000"/>
+<circle cx="201.6" cy="746.9" r="3.6" fill="#990000"/>
+<circle cx="225.2" cy="788.7" r="3.6" fill="#990000"/>
+<circle cx="248.8" cy="769.2" r="3.6" fill="#990000"/>
+<circle cx="272.4" cy="785.0" r="3.6" fill="#990000"/>
+<circle cx="296.0" cy="749.0" r="3.6" fill="#990000"/>
+<circle cx="319.6" cy="705.9" r="3.6" fill="#990000"/>
+<circle cx="343.2" cy="726.2" r="3.6" fill="#990000"/>
+<circle cx="366.8" cy="774.1" r="3.6" fill="#990000"/>
+<circle cx="390.4" cy="818.9" r="3.6" fill="#990000"/>
+<circle cx="414.0" cy="830.4" r="3.6" fill="#990000"/>
+<circle cx="437.6" cy="774.4" r="3.6" fill="#990000"/>
+<circle cx="461.2" cy="813.6" r="3.6" fill="#990000"/>
+<circle cx="484.8" cy="739.2" r="3.6" fill="#990000"/>
+<circle cx="508.4" cy="726.5" r="3.6" fill="#990000"/>
+<circle cx="532.0" cy="740.4" r="3.6" fill="#990000"/>
+<circle cx="555.6" cy="830.5" r="3.6" fill="#990000"/>
+<circle cx="579.2" cy="750.0" r="3.6" fill="#990000"/>
+<circle cx="602.8" cy="760.5" r="3.6" fill="#990000"/>
+<circle cx="626.4" cy="698.9" r="3.6" fill="#990000"/>
+<circle cx="650.0" cy="410.6" r="3.6" fill="#990000"/>
+<circle cx="673.6" cy="781.3" r="3.6" fill="#990000"/>
+<circle cx="697.2" cy="812.4" r="3.6" fill="#990000"/>
+<circle cx="720.8" cy="814.2" r="3.6" fill="#990000"/>
+<circle cx="744.4" cy="802.6" r="3.6" fill="#990000"/>
+<circle cx="768.0" cy="799.9" r="3.6" fill="#990000"/>
+<circle cx="791.6" cy="766.4" r="3.6" fill="#990000"/>
+<circle cx="815.2" cy="808.6" r="3.6" fill="#990000"/>
+<circle cx="838.8" cy="821.2" r="3.6" fill="#990000"/>
+<circle cx="886.0" cy="829.9" r="3.6" fill="#990000"/>
+<circle cx="909.6" cy="764.3" r="3.6" fill="#990000"/>
+<circle cx="933.2" cy="811.3" r="3.6" fill="#990000"/>
+<circle cx="956.8" cy="818.3" r="3.6" fill="#990000"/>
+<circle cx="980.4" cy="823.3" r="3.6" fill="#990000"/>
+<circle cx="1004.0" cy="764.8" r="3.6" fill="#990000"/>
+<circle cx="1027.6" cy="768.6" r="3.6" fill="#990000"/>
+<circle cx="1051.2" cy="812.3" r="3.6" fill="#990000"/>
+<circle cx="1074.8" cy="831.8" r="3.6" fill="#990000"/>
+<circle cx="1098.4" cy="822.8" r="3.6" fill="#990000"/>
+<circle cx="1122.0" cy="819.2" r="3.6" fill="#990000"/>
+<polyline points="71.8,804.5 95.4,738.6 119.0,789.7 142.6,827.9 166.2,789.4 189.8,801.8 213.4,801.0 237.0,775.7 260.6,797.7 284.2,806.8 307.8,714.0 331.4,803.8 355.0,778.0 378.6,728.9 402.2,784.4 449.4,823.0 473.0,835.8 496.6,756.1 520.2,827.2 543.8,765.9 567.4,708.1 591.0,745.1 614.6,801.9 661.8,705.8 709.0,785.2 732.6,800.4 756.2,771.8 779.8,829.6 803.4,796.4 827.0,840.8 850.6,801.6 874.2,801.1 897.8,810.0 921.4,771.2 945.0,813.1 968.6,770.4 992.2,770.0 1015.8,784.3 1039.4,741.9 1063.0,813.9 1086.6,813.9 1110.2,741.9 1133.8,775.8 1157.4,818.1 1181.0,812.1 1204.6,785.0 1228.2,798.9" fill="none" stroke="#2c7fb8" stroke-width="2.2" stroke-dasharray="6,5"/>
+<circle cx="71.8" cy="804.5" r="3.0" fill="#2c7fb8"/>
+<circle cx="95.4" cy="738.6" r="3.0" fill="#2c7fb8"/>
+<circle cx="119.0" cy="789.7" r="3.0" fill="#2c7fb8"/>
+<circle cx="142.6" cy="827.9" r="3.0" fill="#2c7fb8"/>
+<circle cx="166.2" cy="789.4" r="3.0" fill="#2c7fb8"/>
+<circle cx="189.8" cy="801.8" r="3.0" fill="#2c7fb8"/>
+<circle cx="213.4" cy="801.0" r="3.0" fill="#2c7fb8"/>
+<circle cx="237.0" cy="775.7" r="3.0" fill="#2c7fb8"/>
+<circle cx="260.6" cy="797.7" r="3.0" fill="#2c7fb8"/>
+<circle cx="284.2" cy="806.8" r="3.0" fill="#2c7fb8"/>
+<circle cx="307.8" cy="714.0" r="3.0" fill="#2c7fb8"/>
+<circle cx="331.4" cy="803.8" r="3.0" fill="#2c7fb8"/>
+<circle cx="355.0" cy="778.0" r="3.0" fill="#2c7fb8"/>
+<circle cx="378.6" cy="728.9" r="3.0" fill="#2c7fb8"/>
+<circle cx="402.2" cy="784.4" r="3.0" fill="#2c7fb8"/>
+<circle cx="449.4" cy="823.0" r="3.0" fill="#2c7fb8"/>
+<circle cx="473.0" cy="835.8" r="3.0" fill="#2c7fb8"/>
+<circle cx="496.6" cy="756.1" r="3.0" fill="#2c7fb8"/>
+<circle cx="520.2" cy="827.2" r="3.0" fill="#2c7fb8"/>
+<circle cx="543.8" cy="765.9" r="3.0" fill="#2c7fb8"/>
+<circle cx="567.4" cy="708.1" r="3.0" fill="#2c7fb8"/>
+<circle cx="591.0" cy="745.1" r="3.0" fill="#2c7fb8"/>
+<circle cx="614.6" cy="801.9" r="3.0" fill="#2c7fb8"/>
+<circle cx="661.8" cy="705.8" r="3.0" fill="#2c7fb8"/>
+<circle cx="709.0" cy="785.2" r="3.0" fill="#2c7fb8"/>
+<circle cx="732.6" cy="800.4" r="3.0" fill="#2c7fb8"/>
+<circle cx="756.2" cy="771.8" r="3.0" fill="#2c7fb8"/>
+<circle cx="779.8" cy="829.6" r="3.0" fill="#2c7fb8"/>
+<circle cx="803.4" cy="796.4" r="3.0" fill="#2c7fb8"/>
+<circle cx="827.0" cy="840.8" r="3.0" fill="#2c7fb8"/>
+<circle cx="850.6" cy="801.6" r="3.0" fill="#2c7fb8"/>
+<circle cx="874.2" cy="801.1" r="3.0" fill="#2c7fb8"/>
+<circle cx="897.8" cy="810.0" r="3.0" fill="#2c7fb8"/>
+<circle cx="921.4" cy="771.2" r="3.0" fill="#2c7fb8"/>
+<circle cx="945.0" cy="813.1" r="3.0" fill="#2c7fb8"/>
+<circle cx="968.6" cy="770.4" r="3.0" fill="#2c7fb8"/>
+<circle cx="992.2" cy="770.0" r="3.0" fill="#2c7fb8"/>
+<circle cx="1015.8" cy="784.3" r="3.0" fill="#2c7fb8"/>
+<circle cx="1039.4" cy="741.9" r="3.0" fill="#2c7fb8"/>
+<circle cx="1063.0" cy="813.9" r="3.0" fill="#2c7fb8"/>
+<circle cx="1086.6" cy="813.9" r="3.0" fill="#2c7fb8"/>
+<circle cx="1110.2" cy="741.9" r="3.0" fill="#2c7fb8"/>
+<circle cx="1133.8" cy="775.8" r="3.0" fill="#2c7fb8"/>
+<circle cx="1157.4" cy="818.1" r="3.0" fill="#2c7fb8"/>
+<circle cx="1181.0" cy="812.1" r="3.0" fill="#2c7fb8"/>
+<circle cx="1204.6" cy="785.0" r="3.0" fill="#2c7fb8"/>
+<circle cx="1228.2" cy="798.9" r="3.0" fill="#2c7fb8"/>
+<line x1="650.0" y1="370" x2="650.0" y2="930" stroke="#9aa3ae" stroke-dasharray="4,6"/>
+<text class="s" x="86" y="414" style="fill:#990000">对齐网格：378.00 单点 20,406</text>
+<text class="s" x="86" y="448" style="fill:#2c7fb8">错开网格：劈成两个半高点 → 峰心 378.00 ± 0.01</text>
+<text class="s" x="1300" y="420">灯关、等离子体关</text>
+<text class="s" x="1300" y="462">本底 4–6 kcps；峰 20,406 cps</text>
+<text class="s" x="1300" y="504"></text>
+<text class="s" x="1300" y="546">同一条“线”在 409.00 也出现：</text>
+<text class="s" x="1300" y="588">21:29 37,587（无峰）</text>
+<text class="s" x="1300" y="630">→ 21:36 49,934（有峰）</text>
+<text class="s" x="1300" y="672"></text>
+<text class="s" x="1300" y="714">比移波重复性还窄</text>
+<text class="s" x="1300" y="756">⇒ 命中与否取决于</text>
+<text class="s" x="1300" y="798">　 光栅实际停在哪儿</text>
+<rect x="1290" y="360" width="650" height="2" fill="#e3e6ea"/>
+</svg>

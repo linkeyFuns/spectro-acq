@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1000" viewBox="0 0 2000 1000">
+<style>
+ text{font-family:"Microsoft YaHei","Segoe UI",Arial,sans-serif}
+ .kpi{font-size:64px;font-weight:700;fill:#990000}
+ .kpil{font-size:22px;fill:#5b6672}
+ .h{font-size:30px;font-weight:600;fill:#1f2329}
+ .b{font-size:26px;fill:#1f2329}
+ .s{font-size:21px;fill:#5b6672}
+ .n{font-size:18px;fill:#8a94a0}
+ .tk{font-size:18px;fill:#44505f}
+ .grid{stroke:#eceff3}
+ .ax{stroke:#a8b0ba}
+</style>
+<rect width="2000" height="1000" fill="#ffffff"/>
+<rect x="60" y="30" width="1120" height="190" rx="6" fill="#fbfbfc" stroke="#e3e6ea"/>
+<rect x="60" y="30" width="6" height="190" fill="#990000"/>
+<text class="h" x="90" y="78">① 换光栅 1→2</text>
+<text class="s" x="90" y="122">峰整体 +0.10 nm（378.00→378.10、409.00→409.10）</text>
+<text class="s" x="90" y="162" style="fill:#990000">同一物理角度 ⇒ 不在光栅刻划面，在共用光路</text>
+<rect x="60" y="240" width="1120" height="190" rx="6" fill="#fbfbfc" stroke="#e3e6ea"/>
+<rect x="60" y="240" width="6" height="190" fill="#990000"/>
+<text class="h" x="90" y="288">② 换滤片轮 1→2</text>
+<text class="s" x="90" y="332">峰位不动（378.10）</text>
+<text class="s" x="90" y="372" style="fill:#990000">排除滤片轮</text>
+<rect x="60" y="450" width="1120" height="190" rx="6" fill="#fbfbfc" stroke="#e3e6ea"/>
+<rect x="60" y="450" width="6" height="190" fill="#990000"/>
+<text class="h" x="90" y="498">③ 开盖手电侧照</text>
+<text class="s" x="90" y="542">停 378.0 亮、挪 377.8 就暗的那个点</text>
+<text class="s" x="90" y="582" style="fill:#990000">螺钉头 / 缝口毛刺 / 镜边 / 窗口灰尘</text>
+<text class="h" x="1240" y="62">验收判据（修好后复测）</text>
+<rect x="1240" y="90" width="700" height="130" rx="6" fill="#fbfbfc" stroke="#e3e6ea"/>
+<text class="s" x="1266" y="130">378.00 / 377.80</text>
+<text class="b" x="1266" y="182" style="fill:#990000;font-size:30px">21,049 / 5,457 ≈ 3.9</text>
+<text class="b" x="1730" y="182" style="font-size:28px">&lt; 1.2</text>
+<rect x="1240" y="240" width="700" height="130" rx="6" fill="#fbfbfc" stroke="#e3e6ea"/>
+<text class="s" x="1266" y="280">409.00 / 408.80</text>
+<text class="b" x="1266" y="332" style="fill:#990000;font-size:30px">18,805 / 5,400 ≈ 3.5</text>
+<text class="b" x="1730" y="332" style="font-size:28px">&lt; 1.2</text>
+<text class="h" x="1240" y="470">处置</text>
+<text class="s" x="1240" y="514">出射段加黑色挡片 / 黑化；入射镜与窗口只吹扫，不触碰光栅刻划面。</text>
+<text class="h" x="1240" y="580">若找不到亮点</text>
+<text class="s" x="1240" y="624">灯关 + 高压开，0.02 nm 复扫 377.90–378.10（本底 1.1 k 时更醒目）；</text>
+<text class="s" x="1240" y="660">同步查 AUX1 触发 EMI。</text>
+<rect x="60" y="690" width="1880" height="270" rx="6" fill="#fdf6f5" stroke="#e8d2d0"/>
+<text class="h" x="90" y="740">口径增量（拟并入《光谱测量口径》）</text>
+<text class="s" x="90" y="790">1. 找线 / 认线步长 ≤0.1 nm：1 nm 会整条漏线（404.66 实测被漏）。</text>
+<text class="s" x="90" y="836">2. 伪峰窗口：光栅1 301/329/368/378/409/527；光栅2 对应 +0.10 nm，修好前禁用于定量与认线。</text>
+<text class="s" x="90" y="882">3. 换光栅后所有波长坐标整体平移约 0.10 nm，跨栅拼接须显式修正。</text>
+<text class="n" x="90" y="930">完整推导、数据索引与复现命令见《出峰检查报告_20261030.md》。</text>
+</svg>
