@@ -159,12 +159,17 @@ class FakeInstrument:
         #   RSCN=1 时第 2 个触发一律被忽略 —— 这正是"nrec>1 静默退化成 1 条"
         #   的现场（老桩无条件给 n 条，所以这个 bug 在自测里一直测不出来）。
         self.rscn = 1              # 当前 RSCN 值
+        # ★ 2026-10-28：置 True 时让某个 bin 撞到 32767（测饱和标记）
+        self.sat_peak = False
         self.arm_records = 999     # 本次 arm 能收几条（SSCN 时按 RSCN 定）
         self.accum_n = 1           # 内存里当前累加了几条记录
         self.ignore_rscn = False   # 置 True 模拟"仪器只认 RSCN=1"
         self.reject_rscn = False   # 置 True 模拟"仪器根本不收 RSCN 写入"
         self.nbins = scan_len
         self.no_trigger = False    # 置 True 模拟"触发没被接受"
+        # ★ 2026-10-29：单点容错用例用 —— 只让**前 N 次**失败，用来验证重试真的补上了
+        self.fail_arms = 0         # >0：接下来这么多次 arm 返回"触发未被接受"
+        self.sat_left = 0          # >0：接下来这么多次读数返回削顶
         # ★ 2026-10-23：链路自检先解卡 —— 假仪器要能模拟"忙碌/PAUS 解卡"
         self.mcss = '0'             # 当前 MCSS?
         self.mcss_after_paus = '0'  # 发 PAUS 之后应变成的值
@@ -180,10 +185,10 @@ class FakeInstrument:
         self.rc_over = {}         # {'filter': 错误码} → 让对应 SDK 调用返回错误码
         # ★ 2026-09-27：链路自检要逐项比对标准值，假仪器得能回答这些查询，
         #   否则 ② 那一段全是 None（虽然不判故障，但测不出"参数对不对"这条逻辑）。
-        self.std = {'OUTP?': 1.0, 'TRLV?': -0.2, 'TRSL?': 1.0, 'DCLV?': -0.002,
+        self.std = {'OUTP?': 1.0, 'TRLV?': -0.2, 'TRSL?': 1.0, 'DCLV?': -0.004,
                     'DCSL?': 1.0, 'BCLK?': 0.0, 'BOFF?': 0.0, 'ACMD?': 0.0,
                     'BREC?': 1.0, 'RSCN?': 1.0}
-        self.dclv = -0.002        # rc61：阈值扫描会改它并读回
+        self.dclv = -0.004        # rc61：阈值扫描会改它并读回（rc73：标准值 −4 mV）
         self.dcsl = 1
         self.trlv = -0.2
         self.trsl = 1
@@ -281,6 +286,16 @@ class FakeInstrument:
             if abs(i - 500) <= 3:
                 v += amp
             vals.append(int(round(v * mult)))
+        # ★ 2026-10-28：模拟削顶。nrec=1 时直接顶到 32767（真削顶）；
+        #   nrec>1 时给 12000，三条相加 36000 > 32767 —— 那是**合法的和**，
+        #   不该被判成削顶（防误报）。
+        # ★ 2026-10-29：sat_left > 0 时只饱和这么多次，之后恢复正常（验证饱和重测）。
+        _sat = getattr(self, 'sat_peak', False)
+        if getattr(self, 'sat_left', 0) > 0:
+            self.sat_left -= 1
+            _sat = True
+        if _sat:
+            vals[10] = 32767 if mult == 1 else 12000
         return vals
 
     def read_once(self, **kw):
@@ -319,6 +334,10 @@ def make_worker(fake, snap_dir):
     def _fake_wait_records(n, **kw):
         _t0 = kw.get('term0')
         if _t0 is not None and w.terminated(_t0):
+            return None
+        # ★ 2026-10-29：fail_arms 只让前 N 次 arm 失败（偶发"触发没被接受"）
+        if getattr(fake, 'fail_arms', 0) > 0:
+            fake.fail_arms -= 1
             return None
         return None if fake.no_trigger else (
             n if n <= fake.arm_records else None)
@@ -1223,6 +1242,11 @@ def main():
                   not mono_sets, '实际调用: %s' % (mono_sets or '无'))
             check('do_setup("sr430") 确实写了 SR430 参数（GPIB 有写）',
                   any(c.startswith('BWTH') for c in wrs), 'GPIB 写 %d 条' % len(wrs))
+            # ★ rc73：鉴别器工作点是 −4 mV。以前标准配置写 −0.002，
+            #   点一次就把 −4 覆盖回 −2（2026-10-30 六条"固定伪峰"即由此而来）。
+            check('do_setup("sr430") 写鉴别器 −0.004（标准工作点，不再打回 −2 mV）',
+                  'DCLV -0.004' in wrs,
+                  '实际: %s' % ([c for c in wrs if c.startswith('DCLV')] or '没写'))
             check('do_setup("sr430") 明确声明"未改动单色仪"',
                   any('未改动单色仪' in (e.get('msg') or '') for e in evs))
 
@@ -2379,7 +2403,7 @@ def main():
                 _set_hvmode_19h('local')
                 # ① 未登记 → 拒；且 AUX2 摆着 7.24 V（看着就像 −1000 V）也照拒 ——
                 #    证明判据已经不是 AUX2（这条最有判别力：改前它会放行）
-                m_nr, d_nr = wlcal_with('local', 7.24, 0.0)
+                m_nr, d_nr = wlcal_with('local', 7.24, None)
                 check('19h★ local 未登记高压 → 拒绝标定（AUX2 摆 7.24V 也不放行）',
                       not d_nr and 'hv_manual' in m_nr, m_nr[-90:])
                 check('19h local 拒绝文案点明"程序读不到面板真实高压"',
@@ -2413,6 +2437,38 @@ def main():
                 _set_hvmode_19h('remote')
                 check('19h Remote 下登记值被忽略（以 AUX2 实测为准）',
                       wq19h._hv_manual_eff() == 0.0, str(wq19h._hv_manual_eff()))
+                # ⑥ ★ 2026-10-28：显式登记 0 V = "未加高压"，是有效登记值。
+                #   旧实现把 0 当"没登记"⇒ 回退盘上旧值，关着高压扫出来的数据头写 −1000 V。
+                _set_hvmode_19h('local')
+                _ok0, _v0, _ = sp_optics.set_hv_manual(0)
+                check('19l★ 登记 0 V 能写能读回（不再被当成"没登记"）',
+                      bool(_ok0) and _v0 == 0.0 and sp_optics.get_hv_manual() == 0.0,
+                      'ok=%r v=%r rb=%r' % (_ok0, _v0, sp_optics.get_hv_manual()))
+                check('19l★ hv_effective(local, None, 0) → local_registered / 0 V',
+                      sp_optics.hv_effective('local', None, 0.0) == (0.0, 'local_registered'),
+                      str(sp_optics.hv_effective('local', None, 0.0)))
+                check('19l★ 未登记(None) 仍是 local_unregistered（两种状态没被合并）',
+                      sp_optics.hv_effective('local', None, None)
+                      == (None, 'local_unregistered'),
+                      str(sp_optics.hv_effective('local', None, None)))
+                wq19l = make_worker(FakeInstrument(), tmp)
+                wq19l.hv_mode = 'local'
+                wq19l.mode_locked = True
+                wq19l._hv_manual_set(0)
+                check('19l★ 任务内显式登记 0 V → 快照取 0 V，不回退盘上旧值',
+                      wq19l._hv_snapshot()[:2] == (0.0, 'local_registered'),
+                      str(wq19l._hv_snapshot()[:2]))
+                _ml19l = sp_worker.Worker._meta_line(wq19l, u'测试')
+                check('19l★ 数据头写 HV=0V(人工登记,未加高压)',
+                      u'HV=0V(人工登记,未加高压)' in _ml19l, _ml19l[:140])
+                check('19l★ 数据头能被 _parse_cond_text 读回 0 V（写/读成对）',
+                      sp_worker._parse_cond_text(_ml19l).get('hv') == 0.0,
+                      str(sp_worker._parse_cond_text(_ml19l).get('hv')))
+                # 反例：显式登记 −1000 仍要写 −1000（没被 0 的逻辑带偏）
+                wq19l._hv_manual_set(-1000)
+                _ml19l2 = sp_worker.Worker._meta_line(wq19l, u'测试')
+                check('19l★ 显式登记 −1000 仍写 HV=-1000V(人工登记…)',
+                      u'HV=-1000V(人工登记' in _ml19l2, _ml19l2[:140])
             finally:
                 with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
                     f.write(_opt19h)
@@ -3369,11 +3425,11 @@ def main():
                  ({'start': '400', 'stop': '410', 'step': '2', 'nrec': '1'},)),
                 ('tscan:wl=cur,n=5', 'do_tscan', ({'wl': 'cur', 'n': '5'},)),
                 ('darkscan:start=400,stop=405,step=5', 'do_darkscan',
-                 (400.0, 405.0, 5.0, 1, -1, '', 0.0)),
+                 (400.0, 405.0, 5.0, 1, -1, '', None)),
                 ('darkscan:start=400,stop=405,step=5,tag=hv0_shut25', 'do_darkscan',
-                 (400.0, 405.0, 5.0, 1, -1, 'hv0_shut25', 0.0)),
+                 (400.0, 405.0, 5.0, 1, -1, 'hv0_shut25', None)),
                 ('darkscan:tag=hv0:shut*25', 'do_darkscan',
-                 (400.0, 700.0, 5.0, 1, -1, 'hv0shut25', 0.0)),
+                 (400.0, 700.0, 5.0, 1, -1, 'hv0shut25', None)),
                 # ★ 2026-10-10：hv_manual 必须原样传到后端（Local 手动增压的本次实际高压）
                 ('darkscan:start=400,stop=405,hv_manual=-1000', 'do_darkscan',
                  (400.0, 405.0, 5.0, 1, -1, '', -1000.0)),
@@ -6971,13 +7027,16 @@ def main():
               == 'terminated', os.path.basename(_f67d))
 
         # 67e 有点失败但跑完全程 → 标 failN
+        # ★ 2026-10-29：现在单点会重试（SCAN_READ_RETRY 次），"失败一次"不再算失败 ——
+        #   改成让**第二点**把全部尝试都失败掉，才仍然代表"这点确实没采到"。
         _w67e = make_worker(FakeInstrument(), tmp)
         _rr67e = _w67e.read_records
         _c67e = [0]
+        _n67e = 1 + sp_worker.SCAN_READ_RETRY
 
         def _rr_e(nrec, term0=None):
             _c67e[0] += 1
-            return None if _c67e[0] == 2 else _rr67e(nrec, term0)
+            return None if 2 <= _c67e[0] <= 1 + _n67e else _rr67e(nrec, term0)
         _w67e.read_records = _rr_e
         _d67e, _ = _scan67(_w67e, tag='fl67e')
         _f67e = _d67e.get('file') or ''
@@ -7189,6 +7248,28 @@ def main():
         check('69c 退化时仍报 issue（不静默）',
               any(u'没采到' in e.get('msg', '') for e in _ev69d
                   if e.get('t') == 'issue'), '')
+
+        # ★ 2026-10-28：饱和点必须被点名。现场踩过：扫描起点单 bin 撞 32767，
+        #   26.7M cps 的削顶值被当正常点写进 CSV、还报成了峰位。
+        _f69s = FakeInstrument()
+        _f69s.sat_peak = True
+        _d69s, _ev69s = _scan69(make_worker(_f69s, tmp), nrec=1)
+        _p69s = _d69s.get('file') or ''
+        _t69s = (io.open(_p69s, encoding='utf-8').read()
+                 if _p69s and os.path.exists(_p69s) else '')
+        check('69d 单 bin 撞 32767 → scan_done.saturated = 点数（不静默）',
+              _d69s.get('saturated') == 3, repr(_d69s.get('saturated')))
+        check('69d CSV 尾行留痕 # saturated=<n>',
+              '# saturated=' in _t69s,
+              _t69s.strip().splitlines()[-3:] if _t69s else '')
+        check('69d 逐点报 issue 点名"饱和 → 该点数值不可信"',
+              any(u'饱和' in e.get('msg', '') and u'不可信' in e.get('msg', '')
+                  for e in _ev69s if e.get('t') == 'issue'), '')
+        _f69n = FakeInstrument()
+        _f69n.sat_peak = True
+        _d69n, _ev69n = _scan69(make_worker(_f69n, tmp), nrec=3)
+        check('69e nrec=3 时单 bin 之和可合法超过 32767 → 不误报饱和',
+              _d69n.get('saturated') == 0, repr(_d69n.get('saturated')))
 
         # 操作日志：路径必须按 BASE 现算 —— 自测/演练换 BASE 时不能写真实日志
         _l69a = tempfile.mkdtemp(prefix='log69a_')
@@ -7977,6 +8058,88 @@ def main():
     check('63i do_check 把能力项放进测试报告',
           'self._mono_caps_fields()' in _s63)
 
+    # ================================================================
+    # 用例 70（2026-10-29 rc72）：单点容错 —— 读数重试 / 饱和重测 / 首扫预热
+    # ================================================================
+    print('[70] 单点容错：读数重试 / 饱和重测 / 首扫预热')
+
+    def _scan70(w, **kw):
+        ev = []
+        sp_worker.emit = ev.append
+        d = {'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+             'bg_sub': 'none', 'bwth': 14}
+        d.update(kw)
+        w.do_scan(d)
+        dn = [e for e in ev if e.get('t') == 'scan_done']
+        return (dn[0] if dn else {}), ev
+
+    # 70a/70b：偶发"触发没被接受" → 本点重试，不留下空洞
+    _f70a = FakeInstrument()
+    _f70a.fail_arms = 1
+    _d70a, _ev70a = _scan70(make_worker(_f70a, tmp))
+    check('70a 一次读数失败 → 重试后补齐（3 点全在、fail=0）',
+          _d70a.get('points') == 3 and _d70a.get('fail') == 0,
+          'points=%r fail=%r' % (_d70a.get('points'), _d70a.get('fail')))
+    check('70a 重试动作留日志（读数失败 → 立即重试）',
+          sum(1 for e in _ev70a
+              if e.get('t') == 'log' and u'立即重试' in e.get('msg', '')) == 1,
+          repr([e.get('msg') for e in _ev70a if u'重试' in e.get('msg', '')]))
+
+    _f70b = FakeInstrument()
+    _f70b.fail_arms = 1 + sp_worker.SCAN_READ_RETRY   # 第一点的全部尝试都失败
+    _d70b, _ev70b = _scan70(make_worker(_f70b, tmp))
+    check('70b 重试有上限：一点连失 3 次 → 记 fail=1，后续点照常',
+          _d70b.get('points') == 2 and _d70b.get('fail') == 1,
+          'points=%r fail=%r' % (_d70b.get('points'), _d70b.get('fail')))
+    check('70b 重试次数 = SCAN_READ_RETRY（不是无限重试）',
+          sum(1 for e in _ev70b
+              if e.get('t') == 'log' and u'立即重试' in e.get('msg', ''))
+          == sp_worker.SCAN_READ_RETRY,
+          repr([e.get('msg') for e in _ev70b if u'立即重试' in e.get('msg', '')]))
+
+    # 70c：削顶是偶发的 → 静置重测后按新值落盘，不再进 saturated
+    _f70c = FakeInstrument()
+    _f70c.sat_left = 1
+    _d70c, _ev70c = _scan70(make_worker(_f70c, tmp))
+    check('70c 削顶一次 → 重测后正常（saturated=0）',
+          _d70c.get('saturated') == 0 and _d70c.get('points') == 3,
+          'sat=%r points=%r' % (_d70c.get('saturated'), _d70c.get('points')))
+    check('70c 重测留日志（曾饱和 → 重测后正常）',
+          any(u'重测后正常' in e.get('msg', '') for e in _ev70c
+              if e.get('t') == 'log'), '')
+
+    # 70d：持续削顶（真故障）→ 仍然点名，不被重试掩盖
+    _f70d = FakeInstrument()
+    _f70d.sat_peak = True
+    _d70d, _ev70d = _scan70(make_worker(_f70d, tmp))
+    check('70d 持续削顶 → 照旧 saturated=3 + issue 点名',
+          _d70d.get('saturated') == 3
+          and any(u'不可信' in e.get('msg', '') for e in _ev70d
+                  if e.get('t') == 'issue'),
+          'sat=%r' % (_d70d.get('saturated'),))
+
+    # 70e/70f：连接后的第一条扫描先预热丢弃（只做一次）
+    _f70e = FakeInstrument()
+    _w70e = make_worker(_f70e, tmp)
+    _w70e._warmup_pending = True
+    _d70e, _ev70e = _scan70(_w70e)
+    check('70e 首扫预热：留日志、丢弃 1 条，正式点不受影响',
+          any(u'首次扫描预热' in e.get('msg', '') for e in _ev70e)
+          and any(u'预热完成' in e.get('msg', '') for e in _ev70e)
+          and _d70e.get('points') == 3,
+          'points=%r' % (_d70e.get('points'),))
+    _f70e0 = FakeInstrument()
+    _d70e0, _ = _scan70(make_worker(_f70e0, tmp))
+    _n70e0 = len([c for c in _f70e0.wr_log if c.startswith('CLRS')])
+    _n70e1 = len([c for c in _f70e.wr_log if c.startswith('CLRS')])
+    check('70e 预热只多采 1 条（与无预热的同一扫描比 CLRS +1）',
+          _n70e1 == _n70e0 + 1 and _d70e.get('points') == 3,
+          '有预热 %d vs 对照 %d' % (_n70e1, _n70e0))
+    _d70f, _ev70f = _scan70(_w70e)
+    check('70f 第二条扫描不再预热（一次性）',
+          _d70f.get('points') == 3
+          and not any(u'首次扫描预热' in e.get('msg', '') for e in _ev70f))
+
     print()
     print('=' * 64)
 
@@ -8133,6 +8296,11 @@ def main():
         check('52g 一键自检 Local 已登记 → 高压项通过，写明"人工登记"',
               _hv52.get('ok') is True and u'人工登记' in (_hv52.get('value') or ''),
               str(_hv52))
+        _dc52 = [e for e in _ev52 if e.get('t') == 'field'
+                 and e.get('name') == u'鉴别器阈值'][0]
+        check('52g 自检期望 DCLV = −0.004（rc73：与标准配置同源）',
+              _dc52.get('ok') is True and '-0.004' in (_dc52.get('value') or ''),
+              str(_dc52))
         _ev53 = _check52(None)
         _hv53 = [e for e in _ev53 if e.get('t') == 'field'
                  and e.get('name') == u'高压'][0]

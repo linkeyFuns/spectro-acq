@@ -4105,7 +4105,7 @@ def main():
     app._handle({'t': 'sr430cfg', 'vals': {
         'HSCL': '0', 'VSCL': '1', 'CURS': '1', 'CURW': '123',
         'CURM': '0', 'GRID': '1', 'KCLK': '0', 'ALRM': '1',
-        'OUTP': '1', 'TRLV': '-0.2', 'TRSL': '1', 'DCLV': '-0.002',
+        'OUTP': '1', 'TRLV': '-0.2', 'TRSL': '1', 'DCLV': '-0.004',
         'DCSL': '1', 'BCLK': '0', 'BWTH': '14', 'BREC': '1',
         'RSCN': '1', 'BOFF': '0', 'ACMD': '0', 'AUX1': '0',
         'AUX2': '7.24'}})

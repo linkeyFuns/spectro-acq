@@ -12,7 +12,7 @@ rem    filter 1, flipper2 = 1, BWTH 14, HV -1000 V manual.
 rem  HV is MANUAL (Local mode): the program only records the value
 rem  you type here; it cannot read the real panel voltage.
 rem
-rem  Range 400-700 nm, step 10 nm, nrec=1, about 2-3 minutes.
+rem  Range 300-700 nm, step 10 nm, nrec=1, about 2-3 minutes.
 rem  Output: fixed-name dark baseline CSV (overwritten next time)
 rem          plus a timestamped archive copy in the snapshot folder.
 rem
@@ -26,7 +26,7 @@ set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 chcp 65001 >/dev/null
 
-set "START=400"
+set "START=300"
 set "STOP=700"
 set "STEP=10"
 set "BWTH=14"

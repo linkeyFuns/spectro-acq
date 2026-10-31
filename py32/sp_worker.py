@@ -155,11 +155,25 @@ SCAN_BINB_S = 0.10          # 新二进制读数成本（手册值 + 余量）
 #   ⚠ 这两条改的是仪器时序，必须先跑 A/B 对照（同一组波长、比 Σ 与峰位）再放行；
 #     怀疑时把 scan 参数写成 settle=0.9 只会恢复 settle，门控不再回退 ——
 #     要回退门控就把下面两个常量改回 0.15 / 0.10。
-SCAN_GATE_S = 0.03          # AUX1 门控高电平驻留
-SCAN_TAIL_S = 0.02          # 收尾 AUX1 回静止后的稳定余量
+# ★ 2026-10-30：三个时序量可用环境变量覆盖，供"触发丢失"的 A/B 定位
+#   （`SP_SCAN_ARM_S=0.6` …）。默认值不变，正常采集不受影响。
+SCAN_ARM_S = float(os.environ.get('SP_SCAN_ARM_S', '0.20'))   # SSCN 上膛后的等待
+SCAN_GATE_S = float(os.environ.get('SP_SCAN_GATE_S', '0.03'))  # AUX1 门控高电平驻留
+SCAN_TAIL_S = float(os.environ.get('SP_SCAN_TAIL_S', '0.02'))  # 收尾 AUX1 回静止后的稳定余量
 SCAN_FIX_FAST_S = 0.50      # 提速后的固定等待合计（CLRS 0.15 + SSCN 0.20 + 门控 0.03 +
                             # 收尾 0.02；2026-10-20 由 0.70 下调，实测见 CHANGELOG）
 SCAN_READ_MODE = os.environ.get('SP_READ_MODE', 'binb')   # 'binb' | 'bina'
+
+# ---- 单点容错（★ 2026-10-29）----
+#   现场：同一条扫描里 1~7% 的点会因为 `SCAN? 未增长`（触发没被接受）整点缺失，
+#   另有点因移波瞬态单 bin 打满（削顶）而不可信。两者都是**偶发**，当场重来一次
+#   就好 —— 以前直接跳过，数据上留下空洞，事后无法判断是"没采到"还是"真没有"。
+#   ⚠ 只重试"本点"，不掩盖持续故障：连续失败仍走 TSCAN_MAX_FAIL 熔断。
+SCAN_READ_RETRY = 2             # 读数失败后最多再试几次（共 1+2 次）
+SCAN_READ_RETRY_GAP_S = float(os.environ.get('SP_SCAN_RETRY_GAP_S', '0.20'))
+                                # 重试前的间隔（让 SR430 重新 arm）
+SCAN_SAT_RETRY = 1              # 饱和（削顶/超阈）后最多再测几次
+SCAN_SAT_RETRY_SETTLE_S = 0.80  # 饱和重测前额外静置（移波瞬态是秒级衰减）
 
 # ---- settle：波长到位后的稳定时间（★ 2026-10-20 改成按位移量缩放）----
 #   为什么：原恒定 0.9 s，与移动了多少**完全无关** —— 0.1 nm 小步进和 50 nm 大跳
@@ -231,6 +245,17 @@ def pick_bwth(cps, target=1e4, max_bwth=MAX_AUTO_BWTH):
     return max_bwth
 
 STD_SLIT = 10.0
+# ★ 2026-10-31（rc73）：鉴别器工作点 = −4 mV（2026-10-29 现场定）。
+#   −2 mV 正压在高压引线干扰的分布峰顶：远端本底被抬到几十 kcps，
+#   且与波长无关（600 nm 无灯线处同样抬高）。此前"标准配置"仍硬编码
+#   −0.002，点一次「应用标准配置」就把 −4 mV 覆盖回 −2 ⇒ 2026-10-30
+#   15:12 之后的所有扫描都在 −2 mV，六条"固定伪峰"只在该工作点出现。
+STD_DCLV = -0.004
+# ★ 2026-10-28：SR430 Add 模式的**单 bin 累加上限**。撞到它就是削顶，
+#   该点的 cps/峰位都是削出来的假数（现场踩过：扫描起点 26.7M cps、
+#   peak_bin=32767，仍被当正常点写进 CSV）。只对 nrec=1 用这条判据 ——
+#   nrec>1 时 counts 是软件把多条记录相加的，和可以合法超过 32767。
+BIN_CEIL = 32767
 STD_FLIPPER = 1
 # ★ 光栅闪耀波长 / 切换耗时 / 效率分界（2026-10-20 收敛到 sp_optics，审查第 17 条）
 #   硬件实测 2026-09-17/18（ShamrockGetGratingInfo 读出）；以前后端这里各写一份，
@@ -424,7 +449,9 @@ def long_task(fn):
         #   由函数体按参数设置，出任务恢复原值。否则上一个任务登记的高压会
         #   残留进下一个任务的数据头（那比不登记更危险：写的是别的工况的值）。
         prev_hv = getattr(self, 'hv_manual', 0.0)
+        prev_hv_given = getattr(self, 'hv_manual_given', False)
         self.hv_manual = 0.0
+        self.hv_manual_given = False
         # ★ 2026-10-20：模式快照同样跟着长任务走（连续多任务一致性）。
         #   进任务解除锁定（此时 _mode_now() 仍读盘，供任务内 _task_mode_begin 拍快照用），
         #   出任务恢复外层进入前的值 —— 嵌套调用不会提前解锁。
@@ -439,6 +466,7 @@ def long_task(fn):
         finally:
             self.task_running = prev
             self.hv_manual = prev_hv
+            self.hv_manual_given = prev_hv_given
             (self.trig_mode, self.hv_mode,
              self.mode_locked, self.mode_bad) = prev_mode
             self.last_wl_delta = 0.0
@@ -511,6 +539,10 @@ class Worker:
         #   生命周期：每个长任务由 @long_task 复位为 0，只有函数体显式设置才生效，
         #   跑完自动恢复 —— 避免上一个任务的值残留到下一个任务的文件头。
         self.hv_manual = 0.0
+        # ★ 2026-10-28：本次任务**是否显式给了** hv_manual（哪怕给的是 0）。
+        #   0 V 是合法登记（操作者说"这次没加高压"），不能和"没给"混成一个 0.0 ——
+        #   混了就会去读盘上的旧登记值，把"高压关着"写成 −1000 V。
+        self.hv_manual_given = False
         # ★★ 2026-10-20 统一模式控制：本次任务**生效**的采集模式快照。
         #   为什么必须快照而不是每次现读 json：任务中途有人改了配置（GUI 与 daemon
         #   各持一份内存、还有人手改文件的情形），会出现"前半段按 Local 判、后半段按
@@ -527,6 +559,10 @@ class Worker:
         # 上一次**实际下发**的波长 + 本次移动量（nm）—— settle 按位移量缩放的依据
         self._prev_set_wl = None
         self._last_move_nm = None
+        # ★ 2026-10-29：连接之后的第一条扫描先采一条丢弃（见 _scan_warmup）。
+        #   现场：daemon 冷启 + 连接后的第一条扫描出现过 310–360 nm 持续约 10 s
+        #   的电学振荡，之后 9 条扫描都没有 —— 与"刚连上"这段状态有关。
+        self._warmup_pending = False
         # ★★ 2026-10-20（审查第 14 条）：任务内快照。
         #   波长标定表 / 暗本底基线以前是**每点现读盘**（301 点 = 602 次 open），
         #   更要紧的是正确性：任务中途手改配置 ⇒ 同一份数据前后用两套 Δ/基线，
@@ -1832,7 +1868,7 @@ class Worker:
             self.wr('CLRS')
             time.sleep(0.15)
             self.wr('SSCN')
-            time.sleep(0.20)
+            time.sleep(SCAN_ARM_S)
             try:
                 if _tg == 'A':
                     # 模式 A：只上膛（SSCN），**不发** AUX1 门控脉冲 ——
@@ -1899,6 +1935,8 @@ class Worker:
             return
         self.connecting = True
         self.connect_stage = 'sr430' if 'sr430' in parts else 'mono'
+        # ★ 2026-10-29：本次是否**新开**了句柄 —— 只有新连接才需要首扫预热。
+        _opened = False
         # ★ 立刻推一次 status —— 界面要在**开始等之前**就显示"连接中…"。
         self.send_status()
         try:
@@ -1914,6 +1952,7 @@ class Worker:
                     g = self.open_gpib()
                     if not g and self.gpib_ok:
                         self.gpib_ok = False
+                    _opened = _opened or bool(g)
                     emit({'t': 'log', 'msg': 'SR430: %s'
                           % ('已连接' if g else '未连接（没开机？）')})
                     self.send_status()
@@ -1927,6 +1966,7 @@ class Worker:
                                              '没接/没电会快速失败）…'})
                     s = self.open_shamrock()
                     if s:
+                        _opened = True
                         emit({'t': 'log', 'msg': '单色仪: 已连接'})
                     elif self.sham_err == 'timeout':
                         emit({'t': 'issue', 'msg': '单色仪 USB 假死（控制器不响应）→ 请拔掉 USB 线重插，'
@@ -1949,6 +1989,9 @@ class Worker:
             # ★ 2026-10-09：按"任一设备连上"统一启动一次心跳（幂等）。
             if self.gpib_ok or self.sham_ok:
                 self.start_keepalive()
+            # ★ 2026-10-29：新连接 ⇒ 下一条扫描先做一次预热丢弃。
+            if _opened and self.gpib_ok and self.sham_ok:
+                self._warmup_pending = True
         finally:
             self.connecting = False
             self.connect_stage = None
@@ -2063,7 +2106,11 @@ class Worker:
                 # 以人工登记值为准，未登记就是 None（未知）。
                 _reg = None
                 if getattr(self, 'mode_locked', False):
-                    _reg = self._hv_manual_eff() or None
+                    if getattr(self, 'hv_manual_given', False):
+                        # ★ 显式登记（含 0 V = 未加高压）优先，不回退盘上旧值
+                        _reg = (-abs(float(self.hv_manual))) if self.hv_manual else 0.0
+                    else:
+                        _reg = self._hv_manual_eff() or None
                 if _reg is None:
                     try:
                         _reg = sp_optics.get_hv_manual()
@@ -2140,7 +2187,7 @@ class Worker:
             #   按 50000 cps 预算），而手册标准档是 16（最长窗口 1.342 s）。
             #   跑过一次扫描后回读就是 14 ⇒ 自检会报差异，**这是正常的，不影响扫描**。
             #   （BWTH 只能在 CLEAR 态改，扫描会在开跑前按光强自行设档。）
-            expect = [('DCLV?', '鉴别器阈值', -0.002, ''), ('DCSL?', '鉴别器沿', 1, ''),
+            expect = [('DCLV?', '鉴别器阈值', STD_DCLV, ''), ('DCSL?', '鉴别器沿', 1, ''),
                       ('TRLV?', '触发电平', -0.2, ''), ('TRSL?', '触发沿', 1, ''),
                       ('BWTH?', 'Bin 宽度档', 16,
                        '扫描默认用 14（提速配置，窗口 0.336 s）而非标准档 16 属正常，不影响使用'),
@@ -2255,7 +2302,8 @@ class Worker:
         if part in ('sr430', 'all'):
             if self.gpib_ok:
                 setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', '16'), ('BREC', '1'),
-                         ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.002'), ('DCSL', '1'),
+                         ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '%g' % STD_DCLV),
+                         ('DCSL', '1'),
                          ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', '1'),
                          ('AUX1', '%g' % AUX1_REST)]
                 with self.io_lock:
@@ -2453,7 +2501,7 @@ class Worker:
 
         # ---------- ② 采集参数 ----------
         std = [('OUTP?', '输出接口(必须 1 = GPIB)', 1), ('TRLV?', '触发电平', -0.2),
-               ('TRSL?', '触发沿(1 = 下降沿)', 1), ('DCLV?', '鉴别器阈值', -0.002),
+               ('TRSL?', '触发沿(1 = 下降沿)', 1), ('DCLV?', '鉴别器阈值', STD_DCLV),
                ('DCSL?', '鉴别器沿', 1), ('BCLK?', 'Bin 时钟源(0 = 内部)', 0),
                ('BOFF?', '触发偏置', 0), ('ACMD?', '累加模式', 0),
                ('BREC?', '记录长度', 1), ('RSCN?', '每轮记录数', 1),
@@ -2769,7 +2817,7 @@ class Worker:
                                  'TRIGGER 接口；表针不动 → AUX1 输出坏'})
     @long_task
     def do_discscan(self, start=-0.002, stop=-0.050, step=0.002,
-                    nrec=3, hv_manual=0.0):
+                    nrec=3, hv_manual=None):
         """鉴别器阈值扫描（rc61）：逐点改 DCLV、采计数，结束后恢复原 DCLV。
 
         目的：找“计数率随阈值变化平缓”的平台段，选一个既压暗计数、
@@ -2780,7 +2828,7 @@ class Worker:
         try:
             start, stop, step = float(start), float(stop), abs(float(step))
             nrec = int(nrec)
-            self.hv_manual = float(hv_manual or 0.0)
+            self._hv_manual_set(hv_manual)
         except (TypeError, ValueError):
             emit({'t': 'issue', 'msg': '阈值扫描参数不是数字'})
             return
@@ -2846,6 +2894,7 @@ class Worker:
             SNAP_DIR, sp_paths.discscan_name(start, stop, step, nrec=nrec,
                                              st=_stamp()) + '.csv'))
         rows = []
+        sat_pts = []
         aborted = terminated = False
         failed_run = 0
         fail_pts = 0
@@ -2911,6 +2960,13 @@ class Worker:
                     span = n_got * self.rec_window
                     cps = (total / span) if span > 0 else 0.0
                     el = time.time() - _t0
+                    # ★ 2026-10-28：饱和判定（与波长扫描同口径）
+                    _sr = sat_reason(None, cps, n_got)
+                    if _sr:
+                        sat_pts.append((v, cps))
+                        emit({'t': 'issue',
+                              'msg': u'★ DCLV %.4f V 饱和：%s → 该点数值不可信'
+                                     % (v, _sr)})
                     rows.append([round(v, 6), round(cps, 2), total, n_got])
                     f.write('%.4f,%.2f,%d,%d,%.2f\n' % (v, cps, total, n_got, el))
                     f.flush()
@@ -2920,6 +2976,10 @@ class Worker:
                     if self.terminated(term0):
                         terminated = True
                         break
+                if sat_pts:
+                    f.write('# saturated=%d dclv=%s\n'
+                            % (len(sat_pts),
+                               ','.join('%.4f' % x[0] for x in sat_pts)))
         finally:
             # 无论成功/失败/中止，都要把仪器恢复到扫描前的 DCLV
             try:
@@ -3589,7 +3649,7 @@ class Worker:
         return y0 + (y1 - y0) * (wl_nm - x0) / (x1 - x0), 'scan(%.1fnm)' % wl_nm
 
     @long_task
-    def do_darkbase(self, n=30, note='', hv_manual=0.0):
+    def do_darkbase(self, n=30, note='', hv_manual=None):
         # ★★ 控制序号**第一行**就拍（2026-10-08）—— 与其余长任务统一口径。
         #   本函数原来只用裸 `self.abort_seq != seq0` 判断，**完全不认终止**
         #   ⇒ 在这里点「终止」是静默无效的（按钮有日志回执，扫描照样跑到底）。
@@ -3611,9 +3671,9 @@ class Worker:
         #   否则这份基线存的高压只是 AUX2 残留值，日后拿它做条件核对等于拿假数比假数。
         #   放在 seq0/term0 之后、任何 _meta_line()/_cond_now() 之前。
         try:
-            self.hv_manual = float(hv_manual or 0.0)
+            self._hv_manual_set(hv_manual)
         except (TypeError, ValueError):
-            self.hv_manual = 0.0
+            self._hv_manual_set(None)
         # ★ 2026-10-09：监测在跑时拒绝（与 do_scan 同一道门禁）
         if self.mon.get('on'):
             emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再测暗本底基线'
@@ -3738,7 +3798,7 @@ class Worker:
     # ---------- 随波长扫描的暗本底基线（fun 2026-10-07 提的设计）----------
     @long_task
     def do_darkscan(self, start=400.0, stop=700.0, step=5.0, nrec=1, bwth=-1, tag='',
-                    hv_manual=0.0):
+                    hv_manual=None):
         """★ 逐波长测暗本底 → 暗本底扫描基线.csv（每个波长一个暗值）。
 
         为什么需要（fun 的设计是对的）：暗计数**本身依赖波长**
@@ -3768,9 +3828,9 @@ class Worker:
         # ★ 2026-10-10（fun）：本次实际高压（人工登记）—— 同 do_darkbase，
         #   Local 手动增压不登记的话，这条基线的高压口径就是错的。
         try:
-            self.hv_manual = float(hv_manual or 0.0)
+            self._hv_manual_set(hv_manual)
         except (TypeError, ValueError):
-            self.hv_manual = 0.0
+            self._hv_manual_set(None)
         # ★ 2026-10-09：监测在跑时拒绝（与 do_scan 同一道门禁）
         if self.mon.get('on'):
             emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再测暗本底扫描基线'
@@ -4134,17 +4194,32 @@ class Worker:
             # ★ 2026-10-20（fun）：切到 Local 时登记过的"实际高压"已落盘 ——
             #   任务里没显式带 hv_manual 就用它（抄进任务内快照，中途改盘不影响本次，
             #   与 mode_locked 同一原则）。显式带的值优先（现场临时改过电位器时用）。
-            if not self.hv_manual:
+            if not self.hv_manual and not getattr(self, 'hv_manual_given', False):
                 try:
                     _reg = sp_optics.get_hv_manual()
                 except Exception:                        # noqa: BLE001
                     _reg = None
-                if _reg:
+                if _reg is not None:
                     self.hv_manual = float(_reg)
+                    # 盘上的登记值（含 0 V）已抄进本次快照 ⇒ 不再回退去读盘
+                    self.hv_manual_given = True
             hvm = self._hv_manual_eff()
+            _hv_given_now = getattr(self, 'hv_manual_given', False)
             if hvm:
                 emit({'t': 'log', 'msg': u'本次模式：触发=%s（%s）｜增压=local，'
                                          u'实际高压已登记 %.0f V' % (t, _trig_note, hvm)})
+            elif _hv_given_now:
+                # ★ 2026-10-28：显式登记 0 V = 本次没加高压。要明说，不能落进
+                #   "未登记"那套措辞里（那会让人以为只是忘了登记）。
+                if hard_on_unregistered:
+                    emit({'t': 'issue',
+                          'msg': u'增压方式 = Local，本次登记高压「0 V（未加高压）」 → '
+                                 u'%s不启动。\n'
+                                 u'   请先把面板高压打开、读到位再重新登记，例如 '
+                                 u'hv_manual=-1000' % what})
+                    return False
+                emit({'t': 'log', 'msg': u'本次模式：触发=%s（%s）｜增压=local，'
+                                         u'登记高压 0 V（未加高压）' % (t, _trig_note)})
             elif hard_on_unregistered:
                 emit({'t': 'issue',
                       'msg': u'增压方式 = Local（面板电位器手动）：程序读不到面板上的真实高压，'
@@ -4256,7 +4331,11 @@ class Worker:
             # 任务内优先用本次登记（hv_manual 快照），任务外读盘
             reg = None
             if getattr(self, 'mode_locked', False):
-                reg = self._hv_manual_eff() or None
+                if getattr(self, 'hv_manual_given', False):
+                    # ★ 显式登记（含 0 V = 未加高压）优先，不回退盘上旧值
+                    reg = (-abs(float(self.hv_manual))) if self.hv_manual else 0.0
+                else:
+                    reg = self._hv_manual_eff() or None
             if reg is None:
                 try:
                     reg = sp_optics.get_hv_manual()
@@ -4277,6 +4356,19 @@ class Worker:
         """按当前增压方式取"高压是多少" → (V 或 None, 来源)。"""
         hv, src, _aux = self._hv_snapshot()
         return hv, src
+
+    def _hv_manual_set(self, v):
+        """任务内登记本次实际高压 → 同时记下"是否显式给了"。
+
+        `None` = 本次没给（沿用盘上登记值）；`0` = 明确登记"未加高压"。
+        两者不能混：混了就会拿盘上的旧值顶替"这次没加高压"（2026-10-28 现场）。
+        """
+        if v is None:
+            self.hv_manual = 0.0
+            self.hv_manual_given = False
+            return
+        self.hv_manual = float(v or 0.0)
+        self.hv_manual_given = True
 
     def _hv_manual_eff(self):
         """本次**生效**的人工登记高压（V，负值）；0.0 = 没有可用登记值。
@@ -4308,7 +4400,12 @@ class Worker:
         if _hv_src == 'local_registered':
             # ★ 2026-10-10：Local 手动增压 + 操作者已登记 → 写**登记值**。
             #   格式仍保持 `HV=NNNV`，读方 _parse_cond_text 一个字都不用改。
-            parts.append('HV=%.0fV(人工登记,Local手动增压)' % _hv_now)
+            if _hv_now:
+                parts.append('HV=%.0fV(人工登记,Local手动增压)' % _hv_now)
+            else:
+                # ★ 2026-10-28：登记 0 V = 本次没加高压 —— 必须原样写出来，
+                #   不能因为"0 看着像没登记"就回退去读盘上的旧值。
+                parts.append('HV=0V(人工登记,未加高压)')
         elif _hv_src == 'remote_aux2':
             parts.append('HV=%.0fV(AUX2=%.3f)' % (_hv_now, _aux2_raw))
         # 来源写进数据头：事后拿到 CSV 就知道这个 HV 是"读回来的"还是"人写的"
@@ -4539,7 +4636,7 @@ class Worker:
         return sp_peaks.find_peak(wls, counts, bg)
 
     @long_task
-    def do_wlcal(self, center=253.65, span=2.0, step=0.1, hv_manual=0.0):
+    def do_wlcal(self, center=253.65, span=2.0, step=0.1, hv_manual=None):
         # ★★ 控制序号第一行就拍（2026-10-08）—— 与其余长任务统一。
         #   原来只在扫描循环前拍 seq0、且只用裸 abort_seq 比对，**不认终止**。
         seq0 = self.abort_seq
@@ -4581,9 +4678,9 @@ class Worker:
         #     误拒；AUX2 残留 7.24V 而面板在 −500V 会被误过），数据头的 HV
         #     同样是假数。详见 _hv_manual_eff() 的注释。
         try:
-            self.hv_manual = float(hv_manual or 0.0)
+            self._hv_manual_set(hv_manual)
         except (TypeError, ValueError):
-            self.hv_manual = 0.0
+            self._hv_manual_set(None)
         # ★ 2026-10-09：监测在跑时拒绝（与 do_scan 同一道门禁）
         if self.mon.get('on'):
             emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再做波长标定'
@@ -4778,10 +4875,11 @@ class Worker:
         # ★★ 控制序号第一行就拍（与其余长任务统一，见 do_scan 的注释）
         seq0 = self.abort_seq
         term0 = self.terminate_seq
+        _hv_given = 'hv_manual' in (cfg or {})
         try:
-            self.hv_manual = float((cfg or {}).get('hv_manual') or 0.0)
+            self._hv_manual_set((cfg or {}).get('hv_manual') if _hv_given else None)
         except (TypeError, ValueError):
-            self.hv_manual = 0.0
+            self._hv_manual_set(None)
         # 监测独占 SR430 ⇒ 与其余任务同一道门禁
         if self.mon.get('on'):
             emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再做特征峰快检'
@@ -5545,6 +5643,33 @@ class Worker:
             return False
         return True
 
+    def _scan_warmup(self, w, c, term0):
+        """连接后的第一条扫描：在起点采一条**丢弃**，再开始正式扫描。
+
+        2026-10-29 现场：daemon 冷启 + 连接之后的第一条扫描，第一个点触发被拒
+        （`SCAN? 未增长`），紧跟的 310–360 nm 六个点是一段持续约 10 s 的电学振荡
+        （单 bin 打满 32767）；之后 9 条扫描再没出现。预热就是把"刚连上"的第一次
+        触发/第一条采集消化掉，不让它落进数据里。
+        失败不阻断扫描：正式点还有重试规则。
+        """
+        emit({'t': 'log', 'msg': u'  首次扫描预热：在 %.2f nm 采一条丢弃（不计入数据）' % w})
+        rc, _dl = self._set_wl(w)
+        if rc is None or rc != SHAMROCK_OK:
+            emit({'t': 'log', 'msg': u'  预热设波长失败(rc=%s) → 跳过预热'
+                                     % self._rc_text(rc)})
+            return
+        time.sleep(max(SETTLE_MAX_S, self._settle_wait(c)))
+        for _k in range(2):
+            tot = self.read_records(1, term0)
+            if tot is not None:
+                emit({'t': 'log', 'msg': u'  预热完成（丢弃 %d counts）' % sum(tot[0])})
+                return
+            if self.terminated(term0):
+                return
+            time.sleep(SCAN_READ_RETRY_GAP_S)
+        emit({'t': 'issue', 'msg': u'  预热两次都没采到（SCAN? 未增长）→ 继续扫描；'
+                                   u'首个正式点若再失败会按重试规则处理'})
+
     @long_task
     def do_scan(self, cfg=None):
         """通用波长扫描。cfg 为 dict，缺项取 SCAN_DEFAULTS。"""
@@ -5566,6 +5691,7 @@ class Worker:
                                        '（两者都要独占 SR430 的采样通道）'})
             return
 
+        _hv_given = bool(cfg) and 'hv_manual' in cfg
         c = dict(self.SCAN_DEFAULTS)
         if cfg:
             for k, v in cfg.items():
@@ -5601,9 +5727,9 @@ class Worker:
         # ★ 2026-10-10：本次实际高压（人工登记）。必须在任何 _meta_line() / _cond_now()
         #   之前设置 —— 它们据此决定数据头写"登记值"还是"AUX2 残留值"。
         try:
-            self.hv_manual = float(c.get('hv_manual') or 0.0)
+            self._hv_manual_set(c.get('hv_manual') if _hv_given else None)
         except (TypeError, ValueError):
-            self.hv_manual = 0.0
+            self._hv_manual_set(None)
 
         if not (self.gpib_ok and self.sham_ok):
             emit({'t': 'issue', 'msg': '需要 SR430 与单色仪都在线才能扫描（先打开「仪器连接」开关）'})
@@ -6113,6 +6239,7 @@ class Worker:
         self.task_name = '波长扫描'          # task_running 由 @long_task 管（见装饰器注释）
         ok_pts = fail_pts = skip_pts = 0
         consec_fail = 0              # 连续读数失败（与时间扫描同口径，见下）
+        sat_pts = []                 # 2026-10-28：饱和点（波长, cps, 原因），尾行留痕
         got_set = set()              # 实际每点采到的记录条数（rc69：留痕用）
         bg_peak = 0.0            # 峰点处用的基线值（逐波长扣减时不是常数）
         t_start = time.time()
@@ -6154,6 +6281,11 @@ class Worker:
                     f.write('wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,peak_bin_idx,'
                             'nrec,elapsed_s,cps_sigma\n')
                 f.flush()
+                # ★ 2026-10-29：新连接后的第一条扫描先预热（见 _scan_warmup）
+                if self._warmup_pending:
+                    self._warmup_pending = False
+                    if not self.stop_requested(seq0, term0):
+                        self._scan_warmup(start, c, term0)
                 done_seq = 0
                 # ★ 2026-10-10：主循环改为遍历 **tasks**（波长 × 目标光栅），不再是裸 wls。
                 #   不换模式时 tasks 与 wls 一一对应，行为与改前完全一致（回归靠用例 1/37 钉住）。
@@ -6218,9 +6350,9 @@ class Worker:
                     time.sleep(self._settle_wait(c))
                     t_b = time.time()
 
-                    tot = self.read_records(nrec, term0)
+                    _res = self._read_point_resilient(w, nrec, term0)
                     t_c = time.time()
-                    if tot is None:
+                    if _res[0] is None:
                         # ★ rc69：终止不是"读数失败"。长 nrec 单点内按终止时，
                         #   _wait_records 立即返回 None；这里直接按终止收尾，
                         #   不把当前点计入 fail（否则尾行会写 fail=1 误导）。
@@ -6268,7 +6400,7 @@ class Worker:
                                      '触发等待=%.2f s | 收尾+读数=%.2f s | 本点合计=%.2f s'
                                      % (w, t_b - t_a, tm[0], tm[1], tm[2], t_c - t_a)})
 
-                    counts, n_got = tot
+                    counts, n_got, _sr, _rt, _st = _res
                     got_set.add(int(n_got))
                     total = sum(counts)
                     span = n_got * self.rec_window
@@ -6287,6 +6419,18 @@ class Worker:
                     bg_here, _src_here = self.bg_at(w, bg_mode)
                     # σ = √N /(nrec·window) = cps/√N（见文件头的列说明）
                     _sig = (cps / (float(total) ** 0.5)) if total > 0 else 0.0
+                    # ★ 2026-10-28：饱和判定（削顶/超饱和阈）—— 值不可信但照样落盘
+                    # ★ 2026-10-29：先在 _read_point_resilient 里静置重测一次；
+                    #   重测正常就按新值落盘，并留一行日志说明该点曾饱和过。
+                    if _sr:
+                        sat_pts.append((w, cps, _sr))
+                        emit({'t': 'issue',
+                              'msg': u'★ 第 %d 点 %.3f nm 饱和：%s → 该点数值不可信'
+                                     % (idx + 1, w, _sr)})
+                    elif _st:
+                        emit({'t': 'log',
+                              'msg': u'  第 %d 点 %.3f nm 曾饱和 → 重测后正常 %.0f cps'
+                                     % (idx + 1, w, cps)})
                     f.write('%.4f,%.1f,%.1f,%d,%d,%d,%d,%.1f,%.1f\n'
                             % (w, cps, cps - bg_here, total, pk, pidx, n_got, el, _sig))
                     f.flush()                      # ★ 逐点落盘 → 断了也不丢
@@ -6338,6 +6482,11 @@ class Worker:
                 if got_set:
                     f.write('# nrec_req=%d nrec_got=%s\n'
                             % (nrec, ','.join(str(x) for x in sorted(got_set))))
+                # ★ 2026-10-28：饱和点单独留痕（9 列不变，读侧不受影响）
+                if sat_pts:
+                    f.write('# saturated=%d nm=%s\n'
+                            % (len(sat_pts),
+                               ','.join('%.4f' % x[0] for x in sat_pts)))
                 if peak_nm is not None:
                     f.write('# peak_nm=%.4f peak_cps_bg_sub=%.1f bg_mode=%s bg_at_peak=%.1f\n'
                             % (peak_nm, peak_cps, bg_mode, bg_peak))
@@ -6442,6 +6591,7 @@ class Worker:
               'nrec': nrec, 'bwth': self.bwth,
               # ★ rc69：请求条数 vs 实际条数（摘要据此点名"实际每点 N 条"）
               'nrec_got': sorted(got_set),
+              'saturated': len(sat_pts),
               'wl_nm': wl_end,
               # ★ 2026-10-13：转塔**实际所在**的光栅（None=读不到）——
               #   界面据此同步「单色仪与光路」页的下拉，见上方注释。
@@ -6527,6 +6677,7 @@ class Worker:
             emit({'t': 'issue', 'msg': '光路监测正在运行 → 先停监测再开始时间扫描'
                                        '（两者都要独占 SR430 的采样通道）'})
             return
+        _hv_given = bool(cfg) and 'hv_manual' in cfg
         c = dict(self.TSCAN_DEFAULTS)
         if cfg:
             for k, v in cfg.items():
@@ -6545,9 +6696,9 @@ class Worker:
         # ---- 参数解析与合法性 ----
         # ★ 2026-10-10：本次实际高压（人工登记）—— 必须早于任何 _meta_line()/_cond_now()
         try:
-            self.hv_manual = float(c.get('hv_manual') or 0.0)
+            self._hv_manual_set(c.get('hv_manual') if _hv_given else None)
         except (TypeError, ValueError):
-            self.hv_manual = 0.0
+            self._hv_manual_set(None)
         wl_req = c['wl']
         if isinstance(wl_req, str) and wl_req.strip().lower() in ('cur', 'current', ''):
             wl_set = None                       # 不动波长
@@ -6751,6 +6902,7 @@ class Worker:
         # ★ seq0 已在函数入口拍好（见上），这里不再重复拍 —— 重复拍会把中止序号吃掉
         self.task_name = '时间扫描'          # task_running 由 @long_task 管（见装饰器注释）
         rows = []
+        sat_pts = []                 # 2026-10-28：饱和点（序号, cps）
         fail_pts = 0
         consec_fail = 0
         t_start = time.time()
@@ -6857,6 +7009,13 @@ class Worker:
                                                      '（已采 %d 点保留）' % (idx + 1, len(rows))})
                             break
                         idx += 1
+                        # ★ 2026-10-28：饱和判定（与波长扫描同口径）
+                        _sr = sat_reason(pk, cps, n_got)
+                        if _sr:
+                            sat_pts.append((idx, cps))
+                            emit({'t': 'issue',
+                                  'msg': u'★ 第 %d 点饱和：%s → 该点数值不可信'
+                                         % (idx, _sr)})
                         f.write('%s,%.2f,%d,%.4f,%.1f,%.1f,%d,%d,%d\n'
                                 % (datetime.datetime.now().isoformat(timespec='seconds'),
                                    el, idx, wl_act, cps, cps - bg, total, pk, n_got))
@@ -6885,6 +7044,10 @@ class Worker:
                                 break
                             time.sleep(min(0.2, t_end - time.time()))
 
+                if sat_pts:
+                    f.write('# saturated=%d idx=%s\n'
+                            % (len(sat_pts),
+                               ','.join(str(x[0]) for x in sat_pts)))
                 f.write('# ok=%d fail=%d total_elapsed_s=%.1f aborted=%d terminated=%d\n'
                         % (len(rows), fail_pts, time.time() - t_start,
                            int(aborted), int(terminated)))
@@ -6975,6 +7138,53 @@ class Worker:
         log_to_file('时间扫描 %.2f nm：%d 点，均值 %.0f cps（CV %.2f%%），漂移 %+.2f%%，用时 %.1f 分钟'
                     % (wl_act, nn, mean, cv, drift_pct, el / 60.0))
 
+    def _read_point_resilient(self, w, nrec, term0):
+        """采一个点，带**本点级**重试：读数失败重来、饱和点静置后重测。
+
+        返回 (counts, n_got, sat, read_tries, sat_tries)：
+          · counts / n_got —— 最终结果（None 表示所有读数尝试都失败）
+          · sat            —— 最终结果的饱和原因（None = 正常）
+          · read_tries     —— 额外读数重试次数（0 = 第一次就成功）
+          · sat_tries      —— 饱和重测次数
+        `counts is None` 时调用方按原逻辑记 fail（连续失败仍由熔断兜住）。
+
+        ★ 为什么只重试"本点"：现场这两类失败都是偶发的（触发一次没被接受、
+          移波瞬态把某一点顶到 32767）。重试一次就能补上，而持续故障
+          （掉线/没进光）会在每个点都失败 ⇒ 交给 TSCAN_MAX_FAIL 熔断。
+        """
+        nrec = max(1, int(nrec))
+        tries = 0
+        tot = None
+        while True:
+            tot = self.read_records(nrec, term0)
+            if tot is not None or self.terminated(term0) or tries >= SCAN_READ_RETRY:
+                break
+            tries += 1
+            emit({'t': 'log', 'msg': u'  %.4f nm 读数失败 → 立即重试（%d/%d）'
+                                     % (w, tries, SCAN_READ_RETRY)})
+            time.sleep(SCAN_READ_RETRY_GAP_S)
+        if tot is None:
+            return None, 0, None, tries, 0
+        counts, n_got = tot
+        sat_tries = 0
+        while True:
+            span = n_got * self.rec_window
+            cps = (sum(counts) / span) if span > 0 else 0.0
+            pk = max(counts) if counts else 0
+            sr = sat_reason(pk, cps, n_got)
+            if not sr or sat_tries >= SCAN_SAT_RETRY or self.terminated(term0):
+                return counts, n_got, sr, tries, sat_tries
+            sat_tries += 1
+            emit({'t': 'log', 'msg': u'  %.4f nm 本点饱和（%s）→ 静置 %.1f s 后重测'
+                                     % (w, sr, SCAN_SAT_RETRY_SETTLE_S)})
+            time.sleep(SCAN_SAT_RETRY_SETTLE_S)
+            _again = self.read_records(nrec, term0)
+            if _again is None:
+                emit({'t': 'log', 'msg': u'  %.4f nm 饱和重测失败 → 保留原读数并标记'
+                                         % w})
+                return counts, n_got, sr, tries, sat_tries
+            counts, n_got = _again
+
     def read_records(self, nrec, term0=None):
         """采 nrec 条记录并累加。返回 (累加后的 1024 bin 列表, 实际成功条数)；全失败返回 None。
 
@@ -7039,7 +7249,7 @@ class Worker:
                 else:
                     _rscn_changed = True
             self.wr('SSCN')
-            time.sleep(0.20)
+            time.sleep(SCAN_ARM_S)
             _t.append(time.time())          # _t[1] = 准备（CLRS+SSCN）完结
             try:
                 for k in range(_want):
@@ -7064,6 +7274,16 @@ class Worker:
                         if term0 is not None and self.terminated(term0):
                             break
                         if k == 0:
+                            # ★ 2026-10-30：超时后再补读一次，区分
+                            #   "触发真没被接受（SCAN?=0）" 与
+                            #   "采到了但轮询没读到 / 仪器忙（SCAN?=1）"。
+                            _d_sc = self.fv('SCAN?')
+                            _d_mc = (self.qy('MCSS?') or '?').strip()
+                            _d_er = (self.qy('ERRS?') or '?').strip()
+                            emit({'t': 'log',
+                                  'msg': u'   [诊断] 超时后 SCAN?=%s  MCSS?=%s  ERRS?=%s'
+                                         % ('读不到' if _d_sc is None else '%g' % _d_sc,
+                                            _d_mc, _d_er)})
                             emit({'t': 'issue',
                                   'msg': (u'模式 A（外部 TTL）：%.1f s 内没等到触发边沿 → '
                                           u'检查外部触发线是否接好、TRSL/TRLV 是否正确'
@@ -7413,6 +7633,25 @@ def _write_done_json(csv_path, info):
     return path
 
 
+def sat_reason(peak_bin, cps, n_got=1):
+    """这一点的计数是否已饱和 → 原因文本，或 None（正常）。
+
+    两条判据，任一命中即算：
+      · nrec=1 且单 bin 撞到 32767 上限 → 硬件削顶（值的上限，不是真值）；
+      · cps 超过 sp_peaks 的饱和阈（2e6）→ 可能进入计数堆积/非线性区。
+    """
+    try:
+        if (n_got == 1 and peak_bin is not None
+                and int(peak_bin) >= BIN_CEIL):
+            return u'单 bin 撞到累加上限 %d（削顶）' % BIN_CEIL
+        if cps is not None and float(cps) > sp_peaks.TH['cps_sat']:
+            return u'计数率 %.3g 超过饱和阈 %.0e' % (float(cps),
+                                                     sp_peaks.TH['cps_sat'])
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
 def _scan_state(w, seq0, term0, ok_pts, skip_pts, fail_pts, total):
     """这次扫描的文件名该带什么状态段 → '' 表示"完整跑完、无需标注"。
 
@@ -7682,7 +7921,8 @@ def _c_discscan(w, arg):
         _stop = float(p.get('stop', -0.050))
         _step = float(p.get('step', 0.002))
         _nrec = int(float(p.get('nrec', 3)))
-        _hvm = float(p.get('hv_manual', 0) or 0)
+        _hvm = float(p['hv_manual']) if p.get('hv_manual') not in (None, '') else None
+        # ↑ None = 本次没给；给了 0 就是 0（≠ 没给）
     except (TypeError, ValueError):
         emit({'t': 'issue', 'msg': 'discscan 参数格式不对'})
         return
@@ -7698,7 +7938,7 @@ def _c_darkbase(w, arg):
       登记本次实际高压（会写进基线条件，供后续扫描核对可不可比）。
     """
     n = 30
-    _hvm = 0.0
+    _hvm = None
     _arg = (arg or '').strip()
     if _arg:
         if '=' in _arg:
@@ -7708,9 +7948,10 @@ def _c_darkbase(w, arg):
             except (TypeError, ValueError):
                 n = 30
             try:
-                _hvm = float(_p.get('hv_manual', 0) or 0)
+                _hvm = (float(_p['hv_manual'])
+                        if _p.get('hv_manual') not in (None, '') else None)
             except (TypeError, ValueError):
-                _hvm = 0.0
+                _hvm = None
         else:
             try:
                 n = int(_arg)
@@ -7739,7 +7980,8 @@ def _c_darkscan(w, arg):
         _s, _e = float(pd_.get('start', 400)), float(pd_.get('stop', 700))
         _st, _nr = float(pd_.get('step', 5)), int(float(pd_.get('nrec', 1)))
         _bw = int(float(pd_.get('bwth', -1)))
-        _hvm = float(pd_.get('hv_manual', 0) or 0)
+        _hvm = (float(pd_['hv_manual'])
+                if pd_.get('hv_manual') not in (None, '') else None)
     except (TypeError, ValueError):
         emit({'t': 'issue', 'msg': 'darkscan 参数格式错：%s' % ('darkscan:' + arg)})
         return
@@ -7760,7 +8002,7 @@ def _c_wlcal(w, arg):
                                  （Remote 模式该值被忽略，以 AUX2 实测为准）
     """
     center, span, step = 253.65, 2.0, 0.1
-    hv_manual = 0.0
+    hv_manual = None                       # None = 本次没给（≠ 给了 0）
     if arg:
         try:
             # 位置参数与 k=v 混写：hv_manual 走 kv，其余按位置。
@@ -7915,11 +8157,18 @@ def _c_mode(w, arg):
         emit({'t': 'log', 'msg': u'当前采集模式：触发=%s｜增压=%s' % (t, h)})
         if h == 'local':
             _v = sp_optics.get_hv_manual()
-            emit({'t': 'log' if _v else 'issue',
-                  'msg': (u'Local 已登记实际高压 %.0f V（写进数据头并参与基线核对）' % _v
-                          if _v else
-                          u'★ Local 尚未登记实际高压 → 任务启动时会再问；'
-                          u'也可现在登记：mode:hv_manual=-1000')})
+            if _v is None:
+                emit({'t': 'issue',
+                      'msg': u'★ Local 尚未登记实际高压 → 任务启动时会再问；'
+                             u'也可现在登记：mode:hv_manual=-1000'})
+            elif not _v:
+                emit({'t': 'log',
+                      'msg': u'Local 已登记实际高压 0 V（未加高压）'
+                             u' —— 写进数据头并参与基线核对'})
+            else:
+                emit({'t': 'log',
+                      'msg': u'Local 已登记实际高压 %.0f V —— 写进数据头并参与基线核对'
+                             % _v})
         for m in bad:
             emit({'t': 'issue', 'msg': u'★ %s\n'
                                        u'   请重设，例如 mode:trig=%s,hv=%s'
@@ -7951,7 +8200,13 @@ def _c_mode(w, arg):
         _extra = ''
         if h == 'local':
             _hv = sp_optics.get_hv_manual()
-            _extra = (u'｜实际高压=%s' % (u'%.0f V' % _hv if _hv else u'未登记'))
+            if _hv is None:
+                _hvtxt = u'未登记'
+            elif not _hv:
+                _hvtxt = u'0 V（未加高压）'
+            else:
+                _hvtxt = u'%.0f V' % _hv
+            _extra = u'｜实际高压=%s' % _hvtxt
         emit({'t': 'log', 'msg': u'采集模式已确认并写入：触发=%s｜增压=%s%s'
                                  u'（已回读核对一致）' % (t, h, _extra)})
         log_to_file(u'采集模式 → 触发=%s 增压=%s%s' % (t, h, _extra))

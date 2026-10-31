@@ -4811,8 +4811,12 @@ class App:
                 _hvm = sp_optics.get_hv_manual() if sp_optics is not None else None
             except Exception:                       # noqa: BLE001
                 _hvm = None
-            hv_txt = (u'Local 手动增压，登记值 %.0f V' % _hvm) if _hvm \
-                else u'Local 手动增压，未登记实际高压（程序读不到，不可信）'
+            if _hvm is None:
+                hv_txt = u'Local 手动增压，未登记实际高压（程序读不到，不可信）'
+            elif not _hvm:
+                hv_txt = u'Local 手动增压，登记值 0 V（未加高压）'
+            else:
+                hv_txt = u'Local 手动增压，登记值 %.0f V' % _hvm
         else:
             hv_txt = u'Remote 程序控压（SR430 AUX2 → PMT 高压）'
         # ★ 2026-10-23：时间轴那句按**实际触发方式**写 —— 模式 A 有物理零点，
@@ -5268,7 +5272,7 @@ class App:
         _hv0 = ''
         try:
             _v0 = sp_optics.get_hv_manual() if sp_optics is not None else None
-            _hv0 = ('%g' % _v0) if _v0 else ''
+            _hv0 = ('%g' % _v0) if _v0 is not None else ''
         except Exception:                        # noqa: BLE001
             _hv0 = ''
         self.var_hv_manual = tk.StringVar(value=(_hv0 or '-1000'))
@@ -5374,7 +5378,7 @@ class App:
                     except Exception:            # noqa: BLE001
                         _d = None
                     if _d:
-                        _okp, _v = True, -abs(float(_d))
+                        _okp, _v = True, ((-abs(float(_d))) if _d else 0.0)
                 if _okp:
                     _hv_reg = _v
                     self._hv_manual_last = '%g' % _v

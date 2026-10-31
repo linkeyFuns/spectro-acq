@@ -37,7 +37,7 @@ DWELL_LOW = 0.05               # AUX1=0 保持（够输出复位）
 DWELL_HIGH_PAD = 0.20          # AUX1=5 之后再等 T_busy + pad
 
 # 标准配置（结束时还原）
-STD = {'TRLV': '-0.2', 'TRSL': '1', 'DCLV': '-0.002', 'DCSL': '1',
+STD = {'TRLV': '-0.2', 'TRSL': '1', 'DCLV': '-0.004', 'DCSL': '1',
        'AUX1': '0', 'AUX2': '0', 'BCLK': '0', 'BWTH': '6', 'BREC': '1',
        'RSCN': '1000', 'BOFF': '0', 'ACMD': '0', 'TCNT': '1', 'PTOG': '0'}
 

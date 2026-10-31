@@ -359,9 +359,13 @@ def _mode_reg_text(st):
     if st.local:
         # ★ Local 时把**登记的实际高压**一并显示 —— 它是数据头 HV 的来源，
         #   藏在别处就等于没登记。来源必须写明：人工输入，不是在线读数。
-        _hvbit = u'　|　实际高压 = %s' % (
-            (u'%.0f V（人工输入，非在线读取）' % st.hv_disk) if st.hv_disk
-            else u'未登记（程序读不到）')
+        if st.hv_disk is None:
+            _hvval = u'未登记（程序读不到）'
+        elif not st.hv_disk:
+            _hvval = u'0 V（未加高压，人工输入）'
+        else:
+            _hvval = u'%.0f V（人工输入，非在线读取）' % st.hv_disk
+        _hvbit = u'　|　实际高压 = %s' % _hvval
     return (u'触发 = %s　|　增压 = %s%s　（登记于 %s）'
             % (_tm, _hm, _hvbit, st.reg_ts or u'—'))
 
@@ -380,8 +384,12 @@ def _workmode_line(st):
                else u'Local · 面板电位器手动')
     _extra = u''
     if st.local:
-        _extra = (u'；实际高压 = %.0f V（人工输入，非在线读取）' % st.hv_disk
-                  if st.hv_disk else u'；实际高压未登记（程序读不到）')
+        if st.hv_disk is None:
+            _extra = u'；实际高压未登记（程序读不到）'
+        elif not st.hv_disk:
+            _extra = u'；实际高压 = 0 V（未加高压）'
+        else:
+            _extra = u'；实际高压 = %.0f V（人工输入，非在线读取）' % st.hv_disk
     return u'工作模式：%s｜%s%s' % (_tm, _hm, _extra)
 
 
@@ -418,8 +426,13 @@ def render_hv_mode_region(st):
     #   Remote：AUX2 × HV_SCALE 就是高压，可显示换算值。
     #   Local ：AUX2 与实际高压无关 ⇒ 只报登记值，否则会显示一个"根本不存在的高压"。
     if local:
-        out['lbl_aux2'] = ((u'登记值 %.0f V（面板手动）' % st.hv_disk)
-                           if st.hv_disk else u'未登记（面板手动）', None, None)
+        if st.hv_disk is None:
+            _a2txt = u'未登记（面板手动）'
+        elif not st.hv_disk:
+            _a2txt = u'登记值 0 V（未加高压，面板手动）'
+        else:
+            _a2txt = u'登记值 %.0f V（面板手动）' % st.hv_disk
+        out['lbl_aux2'] = (_a2txt, None, None)
     else:
         # ★ 2026-10-22：hv_meas=None = AUX2? 读失败 ⇒ 显示"—"而不是 0 V
         #   （"读不到"不等于"没高压"，同 _render_hv_lamp 口径）。
@@ -439,8 +452,11 @@ def render_hv_mode_region(st):
         _v = st.hv_disk
         out['lbl_hv_mode'] = (
             u'⚠ 增压方式 = Local（手动）：程序设不动也读不到高压；'
-            + (u'已登记实际高压 %.0f V（写进数据头、参与基线核对）。' % _v if _v else
-               u'「尚未登记」实际高压 → 数据头里的 HV 不可信，任务启动时会再问一次。'),
+            + (u'「尚未登记」实际高压 → 数据头里的 HV 不可信，任务启动时会再问一次。'
+               if _v is None else
+               (u'已登记实际高压 0 V（未加高压，写进数据头、参与基线核对）。'
+                if not _v else
+                u'已登记实际高压 %.0f V（写进数据头、参与基线核对）。' % _v)),
             C_WARN, None)
     else:
         out['lbl_hv_mode'] = (u'增压方式 = Remote（程序控压）：高压经 AUX2 设定，'

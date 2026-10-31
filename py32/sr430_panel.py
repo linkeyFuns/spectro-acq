@@ -152,7 +152,7 @@ SECTIONS = [
 
 # ---- 与本程序「标准配置」一致的期望值（见 spectro_console.do_standard_setup）----
 EXPECTED = {
-    'OUTP': 1, 'TRLV': -0.2, 'TRSL': 1, 'DCLV': -0.002, 'DCSL': 1,
+    'OUTP': 1, 'TRLV': -0.2, 'TRSL': 1, 'DCLV': -0.004, 'DCSL': 1,
     'BCLK': 0, 'BWTH': 16, 'BREC': 1, 'RSCN': 1, 'BOFF': 0, 'ACMD': 0, 'AUX1': 0.0,
 }
 # AUX2 与 PMT 高压联动（0 V = 高压 0），不参与比对。
@@ -265,11 +265,13 @@ def _selftest():
     txt = format_text(fake)
     print(txt)
     d = diff(fake)
-    print('\n[自检] 差异项数 = %d（应为 3：TRLV / BWTH / RSCN 不一致，OUTP 一致）' % len(d))
-    assert len(d) == 3, d                      # TRLV / BWTH / RSCN
+    print('\n[自检] 差异项数 = %d（应为 4：TRLV / DCLV / BWTH / RSCN 不一致，OUTP 一致）' % len(d))
+    assert len(d) == 4, d                      # TRLV / DCLV / BWTH / RSCN
     assert ('BWTH', 6, 16, '总窗口 = 1024×Bin 宽度，量级错了谱就没意义') in d
+    # rc73：标准鉴别器阈值 −4 mV；2026-09-20 的历史快照是 −2 mV ⇒ 应报差异
+    assert ('DCLV', -0.002, -0.004, '') in d, d
     ok = dict(fake)
-    ok.update({'TRLV': '-0.2', 'BWTH': '16', 'RSCN': '1'})
+    ok.update({'TRLV': '-0.2', 'BWTH': '16', 'RSCN': '1', 'DCLV': '-0.004'})
     assert diff(ok) == [], diff(ok)
     print('[自检] 标准配置应当 0 差异 → 通过')
     print('[自检] 全部通过 ✅')

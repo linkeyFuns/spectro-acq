@@ -164,8 +164,12 @@ def aux_diagnose(trig_mode, hv_mode, aux1, aux2, registered=None,
             _reg = None
         if _reg is not None and not math.isfinite(_reg):
             _reg = None
-        _reg_txt = ('实际高压按登记值 %.0f V' % _reg if _reg
-                    else '尚未登记实际高压')
+        if _reg is None:
+            _reg_txt = '尚未登记实际高压'
+        elif not _reg:
+            _reg_txt = '登记 0 V（未加高压）'
+        else:
+            _reg_txt = '实际高压按登记值 %.0f V' % _reg
         if a2 is None:
             rows.append(_aux_row('AUX2', None, '—（未读到）', exp2, 'ok',
                                  '读数不可用（不影响 Local）',
@@ -225,15 +229,18 @@ def hv_effective(hv_mode, aux2, registered):
     """
     h = (hv_mode or '').strip().lower()
     if h == 'local':
+        # ★ 2026-10-28：`registered` 的 None = 未登记（未知）；0.0 = 明确登记"未加高压"。
+        #   两者必须分开 —— 旧实现把 0 也当"未登记"，于是显式登记 0 V 时数据头
+        #   回退去读盘上的旧值，把"高压关着"写成 −1000 V。
+        if registered in (None, ''):
+            return (None, 'local_unregistered')
         try:
-            v = float(registered) if registered not in (None, '') else 0.0
+            v = float(registered)
         except (TypeError, ValueError):
-            v = 0.0
-        if not math.isfinite(v):
-            v = 0.0
-        if v:
-            return (-abs(v), 'local_registered')
-        return (None, 'local_unregistered')
+            return (None, 'local_unregistered')
+        if not math.isfinite(v) or abs(v) > PMT_V_MAX:
+            return (None, 'local_unregistered')
+        return ((-abs(v)) if v else 0.0, 'local_registered')
     try:
         a = float(aux2) if aux2 not in (None, '') else None
     except (TypeError, ValueError):
@@ -874,8 +881,13 @@ def get_hv_manual():
     #   为 False 而放行，数据头/基线从此写成 nan）。
     if not math.isfinite(v):
         return None
-    if not v or abs(v) > PMT_V_MAX:
+    if abs(v) > PMT_V_MAX:
         return None
+    # ★ 2026-10-28：登记 0 V = 操作者明确"未加高压"，是**有效登记**，不是"未登记"。
+    #   旧实现 `if not v: return None` 把两者混成一个值 ⇒ 显式登记 0 V 会被盘上的
+    #   旧值（如 −1000）顶替，关着高压扫出来的数据头写成 −1000 V。
+    if not v:
+        return 0.0
     return -abs(v)
 
 
@@ -883,7 +895,9 @@ def set_hv_manual(v):
     """登记实际高压（V）→ (ok, 值 or None, 说明)。
 
     校验：必须是数字；|v| ≤ PMT_V_MAX（1250 V，R928 供电上限）。
-    写 0 / 空 → 清除登记（返回 ok=True, 值 None）。
+    空 → 清除登记（返回 ok=True, 值 None）。
+    ★ 2026-10-28：数字 0 = 登记"本次未加高压"，是有效登记（返回 ok=True, 值 0.0）；
+      与"清除/未登记（None）"区分开 —— 否则关着高压扫出来的数据头会被盘上旧值顶替。
     """
     s = ('' if v is None else str(v)).strip()
     if not s:
@@ -898,7 +912,7 @@ def set_hv_manual(v):
     if abs(f) > PMT_V_MAX:
         return False, None, [u'实际高压 %.0f V 超出 PMT 上限 %.0f V'
                              % (f, PMT_V_MAX)]
-    f = -abs(f)
+    f = -abs(f) if f else 0.0
     save(hv_manual='%g' % f)
     rb = get_hv_manual()
     if rb is None or abs(rb - f) > 1e-6:
@@ -939,8 +953,13 @@ def set_mode(trig=None, hv=None, hv_manual=None):
         return False, t, h, msgs
     if h == 'local':
         _v = get_hv_manual()
-        msgs.append(u'增压方式 = Local：实际高压登记 %s'
-                    % (u'%.0f V' % _v if _v else u'（未登记，任务启动时会再问）'))
+        if _v is None:
+            _vtxt = u'（未登记，任务启动时会再问）'
+        elif not _v:
+            _vtxt = u'0 V（未加高压）'
+        else:
+            _vtxt = u'%.0f V' % _v
+        msgs.append(u'增压方式 = Local：实际高压登记 %s' % _vtxt)
     return True, t, h, msgs
 
 
