@@ -257,6 +257,10 @@ STD_DCLV = -0.004
 #   nrec>1 时 counts 是软件把多条记录相加的，和可以合法超过 32767。
 BIN_CEIL = 32767
 STD_FLIPPER = 1
+# ★ 2026-10-31（rc75）：出口手动狭缝**标准只保留刻度 10**。
+#   标定表与线宽基准都按 10 建立；25 只用于历史数据（峰位需 +0.045 nm 修正），
+#   不再作为可选的日常标准档。程序读不到真实刻度，只能比对人工登记值 ⇒ 告警，不硬拦。
+STD_EXIT_SLIT = 10.0
 # ★ 光栅闪耀波长 / 切换耗时 / 效率分界（2026-10-20 收敛到 sp_optics，审查第 17 条）
 #   硬件实测 2026-09-17/18（ShamrockGetGratingInfo 读出）；以前后端这里各写一份，
 #   界面 sp_gui 再写一份 —— 现在两侧都从 sp_optics 取，改名只改一处。
@@ -832,6 +836,40 @@ class Worker:
                                        '是 −0.004 V。−2 mV 会放进高压引线干扰（本底可达几十 kcps'
                                        '且与波长无关），%s数据不宜作定量/认线。'
                                        % (v, what)})
+
+    def _exit_slit_registered(self):
+        """人工登记的出口缝刻度（取首段数字；含"（登记于…）"说明也能正确截取）。"""
+        try:
+            v = (sp_optics.exit_slit_text() or '').strip()
+        except Exception:                                # noqa: BLE001
+            return ''
+        return v.split()[0].split('（')[0].strip() if v else ''
+
+    def _exit_slit_guard(self, what):
+        """出口缝刻度提示（rc75）：标准口径只认 10，只告警不硬拦。
+
+        出口缝无电机/无编码器，SDK 读不到，只能比对人工登记值。
+        标定表与线宽基准都按刻度 10 建立；非 10 的数据可能是刻意的缝宽对照实验，
+        硬拦会堵死这类用途 ⇒ 如实告知"不能按标准口径报峰位/定量"。
+        """
+        tok = self._exit_slit_registered()
+        try:
+            ok = abs(float(tok) - STD_EXIT_SLIT) < 1e-6
+        except (TypeError, ValueError):
+            ok = False
+        if ok:
+            return True
+        if not tok:
+            emit({'t': 'issue', 'msg': u'★ 出口缝刻度未登记（标准 %.0f）：%s继续；'
+                                       u'数据头会写"未登记"，标定表/线宽只对 %.0f 有效，'
+                                       u'事后不可比。' % (STD_EXIT_SLIT, what, STD_EXIT_SLIT)})
+        else:
+            emit({'t': 'issue', 'msg': u'★ 出口缝刻度=%s（标准只保留 %.0f）：%s继续；'
+                                       u'标定表/线宽只对 %.0f 有效，非 %.0f 的峰位与定量结果'
+                                       u'不按标准口径使用（确需对比请单独建表）。'
+                                       % (tok, STD_EXIT_SLIT, what,
+                                          STD_EXIT_SLIT, STD_EXIT_SLIT)})
+        return False
 
     # ---------- Shamrock ----------
     def probe_shamrock(self, timeout=120):
@@ -2200,16 +2238,14 @@ class Worker:
                           'ok': _ok_f, 'state': _st})
                     if _st in ('low', 'off_point'):
                         issues.append(u'高压 %.0f V 未达工作点' % hv)
-            # ★ 期望值 = **手册标准档**。第 4 个字段是"非标准但可用"的说明文案（可为空）：
+            # ★ 期望值 = **标准档**。第 4 个字段是"非标准但可用"的说明文案（可为空）：
             #   非空时该差异不算故障，只在提示里带上原因，避免把它误判成仪器问题。
-            #   ⚠️ BWTH 为什么会有这条：2026-09-26 提速后**扫描默认用 14**（窗口 0.336 s，
-            #   按 50000 cps 预算），而手册标准档是 16（最长窗口 1.342 s）。
-            #   跑过一次扫描后回读就是 14 ⇒ 自检会报差异，**这是正常的，不影响扫描**。
-            #   （BWTH 只能在 CLEAR 态改，扫描会在开跑前按光强自行设档。）
+            #   ★ rc75（fun 2026-10-31）：BWTH 标准统一为 **14**（窗口 0.336 s）。
+            #   此前标准配置写 16、扫描默认 14，导致每次自检都固定报 1 条告警；
+            #   现在标准配置、自检、sp_check 三处同口径，不再把正常状态报成告警。
             expect = [('DCLV?', '鉴别器阈值', STD_DCLV, ''), ('DCSL?', '鉴别器沿', 1, ''),
                       ('TRLV?', '触发电平', -0.2, ''), ('TRSL?', '触发沿', 1, ''),
-                      ('BWTH?', 'Bin 宽度档', 16,
-                       '扫描默认用 14（提速配置，窗口 0.336 s）而非标准档 16 属正常，不影响使用'),
+                      ('BWTH?', 'Bin 宽度档', DEFAULT_BWTH, ''),
                       ('BREC?', '记录长度', 1, ''),
                       ('RSCN?', '每轮记录数', 1, ''), ('OUTP?', '输出接口', 1, ''),
                       ('BCLK?', 'Bin 时钟源', 0, ''), ('BOFF?', '触发偏置', 0, ''),
@@ -2271,9 +2307,20 @@ class Worker:
             _v = sp_optics.exit_slit_text()
         except Exception:
             _v = ''
+        _tok = self._exit_slit_registered()
+        try:
+            _es_ok = abs(float(_tok) - STD_EXIT_SLIT) < 1e-6
+        except (TypeError, ValueError):
+            _es_ok = False
         if _v:
             emit({'t': 'field', 'name': '出口缝(手动·人工登记)',
-                  'value': '%s ← 请目视核对刻度' % _v, 'ok': True})
+                  'value': ('%s ← 请目视核对刻度' % _v) if _es_ok
+                           else ('%s ← 标准只保留 %.0f' % (_v, STD_EXIT_SLIT)),
+                  'ok': _es_ok})
+            if not _es_ok:
+                issues.append('出口缝刻度 %s（标准 %.0f）：标定表/线宽只对 %.0f 有效，'
+                              '非 %.0f 的数据不按标准口径报峰位/定量'
+                              % (_v, STD_EXIT_SLIT, STD_EXIT_SLIT, STD_EXIT_SLIT))
         else:
             emit({'t': 'field', 'name': '出口缝(手动·人工登记)',
                   'value': '未登记（程序读不到，只能人工填）', 'ok': False})
@@ -2320,7 +2367,8 @@ class Worker:
 
         if part in ('sr430', 'all'):
             if self.gpib_ok:
-                setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', '16'), ('BREC', '1'),
+                setup = [('OUTP', '1'), ('BCLK', '0'),
+                         ('BWTH', str(DEFAULT_BWTH)), ('BREC', '1'),
                          ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '%g' % STD_DCLV),
                          ('DCSL', '1'),
                          ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', '1'),
@@ -2836,7 +2884,7 @@ class Worker:
                                  'TRIGGER 接口；表针不动 → AUX1 输出坏'})
     @long_task
     def do_discscan(self, start=-0.002, stop=-0.050, step=0.002,
-                    nrec=3, hv_manual=None):
+                    nrec=3, hv_manual=None, retry=None, retry_gap=None):
         """鉴别器阈值扫描（rc61）：逐点改 DCLV、采计数，结束后恢复原 DCLV。
 
         目的：找“计数率随阈值变化平缓”的平台段，选一个既压暗计数、
@@ -2853,6 +2901,15 @@ class Worker:
             return
         if not all(math.isfinite(x) for x in (start, stop, step, self.hv_manual)):
             emit({'t': 'issue', 'msg': '阈值扫描参数必须是有限数值'})
+            return
+        # ★ rc75：本点读数重试（与波长扫描同一套；默认行为不变）
+        try:
+            _retry = (SCAN_READ_RETRY if retry is None
+                      else max(0, min(int(retry), 5)))
+            _retry_gap = (SCAN_READ_RETRY_GAP_S if retry_gap is None
+                          else max(0.0, min(float(retry_gap), 5.0)))
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': '阈值扫描重试参数不是数字（retry/retry_gap）'})
             return
         _lo, _hi = None, None
         for _p in sp_optics.SR430_PARAMS:
@@ -2955,8 +3012,12 @@ class Worker:
                                      % (v, _back)})
                         aborted = True
                         break
-                    got = self.read_records(nrec, term0)
-                    if got is None:
+                    # ★ rc75：本点重试（默认 2 次）—— 单个阈值点偶发丢失
+                    #   不再把整条阈值曲线打出一个空洞。
+                    got = self._read_point_resilient(
+                        v, nrec, term0, retry=_retry, retry_gap=_retry_gap,
+                        where=u'DCLV %.4f V' % v)
+                    if got[0] is None:
                         # ★ rc69：终止优先，不把当前点算成"读数失败"
                         if self.terminated(term0):
                             terminated = True
@@ -2974,7 +3035,7 @@ class Worker:
                             break
                         continue
                     failed_run = 0
-                    counts, n_got = got
+                    counts, n_got, _sat_x, _rt_x, _st_x = got
                     total = sum(counts)
                     span = n_got * self.rec_window
                     cps = (total / span) if span > 0 else 0.0
@@ -3712,6 +3773,7 @@ class Worker:
             emit({'t': 'issue', 'msg': u'★ 暗本底必须在「与实际测量相同的高压」下测：'
                                        u'PMT 暗计数随增益变（本机 −1000 V 实测约 1850 cps）。'
                                        u'高压不同，这条基线就不能拿来扣。'})
+        self._exit_slit_guard(u'暗本底采集')
         emit({'t': 'log', 'msg': '测暗本底基线（%d 点，约 %.0f 秒）—— 请遮光、灯关闭' %
                                  (n, n * (self.rec_window + 1.0))})
         vals, t0 = [], time.time()
@@ -3817,7 +3879,7 @@ class Worker:
     # ---------- 随波长扫描的暗本底基线（fun 2026-10-07 提的设计）----------
     @long_task
     def do_darkscan(self, start=400.0, stop=700.0, step=5.0, nrec=1, bwth=-1, tag='',
-                    hv_manual=None):
+                    hv_manual=None, retry=None, retry_gap=None):
         """★ 逐波长测暗本底 → 暗本底扫描基线.csv（每个波长一个暗值）。
 
         为什么需要（fun 的设计是对的）：暗计数**本身依赖波长**
@@ -3867,6 +3929,22 @@ class Worker:
             emit({'t': 'issue', 'msg': u'★ 暗本底必须在「与实际测量相同的高压」下测：'
                                        u'PMT 暗计数随增益变（本机 −1000 V 实测约 1850 cps）。'
                                        u'高压不同，这条基线就不能拿来扣。'})
+        # ★ rc75：暗底会写正式基线文件，DCLV/出口缝口径必须先提醒 ——
+        #   过去这里没有 DCLV 告警，−2 mV 下能把 ~70 kcps 的干扰地板静默写成基线。
+        self._dclv_guard(u'暗本底扫描')
+        self._exit_slit_guard(u'暗本底扫描')
+        try:
+            _retry = (SCAN_READ_RETRY if retry is None
+                      else max(0, min(int(retry), 5)))
+            _retry_gap = (SCAN_READ_RETRY_GAP_S if retry_gap is None
+                          else max(0.0, min(float(retry_gap), 5.0)))
+        except (TypeError, ValueError):
+            emit({'t': 'issue', 'msg': '暗本底扫描重试参数不是数字（retry/retry_gap）'})
+            return
+        if (_retry != SCAN_READ_RETRY
+                or abs(_retry_gap - SCAN_READ_RETRY_GAP_S) > 1e-9):
+            emit({'t': 'log', 'msg': '本点读数重试：%d 次 / 间隔 %.2f s'
+                                     % (_retry, _retry_gap)})
         try:
             start, stop = float(start), float(stop)
             step = abs(float(step)) or 5.0
@@ -3948,8 +4026,11 @@ class Worker:
                     emit({'t': 'log', 'msg': '  %.1f nm 设波长失败，跳过' % w})
                     continue
                 time.sleep(0.6)
-                got = self.read_records(nrec, term0)
-                if got is None:
+                # ★ rc75：与波长扫描同一套本点重试（默认 2 次）——
+                #   暗底会写成正式基线，偶发 `SCAN? 未增长` 不该留下整点空洞。
+                got = self._read_point_resilient(w, nrec, term0,
+                                                 retry=_retry, retry_gap=_retry_gap)
+                if got[0] is None:
                     # ★ rc69：终止优先，不把当前点当"读数失败跳过"
                     if self.terminated(term0):
                         terminated = True
@@ -3959,7 +4040,11 @@ class Worker:
                         break
                     emit({'t': 'log', 'msg': '  %.1f nm 读数失败，跳过' % w})
                     continue
-                counts, n_got = got
+                counts, n_got, _sat_d, _rt_d, _st_d = got
+                if _sat_d:
+                    emit({'t': 'issue', 'msg': '★ %.1f nm 暗底点饱和：%s → 该点跳过'
+                                               % (w, _sat_d)})
+                    continue
                 tot = sum(counts)
                 span = n_got * self.rec_window
                 cps = tot / span if span > 0 else 0.0
@@ -4738,6 +4823,16 @@ class Worker:
             bad.append('出口摆镜=%d（应为 1，否则光到不了 PMT）' % fp.value)
         if abs(sw.value - STD_SLIT) > 0.5:
             bad.append('狭缝=%.1f µm（应为 10）' % sw.value)
+        # ★ rc75：标定表只对出口缝刻度 10 建立；非 10（或未登记）标出来的
+        #   Δ 表会被日常扫描直接使用 ⇒ 标定任务这里**硬拒**，比扫描更严格。
+        _es_cal = self._exit_slit_registered()
+        try:
+            _es_ok_cal = abs(float(_es_cal) - STD_EXIT_SLIT) < 1e-6
+        except (TypeError, ValueError):
+            _es_ok_cal = False
+        if not _es_ok_cal:
+            bad.append('出口缝刻度=%s（应为 %.0f；标定表只对 %.0f 建立）'
+                       % (_es_cal or '未登记', STD_EXIT_SLIT, STD_EXIT_SLIT))
         if abs(hv) < sp_optics.HV_LOW_V:
             bad.append('高压=%.0f V（应在工作点 −1000 V）%s'
                        % (hv, '〔面板人工登记〕' if hv_registered else ''))
@@ -5875,6 +5970,7 @@ class Worker:
                                            '传 flipper0=1。' % fp.value})
                 return
         self._dclv_guard(u'扫描')
+        self._exit_slit_guard(u'扫描')
         if abs(sw.value - STD_SLIT) > 0.5:
             emit({'t': 'issue', 'msg': '★ 入缝 %.1f µm（常规 10 µm）—— 扫描继续。'
                                        '缝宽影响信号强度与分辨率，「与10 µm 的数据不可直接比较」。'
@@ -6682,6 +6778,9 @@ class Worker:
         'dur': 0.0,        # 目标时长（秒，<=0 = 不限时长，只看点数）
         'interval': 0.0,   # 每个采样点之间的额外等待（秒），想拉长时间跨度又不想存太多点时用
         'nrec': 1,         # 每点累加记录数（越大越稳、越慢）
+        # ★ rc75：本点读数失败的重试（与波长扫描同一套；默认行为不变）。
+        'retry': SCAN_READ_RETRY,
+        'retry_gap': SCAN_READ_RETRY_GAP_S,
         'flipper0': 0,     # rc74：摆镜≠1 时拒绝；显式 1 = 只告警放行（无光/直通实验）
         'bwth': DEFAULT_BWTH,
         'grating': 0,      # 0 = 不动；1/2 = 先切光栅（耗时 56~62 s）
@@ -6850,6 +6949,7 @@ class Worker:
                                            '确要测无光/直通配置请显式传 flipper0=1。' % fp.value})
                 return
         self._dclv_guard(u'时间扫描')
+        self._exit_slit_guard(u'时间扫描')
         # ★ 2026-10-20：与 do_scan 共用 _hv_preflight（原来这里是一份独立抄写，
         #   措辞略有不同 ⇒ 同一件事两处维护，改一处必然漏另一处）。
         _hv_ok, _hv_eff = self._hv_preflight(hv, u'时间扫描')
@@ -7016,8 +7116,13 @@ class Worker:
                             break
                         t_start += time.time() - el_wall
 
-                    got = self.read_records(nrec, term0)
-                    if got is None:
+                    # ★ rc75：与波长扫描同一套本点重试（默认 2 次）——
+                    #   偶发触发丢失不再直接算一个缺失样本。
+                    got = self._read_point_resilient(
+                        wl_act, nrec, term0,
+                        retry=c.get('retry'), retry_gap=c.get('retry_gap'),
+                        where=u'第 %d 点' % (idx + 1))
+                    if got[0] is None:
                         # ★ rc69：终止优先，不把当前点算成"读数失败"
                         if self.terminated(term0):
                             terminated = True
@@ -7042,7 +7147,7 @@ class Worker:
                             break
                     else:
                         consec_fail = 0
-                        counts, n_got = got
+                        counts, n_got, _sat_t, _rt_t, _st_t = got
                         total = sum(counts)
                         span = n_got * self.rec_window
                         cps = total / span if span > 0 else 0.0
@@ -7188,11 +7293,14 @@ class Worker:
         log_to_file('时间扫描 %.2f nm：%d 点，均值 %.0f cps（CV %.2f%%），漂移 %+.2f%%，用时 %.1f 分钟'
                     % (wl_act, nn, mean, cv, drift_pct, el / 60.0))
 
-    def _read_point_resilient(self, w, nrec, term0, retry=None, retry_gap=None):
+    def _read_point_resilient(self, w, nrec, term0, retry=None, retry_gap=None,
+                              where=None):
         """采一个点，带**本点级**重试：读数失败重来、饱和点静置后重测。
 
         retry / retry_gap：本次扫描的覆盖值（rc74）。None = 走全局常量
         （SCAN_READ_RETRY / SCAN_READ_RETRY_GAP_S），默认行为不变。
+        where：日志里的位置描述（rc75）。默认按波长写成"1234.0000 nm"；
+               时间/阈值扫描传"第 N 点""DCLV −0.0040 V"，免得把别的位置标成 nm。
 
         返回 (counts, n_got, sat, read_tries, sat_tries)：
           · counts / n_got —— 最终结果（None 表示所有读数尝试都失败）
@@ -7206,6 +7314,7 @@ class Worker:
           （掉线/没进光）会在每个点都失败 ⇒ 交给 TSCAN_MAX_FAIL 熔断。
         """
         nrec = max(1, int(nrec))
+        _where = where or (u'%.4f nm' % w)
         try:
             _retry = SCAN_READ_RETRY if retry is None else int(retry)
         except (TypeError, ValueError):
@@ -7223,8 +7332,8 @@ class Worker:
             if tot is not None or self.terminated(term0) or tries >= _retry:
                 break
             tries += 1
-            emit({'t': 'log', 'msg': u'  %.4f nm 读数失败 → 立即重试（%d/%d）'
-                                     % (w, tries, _retry)})
+            emit({'t': 'log', 'msg': u'  %s 读数失败 → 立即重试（%d/%d）'
+                                     % (_where, tries, _retry)})
             time.sleep(_gap)
         if tot is None:
             return None, 0, None, tries, 0
@@ -7238,13 +7347,13 @@ class Worker:
             if not sr or sat_tries >= SCAN_SAT_RETRY or self.terminated(term0):
                 return counts, n_got, sr, tries, sat_tries
             sat_tries += 1
-            emit({'t': 'log', 'msg': u'  %.4f nm 本点饱和（%s）→ 静置 %.1f s 后重测'
-                                     % (w, sr, SCAN_SAT_RETRY_SETTLE_S)})
+            emit({'t': 'log', 'msg': u'  %s 本点饱和（%s）→ 静置 %.1f s 后重测'
+                                     % (_where, sr, SCAN_SAT_RETRY_SETTLE_S)})
             time.sleep(SCAN_SAT_RETRY_SETTLE_S)
             _again = self.read_records(nrec, term0)
             if _again is None:
-                emit({'t': 'log', 'msg': u'  %.4f nm 饱和重测失败 → 保留原读数并标记'
-                                         % w})
+                emit({'t': 'log', 'msg': u'  %s 饱和重测失败 → 保留原读数并标记'
+                                         % _where})
                 return counts, n_got, sr, tries, sat_tries
             counts, n_got = _again
 
@@ -7974,7 +8083,8 @@ def _c_mon_stop(w, arg):
 # ------------------------------- 鉴别器阈值扫描 -------------------------------
 @command('discscan', 'prefix')
 def _c_discscan(w, arg):
-    """鉴别器阈值扫描：`discscan:start=-0.002,stop=-0.050,step=0.002,nrec=3[,hv_manual=-1000]`
+    """鉴别器阈值扫描：`discscan:start=-0.002,stop=-0.050,step=0.002,nrec=3
+    [,hv_manual=-1000][,retry=2][,retry_gap=0.2]`
 
     逐点改 DCLV、采计数，结束后恢复原 DCLV；结果写 discscan_*.csv。
     """
@@ -7986,10 +8096,15 @@ def _c_discscan(w, arg):
         _nrec = int(float(p.get('nrec', 3)))
         _hvm = float(p['hv_manual']) if p.get('hv_manual') not in (None, '') else None
         # ↑ None = 本次没给；给了 0 就是 0（≠ 没给）
+        _retry = (int(float(p['retry']))
+                  if p.get('retry') not in (None, '') else None)
+        _rgap = (float(p['retry_gap'])
+                 if p.get('retry_gap') not in (None, '') else None)
     except (TypeError, ValueError):
         emit({'t': 'issue', 'msg': 'discscan 参数格式不对'})
         return
-    w.do_discscan(_start, _stop, _step, _nrec, _hvm)
+    w.do_discscan(_start, _stop, _step, _nrec, _hvm,
+                  retry=_retry, retry_gap=_rgap)
 
 
 # ------------------------------- 基线 ----------------------------------
@@ -8028,7 +8143,7 @@ def _c_darkscan(w, arg):
     """逐波长暗本底基线（fun 2026-10-07）。
 
         darkscan:start=400,stop=700,step=5,nrec=1,bwth=14[,tag=hv0_shut25]
-                 [,hv_manual=-1000]
+                 [,hv_manual=-1000][,retry=2][,retry_gap=0.2]
 
     与 darkbase（定波长、一个数）的区别：这条扫整段，每个波长一个暗值。
 
@@ -8045,12 +8160,17 @@ def _c_darkscan(w, arg):
         _bw = int(float(pd_.get('bwth', -1)))
         _hvm = (float(pd_['hv_manual'])
                 if pd_.get('hv_manual') not in (None, '') else None)
+        _retry = (int(float(pd_['retry']))
+                  if pd_.get('retry') not in (None, '') else None)
+        _rgap = (float(pd_['retry_gap'])
+                 if pd_.get('retry_gap') not in (None, '') else None)
     except (TypeError, ValueError):
         emit({'t': 'issue', 'msg': 'darkscan 参数格式错：%s' % ('darkscan:' + arg)})
         return
     _tag = ''.join(ch for ch in str(pd_.get('tag', '') or '')
                    if ch.isalnum() or ch in '_-')[:24]
-    w.do_darkscan(_s, _e, _st, max(1, _nr), _bw, _tag, _hvm)
+    w.do_darkscan(_s, _e, _st, max(1, _nr), _bw, _tag, _hvm,
+                  retry=_retry, retry_gap=_rgap)
 
 
 # ------------------------------- 标定 ----------------------------------
@@ -8167,6 +8287,7 @@ def _c_tscan(w, arg):
     """单波长时间扫描（稳定性 / 漂移）。语法：
 
         tscan:wl=cur,n=60,dur=0,interval=0,nrec=1,bwth=14,bg_sub=0,tag=drift
+              [,retry=2][,retry_gap=0.2]
 
     `wl=cur` → 波长不动；`n` 与 `dur` 先到先停（至少给一个正数）。
     """

@@ -27,7 +27,7 @@ EXPECT = {
     'dclv': -0.004,         # 鉴别器阈值 V（2026-10-29 工作点，rc73 起为标准值）
     'trlv': -0.200,         # 触发电平 V
     'trsl': 1,              # 下降沿
-    'bwth': 16,             # 1.31 ms/bin
+    'bwth': 14,             # 0.328 ms/bin（rc75 起标准统一 14）
 }
 os.environ['PATH'] = DLL_DIR + ';' + os.environ.get('PATH', '')
 os.add_dll_directory(DLL_DIR)

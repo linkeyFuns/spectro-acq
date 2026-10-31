@@ -691,7 +691,8 @@ def main():
     sp_optics.BASE = tmp
     sp_optics.FILE = os.path.join(tmp, u'光学条件.json')
     with open(sp_optics.FILE, 'w', encoding='utf-8') as _f:
-        _f.write(u'{"exit_slit_manual": "25", "trig_mode": "B", '
+        # rc75：沙箱默认出口缝 = 10（标准只保留 10）。需要 25 的用例在用例内显式设置。
+        _f.write(u'{"exit_slit_manual": "10", "trig_mode": "B", '
                  u'"hv_mode": "remote", "updated": "2026-10-09 00:00", "note": ""}')
     _opt_real_before = _fp_one(_real_opt_file)
     # ★★ 2026-10-20：把 wl_cal 的「波长标定.json」**也**沙箱到 tmp。
@@ -2424,7 +2425,8 @@ def main():
             try:
                 def _set_hvmode_19h(mode):
                     with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
-                        json.dump({'exit_slit_manual': '25', 'trig_mode': 'B',
+                        # rc75：标定只对出口缝 10 建立 ⇒ wlcal 用例用标准值
+                        json.dump({'exit_slit_manual': '10', 'trig_mode': 'B',
                                    'hv_mode': mode, 'updated': '', 'note': ''},
                                   f, ensure_ascii=False)
 
@@ -2525,7 +2527,8 @@ def main():
             _opt19i = open(sp_optics.FILE, encoding='utf-8').read()
             try:
                 with open(sp_optics.FILE, 'w', encoding='utf-8') as f:
-                    json.dump({'exit_slit_manual': '25', 'trig_mode': 'B',
+                    # rc75：标定只对出口缝 10 建立 ⇒ wlcal 用例用标准值
+                    json.dump({'exit_slit_manual': '10', 'trig_mode': 'B',
                                'hv_mode': 'remote', 'updated': '', 'note': ''},
                               f, ensure_ascii=False)
                 # 546.07 ≤ 575 → 期望 G1（与 do_scan 自动换栅同规则；"需 G2"是错误先验）
@@ -2667,7 +2670,8 @@ def main():
 
             def _set19k(trig, hv):
                 with open(sp_optics.FILE, 'w', encoding='utf-8') as _f:
-                    json.dump({'exit_slit_manual': '25', 'trig_mode': trig,
+                    # rc75：标准出口缝只保留 10（wlcal 会硬拒非 10）
+                    json.dump({'exit_slit_manual': '10', 'trig_mode': trig,
                                'hv_mode': hv, 'updated': '', 'note': ''},
                               _f, ensure_ascii=False)
 
@@ -7186,11 +7190,13 @@ def main():
 
         def _rr_d(nrec, term0=None):
             _c68d[0] += 1
-            return None if _c68d[0] == 2 else _rr68d(nrec, term0)
+            # rc75：阈值扫描也走本点重试（默认 2 次）⇒ 要让一个点真正失败，
+            # 需让它的 1 次首读 + 2 次重试都失败；下一点（第 5 次调用）恢复正常。
+            return None if 2 <= _c68d[0] <= 4 else _rr68d(nrec, term0)
         _w68d.read_records = _rr_d
         _d68d, _ = _disc68(_w68d)
         _f68d = _d68d.get('file') or ''
-        check('68d 单点失败但跑完 → 文件名标 fail1',
+        check('68d 单点失败（重试用尽）但跑完 → 文件名标 fail1',
               (sp_paths.parse_name(os.path.basename(_f68d)) or {}).get('state')
               == 'fail1' and _d68d.get('state') == 'fail1',
               os.path.basename(_f68d))
@@ -8219,6 +8225,83 @@ def main():
           _d71e.get('fail') == 1
           and not any(u'立即重试' in e.get('msg', '') for e in _ev71e),
           'fail=%r' % (_d71e.get('fail'),))
+
+    # ================================================================
+    # 用例 72（2026-10-31 rc75）：基本测定参数收口
+    #   BWTH 14 / 出口缝 10 / 暗底与时间扫描的重试与守卫
+    # ================================================================
+    print('[72] 基本测定参数收口：BWTH 14 / 出口缝 10 / 暗底与时间扫描重试')
+
+    _sw72 = src('py32/sp_worker.py')
+    _sc72 = src('py32/sp_check.py')
+    check('72a 标准配置写 BWTH=DEFAULT_BWTH（14），不再硬编码 16',
+          "('BWTH', str(DEFAULT_BWTH))" in _sw72
+          and "('BWTH', '16')" not in _sw72)
+    check('72a 一键自检期望 BWTH=DEFAULT_BWTH',
+          "('BWTH?', 'Bin 宽度档', DEFAULT_BWTH, '')" in _sw72)
+    check('72a sp_check 期望 bwth=14', "'bwth': 14" in _sc72)
+
+    # 72b：出口缝登记 25 → 告警；10 → 通过
+    _old_es72 = sp_optics.load().get('exit_slit_manual', '')
+    sp_optics.save(exit_slit_manual='25')
+    _ev72b = []
+    sp_worker.emit = _ev72b.append
+    _w72b = make_worker(FakeInstrument(), tmp)
+    _w72b._exit_slit_guard(u'扫描')
+    check('72b 出口缝=25 → 告警点名标准只保留 10',
+          any(u'出口缝刻度=25' in e.get('msg', '')
+              and u'标准只保留 10' in e.get('msg', '')
+              for e in _ev72b if e.get('t') == 'issue'),
+          repr([e.get('msg') for e in _ev72b]))
+    sp_optics.save(exit_slit_manual='10')
+    _ev72b2 = []
+    sp_worker.emit = _ev72b2.append
+    _w72b2 = make_worker(FakeInstrument(), tmp)
+    check('72b 出口缝=10 → 通过（无告警）',
+          _w72b2._exit_slit_guard(u'扫描')
+          and not any(u'出口缝' in e.get('msg', '') for e in _ev72b2
+                      if e.get('t') == 'issue'),
+          repr([e.get('msg') for e in _ev72b2]))
+    sp_optics.save(exit_slit_manual=_old_es72)
+
+    # 72c：暗底扫描也有 DCLV 告警（rc75 之前没有）
+    _f72c = FakeInstrument()
+    _f72c.dclv = -0.002
+    _ev72c = []
+    sp_worker.emit = _ev72c.append
+    _w72c = make_worker(_f72c, tmp)
+    _w72c.do_darkscan(start=400, stop=402, step=1, nrec=1, bwth=14, tag='g72c')
+    check('72c 暗底扫描 DCLV=−2 mV → 告警（此前没有这条判据）',
+          any(u'鉴别器阈值' in e.get('msg', '') and u'暗本底扫描' in e.get('msg', '')
+              for e in _ev72c if e.get('t') == 'issue'),
+          repr([e.get('msg') for e in _ev72c if e.get('t') == 'issue']))
+
+    # 72d：暗底扫描本点重试
+    _f72d = FakeInstrument()
+    _f72d.fail_arms = 1
+    _ev72d = []
+    sp_worker.emit = _ev72d.append
+    _w72d = make_worker(_f72d, tmp)
+    _w72d.do_darkscan(start=400, stop=402, step=1, nrec=1, bwth=14, tag='g72d')
+    _b72d = [e for e in _ev72d if e.get('t') == 'baseline_scan']
+    check('72d 暗底扫描偶发失败 → 本点重试后仍 3 点',
+          bool(_b72d) and _b72d[-1].get('n') == 3
+          and any(u'立即重试' in e.get('msg', '') for e in _ev72d),
+          'n=%r' % (_b72d[-1].get('n') if _b72d else None))
+
+    # 72e：时间扫描本点重试
+    _f72e = FakeInstrument()
+    _f72e.fail_arms = 1
+    _ev72e = []
+    sp_worker.emit = _ev72e.append
+    _w72e = make_worker(_f72e, tmp)
+    _w72e.do_tscan({'wl': 'cur', 'n': 3, 'nrec': 1, 'bwth': 14})
+    _t72e = [e for e in _ev72e if e.get('t') == 'tscan_done']
+    check('72e 时间扫描偶发失败 → 本点重试后 3 点、fail=0',
+          bool(_t72e) and _t72e[-1].get('points') == 3
+          and _t72e[-1].get('fail') == 0
+          and any(u'立即重试' in e.get('msg', '') for e in _ev72e),
+          'done=%r' % (_t72e[-1] if _t72e else None,))
 
     print()
     print('=' * 64)

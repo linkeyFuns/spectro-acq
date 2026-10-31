@@ -35,9 +35,9 @@ SNAP_DIR = sp_paths.SNAP_DIR
 # ★ 2026-10-20：收敛到 sp_optics（界面 / 后端 / 本控制台同源，不再各写一份）
 HV_SCALE = sp_optics.HV_SCALE   # Remote 控压标定：V/AUX2
 WORK_HV = -1000.0         # 平台曲线确定的工作点
-T_BIN = 1.3107e-3         # BWTH=16
+T_BIN = 327.68e-6         # BWTH=14（rc75 起标准统一 14）
 NBINS = 1024
-REC_WINDOW = NBINS * T_BIN  # ≈1.342 s
+REC_WINDOW = NBINS * T_BIN  # ≈0.3355 s
 SHAMROCK_OK = 20202
 
 STD_SLIT = 10.0
@@ -342,7 +342,7 @@ def do_selfcheck():
             issues.append('AUX2 读失败')
         for cmd, name, want in (('DCLV?', '鉴别器阈值', -0.004), ('DCSL?', '鉴别器沿', 1),
                                 ('TRLV?', '触发电平', -0.2), ('TRSL?', '触发沿', 1),
-                                ('BWTH?', 'Bin 宽度档', 16), ('BREC?', '记录长度(K)', 1),
+                                ('BWTH?', 'Bin 宽度档', 14), ('BREC?', '记录长度(K)', 1),
                                 ('RSCN?', '每轮记录数', 1), ('OUTP?', '输出接口', 1)):
             v = INS.fv(cmd)
             if v is None:
@@ -390,7 +390,7 @@ def do_standard_setup():
     """一键标准配置"""
     info('\n正在写入标准配置…')
     if INS.gpib_ok:
-        setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', '16'), ('BREC', '1'),
+        setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', '14'), ('BREC', '1'),
                  ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.004'), ('DCSL', '1'),
                  ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', '1'), ('AUX1', '0')]
         ok = True
