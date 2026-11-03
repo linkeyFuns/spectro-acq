@@ -351,6 +351,7 @@ from sp_optics import (          # noqa: E402,F401  闪耀波长/名称/分界/�
 #   想要文案 / 校验入口，用 sp_optics.OPTICS_SPECS / describe_optics()。
 from sp_optics import (          # noqa: E402,F401  光学件取值唯一来源
     FILTER_POSITIONS,
+    FLIPPER_POSITIONS,
     GRATING_POSITIONS,
     WL_MIN,
     WL_MAX,
@@ -664,6 +665,9 @@ class App:
         #   （明细是 dev 级默认隐藏，没有汇总会让"一键自检各项是灰的"）。
         self._chk_ok = []
         self._chk_bad = []
+        # ★ 2026-11-02：未判定项（ok=None）单独记 —— 结果区删掉后，汇总行
+        #   必须把"没测到"说出来，否则日志只剩"全绿"，把未判定吞掉。
+        self._chk_unk = []
         # scan_state.meta / tscan_state.meta：最近一次 scan_done / tscan_done 的全部字段
         self.pre = {'on': False, 'left': 0, 'vals': []}   # 进光预检状态机
         # ★ 2026-10-21：预检"已收到读数、但对应 cmd_end 还没结账"的次数。
@@ -775,7 +779,6 @@ class App:
         self._last_cps = None         # 最近一次读数（验收测试判饱和/太弱用）
         self._health_active = None
         self._health_queue = []
-        self._health_region_state = {}
         self._write_heartbeat()
         self._refresh_data_avail()      # 只查一次完成凭证（120ms 路径不读盘）
         self._build_ui()
@@ -851,7 +854,7 @@ class App:
                       '_status_region_state', '_link_region_state',
                       '_topbar_region_state', '_export_region_state',
                       '_task_ctrl_state', '_stage_region_state',
-                      '_health_region_state', '_instr_switch_state'):
+                      '_instr_switch_state'):
             setattr(self, _attr, None)
         self._render_hv_region()
         self._render_optics_region()
@@ -1178,12 +1181,13 @@ class App:
             L4 验收   = 这次能不能开工（范围/步长/强度/基线/模式/标定 是否够用），秒级。
           ⚠ 不是照搬：软件里"验收由客户主导"，这里的"客户"是操作者本人，
             且越往下的层越慢、越动仪器 ⇒ 一键只跑前两层，L3/L4 单独点。
-        ★ 报告正文用只读 Text：可滚动、可复制到实验记录本；每项都带来源。
-        ★ rc45 排版：只保留三个分区 ——
+        ★ 结果不在页面排版：逐项结果写右侧日志（每项带来源），日志可导出存档。
+        ★ 2026-11-02（fun）：**删掉「测试结果」分区** —— 后端已把逐项结果
+          写进右侧日志（正常项 dev 级、异常项自动展开、汇总行直接可见），
+          页面再排一遍四维/层进度/报告文本属于重复显示。现在本页只有两段：
             ① 快速测试（单元 / 集成 / 验收，秒级，动作按钮左对齐）
-            ② 测试结果（紧跟动作，点完即见）
-            ③ 系统测试（参考线组 → 当前档位 → 执行快检 / 进光预检）
-          "系统测试"不再在顶部重复出现一个入口。
+            ② 系统测试（参考线组 → 当前档位 → 执行快检 / 进光预检）
+          结果统一看右侧日志；阶段列的状态灯仍显示「全通过 / N 项异常」。
         """
         # ★ 2026-10-24（T3）：本页接管了"系统测试"的档位选择与明细区
         #   （从「单色仪与光路」页搬来）⇒ 内容自然高会超过页区，套滚动容器。
@@ -1216,46 +1220,13 @@ class App:
                           '（设备/量程/PMT/步长/强度/基线/模式/标定 8 项）。'
                           '「跑前两层」= 单元 + 集成；只出报告，不阻断。')
 
-        # ---- ② 测试结果：放在动作正下方，点完就能看到 ----
-        #   ★ rc45：原先在整页最底部，快速测试点完还得滚过大半页才能看结果。
-        f_res = self._section(box, '测试结果')
-        f_res.pack_configure(fill='both', expand=True)
-        r_dims = self._row(f_res, pady=(6, 2))
-        r_dims.columnconfigure(0, weight=1)
-        r_dims.columnconfigure(1, weight=1)
-        self.lbl_hlt_control = tk.Label(r_dims, text='', bg=C_BG,
-                                        font=F_BODY, anchor='w')
-        self.lbl_hlt_data = tk.Label(r_dims, text='', bg=C_BG,
-                                     font=F_BODY, anchor='w')
-        self.lbl_hlt_optics = tk.Label(r_dims, text='', bg=C_BG,
-                                       font=F_BODY, anchor='w')
-        self.lbl_hlt_calibration = tk.Label(r_dims, text='', bg=C_BG,
-                                            font=F_BODY, anchor='w')
-        self.lbl_hlt_control.grid(row=0, column=0, sticky='w', pady=1)
-        self.lbl_hlt_data.grid(row=0, column=1, sticky='w', pady=1)
-        self.lbl_hlt_optics.grid(row=1, column=0, sticky='w', pady=1)
-        self.lbl_hlt_calibration.grid(row=1, column=1, sticky='w', pady=1)
-        # ★ 2026-10-24（T2）：层进度（L1 单元 / L2 集成 / L3 系统 / L4 验收）——
-        #   它是**流程轴**：一眼看出测到哪一层、哪层没跑或没过；
-        #   上面按维度（控制/数据/光路/校准）的四格回答"哪一类有问题"，两者互补。
-        self.lbl_hlt_layers = tk.Label(f_res, text='', bg=C_BG, font=F_BODY,
-                                       anchor='w')
-        self.lbl_hlt_layers.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0))
-        self.lbl_hlt_sum = tk.Label(f_res, text='', bg=C_BG, font=F_BODY_B,
-                                    anchor='w')
-        self.lbl_hlt_sum.pack(fill='x', padx=SEC_PAD_X, pady=(2, 2))
-        tf = tk.Frame(f_res, bg=C_BG)
-        tf.pack(fill='both', expand=True, padx=SEC_PAD_X, pady=(2, SEC_PAD_Y))
-        self.txt_health = tk.Text(tf, height=10, wrap='word', font=F_MONO,
-                                  bg=C_CARD, fg=C_TEXT, bd=1, relief='solid',
-                                  state='disabled')
-        sb = ttk.Scrollbar(tf, command=self.txt_health.yview)
-        self.txt_health.configure(yscrollcommand=sb.set)
-        sb.pack(side='right', fill='y')
-        self.txt_health.pack(side='left', fill='both', expand=True)
-        self._render_health_region()
+        # ★ 2026-11-02（fun）：结果统一看右侧日志 —— 逐项明细（正常项默认
+        #   折叠为 dev 级、异常项自动展开）与汇总行都在那里；日志工具条可导出，
+        #   比页面里再放一份只读报告更实用。这里只留一句入口说明。
+        self._note(f_act, '结果写到右侧「日志」：异常项自动展开，正常项在勾选'
+                          '「dev」后可见；要存档时用日志工具条的「导出」。')
 
-        # ---- ③ 系统测试：真扫一遍（3~7 分钟，会动光栅）----
+        # ---- ② 系统测试：真扫一遍（3~7 分钟，会动光栅）----
         # 四档预设：线越多越慢（跨 575 nm 分界还要换一次光栅，+60 s）。
         # 默认 4 线 ≈ 3 分钟 —— "快检"要真的快，全谱扫 3.5 小时不能每次都跑。
         # ★ 2026-10-24（测试分层 T3）：本区从「单色仪与光路」页归位「测试」阶段
@@ -1344,7 +1315,7 @@ class App:
         #   放在按钮之前 ⇒ 按钮文案停在「▶ 执行快检」，切档时宽度还会跳一下。
         self._on_hg_preset()
         self._note(hg, '快检：扫特征峰出峰位/宽度/强度/信噪比；会动狭缝与摆镜'
-                       '（有声响），不碰 SR430。结果见上方「测试结果」。')
+                       '（有声响），不碰 SR430。结果见右侧日志（并弹出明细窗口）。')
         self._note(hg, '进光预检：同一波长连采 5 次算 CV；光纤没固定 / 手持会超标，'
                        '结论写到扫描页。')
 
@@ -1773,11 +1744,7 @@ class App:
                            'lbl_idx_health', 'lbl_idx_acquire',
                            'lbl_idx_export', 'lbl_idx_maintain',
                            'lbl_stage_detail')
-    # P4：测试四维汇总 + 总判定 + 上次运行 + 只读报告
-    _HEALTH_REGION_ORDER = ('lbl_hlt_control', 'lbl_hlt_data',
-                            'lbl_hlt_optics', 'lbl_hlt_calibration',
-                            'lbl_hlt_layers', 'lbl_hlt_sum', 'lbl_hlt_last',
-                            'txt_health')
+    # P4：测试页只保留「上次运行」一行 —— 结果明细统一写右侧日志（2026-11-02）
 
     def _ui_state(self):
         """汇集全部显示区的事实 → sp_uistate.UiState。
@@ -2151,17 +2118,25 @@ class App:
         ★ 退出条件自检（不依赖外部停表）：断开 / 关窗 / 未连接时不再续排，
           链自然断；重连时 `_wl_poll_start()` 重新拉起。
         ★ 单色仪没连（sham_on 假）时不发命令 —— 后端会静默，但没必要发。
-        ★ 采集中不停：wl:state 是只读查询，不驱动电机、不占 SR430 命令流
-          （与 do_accept 那种要读 BWTH?/光栅的不同，那个才需要任务门禁）。
+        ★★ 2026-11-02（现场 200–500 nm 扫描）：任务忙时**不再发** `wl:state`。
+          以前注释说"只读查询不占 SR430 命令流"，但实测一次 48 分钟扫描里
+          队列被 953 条 `wl:state` 塞满，daemon 每条都报「命令队列已满」，
+          日志被刷红；而扫描的 tick 事件本来就在更新顶栏 nm，轮询是多余的。
+          只在空闲时轮询，任务期间的顶栏由扫描/时间扫描事件喂。
         """
         if self.closing or self._sock_lost or self.sock is None:
             self._wl_poll_on = False
             return
         if getattr(self, '_stat_sham', False):
             try:
-                self.send('wl:state')
+                _busy, _who = self._instr_busy()
             except Exception:                       # noqa: BLE001
-                pass
+                _busy = True
+            if not _busy:
+                try:
+                    self.send('wl:state')
+                except Exception:                   # noqa: BLE001
+                    pass
         self.root.after(WL_POLL_MS, self._wl_poll_tick)
 
     def _ev_wl(self, ev):
@@ -2235,9 +2210,12 @@ class App:
                 pass
 
     def _render_health_region(self):
-        """测试页渲染（四维汇总 + 总判定 + 上次运行 + 只读报告，幂等）。
+        """测试页只更新「上次运行」一行；逐项结果统一写右侧日志。
 
-        ★ txt_health 是唯一的"多行文本"控件：整块替换，不逐行 configure。
+        ★ 2026-11-02（fun）：原「测试结果」分区（四维/层进度/总评/报告文本）
+          已删除 —— 后端把同样的结果逐项写进日志，页面再排一遍是重复显示。
+          这里仍复用 sp_uistate.render_health_region 的**事实模型**，只取
+          「上次」一项：时间戳口径与阶段灯/测试完全同源，不另算一份。
         """
         try:
             want = sp_uistate.render_health_region(self._ui_state())
@@ -2247,31 +2225,18 @@ class App:
             except Exception:                       # noqa: BLE001
                 pass
             return
-        if want == self._health_region_state:
+        spec = want.get('lbl_hlt_last')
+        w = getattr(self, 'lbl_hlt_last', None)
+        if spec is None or w is None:
             return
-        self._health_region_state = want
-        for name in self._HEALTH_REGION_ORDER:
-            spec = want.get(name)
-            w = getattr(self, name, None)
-            if spec is None or w is None:
-                continue
-            text, fg, stt = spec
-            try:
-                if name.startswith('txt_'):
-                    if text is not None:
-                        w.configure(state='normal')
-                        w.delete('1.0', 'end')
-                        w.insert('1.0', text)
-                        w.configure(state='disabled')
-                    continue
-                if text is not None:
-                    w.config(text=text)
-                if fg is not None:
-                    w.config(fg=fg)
-                if stt is not None:
-                    w.config(state=stt)
-            except Exception:                       # noqa: BLE001
-                pass
+        text, fg, _stt = spec
+        try:
+            if text is not None and w.cget('text') != text:
+                w.config(text=text)
+            if fg is not None:
+                w.config(fg=fg)
+        except tk.TclError:
+            pass
 
     # ---------- 底部进度计时（★ rc55：已用 / 剩余）----------
     def _prog_bar_set(self, value, maximum=None):
@@ -2514,6 +2479,25 @@ class App:
             return None, 'nrec 不能超过上限 %d（单点耗时与它成正比）' % MAX_NREC_GUI
         if not (-1 <= bwth <= 19):
             return None, 'BWTH 必须在 0~19（-1 = 自动选档）'
+        # ★ 2026-11-03：模式 A 的外部触发频率（Hz）。0 = 未登记；
+        #   只用于上限判断/耗时估算，不改变采集时序。
+        _hz_var = getattr(self, 'var_trig_hz', None)
+        _hz_raw = (_hz_var.get() if _hz_var is not None
+                   else (sp_optics.get_trig_hz() if sp_optics else 0.0))
+        try:
+            trig_hz = float(str(_hz_raw).strip() or 0)
+        except (ValueError, OverflowError, tk.TclError):
+            return None, '外部触发频率必须是数字（Hz）'
+        if not math.isfinite(trig_hz) or trig_hz < 0 or trig_hz > 1e6:
+            return None, '外部触发频率必须在 0~1e6 Hz（0 = 未登记）'
+        _trig_var = getattr(self, 'var_trig', None)
+        try:
+            trig_mode = (((_trig_var.get() if _trig_var is not None else 'B')
+                          or 'B')).strip().upper()
+        except (tk.TclError, AttributeError):
+            trig_mode = 'B'
+        if trig_mode not in ('A', 'B'):
+            trig_mode = 'B'
         try:
             n = int(round((stop - start) / step)) + 1
         except (OverflowError, ValueError):
@@ -2548,9 +2532,11 @@ class App:
                 return None, '光栅分界波长必须 > 0'
         return dict(start=start, stop=stop, step=step, nrec=nrec, bwth=bwth,
                     n=n, bg_sub=bg_sub, save_bins=save_bins,
-                    gr_switch=gr_switch), None
+                    gr_switch=gr_switch, trig_mode=trig_mode,
+                    trig_hz=trig_hz), None
 
-    def _scan_estimate(self, n, nrec, bwth, bg_sub=2, gr_switch=0.0):
+    def _scan_estimate(self, n, nrec, bwth, bg_sub=2, gr_switch=0.0,
+                       trig_mode=None, trig_hz=0.0):
         """估算总耗时（秒）。
 
         ★ 不硬编码总时间：按 `固定成本 + nrec × (采集窗 + 轮询余量)` 算出来。
@@ -2562,9 +2548,14 @@ class App:
           2（读已存基线）与 0 不加时间。
         ★ 2026-10-10：gr_switch>0（按波长自动换光栅）**至少**多一次机械切换
           （56~62 s）；这里保守地加一次 —— 若当前已在目标片上则不会切，属高估。
+        ★ 2026-11-03：模式 A + 已登记触发频率时，单条记录的等待时间不能小于
+          外部触发周期 1/f；否则 1 Hz 源按 0.34 s 窗口估算会低估 3 倍。
         """
         b = BWTH_WINDOW[bwth if bwth >= 0 else DEFAULT_BWTH]
-        sec = n * (SCAN_FIX_S + nrec * (b + SCAN_POLL_OVERHEAD_S))
+        per_rec = b
+        if (trig_mode or '').strip().upper() == 'A' and trig_hz and trig_hz > 0:
+            per_rec = max(b, 1.0 / float(trig_hz))
+        sec = n * (SCAN_FIX_S + nrec * (per_rec + SCAN_POLL_OVERHEAD_S))
         if bg_sub == 1:
             sec += 5 * (b + 0.9)
         if gr_switch and gr_switch > 0:
@@ -2588,7 +2579,9 @@ class App:
             p, err = None, '参数无法解析'
         if err or not p:
             return '每步（每点）耗时 = 固定成本 + nrec×采集窗，见下方「→ 」估算行'
-        per = self._scan_estimate(1, p['nrec'], p['bwth'])
+        per = self._scan_estimate(1, p['nrec'], p['bwth'],
+                                  trig_mode=p.get('trig_mode'),
+                                  trig_hz=p.get('trig_hz', 0.0))
         _bw = p['bwth'] if p['bwth'] >= 0 else DEFAULT_BWTH
         # 参考跨度 100 nm（最常用的 600→700）：点数 = 100/步长 + 1
         parts = []
@@ -2624,7 +2617,8 @@ class App:
                                      fg=C_WARN)
             return
         sec = self._scan_estimate(p['n'], p['nrec'], p['bwth'], p.get('bg_sub', 2),
-                                  p.get('gr_switch', 0.0))
+                                  p.get('gr_switch', 0.0),
+                                  p.get('trig_mode'), p.get('trig_hz', 0.0))
         span = p['stop'] - p['start']
         speed = (span / sec * 60.0) if sec > 0 else 0.0
         # ★ 2026-10-10：自动换光栅时，点数会多 1 个（分界重叠点），估算里体现出来
@@ -3071,9 +3065,10 @@ class App:
         if not _ok_prev:
             return
         args = ('start=%g,stop=%g,step=%g,nrec=%d,bwth=%d,grating=0,gr_switch=%g,'
-                'hv_manual=%g,bg_sub=%s,save_bins=%d,note=%s'
+                'hv_manual=%g,bg_sub=%s,save_bins=%d,trig_hz=%g,note=%s'
                 % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth'],
-                   p.get('gr_switch', 0.0), _hvman, p['bg_sub'], p['save_bins'], _note))
+                   p.get('gr_switch', 0.0), _hvman, p['bg_sub'], p['save_bins'],
+                   p.get('trig_hz', 0.0), _note))
         if _stamp:
             # 预览定下的戳 ⇒ 后端不会再另起一个（否则预览的名字不是最终名字）
             args += ',stamp=%s' % _stamp
@@ -3086,11 +3081,14 @@ class App:
         # ★ rc55：底部「已用 / 剩」以启动估算为基准；自动换光栅会多一个重叠点
         _prog_est = self._scan_estimate(p['n'], p['nrec'], p['bwth'],
                                         p.get('bg_sub', 2),
-                                        p.get('gr_switch', 0.0))
+                                        p.get('gr_switch', 0.0),
+                                        p.get('trig_mode'), p.get('trig_hz', 0.0))
         if (p.get('gr_switch', 0.0) > 0
                 and p['start'] < p['gr_switch'] < p['stop']):
             _prog_est += self._scan_estimate(1, p['nrec'], p['bwth'],
-                                             p.get('bg_sub', 2), 0.0)
+                                             p.get('bg_sub', 2), 0.0,
+                                             p.get('trig_mode'),
+                                             p.get('trig_hz', 0.0))
         self._prog_start('scan', _prog_est)
         if auto_gr:
             gtxt = '光栅按波长自动换（分界 %.1f nm）' % p['gr_switch']
@@ -3308,19 +3306,42 @@ class App:
             return None, 'nrec 不能超过上限 %d（单点耗时与它成正比）' % MAX_NREC_GUI
         if not (-1 <= bwth <= 19):
             return None, 'BWTH 必须在 0~19（-1 = 自动选档）'
+        # ★ 2026-11-03：与波长扫描同源（工作模式页登记），0 = 未登记。
+        _hz_var = getattr(self, 'var_trig_hz', None)
+        _hz_raw = (_hz_var.get() if _hz_var is not None
+                   else (sp_optics.get_trig_hz() if sp_optics else 0.0))
+        try:
+            trig_hz = float(str(_hz_raw).strip() or 0)
+        except (ValueError, OverflowError, tk.TclError):
+            return None, '外部触发频率必须是数字（Hz）'
+        if not math.isfinite(trig_hz) or trig_hz < 0 or trig_hz > 1e6:
+            return None, '外部触发频率必须在 0~1e6 Hz（0 = 未登记）'
+        _trig_var = getattr(self, 'var_trig', None)
+        try:
+            trig_mode = (((_trig_var.get() if _trig_var is not None else 'B')
+                          or 'B')).strip().upper()
+        except (tk.TclError, AttributeError):
+            trig_mode = 'B'
+        if trig_mode not in ('A', 'B'):
+            trig_mode = 'B'
         return dict(wl=wl or 'cur', n=n, dur=dur, interval=interval,
-                    nrec=nrec, bwth=bwth, bg_sub=str(self.var_tbg.get() or 'none')), None
+                    nrec=nrec, bwth=bwth, bg_sub=str(self.var_tbg.get() or 'none'),
+                    trig_mode=trig_mode, trig_hz=trig_hz), None
 
-    def _tscan_estimate(self, nrec, bwth, interval):
+    def _tscan_estimate(self, nrec, bwth, interval, trig_mode=None, trig_hz=0.0):
         """估算每点耗时（秒）。
 
         ★ 与 _scan_estimate 同构：**实测锚 + 按窗口缩放**，不硬编码总时间。
           锚点：BWTH=14 / nrec=1 / interval=0 实测约 1.16 s/点；
           窗口 0.3355 s ⇒ 固定 = 1.16 − (0.3355 + 0.5) = 0.32（见 TSCAN_FIX_S）。
           时间扫描不移动单色仪，固定成本比波长扫描的 1.64 s 小得多。
+        ★ 2026-11-03：模式 A 已登记触发频率时，单条记录至少等 1/f。
         """
         b = BWTH_WINDOW[bwth if bwth >= 0 else DEFAULT_BWTH]
-        return TSCAN_FIX_S + nrec * (b + SCAN_POLL_OVERHEAD_S) + interval
+        per_rec = b
+        if (trig_mode or '').strip().upper() == 'A' and trig_hz and trig_hz > 0:
+            per_rec = max(b, 1.0 / float(trig_hz))
+        return TSCAN_FIX_S + nrec * (per_rec + SCAN_POLL_OVERHEAD_S) + interval
 
     def _tscan_refresh_estimate(self):
         """参数变化 → 更新「每点耗时 · 预计总时长 · 预计点数」。"""
@@ -3334,7 +3355,8 @@ class App:
         if err:
             lbl.config(text=marked('derived', '参数：%s' % err), fg=C_WARN)
             return
-        per = self._tscan_estimate(p['nrec'], p['bwth'], p['interval'])
+        per = self._tscan_estimate(p['nrec'], p['bwth'], p['interval'],
+                                   p.get('trig_mode'), p.get('trig_hz', 0.0))
         total = None
         if p['n'] > 0:
             total = p['n'] * per
@@ -3419,7 +3441,8 @@ class App:
         if busy_t:
             self._log('仪器正忙（%s）—— 等它结束再开始时间扫描' % who_t, 'warn')
             return
-        per = self._tscan_estimate(p['nrec'], p['bwth'], p['interval'])
+        per = self._tscan_estimate(p['nrec'], p['bwth'], p['interval'],
+                                   p.get('trig_mode'), p.get('trig_hz', 0.0))
         span = 0.0
         if p['n'] > 0:
             span = p['n'] * per
@@ -3430,9 +3453,10 @@ class App:
         _ok_hv, _hvman = self._ask_hv_manual('本次时间扫描')
         if not _ok_hv:
             return
-        args = ('wl=%s,n=%d,dur=%g,interval=%g,nrec=%d,bwth=%d,hv_manual=%g,bg_sub=%s,tag=%s'
+        args = ('wl=%s,n=%d,dur=%g,interval=%g,nrec=%d,bwth=%d,hv_manual=%g,'
+                'bg_sub=%s,trig_hz=%g,tag=%s'
                 % (p['wl'], p['n'], p['dur'], p['interval'], p['nrec'], p['bwth'],
-                   _hvman, p['bg_sub'], tag))
+                   _hvman, p['bg_sub'], p.get('trig_hz', 0.0), tag))
         self._curve_reset(0.0, max(span, 1.0), src='tscan')
         self.peak = 0.0
         self.peak_nm = None
@@ -5237,6 +5261,11 @@ class App:
         _t0, _h0 = (sp_optics.acq_mode() if sp_optics else ('B', 'remote'))
         self.var_trig = tk.StringVar(value=_t0)
         self.var_hvmode = tk.StringVar(value=_h0)
+        try:
+            _hz0 = sp_optics.get_trig_hz() if sp_optics is not None else 0.0
+        except Exception:                        # noqa: BLE001
+            _hz0 = 0.0
+        self.var_trig_hz = tk.StringVar(value=('%g' % _hz0))
 
         # ★ 竖着省地方（2026-10-08）：说明文字**只显示当前选中那一项的**，
         #   不是每个选项下面都挂一段 —— 四个选项各写两行会让本页自然高度
@@ -5254,6 +5283,17 @@ class App:
                            command=self._sync_hv_mode).pack(
                 anchor='w', padx=SEC_PAD_X,
                 pady=(6 if _i == 0 else 2, SEC_PAD_Y if _i == 1 else 0))
+        # ★ 2026-11-03：模式 A 的外部触发频率（Hz）。只用于 Tbusy 上限判断
+        #   与耗时估算；模式 B 不用。0 = 未登记。
+        r_hz = self._row(f1, pady=(ROW_GAP, 0))
+        tk.Label(r_hz, text='外部触发频率', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(SEC_PAD_X, 2))
+        tk.Entry(r_hz, textvariable=self.var_trig_hz, width=8, justify='center',
+                 font=F_BODY).pack(side='left')
+        tk.Label(r_hz, text='Hz（模式 A 用；0 = 未登记）', bg=C_BG,
+                 fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='left', padx=(4, 6))
+        self.btn_trig_hz = self._btn(r_hz, '确认频率', self._do_confirm_trig_hz)
 
         # ---- 增压方式 ----
         f2 = self._section(box, '增压方式（决定高压读数可不可信）')
@@ -5345,6 +5385,31 @@ class App:
                                  if sp_optics is not None else '')
         except Exception:                        # noqa: BLE001
             pass
+
+    def _do_confirm_trig_hz(self):
+        """登记模式 A 的外部触发频率（Hz）。0 = 未登记；只影响上限判断/估算。"""
+        if sp_optics is None:
+            self._log(u'频率登记失败：sp_optics 没加载上', 'err')
+            return
+        try:
+            ok, v, msgs = sp_optics.set_trig_hz(self.var_trig_hz.get())
+        except Exception as e:                   # noqa: BLE001
+            self._log(u'频率登记异常：%r' % (e,), 'err')
+            return
+        for m in msgs:
+            self._log(m, 'info' if ok else 'issue')
+        if ok:
+            self.var_trig_hz.set('%g' % v)
+            for _fn in ('_refresh_reg_ts', '_scan_refresh_estimate',
+                        '_tscan_refresh_estimate'):
+                try:
+                    getattr(self, _fn)()
+                except Exception:                # noqa: BLE001
+                    pass
+            try:
+                self._sync_hv_mode(save=False)
+            except Exception:                    # noqa: BLE001
+                pass
 
     def _sync_hv_mode(self, save=True):
         """增压/触发方式改动 → 存盘 + 联动（Local 时置灰高压按钮）。
@@ -5758,6 +5823,22 @@ class App:
         # ⑥ note：轮子一共几位（为什么最多填到 6）；各位实际装什么镜片现场未拆查
         tk.Label(r_par, text='（轮共 6 位）', bg=C_BG, fg=sem_fg('note'),
                  font=sem_font('note')).pack(side='left', padx=(4, 0))
+        # ★ 2026-11-02：出口摆镜（SDK 索引 2）—— 此前只能靠「应用标准配置」
+        #   或停 daemon 跑 flipper_home.py 改，界面没有入口。掉电 / USB 重插后
+        #   摆镜会回落到 0（直通），光到不了 PMT；扫描前置检查会硬拦，现场却
+        #   无法就地恢复。现在与其它光学件同一入口（只读下拉 + 应用光学参数）。
+        #   单独一行：第一行已有四个控件，再挤会把「轮共 6 位」顶出 636 px。
+        r_flip = self._row(opt, pady=(3, 0))
+        tk.Label(r_flip, text='出口摆镜', bg=C_BG, fg=C_TEXT, font=F_BODY).pack(
+            side='left', padx=(8, 2))
+        self.var_flip = tk.StringVar(value='1')
+        self.cbo_flip = ttk.Combobox(r_flip, textvariable=self.var_flip, width=4,
+                                     state='readonly', values=FLIPPER_POSITIONS,
+                                     font=F_BODY)
+        self.cbo_flip.pack(side='left')
+        tk.Label(r_flip, text='（1 = 侧出 → PMT ｜ 0 = 直通/归位，光到不了 PMT）',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='left', padx=(4, 0))
         r_btn = self._row(opt, pady=(4, 0))
         self.btn_optics = self._btn(r_btn, '应用光学参数', self.do_optics,
                                     primary=True)
@@ -7341,6 +7422,8 @@ class App:
             self._chk_bad.append(name)
         elif ok is True:
             self._chk_ok.append(name)
+        else:
+            self._chk_unk.append(name)
         if self._health_active == 'check':
             try:
                 self._chk_items.append(sp_uistate.check_item(
@@ -7351,34 +7434,57 @@ class App:
                 pass
 
     def _ev_summary(self, ev):
-        """自检汇总"""
+        """自检汇总（check / chain 共用同一事件，按 _health_active 区分）。
+
+        ★ 2026-11-02：结果区已删，日志是唯一结果出口 ⇒ 三条信息必须齐：
+          ① 这是哪一层（单元/集成，不能都写"单元测试"）；
+          ② 异常原因（后端 summary.why，例如 MCS 忙碌/解压失败）；
+          ③ 未判定项（ok=None 既不算通过也不算异常，单独点名）。
+        """
         # ★ 2026-10-23：ok 是**三态**（True 通过 / False 异常 / None 未判定）。
         #   链路自检在模式 A（外部 TTL）下等不到外部触发时判**未判定** ——
         #   那是"没测到"，不是"测出坏"。bool(None)=False 会把它变成异常，
         #   于是界面报"发现 N 项问题"，用户去查错方向。
         _ok = ev.get('ok')
+        _act = self._health_active
+        _lab = {'check': u'单元测试', 'chain': u'集成测试'}.get(_act, u'自检')
         if _ok is None:
-            self._log('⚠ 单元测试未判定（%s）—— 不是"测出问题"，是"没测到"'
-                      % (ev.get('why') or '见上方说明'), 'issue')
-        elif _ok:
-            self._log('✅ 单元测试全绿（零件本身没问题），可以开工', 'ok')
+            self._log('⚠ %s未判定（%s）—— 不是"测出问题"，是"没测到"'
+                      % (_lab, ev.get('why') or '见上方说明'), 'issue')
+        elif _ok and not self._chk_unk:
+            self._log('✅ %s全绿%s'
+                      % (_lab, '（触发链路通）' if _act == 'chain'
+                         else '（零件本身没问题），可以开工'), 'ok')
             # ★ 把正常项汇总成一行**绿字**：这样即使明细是dev 级（默认隐藏），
             #   也能一眼看到"哪些项通过了"，与链路自检的观感统一。
             if self._chk_ok:
                 self._log('✅ 通过 %d 项：%s'
                           % (len(self._chk_ok),'、'.join(self._chk_ok)), 'ok')
+        elif _ok:
+            # 有未判定项 ⇒ 不写"全绿"（"没测到"不是"通过"）
+            self._log('⚠ %s通过，但另有 %d 项未判定（不算通过）'
+                      % (_lab, len(self._chk_unk)), 'warn')
+            if self._chk_ok:
+                self._log('✅ 通过 %d 项：%s'
+                          % (len(self._chk_ok), '、'.join(self._chk_ok)), 'ok')
         else:
             # 异常项是 dev 级、默认隐藏 → 这里自动展开，否则用户只看到
             # "发现 N 项问题"却看不到是哪几项（见异常项就藏在明细里）。
             self._log_show_dev()
-            self._log('⚠ 单元测试发现 %d 项问题（见上方红字）' % ev['n'], 'issue')
+            self._log('⚠ %s发现 %d 项问题（见上方红字）' % (_lab, ev['n']), 'issue')
+            if ev.get('why'):
+                self._log('   原因：%s' % ev['why'], 'issue')
             if self._chk_ok:
                 self._log('✅ 通过 %d 项：%s'
                           % (len(self._chk_ok), '、'.join(self._chk_ok)), 'ok')
             if self._chk_bad:
                 self._log('✗ 未通过 %d 项：%s'
                           % (len(self._chk_bad), '、'.join(self._chk_bad)), 'issue')
-        self._chk_ok, self._chk_bad = [], []
+        if self._chk_unk:
+            self._log('? %s未判定 %d 项：%s'
+                      % (_lab, len(self._chk_unk), '、'.join(self._chk_unk)),
+                      'warn')
+        self._chk_ok, self._chk_bad, self._chk_unk = [], [], []
         # ★ P4：测试命令的汇总（check / chain 都走这里；用 _health_active 区分）
         _now = time.strftime('%Y-%m-%d %H:%M:%S')
         _done = None
@@ -7840,6 +7946,26 @@ class App:
             self.var_scan_state.set('暗本底扫描已终止：结果作废，'
                                     '暗本底扫描基线.csv 未被改动')
             return
+        if ev.get('empty_stop'):
+            # ★ 2026-11-03：后端因"连续整点空/连续没采到"停了，同样**一个字节都没写**。
+            #   没有这一支的话，下面那段会照着"n 点、均值 X cps"报"已写入"，
+            #   用户继续拿旧基线扣减，而以为基线刚更新过。
+            self._log('暗本底扫描因连续空读数停止：%d 点作废，'
+                      '没有写 暗本底扫描基线.csv（现在文件里还是上一次的基线）'
+                      % ev.get('n', 0), 'err')
+            self.var_scan_state.set('暗本底扫描停止：连续空读数，'
+                                    '暗本底扫描基线.csv 未被改动')
+            messagebox.showwarning(
+                '暗本底扫描未生成基线',
+                '连续几个点整点没有计数（窗口 %.4g s、BWTH=%s）。\n\n'
+                '这不是"遮光很好"，而是**没采到**：\n'
+                '  · 采集窗是不是被选得太窄（BWTH 太小）\n'
+                '  · 高压 / 鉴别器阈值是不是在工作点\n'
+                '  · AUX1（后面板）→ TRIGGER（前面板）那根 BNC 是否接好\n\n'
+                '暗本底扫描基线.csv 保持上一次的内容未改动。'
+                % (ev.get('rec_window', 0.0), ev.get('bwth', '?')))
+            self._refresh_bg_note(str(self.var_bg.get() or 'none'))
+            return
         self._log('暗本底扫描基线：%d 点（%.0f~%.0f nm），均值 %.0f cps'
                   % (ev['n'], ev['wl_min'], ev['wl_max'], ev['mean']),
                   'warn' if ev.get('aborted') else 'ok')
@@ -8020,6 +8146,7 @@ class App:
           在 sp_uistate.render_sr_state_region。
         """
         self._stat_sr430 = bool(ev.get('sr430'))
+        _was_sham = self._stat_sham
         self._stat_sham = bool(ev.get('sham'))
         self._stat_sham_err = '' if ev.get('sham') else (ev.get('sham_err') or '')
         # ★ 2026-10-24（连接开关 P2）：连接中 / 断开前高压 / 是否手动断开
@@ -8039,6 +8166,11 @@ class App:
         self._render_sr_state_region()
         self._render_topbar_region()     # 高压读数/仪器断开退场随 status 立刻更新
         self._render_instr_switch()      # ★ P2：连接中/已连接/断开 + 高压提示
+        # ★ 2026-11-02：单色仪刚连上 ⇒ 读一次实际状态回填「单色仪与光路」页。
+        #   以前只有 mono_caps 摘要，四个输入框和摆镜下拉停在默认值；掉电/重插后
+        #   实际摆镜可能已是 0，界面却显示 1（扫描前置检查再拒绝，看着像"没道理"）。
+        if self._stat_sham and not _was_sham and not self.closing:
+            self.root.after(300, lambda: self.send('mono:state'))
         # 连上后自动读一次 SR430 配置，让面板直接显示真实值（只做一次）
         if ev['sr430'] and not self.sr_shown and not self.closing:
             self.root.after(300, lambda: self.send('sr430:read'))
@@ -8048,9 +8180,21 @@ class App:
         self._on_cmd_end(ev.get('cmd') or '')
 
     def _ev_mono_caps(self, ev):
-        """单色仪能力快照（rc52）：连接时后端只读探测一次。"""
+        """单色仪能力快照（rc52）：连接时后端只读探测一次。
+
+        ★ 2026-11-02：快照里的出口摆镜 port 是**实测位置**，顺手同步到
+          「单色仪与光路」页的下拉 —— 掉电回落 0 时用户一打开界面就能看见，
+          不必先点一次「单色仪状态」。
+        """
         self._mono_caps = ev.get('caps') or None
         self._render_mono_caps()
+        try:
+            _fo = ((self._mono_caps or {}).get('flippers') or {})
+            _it = _fo.get('2') or _fo.get(2) or {}
+            if _it.get('port') is not None:
+                self._sync_mono_fields(flipper=_it.get('port'))
+        except (AttributeError, TypeError, ValueError, tk.TclError):
+            pass
 
     def _render_mono_caps(self):
         lb = getattr(self, 'lbl_caps_summary', None)
@@ -8074,9 +8218,12 @@ class App:
         try:
             wl, gr = ev.get('wl'), ev.get('grating')
             fl, sl = ev.get('filter'), ev.get('slit')
-            self._sync_mono_fields(wl=wl, grating=gr, filter=fl, slit=sl)
+            _f = ev.get('flipper')
+            self._sync_mono_fields(wl=wl, grating=gr, filter=fl, slit=sl,
+                                   flipper=_f)
             self._log('单色仪状态已同步到本页：光栅 %s ｜ %s nm ｜ 滤光片 %s ｜ 入缝 %s µm ｜ 摆镜 %s'
-                      % (gr, wl, fl, sl, ev.get('flipper')), 'scan')
+                      % (gr, wl, fl, sl, '—（读取失败）' if _f is None else _f),
+                      'scan')
         except (TypeError, ValueError, tk.TclError, AttributeError):
             pass
 
@@ -8475,9 +8622,10 @@ class App:
             kinds = [kinds]
         self._health_queue = list(kinds)
         self._health_active = None
+        # 逐项汇总缓冲按"本次测试"清零；check/chain 各跑各的，不能互为残留
+        self._chk_ok, self._chk_bad, self._chk_unk = [], [], []
         if 'check' in kinds:
             self._chk_items = []
-            self._chk_ok, self._chk_bad = [], []
             self._health_ts['check'] = ''
             self._health_check = None
         if 'chain' in kinds:
@@ -8868,12 +9016,27 @@ class App:
 
         ★ items 由后端判好（判据在 worker 里已有实现），这里只存 + 排版，
           不重算 —— 重算必有两套口径。
+        ★ 2026-11-02：结果区删掉后，逐项结果必须写日志（原来只在页面报告里，
+          日志只有一句 verdict）。格式与 _ev_field 一致：通过=dev、异常=err、
+          未判定=dev；有异常/未判定时自动展开 dev。
         """
         _v = ev.get('verdict') or u'（无结论）'
         _n_bad = int(ev.get('n_bad') or 0)
         _n_unk = int(ev.get('n_unk') or 0)
         self._log(u'验收测试：%s' % _v,
                   'issue' if _n_bad else ('warn' if _n_unk else 'ok'))
+        for _it in (ev.get('items') or []):
+            _ok = _it.get('ok')
+            _mk = ('✅' if _ok is True else
+                   ('← 未判定' if _ok is None else '← 异常'))
+            _ln = u'  %-10s 实测 %s' % (_it.get('name') or u'',
+                                        _it.get('actual') or u'—')
+            if _it.get('expect'):
+                _ln += u'   期望 %s' % _it['expect']
+            self._log(_ln + u'  %s' % _mk,
+                      'dev' if _ok is not False else 'issue')
+        if _n_bad or _n_unk:
+            self._log_show_dev()          # 异常/未判定项默认被 dev 过滤掉
         _ts = ev.get('ts') or time.strftime('%Y-%m-%d %H:%M:%S')
         self._health_accept = {'verdict': _v, 'items': ev.get('items') or [],
                                'n_bad': _n_bad, 'n_unk': _n_unk, 'ts': _ts}
@@ -8985,7 +9148,8 @@ class App:
             self._mon_ui(False)
             self.send('mon:stop')
 
-    def _sync_mono_fields(self, wl=None, grating=None, filter=None, slit=None):
+    def _sync_mono_fields(self, wl=None, grating=None, filter=None, slit=None,
+                          flipper=None):
         """把「仪器实际值 / 预设值」同步进「单色仪与光路」页的输入框。
 
         ★ 2026-10-21（P2）收口：以前有**四处各自 set**（_ev_mono 的后端回报、
@@ -9026,6 +9190,13 @@ class App:
                 g = 0
             if g in (1, 2) and _set(self.var_gr, g, lambda v: '%d' % v):
                 changed.append('grating')
+        if flipper is not None:
+            try:
+                fp = int(flipper)
+            except (TypeError, ValueError):
+                fp = -1
+            if fp in (0, 1) and _set(self.var_flip, fp, lambda v: '%d' % v):
+                changed.append('flipper')
         if changed:
             # var_gr 变了 ⇒ 扫描页的光栅匹配提示必须跟着变（该提示读 var_gr）
             self._render_optics_region()
@@ -9037,8 +9208,9 @@ class App:
         ★ 2026-09-27：光栅由 1 改为 **2** —— 常用波段（600~700 nm）在光栅 2
           （闪耀 850 nm）的高效区，用光栅 1（闪耀 300 nm）会白丢约一倍信号。
         ★ 2026-10-21（P2）：改走 _sync_mono_fields 收口（原来是裸 set 四行）。
+        ★ 2026-11-02：出口摆镜一并回到标准位 1（侧出 → PMT）。
         """
-        self._sync_mono_fields(wl=500, slit=10, grating=2, filter=1)
+        self._sync_mono_fields(wl=500, slit=10, grating=2, filter=1, flipper=1)
 
     def update_exit_calc(self):
         """登记框旁的提示。★ 只显示"刻度 / 满量程"与登记时间，**不显示 µm 换算** ——
@@ -9100,7 +9272,8 @@ class App:
           "波长填 abc"在后端只是一条 issue 日志，在界面是一句当场看不懂的
           报错 —— 在填写的当地把合法范围说清楚，成本最低。
           合法范围由 `sp_optics.describe_optics()` 生成（单一来源，后端共用）：
-            波长 0~2000 nm｜入缝 10~2500 µm｜光栅 1 / 2 位｜滤光片 1~6 位
+            波长 0~2000 nm｜入缝 10~2500 µm｜光栅 1 / 2 位｜滤光片 1~6 位｜
+            出口摆镜 0 / 1 位
         """
         if sp_optics is None:
             messagebox.showerror('不可用', '校验模块（sp_optics.py）未载入，'
@@ -9108,11 +9281,13 @@ class App:
             return
         wl, sl = self.var_wl.get().strip(), self.var_slit.get().strip()
         gr, fl = self.var_gr.get().strip(), self.var_fl.get().strip()
+        fp = self.var_flip.get().strip()
         vals, bad = {}, []
         for key, text, fn in (('wl', wl, sp_optics.wl_validate),
                               ('slit', sl, sp_optics.slit_validate),
                               ('grating', gr, sp_optics.grating_validate),
-                              ('filter', fl, sp_optics.filter_validate)):
+                              ('filter', fl, sp_optics.filter_validate),
+                              ('flipper', fp, sp_optics.flipper_validate)):
             if not text:
                 continue                      # 留空 = 该项不改（老行为）
             ok, v, why = fn(text)
@@ -9120,7 +9295,8 @@ class App:
                 vals[key] = v
             else:
                 bad.append('%s：%s' % ({'wl': '波长', 'slit': '入缝',
-                                       'grating': '光栅', 'filter': '滤光片'}[key], why))
+                                       'grating': '光栅', 'filter': '滤光片',
+                                       'flipper': '出口摆镜'}[key], why))
         if bad:
             msg = '；'.join(bad)
             self._log('光学参数被拒（未下发）：%s' % msg, 'issue')
@@ -9133,7 +9309,7 @@ class App:
                 % (msg, '\n'.join(sp_optics.describe_optics_lines())))
             return
         parts = []
-        for key in ('wl', 'slit', 'grating', 'filter'):
+        for key in ('wl', 'slit', 'grating', 'filter', 'flipper'):
             if key in vals:
                 v = vals[key]
                 parts.append('%s=%s' % (key, ('%g' % v) if isinstance(v, float) else v))

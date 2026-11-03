@@ -56,6 +56,7 @@ PY32_PY = [
 TOOLS_PY = [
     'check_gui_style.py', 'gui_smoke_test.py', 'log_verify.py',
     'scan_dry_run.py', 'plot_spectrum.py',
+    'analyze_bins.py',          # λ×t 门控分析（读 *_bins.csv，无第三方依赖）
     'grating_filter_check.py', 'repeat_test.py',
     'pe_imports.py',            # 读 PE 导入表：现场判断"缺哪个系统 DLL"
     'check_dist_drift.py',      # 现场自校验：包内文件有没有被手改过

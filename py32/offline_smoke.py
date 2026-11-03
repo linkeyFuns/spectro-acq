@@ -50,7 +50,7 @@ rec('⑤', 'ShamrockGetWavelength(0)', F('ShamrockGetWavelength', [I32, PF32])(0
 rec('⑥', 'ShamrockSetWavelength(0, 300.0)', F('ShamrockSetWavelength', [I32, ctypes.c_float])(0, ctypes.c_float(300.0)), '离线应为 20266，不下发指令')
 rec('⑦', 'ShamrockSetGrating(0, 1)', F('ShamrockSetGrating', [I32, I32])(0, 1), '离线应为 20266，不转动转塔')
 rec('⑧', 'ShamrockSetAutoSlitWidth(0,1,10.0)', F('ShamrockSetAutoSlitWidth', [I32, I32, ctypes.c_float])(0, 1, ctypes.c_float(10.0)), '离线应为 20266，不动狭缝')
-rec('⑨', 'ShamrockSetFlipperMirror(0,0,0)', F('ShamrockSetFlipperMirror', [I32, I32, I32])(0, 0, 0), '离线应为 20266，不动摆镜')
+rec('⑨', 'ShamrockSetFlipperMirror(0,2,0)', F('ShamrockSetFlipperMirror', [I32, I32, I32])(0, 2, 0), '离线应为 20266，不动摆镜')
 
 F('ShamrockClose', [])()
 print('=' * 78)

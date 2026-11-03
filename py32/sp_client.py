@@ -181,6 +181,16 @@ def main():
                 print('%6.1fs  基线 %.0f ± %.0f cps (CV %.1f%%) → %s'
                       % (now - t0, ev['mean'], ev['std'], ev['cv'], ev['file']))
             elif t == 'baseline_scan':
+                # ★ 2026-11-03：「终止」与「连续空读数停止」两种情况后端**没写文件**，
+                #   事件里 mean/wl_* 是 None —— 直接送进 %.1f 会抛 TypeError
+                #   （终止那条早就有这个坑）。先分支，再格式化。
+                if ev.get('terminated') or ev.get('empty_stop'):
+                    print('%6.1fs  暗本底扫描%s：%d 点作废，未写基线文件'
+                          % (now - t0,
+                             '被「终止」' if ev.get('terminated')
+                             else '因连续空读数停止',
+                             ev.get('n', 0)))
+                    continue
                 print('%6.1fs  暗本底扫描基线：%d 点 %.1f→%.1f nm，均值 %.1f cps'
                       '（中位 %.1f，min/max %.1f/%.1f）→ %s%s'
                       % (now - t0, ev.get('n', 0), ev.get('wl_min', 0),

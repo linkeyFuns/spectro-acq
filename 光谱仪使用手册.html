@@ -82,7 +82,7 @@ li{margin:5px 0;}
 <li><a href="#_14">四、参数速查（抄近路用这张表）</a></li>
 <li><a href="#_15">五、标准作业流程</a></li>
 <li><a href="#_16">六、关机流程</a></li>
-<li><a href="#hg">七、每次实验前：Hg 灯波长标定（必做）</a></li>
+<li><a href="#hg">七、每次实验前：Hg 灯波长检查（必做）</a></li>
 <li><a href="#2026-10-23">七之二、汞灯特征峰快检：光路调试的"一号工具"（2026-10-23）</a></li>
 <li><a href="#_21">七之一、波长扫描（采谱）：扫出一整条光谱曲线</a></li>
 <li><a href="#2026-10-07">扫描的前置条件：只提醒，不拦（2026-10-07）</a></li>
@@ -108,7 +108,7 @@ li{margin:5px 0;}
 <li><a href="#a-5">A-5、通信链路与驱动</a></li>
 <li><a href="#a-6">A-6、软件栈</a></li>
 <li><a href="#a-7">A-7、关键行为与约束（实测，对程序实现有直接影响）</a></li>
-<li><a href="#a-8">A-8、标准配置（工作参数）</a></li>
+<li><a href="#a-82026-10-31">A-8、标准配置（工作参数，2026-10-31 现行）</a></li>
 <li><a href="#a-9">A-9、控制机（现场工控机）</a></li>
 <li><a href="#a-10">A-10、尚缺信息（需实物或厂商确认）</a></li>
 </ul>
@@ -132,8 +132,13 @@ li{margin:5px 0;}
 
 </div>
 <h1 id="_1">光谱仪使用手册（合并版）</h1>
-<p><strong>版本</strong>：v1.1 · 2026-10-01 · 加图示与速查卡
+<p><strong>版本</strong>：v1.2 · 2026-10-31 · rc75 口径统一（DCLV −4 mV / 出口缝 10 / BWTH 14）+ 新增插图
 <strong>适用系统</strong>：Andor Shamrock SR-500i-B1-R 单色仪（S/N SR-2357）+ Hamamatsu R928 PMT + Stanford SR430 多通道定标器 + HiPIMS 等离子体收光</p>
+<blockquote>
+<p><strong>现行口径</strong>：本手册已按 2026-10-31 现场定案更新。异常排查看
+《光谱仪调试说明书_20261031.md》；参数与验收看
+《标准配置_光谱测量_20261029.md》（内容已按 rc75 修订）。</p>
+</blockquote>
 <p><strong>本手册由两本文档合并而成</strong>：</p>
 <table>
 <thead>
@@ -230,6 +235,18 @@ li{margin:5px 0;}
 <td><strong>第二部分 · 硬件规格</strong>（带【实测】/【手册】/【工程】/【用户】来源标记）</td>
 </tr>
 <tr>
+<td>出故障、按症状排查</td>
+<td><strong>《光谱仪调试说明书_20261031.md》</strong>（S1–S10 症状卡 + SOP）</td>
+</tr>
+<tr>
+<td>抄参数、做验收</td>
+<td><strong>《标准配置_光谱测量_20261029.md》</strong>（rc75 修订版）</td>
+</tr>
+<tr>
+<td>看汇报版（7 页）</td>
+<td><strong>《光谱仪调试说明书_20261031_汇报.pptx》</strong></td>
+</tr>
+<tr>
 <td>装软件、跑自检、打包分发</td>
 <td><strong><code>程序说明.md</code></strong>（跟代码放一起）</td>
 </tr>
@@ -245,7 +262,7 @@ li{margin:5px 0;}
 <pre><code>1  单色仪通电  →  电脑开机
 2  高压电源面板 Control Switch 拨到 Remote
 3  SR430 开机
-4  py32\python.exe -u py32\sp_check.py      ← 一键体检，只读不写，随便跑
+4  py32\python.exe -u py32\sp_client.py check --timeout 120   ← 一键体检，只读不写
 5  有报警先处理（尤其「摆镜位置≠1」），全绿再继续
 6  AUX2 = 7.24  →  -1000 V，等 ≥ 1.2 s 电源响应
 </code></pre>
@@ -267,21 +284,23 @@ li{margin:5px 0;}
 <strong>放电电源没关</strong>），这种基线不能用来扣减。</p>
 </blockquote>
 <p><strong>用命令行</strong>：</p>
-<pre><code class="language-bash"># 粗扫找峰 —— 301 点 × 2.5 s ≈ 12 分钟
-scan:start=200,stop=800,step=2,nrec=1,tag=coarse
+<pre><code class="language-bash"># 粗扫概览 —— 601 点 × 2.5 s ≈ 25 分钟（1 nm 只当概览，会漏窄线）
+scan:start=200,stop=800,step=1,nrec=1,bwth=14,tag=coarse
 
-# 常规采谱 —— 601 点 × 4.2 s ≈ 42 分钟
-scan:start=200,stop=800,step=1,nrec=3,tag=normal
+# 常规采谱 —— 601 点 × 2.4 s ≈ 24 分钟
+scan:start=200,stop=800,step=1,nrec=1,bwth=14,tag=normal
 
-# 精扫某个窗口 —— 41 点 × 5.8 s ≈ 4 分钟
-scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
+# 精扫某个窗口 —— 41 点 × 2.4 s ≈ 1.6 分钟
+scan:start=546,stop=548,step=0.05,nrec=1,bwth=14,settle=1.0,tag=fine
 </code></pre>
 <blockquote>
-<p><code>bg_sub</code> 三态：<code>2</code>=读已存基线（默认）｜<code>1</code>=现场重采 5 点｜<code>0</code>=不扣。</p>
+<p><code>bg_sub</code> 三态：<code>scan</code>=扣逐波长扫描基线（波长扫描）｜<code>fixed</code>=扣定波长基线（时间扫描）｜<code>none</code>=不扣。
+比强度不要用粗扫：用 <code>tscan</code> 30 s 或 0.02 nm 精扫。</p>
 <p><strong>先粗后精</strong>：每点固定开销（定位 0.35 s + 稳定 0.9 s + 读数 0.1 s）<strong>与步长无关</strong>，
 只跟点数成正比。一上来就 0.1 nm 扫全场 = 6001 点 ≈ <strong>4 小时</strong>，没必要。</p>
-<p><strong>弱光扫特别慢</strong>：想要信噪比就加 <code>nrec</code>（每点多累加几条），
-别去动 <code>BWTH</code> 采集窗 —— 那是最长的两个旋钮之一（BWTH=18 窗口 5.37 s，每点 7.5 s）。</p>
+<p><strong>弱光不要靠 <code>nrec</code> 或拉大 <code>BWTH</code></strong>：本机 SR430 实测常只接受 1 条记录
+（rc69 起 CSV 尾行会写 <code>nrec_req/nrec_got</code>）。弱线用<strong>定点停留</strong>或 0.02 nm 精扫；
+日常 <code>BWTH</code> 固定 14，15–16 只给波长标定脚本。</p>
 </blockquote>
 <h3 id="_5">扫描中途要停一下</h3>
 <p><strong>入口在窗口底部状态栏（进度条左边）</strong>，采集页上不再放这些按钮——仪器一次
@@ -423,7 +442,7 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 </tr>
 <tr>
 <td>想测寿命 / 做时间分辨</td>
-<td><strong>都不行</strong> —— 现在是内部自触发，时间轴没有物理零点，见 §七之四</td>
+<td><strong>当前模式 B 不行</strong>（内部自触发、无物理 t=0）；SR430 本身是 MCS（5 ns bin），接外部 TTL + 模式 A 可做<strong>单波长</strong>寿命/余辉，但模式 A 尚未上机验证</td>
 </tr>
 </tbody>
 </table>
@@ -457,6 +476,46 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 </table>
 <hr />
 <h2 id="_10">出问题先看这里</h2>
+<figure>
+<svg viewBox="0 0 680 390" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>异常先分五类：没计数、低一个量级、两遍差很多、多出峰、丢点中断；每类给 30 秒内首查项。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="24" y="140" width="110" height="54" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="79" y="167" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#2C2C2A" text-anchor="middle" dominant-baseline="central">出现异常</text>
+  <path d="M134 167 L160 167 L160 44 L178 44" fill="none" stroke="#185FA5" stroke-width="1.2" marker-end="url(#ar)"/>
+  <rect x="180" y="20" width="240" height="48" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="300" y="40" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#0C447C" text-anchor="middle">没计数</text>
+  <text x="300" y="59" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#185FA5" text-anchor="middle">摆镜 / 高压 / 触发</text>
+  <text x="440" y="42" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#5F5E5A">首查：</text>
+  <text x="440" y="60" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#0C447C">check 摆镜、HV、SCAN?</text>
+  <path d="M134 167 L160 167 L160 106 L178 106" fill="none" stroke="#854F0B" stroke-width="1.2" marker-end="url(#ar)"/>
+  <rect x="180" y="82" width="240" height="48" rx="8" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+  <text x="300" y="102" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#633806" text-anchor="middle">低一个量级</text>
+  <text x="300" y="121" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#854F0B" text-anchor="middle">缝 / 预热 / 光纤</text>
+  <text x="440" y="104" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#5F5E5A">首查：</text>
+  <text x="440" y="122" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#633806">出口缝、灯预热、光纤</text>
+  <path d="M134 167 L160 167 L160 168 L178 168" fill="none" stroke="#A32D2D" stroke-width="1.2" marker-end="url(#ar)"/>
+  <rect x="180" y="144" width="240" height="48" rx="8" fill="#FCEBEB" stroke="#A32D2D" stroke-width="0.5"/>
+  <text x="300" y="164" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#791F1F" text-anchor="middle">两遍差很多</text>
+  <text x="300" y="183" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#A32D2D" text-anchor="middle">阈值曲线 / pb / 条件头</text>
+  <text x="440" y="166" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#5F5E5A">首查：</text>
+  <text x="440" y="184" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#791F1F">discscan、pb/tot、数据头</text>
+  <path d="M134 167 L160 167 L160 230 L178 230" fill="none" stroke="#534AB7" stroke-width="1.2" marker-end="url(#ar)"/>
+  <rect x="180" y="206" width="240" height="48" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
+  <text x="300" y="226" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#3C3489" text-anchor="middle">多出峰</text>
+  <text x="300" y="245" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#534AB7" text-anchor="middle">kλ0 / 关灯 / DCLV</text>
+  <text x="440" y="228" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#5F5E5A">首查：</text>
+  <text x="440" y="246" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#3C3489">整数倍、关灯、settle</text>
+  <path d="M134 167 L160 167 L160 292 L178 292" fill="none" stroke="#3B6D11" stroke-width="1.2" marker-end="url(#ar)"/>
+  <rect x="180" y="268" width="240" height="48" rx="8" fill="#EAF3DE" stroke="#3B6D11" stroke-width="0.5"/>
+  <text x="300" y="288" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#27500A" text-anchor="middle">丢点 / 中断</text>
+  <text x="300" y="307" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#3B6D11" text-anchor="middle">插接 / retry / failN</text>
+  <text x="440" y="290" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#5F5E5A">首查：</text>
+  <text x="440" y="308" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#27500A">BNC、retry、文件尾行</text>
+  <rect x="24" y="336" width="628" height="38" rx="8" fill="#E6F1FB" stroke="#85B7EB" stroke-width="0.5"/>
+  <text x="42" y="360" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#0C447C">先取三件套：check 输出 + 546.1 读数 + 一次 discscan；没有这三样，讨论只能停留在猜测。</text>
+</svg>
+<figcaption>症状判别树</figcaption>
+</figure>
+
 <table>
 <thead>
 <tr>
@@ -483,11 +542,19 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 </tr>
 <tr>
 <td>读数忽大忽小不可复现</td>
-<td>进光光纤有没有<strong>固定住</strong>（手持会让峰强不能跨扫比较，峰位仍可用）</td>
+<td>① 读回 DCLV 是不是 −4 mV（−2 mV 会落进漫射光/干扰地板）② 进光光纤有没有<strong>固定住</strong></td>
+</tr>
+<tr>
+<td>看到固定窄峰 / 六窗口出峰</td>
+<td>先查 CSV 头的 DCLV；−2 mV 下是移波 EMI 瞬态，settle ≥2 s 或保持 −4 mV</td>
+</tr>
+<tr>
+<td>数据“看着对但不可比”</td>
+<td>打开 CSV 头核对 HV / DCLV / 缝 / 光栅 / BWTH；先查谁最后写了参数</td>
 </tr>
 <tr>
 <td>其他</td>
-<td>第一部分 <strong>§九 故障速查表</strong></td>
+<td>第一部分 <strong>§九 故障速查表</strong>；或《光谱仪调试说明书_20261031.md》</td>
 </tr>
 </tbody>
 </table>
@@ -652,9 +719,9 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 <td>低于此基本无计数</td>
 </tr>
 <tr>
-<td>暗本底（−1000 V，10 µm 缝）</td>
-<td>~<strong>4000~6000 cps</strong></td>
-<td>每天会飘，作为判断基线</td>
+<td>暗本底（HV −1000、DCLV −4 mV、缝 10、遮光）</td>
+<td><strong>1.1~1.5 kcps</strong></td>
+<td>与缝宽无关；HV 关约 30 cps</td>
 </tr>
 <tr>
 <td><strong>出口摆镜</strong></td>
@@ -667,14 +734,19 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 <td>指数 1=侧入</td>
 </tr>
 <tr>
+<td>出口缝（工作态）</td>
+<td><strong>刻度 10</strong>（唯一标准）</td>
+<td>人工登记；FWHM 0.135–0.143 nm；25 仅历史数据</td>
+</tr>
+<tr>
 <td>光栅</td>
-<td>1（1200 l/mm）；另一块允许到 850 nm</td>
-<td></td>
+<td>≤575 nm 用 1；&gt;575 nm 用 2</td>
+<td>跨段 <code>gr_switch=575</code></td>
 </tr>
 <tr>
 <td>滤光片轮</td>
 <td>第 1 位（6 位轮）</td>
-<td></td>
+<td>轮内无滤光片，&gt;700 nm 不可信</td>
 </tr>
 <tr>
 <td>SR430 GPIB 地址</td>
@@ -683,12 +755,12 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 </tr>
 <tr>
 <td>SR430 Bin 宽度</td>
-<td>BWTH 16 → 1.31 ms/bin</td>
-<td></td>
+<td><strong>BWTH 14 → 0.328 ms/bin</strong></td>
+<td>窗口 0.3355 s（rc75 起标准）</td>
 </tr>
 <tr>
 <td>SR430 记录长度</td>
-<td>1024 bins → 开门 <strong>1.342 s</strong></td>
+<td>1024 bins → 开门 <strong>0.336 s</strong></td>
 <td></td>
 </tr>
 <tr>
@@ -698,13 +770,13 @@ scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
 </tr>
 <tr>
 <td>鉴别器电平</td>
-<td>−2 mV 下降沿（<strong>最优 −8~−10 mV，待有光复核</strong>）</td>
-<td></td>
+<td><strong>DCLV −4 mV 下降沿</strong></td>
+<td>−2 mV 位于干扰/漫射光区，不是工作点</td>
 </tr>
 <tr>
 <td>触发</td>
-<td>TRIG 输入，TRLV −0.2 V 下降沿</td>
-<td>自触发：AUX1 发 +5→−5 脉冲；真实测量：HiPIMS 硬件触发</td>
+<td>B（AUX1 内部自触发），TRLV −0.2 V 下降沿</td>
+<td>无物理 t=0；时间分辨须另上模式 A</td>
 </tr>
 </tbody>
 </table>
@@ -946,8 +1018,8 @@ py32\python.exe -u py32\sr430_hv_sweep.py 600
 </tr>
 <tr>
 <td>统计范围</td>
-<td>一个 <strong>1.31072 ms</strong> 的时间窗（BWTH=16）</td>
-<td>1024 个 bin <strong>全加</strong>，共 <strong>1.34218 s</strong> 活时间</td>
+<td>一个 <strong>0.32768 ms</strong> 的时间窗（BWTH=14）</td>
+<td>1024 个 bin <strong>全加</strong>，共 <strong>0.33554 s</strong> 活时间</td>
 </tr>
 <tr>
 <td>适合看</td>
@@ -961,13 +1033,13 @@ py32\python.exe -u py32\sr430_hv_sweep.py 600
 </tr>
 </tbody>
 </table>
-<p><strong>换算（BWTH=16，即每 bin 1.31072 ms）</strong>：</p>
-<pre><code>单 bin 的率：   cps_bin = CNTS_bin ÷ (RSCN × 1.31072 ms)
-我们的 cps  ：  cps = Σ(全部 1024 个 CNTS) ÷ (RSCN × 1.34218 s)     ← RSCN = 1 时即脚本当前算法
-反推总计数  ：  Σ CNTS = cps × 1.34218 ( × RSCN)
+<p><strong>换算（BWTH=14，即每 bin 0.32768 ms）</strong>：</p>
+<pre><code>单 bin 的率：   cps_bin = CNTS_bin ÷ (RSCN × 0.32768 ms)
+我们的 cps  ：  cps = Σ(全部 1024 个 CNTS) ÷ (RSCN × 0.33554 s)     ← RSCN = 1 时即脚本当前算法
+反推总计数  ：  Σ CNTS = cps × 0.33554 ( × RSCN)
 
-例：cps = 21 000  →  Σ CNTS ≈ 28 200  →  平均每 bin ≈ 28 counts
-    面板上某 bin 显示 28 cnts  →  那一点的瞬时率 ≈ 28 / 1.31072 ms ≈ 21 400 cps
+例：cps = 21 000  →  Σ CNTS ≈ 7 046  →  平均每 bin ≈ 6.9 counts
+    面板上某 bin 显示 7 cnts  →  那一点的瞬时率 ≈ 7 / 0.32768 ms ≈ 21 400 cps
 </code></pre>
 <p><strong>两个必须记住的坑</strong>：</p>
 <ol>
@@ -979,7 +1051,7 @@ py32\python.exe -u py32\sr430_hv_sweep.py 600
 </ol>
 <p><strong>界面上就能看到这几个量</strong>（图形界面 cps 读数卡，两行）：</p>
 <pre><code>21000 cps    峰值 21000 · 采样 3 点 · 用时 10 s · 间隔 3.3 s（0.30 点/s）
-CNTS 1645  ·  单 bin 均 1.606 / 峰 3  ·  窗口 1.342 s（1024 × 1.31072 ms）  ·  累计活时间 4.0 s（3 × 1.342 s）
+CNTS 7046  ·  单 bin 均 6.88 / 峰 21  ·  窗口 0.3355 s（1024 × 0.32768 ms）  ·  累计活时间 1.0 s（3 × 0.3355 s）
 </code></pre>
 <ul>
 <li>第一行右侧：<strong>峰值 cps · 采样点数 · 用时（时间计数）· 采集间隔与采样率</strong>（点/s，按实际相邻采样时差算）</li>
@@ -1011,14 +1083,15 @@ CNTS 1645  ·  单 bin 均 1.606 / 峰 3  ·  窗口 1.342 s（1024 × 1.31072 m
 </table>
 <blockquote>
 <p>⚠️ <strong>口径提醒</strong>：读数里的"峰值 cps"是<strong>时间序列上最大的一次整窗平均</strong>（界面副行那个），
-与"单 bin 峰"不是一回事 —— 前者是全窗口平均值取时间最大值，后者是单个 1.31072 ms 窗内的计数。</p>
+与"单 bin 峰"不是一回事 —— 前者是全窗口平均值取时间最大值，后者是单个 0.32768 ms 窗内的计数。</p>
 </blockquote>
 <p><strong>自己核一遍（2 分钟）</strong>：遮光测本底 → 面板按 <code>AUTOSCALE</code> → 读 <code>X cnts/Div</code> 与某个 bin 的 <code>Y = .. cnts</code>。
-若本底是平的，则「平均每 bin」应 ≈ <code>cps × 1.31072 ms</code>。例：cps = 18 ⇒ 每 bin ≈ 0.024 cnts ⇒
+若本底是平的，则「平均每 bin」应 ≈ <code>cps × 0.32768 ms</code>。例：cps = 18 ⇒ 每 bin ≈ 0.0059 cnts ⇒
 面板只会显示 0/1 —— <strong>这是正常的</strong>，不代表没信号，只是单 bin 统计量太小。</p>
 <blockquote>
 <p>顺带纠正一处旧笔误：本项目文档里曾把 BWTH=16 写成"门宽 1.28 µs"。按 SR430 手册
-（<code>BWTH(?)</code> 0→19 = 5 ns … 10.486 ms，1-2-5 序列，无 10/20 ns 档），<strong>code 16 = 1.31072 ms</strong>。</p>
+（<code>BWTH(?)</code> 0→19 = 5 ns … 10.486 ms，1-2-5 序列，无 10/20 ns 档），<strong>code 14 = 0.32768 ms、
+code 16 = 1.31072 ms</strong>；日常标准用 <strong>14</strong>。</p>
 </blockquote>
 <h3 id="_16">六、关机流程</h3>
 <pre><code>1. 停止监测（Ctrl+C 或结束后台实例；务必只留一个实例）
@@ -1029,13 +1102,58 @@ CNTS 1645  ·  单 bin 均 1.606 / 峰 3  ·  窗口 1.342 s（1024 × 1.31072 m
 </code></pre>
 <p><strong>避险事项</strong>：不要在本会话里同时跑两个监测实例（抢 GPIB，读数全 0）；强杀进程后先清理 GPIB（<code>ibclr</code> + <code>*CLS</code>）再继续。</p>
 <hr />
-<h3 id="hg">七、每次实验前：Hg 灯波长标定（必做）</h3>
-<p>用 Hg 灯 <strong>253.65 nm</strong> 谱线校准波长，<strong>同一根光纤收光、狭缝 10 µm、光栅 1</strong>，流程见《波长标定作业单_Hg253.65nm.md》，一键执行：</p>
-<pre><code class="language-bash">py32\python.exe -u py32\sp_wavelength_cal.py          # 约 2 分钟，自动出 Δ
+<h3 id="hg">七、每次实验前：Hg 灯波长检查（必做）</h3>
+<p>先用 Hg 特征峰快检判断光路与波长轴是否正常；<strong>正式标定锚点只用单峰、对称的四条</strong>：
+<strong>313.155 / 404.656 / 435.833 / 546.074 nm</strong>。253.65 是汞共振线、自吸收成双峰，
+365.02 旁 0.4 nm 有伴峰，都不能作锚点。完整步骤见《光谱仪调试说明书_20261031.md》§5.6。</p>
+<pre><code class="language-bash">py32\python.exe -u py32\sp_wavelength_cal.py          # 快速检查，约 2 分钟
 py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉流程
 </code></pre>
-<p>判读：脚本给偏差 <strong>Δ = 实测峰位 − 标称值</strong>，之后要测波长 W 就设 <strong>(W − Δ)</strong>。
-标定前务必<strong>关掉室内荧光灯</strong>（荧光灯也有 253.7 nm 线，会冒充你的 Hg 灯）。</p>
+<p>判读：快检脚本给的 <strong>Δ = 实测峰位 − 标称值</strong> 只用于判断/临时修正；
+正式峰位以 <code>波长标定.json</code>（只读）为准。换缝、动光路、换光栅后必须按四锚点重标。
+标定前务必<strong>关掉室内荧光灯</strong>（荧光灯也有 253.7 nm 线，会冒充 Hg 灯）。</p>
+<hr />
+<p><strong>四锚点与残差判据</strong></p>
+<figure>
+<svg viewBox="0 0 680 322" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>313.155 / 404.656 / 435.833 / 546.074 四条单峰作锚点，253.65 与 365.02 不作锚点；残差落在 ±0.02 nm 带内。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<text x="40" y="28" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#0C447C">真实线（可作锚点）</text>
+  <line x1="40" y1="66" x2="640" y2="66" stroke="#5F5E5A" stroke-width="1"/>
+  <line x1="169.09705882352935" y1="58" x2="169.09705882352935" y2="74" stroke="#185FA5" stroke-width="2"/>
+  <text x="169" y="96" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#0C447C" text-anchor="middle">313.155</text>
+  <line x1="330.5694117647059" y1="58" x2="330.5694117647059" y2="74" stroke="#185FA5" stroke-width="2"/>
+  <text x="330" y="96" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#0C447C" text-anchor="middle">404.656</text>
+  <line x1="385.58764705882356" y1="58" x2="385.58764705882356" y2="74" stroke="#185FA5" stroke-width="2"/>
+  <text x="385" y="96" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#0C447C" text-anchor="middle">435.833</text>
+  <line x1="580.130588235294" y1="58" x2="580.130588235294" y2="74" stroke="#185FA5" stroke-width="2"/>
+  <text x="580" y="96" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#0C447C" text-anchor="middle">546.074</text>
+  <text x="64" y="48" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#A32D2D" text-anchor="middle">×</text>
+  <text x="64" y="114" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#A32D2D" text-anchor="middle">253.65
+双峰</text>
+  <text x="260" y="48" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="15" font-weight="700" fill="#A32D2D" text-anchor="middle">×</text>
+  <text x="260" y="114" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#A32D2D" text-anchor="middle">365.02
+伴峰</text>
+  <text x="40" y="144" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#791F1F">253.65 自吸收成双峰、365.02 旁 0.4 nm 有伴峰 ⇒ 不作锚点。</text>
+  <text x="40" y="168" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#0C447C">四锚点残差（缝 10，判据 ±0.02 nm）</text>
+  <rect x="70" y="186" width="540" height="70" fill="#EAF3DE" stroke="#97C459" stroke-width="0.5"/>
+  <line x1="70" y1="221" x2="610" y2="221" stroke="#5F5E5A" stroke-width="1"/>
+  <circle cx="137.5" cy="224.5" r="5" fill="#185FA5"/>
+  <text x="137" y="214" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#0C447C" text-anchor="middle">-0.002</text>
+  <text x="137" y="274" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">313</text>
+  <circle cx="272.5" cy="224.5" r="5" fill="#185FA5"/>
+  <text x="272" y="214" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#0C447C" text-anchor="middle">-0.002</text>
+  <text x="272" y="274" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">404</text>
+  <circle cx="407.5" cy="226.25" r="5" fill="#185FA5"/>
+  <text x="407" y="216" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#0C447C" text-anchor="middle">-0.003</text>
+  <text x="407" y="274" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">435</text>
+  <circle cx="542.5" cy="208.75" r="5" fill="#185FA5"/>
+  <text x="542" y="198" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#0C447C" text-anchor="middle">+0.007</text>
+  <text x="542" y="274" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">546</text>
+  <text x="62" y="194" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#27500A" text-anchor="end">+0.02</text>
+  <text x="62" y="254" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#27500A" text-anchor="end">−0.02</text>
+  <text x="40" y="304" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A">G2 577/579：−0.012/−0.017、−0.020/−0.028 nm；580 nm 以上未独立验证。</text>
+</svg>
+<figcaption>波长标定：四锚点与残差</figcaption>
+</figure>
 <h3 id="2026-10-23">七之二、汞灯特征峰快检：光路调试的"一号工具"（2026-10-23）</h3>
 <p><strong>一句话</strong>：扫几条 Hg 标准线，逐条报出峰位、宽度、强度、信噪比，直接告诉你
 光路正不正常 —— 不用先花 3.5 小时扫全谱才发现光路是歪的。</p>
@@ -1105,12 +1223,12 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 <tr>
 <td><strong>FWHM</strong></td>
 <td>谱线多宽（缝宽 / 失焦 / 有没有分辨开）</td>
-<td>本机约 0.3~0.4 nm；&gt;1.2 nm 报"过宽"</td>
+<td>缝 10：<strong>0.135–0.143 nm</strong>；缝 25（历史）：0.32 nm；&gt;1.2 nm 报"过宽"</td>
 </tr>
 <tr>
 <td><strong>等效光阑</strong></td>
 <td>FWHM 折算成"相当于多宽的一道缝"</td>
-<td>本机约 220~260 µm（见下面"为什么"）</td>
+<td>缝 10 约 100–120 µm（量级；只用于盯变化，不是缝宽读数）</td>
 </tr>
 <tr>
 <td><strong>净高 cps</strong></td>
@@ -1130,7 +1248,7 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 </tbody>
 </table>
 <blockquote>
-<p><strong>"等效光阑"不等于出口缝的物理宽度。</strong> 它是把"带宽 0.34 nm"翻译成
+<p><strong>"等效光阑"不等于出口缝的物理宽度。</strong> 它是把"带宽 0.14 nm（缝 10）"翻译成
 "相当于多宽的一道缝"，方便你横向比较和盯住变化。只有当限光的<strong>确实是</strong>
 某个光阑/缝时它才等于那个东西的宽度 —— 失焦、像差、出口侧光纤芯径同样
 会把 FWHM 撑大。用法是<strong>盯住它变没变</strong>（比如调完出口缝旋钮再快检一次，
@@ -1148,17 +1266,17 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 <tbody>
 <tr>
 <td>扫几条线</td>
-<td>1 条</td>
+<td><strong>4 条锚点</strong>（313.155 / 404.656 / 435.833 / 546.074）</td>
 <td>4 / 6 / 8 条</td>
 </tr>
 <tr>
 <td>出什么</td>
-<td>一个 Δ</td>
+<td>四条残差 + 标定表修正量</td>
 <td>每条线一整套指标 + 一句总判定</td>
 </tr>
 <tr>
 <td>会不会改仪器行为</td>
-<td><strong>会</strong>（把 Δ 写回配置，之后设波长自动修正）</td>
+<td><strong>会</strong>（写回 <code>波长标定.json</code>，之后设波长自动修正）</td>
 <td><strong>不会</strong>（纯测试，不动任何配置）</td>
 </tr>
 <tr>
@@ -1265,6 +1383,52 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 <p>⇒ 在红光/近红外段看到一个"峰"，<strong>先查它是不是某条短波强线的高阶像</strong>
 （快检报告里会自动标注"疑似高阶鬼峰"），再当谱线用。要干净的长波谱，
 得在光路里加对应的长通滤光片。</p>
+<figure>
+<svg viewBox="0 0 680 300" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>汞线 253.65/365/404.66/435.83 nm 的 2 次、3 次衍射落在 507–872 nm；700 nm 以上无级次滤光片，数据不可用。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<text x="40" y="26" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#0C447C">真实汞线（基频）</text>
+  <text x="40" y="48" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#633806">级次鬼线（k × λ₀）</text>
+  <line x1="40" y1="92" x2="640" y2="92" stroke="#5F5E5A" stroke-width="1"/>
+  <line x1="85.9857142857143" y1="84" x2="85.9857142857143" y2="100" stroke="#185FA5" stroke-width="2"/>
+  <text x="85" y="78" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="500" fill="#0C447C" text-anchor="middle">253.65</text>
+  <line x1="181.42857142857142" y1="84" x2="181.42857142857142" y2="100" stroke="#185FA5" stroke-width="2"/>
+  <text x="181" y="78" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="500" fill="#0C447C" text-anchor="middle">365.0</text>
+  <line x1="215.42285714285717" y1="84" x2="215.42285714285717" y2="100" stroke="#185FA5" stroke-width="2"/>
+  <text x="215" y="62" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="500" fill="#0C447C" text-anchor="end">404.66</text>
+  <line x1="242.14" y1="84" x2="242.14" y2="100" stroke="#185FA5" stroke-width="2"/>
+  <text x="242" y="62" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="500" fill="#0C447C" text-anchor="start">435.83</text>
+  <line x1="303.4" y1="84" x2="303.4" y2="100" stroke="#854F0B" stroke-width="2" stroke-dasharray="3,3"/>
+  <text x="303" y="116" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#633806" text-anchor="middle">2×253.65</text>
+  <line x1="494.2857142857143" y1="84" x2="494.2857142857143" y2="100" stroke="#854F0B" stroke-width="2" stroke-dasharray="3,3"/>
+  <text x="494" y="134" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#633806" text-anchor="middle">2×365</text>
+  <line x1="520.7714285714285" y1="84" x2="520.7714285714285" y2="100" stroke="#854F0B" stroke-width="2" stroke-dasharray="3,3"/>
+  <text x="520" y="116" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#633806" text-anchor="middle">3×253.65</text>
+  <line x1="562.2571428571428" y1="84" x2="562.2571428571428" y2="100" stroke="#854F0B" stroke-width="2" stroke-dasharray="3,3"/>
+  <text x="562" y="134" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#633806" text-anchor="middle">2×404.66</text>
+  <line x1="615.7428571428571" y1="84" x2="615.7428571428571" y2="100" stroke="#854F0B" stroke-width="2" stroke-dasharray="3,3"/>
+  <text x="615" y="116" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#633806" text-anchor="middle">2×435.83</text>
+  <rect x="468.57142857142856" y="70" width="171.42857142857144" height="70" fill="#FAEEDA" opacity="0.35"/>
+  <text x="476" y="88" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#633806">700 nm 以上：无级次滤光片</text>
+  <line x1="40.0" y1="92" x2="40.0" y2="98" stroke="#5F5E5A" stroke-width="1"/>
+  <text x="40" y="158" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">200</text>
+  <line x1="125.71428571428571" y1="92" x2="125.71428571428571" y2="98" stroke="#5F5E5A" stroke-width="1"/>
+  <text x="125" y="158" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">300</text>
+  <line x1="211.42857142857142" y1="92" x2="211.42857142857142" y2="98" stroke="#5F5E5A" stroke-width="1"/>
+  <text x="211" y="158" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">400</text>
+  <line x1="297.1428571428571" y1="92" x2="297.1428571428571" y2="98" stroke="#5F5E5A" stroke-width="1"/>
+  <text x="297" y="158" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">500</text>
+  <line x1="382.85714285714283" y1="92" x2="382.85714285714283" y2="98" stroke="#5F5E5A" stroke-width="1"/>
+  <text x="382" y="158" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">600</text>
+  <line x1="468.57142857142856" y1="92" x2="468.57142857142856" y2="98" stroke="#5F5E5A" stroke-width="1"/>
+  <text x="468" y="158" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">700</text>
+  <line x1="554.2857142857142" y1="92" x2="554.2857142857142" y2="98" stroke="#5F5E5A" stroke-width="1"/>
+  <text x="554" y="158" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">800</text>
+  <line x1="640.0" y1="92" x2="640.0" y2="98" stroke="#5F5E5A" stroke-width="1"/>
+  <text x="640" y="158" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="10" font-weight="400" fill="#5F5E5A" text-anchor="middle">900</text>
+  <text x="340" y="182" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A" text-anchor="middle">波长 / nm</text>
+  <text x="40" y="212" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#0C447C">判据：位置 ≈ k × 已知强线，换光栅不消失 ⇒ 鬼线；可信区间 200–700 nm。</text>
+</svg>
+<figcaption>级次鬼线</figcaption>
+</figure>
 <h4 id="870-nm">红外档（第四档）：为什么只能到 870 nm</h4>
 <p>「红外扩展·Ar」扫的 4 条线是<strong>氩线</strong>不是汞线。边界是硬件定的：</p>
 <table>
@@ -1375,7 +1539,7 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 </tbody>
 </table>
 <p>全部条件正常时，会报一行「光学与高压条件正常：摆镜 1（侧出）、入缝 10 µm、高压 −1000 V」。</p>
-<p>★ <strong>唯一保留硬检查的是波长标定（Hg 253.65）</strong>——标定要拿真实谱线当基准，
+<p>★ <strong>唯一保留硬检查的是波长标定（四锚点）</strong>——标定要拿真实谱线当基准，
 没有信号就没有标定对象，摆镜/缝宽/高压不对时标定结果不可信，故仍会拒绝执行。
 扫描参数写在 bat 文件里的 <code>SCAN_ARGS</code> 那一行，改完存盘再双击即可。</p>
 </blockquote>
@@ -1501,7 +1665,7 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 <tr>
 <td><code>nrec</code></td>
 <td>1</td>
-<td>每点累加几条记录（越大信噪比越高、越慢）</td>
+<td>本机标准；SR430 实际常只接受 1 条（rc69 起尾行写 <code>nrec_req/nrec_got</code>）</td>
 </tr>
 <tr>
 <td><code>grating</code></td>
@@ -1659,16 +1823,21 @@ darkbase:n=30,hv_manual=-1000
 <pre><code class="language-bash"># 定波长基线（30 点，约 40 秒）
 py32\python.exe -u py32\sp_client.py &quot;darkbase:30&quot;
 
-# 扫描基线（逐波长；参数与 scan: 一样）
+# 扫描基线（逐波长；参数与 scan: 一样；rc75 条件：灯关、HV −1000、DCLV −4、缝 10）
 py32\python.exe -u py32\sp_client.py --timeout 1800 \
-  &quot;darkscan:start=400,stop=700,step=5,nrec=1,bwth=14&quot;
+  &quot;darkscan:start=200,stop=700,step=1,nrec=1,bwth=14,hv_manual=-1000,tag=std&quot;
 
 # 排查时要连跑多遍：加 tag= 标出这一遍的条件，会另存一份带时间戳的副本
 py32\python.exe -u py32\sp_client.py --timeout 1800 \
-  &quot;darkscan:start=400,stop=700,step=5,nrec=1,bwth=14,tag=hv0_shut25&quot;
+  &quot;darkscan:start=200,stop=700,step=1,nrec=1,bwth=14,hv_manual=-1000,tag=std&quot;
 </code></pre>
 <ul>
-<li>扫描基线<strong>必须与正式扫描同档位</strong>（BWTH 一致），否则 cps 不可比。</li>
+<li><strong>2026-10-31 B1 实测</strong>（灯关、HV −1000、DCLV −4、缝 10）：200–700 nm / 1 nm 两遍，
+  均值 1236 / 1243 cps；同波长两遍相对差中位 <strong>10.9%</strong>，去趋势 SD 167–176 cps
+  （泊松预期仅 61）⇒ <strong>非泊松时间噪声，不锁波长</strong>。正式基线 = r2 的 25 nm 中位平滑</li>
+<li>均值对齐（1243 cps），原始两遍留档。</li>
+<li>扫描基线<strong>必须与正式扫描同档位</strong>（HV、DCLV、出口缝、光栅、BWTH、nrec 一致），否则 cps 不可比。</li>
+<li>rc75 起暗底扫描启动会检查 DCLV 与出口缝；<strong>−2 mV 或非 10 会告警</strong>，饱和点跳过。</li>
 <li>★ <strong>正式基线的文件名是固定的</strong>：<code>暗本底扫描基线.csv</code>（扫描扣减就按这个名字取），
   ⇒ 因此<strong>跑第二遍会覆盖第一遍</strong>。这是有意为之，它表示"当前条件下该扣的那张表"。
   但<strong>排查时常常要连跑好几遍</strong>（换高压 / 换狭缝 / 换参数），这时传 <code>tag=</code>：
@@ -1680,7 +1849,7 @@ py32\python.exe -u py32\sp_client.py --timeout 1800 \
   <strong>高压</strong>（PMT 增益随它变）、<strong>光路</strong>（光栅位 / 入缝 / 滤光片位 / 出口摆镜）、
   <strong>出口手动狭缝刻度</strong>（人工登记值）、<strong>BWTH</strong>、<strong>鉴别器/触发设置</strong>（DCLV/TRLV）
   —— 任一项不同就<strong>红色告警</strong>，并点名是哪一项不同
-  （例如"出口缝刻度 25 → 现在 33"）。</li>
+  （例如"出口缝刻度 10 → 现在 10.5"）。</li>
 <li>高压严重不符（相差 &gt;150 V，或一侧未加高压）→ 除告警外还会<strong>自动改为不扣</strong>，
     不让你拿着扣错的数据走；<strong>其余各项只告警，不拦扫描</strong>。</li>
 <li>2026-10-08 之前生成的老基线<strong>没有记录条件</strong> → 程序会明说"<strong>无法核对</strong>"，
@@ -1691,6 +1860,49 @@ py32\python.exe -u py32\sp_client.py --timeout 1800 \
 <li>CSV 文件头记 <code>bg_mode=</code> 与 <code>bg_at_start=</code>，峰点行记 <code>bg_at_peak=</code>，日后可追溯。</li>
 <li>换光源 / 高压 / 动过光路后，两类基线都要重测。</li>
 </ul>
+<hr />
+<p><strong>暗底流程与正式基线</strong></p>
+<figure>
+<svg viewBox="0 0 680 392" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>遮光同条件测两遍，25 nm 中位平滑并均值对齐到 1243 cps，写正式基线；扫描时 bg_sub=scan 逐波长扣减，净值验收。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<circle cx="46" cy="46" r="13" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="46" y="46" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#2C2C2A" text-anchor="middle" dominant-baseline="central">1</text>
+  <rect x="74" y="24" width="560" height="44" rx="7" fill="#FFFFFF" stroke="#5F5E5A" stroke-width="0.5"/>
+  <text x="92" y="42" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#2C2C2A">① 遮光 + 同条件</text>
+  <text x="92" y="58" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A">HV −1000 / DCLV −4 / 缝 10</text>
+  <path d="M46 60 L46 76" fill="none" stroke="#5F5E5A" stroke-width="1.5" marker-end="url(#ar)"/>
+  <circle cx="46" cy="100" r="13" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="46" y="100" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#0C447C" text-anchor="middle" dominant-baseline="central">2</text>
+  <rect x="74" y="78" width="560" height="44" rx="7" fill="#FFFFFF" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="92" y="96" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#0C447C">② darkscan 两遍</text>
+  <text x="92" y="112" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A">200–700 nm / 1 nm</text>
+  <path d="M46 114 L46 130" fill="none" stroke="#185FA5" stroke-width="1.5" marker-end="url(#ar)"/>
+  <circle cx="46" cy="154" r="13" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="46" y="154" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#0C447C" text-anchor="middle" dominant-baseline="central">3</text>
+  <rect x="74" y="132" width="560" height="44" rx="7" fill="#FFFFFF" stroke="#185FA5" stroke-width="0.5"/>
+  <text x="92" y="150" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#0C447C">③ 25 nm 中位平滑</text>
+  <text x="92" y="166" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A">+ 均值对齐 1243 cps</text>
+  <path d="M46 168 L46 184" fill="none" stroke="#185FA5" stroke-width="1.5" marker-end="url(#ar)"/>
+  <circle cx="46" cy="208" r="13" fill="#EAF3DE" stroke="#3B6D11" stroke-width="0.5"/>
+  <text x="46" y="208" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#27500A" text-anchor="middle" dominant-baseline="central">4</text>
+  <rect x="74" y="186" width="560" height="44" rx="7" fill="#FFFFFF" stroke="#3B6D11" stroke-width="0.5"/>
+  <text x="92" y="204" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#27500A">④ 正式基线</text>
+  <text x="92" y="220" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A">暗本底扫描基线.csv</text>
+  <path d="M46 222 L46 238" fill="none" stroke="#3B6D11" stroke-width="1.5" marker-end="url(#ar)"/>
+  <circle cx="46" cy="262" r="13" fill="#EAF3DE" stroke="#3B6D11" stroke-width="0.5"/>
+  <text x="46" y="262" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#27500A" text-anchor="middle" dominant-baseline="central">5</text>
+  <rect x="74" y="240" width="560" height="44" rx="7" fill="#FFFFFF" stroke="#3B6D11" stroke-width="0.5"/>
+  <text x="92" y="258" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#27500A">⑤ 扫描扣减</text>
+  <text x="92" y="274" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A">scan:...,bg_sub=scan</text>
+  <path d="M46 276 L46 292" fill="none" stroke="#3B6D11" stroke-width="1.5" marker-end="url(#ar)"/>
+  <circle cx="46" cy="316" r="13" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
+  <text x="46" y="316" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#633806" text-anchor="middle" dominant-baseline="central">6</text>
+  <rect x="74" y="294" width="560" height="44" rx="7" fill="#FFFFFF" stroke="#854F0B" stroke-width="0.5"/>
+  <text x="92" y="312" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#633806">⑥ 验收</text>
+  <text x="92" y="328" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A">净值中位 ≈0，SD ~167</text>
+  <text x="40" y="368" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#633806">rc75 守卫：暗底启动检查 DCLV 与出口缝；−2 mV 或缝 ≠10 会告警，饱和点跳过。</text>
+</svg>
+<figcaption>暗底基线与扣减流程</figcaption>
+</figure>
 <h4 id="bwth-2026-10-07">采集窗（BWTH）与耗时（★ 2026-10-07 修正）</h4>
 <p><strong>自动选档现在封顶 BWTH≤14</strong>（代码里 <code>MAX_AUTO_BWTH</code>）。</p>
 <p>现场实测发现的问题：弱光（2101 cps）时不封顶会选到 <strong>BWTH=18</strong>（窗口 5.37 秒），
@@ -1733,8 +1945,9 @@ py32\python.exe -u py32\sp_client.py --timeout 1800 \
 </tbody>
 </table>
 <blockquote>
-<p><strong>要信噪比请加 <code>nrec</code>，不要拉 BWTH。</strong> 单次窗口拉长对泊松噪声只有 1/√t 的收益，
-而 nrec 是 1/√n 且不占仪器准备时间 —— nrec=3 比把窗口拉长 3 倍更快。</p>
+<p><strong>要信噪比不要靠 <code>nrec</code> 或拉大 <code>BWTH</code>。</strong> 本机 SR430 实测常只接受 1 条记录
+（rc69 起尾行写 <code>nrec_req/nrec_got</code>，<code>nrec_got=1</code> 就是没累加）。弱线用<strong>定点停留</strong>
+或 0.02 nm 精扫；日常 <code>BWTH</code> 固定 14，15–16 只给标定脚本。</p>
 <p>★ <strong>rc69：nrec 实际条数留痕。</strong> 每次扫描的 CSV 尾行会写
 <code># nrec_req=&lt;请求&gt; nrec_got=&lt;实际&gt;</code>。若 SR430 不接受 RSCN&gt;1，程序按 1 条采并报
 issue，尾行写 <code>nrec_got=1</code>，摘要也会点名"实际每点 1 条" —— 不会再让
@@ -1748,16 +1961,16 @@ issue，尾行写 <code>nrec_got=1</code>，摘要也会点名"实际每点 1 �
 <p><strong>耗时按现场实测成本算</strong>（每点 ≈ 0.35 s 定位 + 0.9 s 稳定
 + 0.70 s 固定等待 + 0.10 s 二进制读数 + <code>nrec</code> × (采集窗 + 0.05 s)，
 采集窗由 <code>bwth</code> 决定，默认自动选并<strong>封顶 14</strong> ⇒ 0.336 s）。
-<strong>决定耗时的是点数，不是步长</strong>：每点 2.4 s（nrec=1）/ 4.2 s（nrec=3）/ 5.8 s（nrec=5）。</p>
+<strong>决定耗时的是点数，不是步长</strong>：每点约 2.4 s（nrec=1 / BWTH 14）。</p>
 </blockquote>
-<pre><code class="language-bash"># ① 粗扫（找峰、看整体形状）—— 301 点 × 2.5 s ≈ 12 分钟
-scan:start=200,stop=800,step=2,nrec=1,tag=coarse
+<pre><code class="language-bash"># ① 粗扫概览（只看整体，不用于认线）—— 301 点 × 2.4 s ≈ 12 分钟
+scan:start=200,stop=800,step=2,nrec=1,bwth=14,tag=coarse
 
-# ② 常规采谱 —— 601 点 × 4.2 s ≈ 42 分钟
-scan:start=200,stop=800,step=1,nrec=3,tag=normal
+# ② 常规采谱 —— 601 点 × 2.4 s ≈ 24 分钟
+scan:start=200,stop=800,step=1,nrec=1,bwth=14,tag=normal
 
-# ③ 精扫（只看某个窗口，步长小、累加多）—— 41 点 × 5.8 s ≈ 4 分钟
-scan:start=546,stop=548,step=0.05,nrec=5,tag=fine
+# ③ 精扫（只看某个窗口）—— 41 点 × 2.4 s ≈ 1.6 分钟
+scan:start=546,stop=548,step=0.05,nrec=1,bwth=14,settle=1.0,tag=fine
 </code></pre>
 <blockquote>
 <p><strong>为什么推荐先粗后精</strong>：每点的固定开销（定位 0.35 s + 稳定 0.9 s + 读数 0.1 s ≈ 1.35 s）
@@ -1998,10 +2211,10 @@ tools\plot_spectrum.py &lt;csv&gt; --log              # 纵轴对数（弱信号
 </ul>
 <h4 id="_28">命令行也能读写（脚本/无人值守用）</h4>
 <pre><code>py32\python.exe -u py32\sp_client.py sr430:read            # 打一份完整配置表
-py32\python.exe -u py32\sp_client.py &quot;sr430:set BWTH=16&quot;   # 单参数或多参数（逗号分隔）
+py32\python.exe -u py32\sp_client.py &quot;sr430:set BWTH=14&quot;   # 单参数或多参数（逗号分隔）
 py32\python.exe -u py32\sp_client.py aux2:7.241            # AUX2 直设（→ 高压 −1000 V）
 py32\python.exe -u py32\sp_client.py aux2:0                # 高压归零
-py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.002,stop=-0.050,step=0.002,nrec=3&quot;
+py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.006,stop=0.004,step=0.001,nrec=3&quot;
                                                             # 鉴别器阈值扫描（结束后恢复原 DCLV）
 </code></pre>
 <p>写成 <code>sr430:set AUX1=0</code> 或 <code>sr430:set:AUX1=0</code> 都能识别；但 AUX1 会被拒绝。
@@ -2014,10 +2227,46 @@ py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.002,stop=-0.050,ste
 <p>注：SR430 手册里的 <code>AUXV n,v</code> 语法<strong>这台不支持</strong>，实际用 <code>AUX1 &lt;v&gt;</code> / <code>AUX2 &lt;v&gt;</code> 简写 —— 程序用的就是后者。</p>
 </blockquote>
 <h3 id="b-rc61">七之三b、鉴别器阈值扫描：找计数平台（★ rc61）</h3>
+<figure>
+<svg viewBox="0 0 680 312" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>DCLV 从 +4 扫到 −6 mV 的计数率示意：−2 mV 是峰顶，−4 mV 是平台侧；右下给出灯开/灯关、−2/−4 mV 的读数对照。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<rect x="30" y="26" width="400" height="240" rx="10" fill="#FFFFFF" stroke="#B4B2A9" stroke-width="0.5"/>
+  <text x="48" y="50" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#0C447C">阈值响应（有光）</text>
+  <path d="M50 246 L410 246 M50 46 L50 246" stroke="#5F5E5A" stroke-width="1"/>
+  <polyline points="50.0,246.0 122.0,245.0909090909091 194.0,242.36363636363637 230.0,231.45454545454547 266.0,71.45454545454547 302.0,202.36363636363637 338.0,231.45454545454547 374.0,240.54545454545453 410.0,243.27272727272728" fill="none" stroke="#185FA5" stroke-width="2.5"/>
+  <line x1="266.0" y1="46" x2="266.0" y2="246" stroke="#A32D2D" stroke-dasharray="4,4"/>
+  <line x1="338.0" y1="46" x2="338.0" y2="246" stroke="#3B6D11" stroke-dasharray="4,4"/>
+  <text x="270" y="62" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#791F1F">−2 mV 峰顶</text>
+  <text x="342" y="62" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#27500A">−4 mV 平台</text>
+  <text x="50" y="264" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A" text-anchor="middle">+4</text>
+  <text x="122" y="264" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A" text-anchor="middle">+2</text>
+  <text x="194" y="264" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A" text-anchor="middle">+0</text>
+  <text x="266" y="264" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A" text-anchor="middle">-2</text>
+  <text x="338" y="264" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A" text-anchor="middle">-4</text>
+  <text x="410" y="264" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A" text-anchor="middle">-6</text>
+  <text x="230" y="282" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#5F5E5A" text-anchor="middle">DCLV / mV（向右更负）</text>
+  <text x="452" y="50" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#0C447C">关键读数</text>
+  <rect x="452" y="78" width="196" height="30" rx="5" fill="#FCEBEB" stroke="#F09595" stroke-width="0.5"/>
+  <text x="462" y="98" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#791F1F">−2 mV，灯开</text>
+  <text x="636" y="98" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#791F1F" text-anchor="end">40–116 kcps</text>
+  <rect x="452" y="118" width="196" height="30" rx="5" fill="#FCEBEB" stroke="#F09595" stroke-width="0.5"/>
+  <text x="462" y="138" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#791F1F">−2 mV，灯关</text>
+  <text x="636" y="138" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#791F1F" text-anchor="end">≈2.8 kcps</text>
+  <rect x="452" y="158" width="196" height="30" rx="5" fill="#EAF3DE" stroke="#97C459" stroke-width="0.5"/>
+  <text x="462" y="178" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#27500A">−4 mV，灯关</text>
+  <text x="636" y="178" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#27500A" text-anchor="end">1.2–1.9 kcps</text>
+  <rect x="452" y="198" width="196" height="30" rx="5" fill="#EAF3DE" stroke="#97C459" stroke-width="0.5"/>
+  <text x="462" y="218" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="400" fill="#27500A">−4 mV，HV 关</text>
+  <text x="636" y="218" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#27500A" text-anchor="end">≈30 cps</text>
+  <text x="40" y="292" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#0C447C">−4 mV 已进入平台，读数不再随 0.5 mV 偏置大幅变化；−2 mV 正压在干扰/漫射光分布内。</text>
+</svg>
+<figcaption>阈值响应与工作点</figcaption>
+</figure>
+
 <p><strong>它解决什么问题</strong>：SR430 的鉴别器阈值 <code>DCLV</code> 决定“多大的脉冲才算一个计数”。
-阈值太低（当前默认 −0.002 V = −2 mV）会把大量热噪声/电子学噪声计进去，
-本底偏高；阈值太高又会把真信号削掉。最优值不是算出来的，要在<strong>当前光强/高压/
-触发条件</strong>下扫一遍，找“计数率随阈值变化平缓”的平台段。</p>
+当前工作点为 <strong>−4 mV</strong>：−2 mV 正压在高压引线干扰与灯开漫射光的分布内，
+读数会被几十 kcps 的地板主导；−4 mV 已落在平台侧，暗底回到 PMT 暗计数
+（1.2–1.9 kcps）。阈值太低会把大量热噪声/漫射光计进去，太高又会把真信号削掉；
+最优值仍要在<strong>当前光强/高压/触发条件</strong>下扫一遍，找“计数率随阈值变化平缓”的平台段。</p>
 <p><strong>入口</strong>：<code>SR430 配置</code> 页 → 底部「鉴别器阈值扫描…」。</p>
 <table>
 <thead>
@@ -2030,17 +2279,17 @@ py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.002,stop=-0.050,ste
 <tbody>
 <tr>
 <td>起始 V</td>
-<td>−0.002</td>
-<td>DCLV 允许 ±0.300 V</td>
+<td>−0.006</td>
+<td>DCLV 允许 ±0.300 V；覆盖 −2 与 −4 mV</td>
 </tr>
 <tr>
 <td>终止 V</td>
-<td>−0.050</td>
+<td>0.004</td>
 <td>可正向或负向扫</td>
 </tr>
 <tr>
 <td>步进 V</td>
-<td>0.002</td>
+<td>0.001</td>
 <td>最小 0.0002 V（DCLV 分辨率）</td>
 </tr>
 <tr>
@@ -2054,7 +2303,7 @@ py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.002,stop=-0.050,ste
 <li>程序逐点改 <code>DCLV</code>、采计数，<strong>结束后自动恢复扫描前的 DCLV</strong>；
   中途中止/终止也会在 <code>finally</code> 里恢复。</li>
 <li>结果写到 <code>现场验证_SR430快照\discscan_dclv&lt;起&gt;to&lt;止&gt;V_step&lt;步长&gt;V_&lt;时间戳&gt;.csv</code>
-  （如 <code>discscan_dclv-0.002to-0.05V_step0.002V_nrec3_20261027093000.csv</code>），列：
+  （如 <code>discscan_dclv-0.006to0.004V_step0.001V_nrec3_20261031093000.csv</code>），列：
   <code>dclv_v,cps,total_counts,records,elapsed_s</code>；文件头带当前波长/高压/光栅/
   BWTH/触发等条件。中止/终止时数据保留，文件名在戳前标 <code>_aborted</code>/<code>_terminated</code>。</li>
 <li>界面上只给摘要（cps 范围、文件路径），<strong>不会自动改设置</strong>：请打开 CSV，
@@ -2177,17 +2426,17 @@ AUX1 还有输出”“Local 下 AUX2 留着残留电平”，光看画面上的
 <thead>
 <tr>
 <th>能用（秒级以上的慢过程）</th>
-<th><strong>不能用</strong>（会得出假结论）</th>
+<th><strong>当前模式 B 不能用</strong>（会得出假结论）</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>光源预热过程、长时间漂移</td>
-<td>荧光寿命、时间分辨</td>
+<td>模式 B 下的荧光寿命、时间分辨</td>
 </tr>
 <tr>
 <td>稳定性验收（CV 够不够小）</td>
-<td>脉冲后 ns/µs 级衰减</td>
+<td>模式 B 下的脉冲后 ns/µs 级衰减</td>
 </tr>
 <tr>
 <td>暗本底随时间的漂移</td>
@@ -2196,9 +2445,12 @@ AUX1 还有输出”“Local 下 AUX2 留着残留电平”，光看画面上的
 </tbody>
 </table>
 <blockquote>
-<p>⚠️ <strong>为什么不能做寿命</strong>：触发是模式 B（内部 AUX1），每个点都是"重新触发一次 → 采满 1024 个 bin"，
+<p>⚠️ <strong>先说清楚</strong>：SR430 本身是<strong>多通道定标器（MCS）</strong>，1024 bins、bin 宽 5 ns–10.486 ms，
+外部 TRIGGER 边沿定义 t=0；它<strong>不是没有时间分辨能力</strong>。
+当前不能做寿命，是因为触发是<strong>模式 B（内部 AUX1）</strong>：每个点都是"重新触发一次 → 采满 1024 个 bin"，
 <strong>点与点之间没有物理时间零点</strong>（每点的 bin0 都各自从自己的触发沿起算）。
-这条曲线能答"这半小时光强漂了百分之几"，不能答"脉冲后 50 ns 衰减到多少"。</p>
+要做单波长寿命/余辉，必须把外部 TTL（放电同步/脉冲源）接到 TRIGGER，<code>AUX1=0</code>，切<strong>模式 A</strong>；
+该路径在本机尚未上机验证。这条时间扫描曲线能答"这半小时光强漂了百分之几"，不能答"脉冲后 50 ns 衰减到多少"。</p>
 </blockquote>
 <h4 id="_32">怎么扫</h4>
 <p><strong>方式一：GUI 第 5 页「时间扫描」</strong></p>
@@ -2250,7 +2502,7 @@ AUX1 还有输出”“Local 下 AUX2 留着残留电平”，光看画面上的
 <tr>
 <td><code>nrec</code></td>
 <td>1</td>
-<td>每点累加几条记录（越大越稳、越慢）</td>
+<td>本机标准；SR430 实际常只接受 1 条（rc69 起尾行写 <code>nrec_req/nrec_got</code>）</td>
 </tr>
 <tr>
 <td><code>bwth</code></td>
@@ -2401,7 +2653,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <tr>
 <td>discscan（鉴别器阈值扫描）</td>
 <td><code>dclv起始to终止V_step步长V</code></td>
-<td><code>discscan_dclv-0.002to-0.05V_step0.002V_nrec3_20261027093000.csv</code></td>
+<td><code>discscan_dclv-0.006to0.004V_step0.001V_nrec3_20261031093000.csv</code></td>
 </tr>
 </tbody>
 </table>
@@ -2410,7 +2662,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 2026-10-22 之前落的盘是老格式（<code>spectrum_20261021_230802_gui230750.csv</code>），
 <strong>不改名</strong>，新旧名字程序都能认。</p>
 <p>鉴别器阈值扫描的起止是<strong>带正负号的电压</strong>，所以用 <code>to</code> 而不是 <code>-</code> 分隔
-（<code>dclv-0.002to-0.05V</code>），否则 <code>-0.002--0.05</code> 人和程序都难切。</p>
+（<code>dclv-0.006to0.004V</code>），否则 <code>-0.006--0.004</code> 人和程序都难切。</p>
 <p><strong>状态段</strong>（中断/异常专用，★ rc67/rc68）：扫描没跑完时，文件名会在 <code>&lt;戳&gt;</code> 前
 多一段，不打开文件就知道为什么短：</p>
 <table>
@@ -2810,8 +3062,8 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 </tr>
 <tr>
 <td><strong>9</strong></td>
-<td>波长标定（Hg 253.65）</td>
-<td>调起标定脚本，自动算 Δ，存 CSV 并写日志；前置条件不符会拒绝执行</td>
+<td>波长标定（快检 253.65；正式四锚点）</td>
+<td>快检脚本自动算 Δ；正式标定按四锚点写回标定表；前置条件不符会拒绝执行</td>
 </tr>
 <tr>
 <td><strong>10</strong></td>
@@ -2918,7 +3170,7 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 </tr>
 <tr>
 <td><code>py32\sp_wavelength_cal.py</code></td>
-<td><strong>Hg 波长标定</strong>（253.65 nm）</td>
+<td><strong>Hg 波长快检</strong>（253.65 nm；正式标定用四锚点）</td>
 <td><code>python sp_wavelength_cal.py [--dry]</code></td>
 </tr>
 <tr>
@@ -2964,7 +3216,7 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 <tr>
 <td><code>py32\slit_open.py</code></td>
 <td>狭缝读取/设定</td>
-<td><code>python slit_open.py get \| set &lt;µm&gt;</code></td>
+<td><code>python slit_open.py get</code> / <code>set &lt;µm&gt;</code></td>
 </tr>
 </tbody>
 </table>
@@ -3403,9 +3655,9 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 <td>【官方规格 + 推断】</td>
 </tr>
 <tr>
-<td>↳ <strong>鉴别器阈值偏低（待优化）</strong></td>
-<td>当前 <code>DCLV = −0.002 V</code>（=−2 mV）。SR430 范围 ±0.300 V、步进 0.2 mV，<strong>2 mV 属于极低阈值</strong> → 会把大量热噪声脉冲计入，直接抬高本底。<strong>尚未做过阈值平台曲线</strong>（已做过的是 PMT 高压平台曲线）</td>
-<td>【实测 + 待办】</td>
+<td>↳ <strong>鉴别器工作点（2026-10-31 定案）</strong></td>
+<td>标准 <code>DCLV = −0.004 V</code>（−4 mV）。−2 mV 正压在高压引线干扰/灯开漫射光的分布内：灯开地板 40–116 kcps、灯关约 2.8 kcps；−4 mV 暗底 1.2–1.9 kcps（≈PMT 暗计数）。阈值响应曲线在 −4 mV 一侧已进入平台，不再采用 9-21 的 −8~−10 mV 历史建议</td>
+<td>【实测·两遍】</td>
 </tr>
 <tr>
 <td>PMT 高压电源</td>
@@ -3476,8 +3728,8 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 <tr>
 <td><strong>鉴别器电平</strong></td>
 <td><code>DCLV?</code></td>
-<td><strong>-0.002 V</strong></td>
-<td>范围 ±0.300 V，0.2 mV 步进</td>
+<td><strong>-0.004 V</strong></td>
+<td>标准工作点；范围 ±0.300 V，0.2 mV 步进</td>
 </tr>
 <tr>
 <td>鉴别器沿</td>
@@ -3494,8 +3746,8 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 <tr>
 <td>Bin 宽度</td>
 <td><code>BWTH?</code></td>
-<td>6 → <strong>1.28 µs</strong></td>
-<td>档位 0~19（0=5ns…19=10.486ms）</td>
+<td><strong>14 → 0.328 ms</strong></td>
+<td>窗口 0.3355 s；档位 0~19（0=5ns…19=10.486ms）</td>
 </tr>
 <tr>
 <td>记录长度</td>
@@ -3506,8 +3758,8 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 <tr>
 <td>每轮记录数</td>
 <td><code>RSCN?</code></td>
-<td>1000</td>
-<td>0 ~ 65535（0 = 无限）</td>
+<td><strong>1</strong></td>
+<td>本机标准；历史工程曾用 1000</td>
 </tr>
 <tr>
 <td>触发偏置</td>
@@ -3554,7 +3806,7 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 <tr>
 <td><strong>平台（−1000 V）</strong></td>
 <td>中位 <strong>3811 cps</strong>（3107~4312）</td>
-<td>前后段均值 3907/3917，<strong>零漂移</strong></td>
+<td>2026-09-21 在 −2 mV 下测得；前后段均值 3907/3917，<strong>零漂移</strong></td>
 </tr>
 <tr>
 <td>倍数</td>
@@ -3563,50 +3815,43 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 </tr>
 </tbody>
 </table>
-<p><strong>暗计数 4000 cps 偏高的原因与阈值优化（2026-09-21 阈值扫描实测）</strong>：<code>DCLV = −2 mV</code> 压在手册硬极限（裸 PMT 直连、无前置放大器）。固定 −1000 V 扫描 DCLV 得到脉冲高度<strong>微分谱</strong>：</p>
+<p><strong>暗计数与阈值工作点（2026-10-31 定案）</strong>：上表的 3811 cps 是 2026-09-21 在 <code>DCLV −2 mV</code> 下测的，不能当作当前暗底。10-31 复测：</p>
 <table>
 <thead>
 <tr>
-<th>幅度区间</th>
-<th>脉冲数</th>
+<th>条件</th>
+<th>读数</th>
 <th>判读</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>2~4 mV</strong></td>
-<td><strong>3865</strong></td>
-<td><strong>噪声主峰（占 70%）</strong></td>
+<td>灯开、−2 mV、任意波长（含无汞线处）</td>
+<td>40–116 kcps</td>
+<td>漫射光被低阈值整片放进，不是谱线</td>
 </tr>
 <tr>
-<td>4~8 mV</td>
-<td>879</td>
-<td>噪声尾</td>
+<td>灯关、−2 mV</td>
+<td>≈2.8 kcps</td>
+<td>移波 EMI/电学地板仍可见</td>
 </tr>
 <tr>
-<td><strong>8~10 mV</strong></td>
-<td><strong>101</strong></td>
-<td><strong>谷底</strong></td>
+<td>灯关、−4 mV、HV −1000、缝 10</td>
+<td><strong>1.2–1.9 kcps</strong></td>
+<td>≈PMT 暗计数；当前标准工作点</td>
 </tr>
 <tr>
-<td><strong>10~15 mV</strong></td>
-<td><strong>194</strong></td>
-<td><strong>反弹 = 疑似单光子脉冲群</strong>（与手册推算 gain 4×10⁶ ≈ 8 mV 吻合）</td>
-</tr>
-<tr>
-<td>15~50 mV</td>
-<td>420</td>
-<td>信号尾/后脉冲</td>
-</tr>
-<tr>
-<td>&gt;50 mV</td>
-<td>57</td>
-<td>少量</td>
+<td>HV 关、−4 mV</td>
+<td>≈30 cps</td>
+<td>电学底噪</td>
 </tr>
 </tbody>
 </table>
-<p><strong>⇒ 最佳鉴别器阈值 = <code>DCLV −0.008 ~ −0.010 V</code></strong>（手册"实用下限 10 mV"正落在谷底）：本底可从 5522 压到 <strong>675 cps（−88%）</strong>，&gt;10 mV 信号脉冲完整保留。当前标准配置仍为历史值 <code>−0.002</code>，<strong>建议在首次真实测光时用 Plateau 法复核后改</strong>。</p>
-<p>原始数据：<code>现场验证_SR430快照\dclv_scan_20260921_1532.csv</code>；扫描脚本 <code>py32\sr430_threshold_scan.py</code>。</p>
+<ul>
+<li>六条“固定窄峰”（301/329/368/378/409/527 nm）只在 −2 mV 出现；灯关仍复现，移波后 settle ≥2 s 消失 ⇒ <strong>移波 EMI 瞬态，不是光学杂散光</strong>。</li>
+<li>因此不再采用 2026-09-21 的“−8~−10 mV 最优”建议；该建议是在不同工作点/不同光路下得到的，且当时未识别 −2 mV 的漫射光地板。</li>
+<li>历史原始数据仍保留：<code>现场验证_SR430快照\dclv_scan_20260921_1532.csv</code>；仅作追溯，不用于当前配置。</li>
+</ul>
 <p><strong>高压电源操作要点（实测教训）</strong>：
 - <strong>Control Switch 在 Remote 档时 HV Adjustment 电位器完全无效</strong>（电压由 Remote In 0–10 V 外部控制）—— 升压前必须确认在 <strong>Local</strong>
 - <strong>面板电压显示只是设定回显，HV 开或关都显示同样的值</strong>，不代表实际输出 —— 一切判读以计数率为准
@@ -3754,7 +3999,7 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 </tr>
 </tbody>
 </table>
-<h4 id="hg-25365-nm">波长标定（Hg 253.65 nm）</h4>
+<h4 id="10">波长标定（四锚点，缝 10）</h4>
 <table>
 <thead>
 <tr>
@@ -3765,47 +4010,55 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 <tbody>
 <tr>
 <td>标定周期</td>
-<td><strong>每次实验前</strong></td>
+<td>换出口缝、动光路、换光栅后<strong>必须重标</strong>；日常先用 253.65 快检</td>
 </tr>
 <tr>
 <td>标准光源</td>
-<td><strong>Hg 灯</strong>，标定谱线 <strong>253.65 nm</strong></td>
+<td><strong>Hg(Ar) 灯</strong></td>
+</tr>
+<tr>
+<td>锚点</td>
+<td><strong>313.155 / 404.656 / 435.833 / 546.074 nm</strong>（只取单峰、对称的线）</td>
+</tr>
+<tr>
+<td>不可作锚点</td>
+<td>253.65（汞共振线，自吸收成双峰，质心偏 −0.05）；365.02（旁 0.4 nm 有伴峰，质心随缝宽变化 &gt;0.1 nm）</td>
 </tr>
 <tr>
 <td>收光方式</td>
-<td><strong>与测量同一根光纤</strong>（保证链路一致，标定结果对实测有效）</td>
+<td>与测量同一根光纤（保证链路一致）</td>
 </tr>
 <tr>
 <td>狭缝</td>
-<td><strong>10 µm</strong>（工作缝宽；缝窄 → 谱线窄 → 分辨最高，峰位定位最准，同时与实测条件一致）</td>
+<td><strong>入缝 10 µm；出口缝刻度 10</strong>（标定表只对 10 有效）</td>
 </tr>
 <tr>
 <td>光栅</td>
-<td><strong>光栅 1</strong>（1200 l/mm，闪耀 300 nm —— 253.65 nm 属 UV，光栅 1 效率占优）</td>
+<td>≤575 nm 用光栅 1；&gt;575 nm 用光栅 2</td>
 </tr>
 <tr>
 <td>方法</td>
-<td>253.65 nm 附近 ±2 nm、步长 0.1 nm 逐点扫描（41 点），背景点取中心 −8 nm，抛物线三点插值定峰位</td>
+<td>每条线中心 ±0.4 nm、步长 0.02 nm；用中心 ±0.3 nm 以外的远端背景取中位，算质心或读峰位</td>
 </tr>
 <tr>
 <td>偏差定义</td>
-<td><strong>Δ = 实测峰位 − 标称值</strong>；修正：目标波长 W 的设定值改为 <strong>(W − Δ)</strong></td>
+<td>残差 = 实测 − 标称；四条同号同量 → 常数项整体平移；随波长增大 → 比例项多点重标</td>
 </tr>
 <tr>
 <td>合格判据</td>
-<td>单峰对称、峰位不在扫描边界、扣背景后峰计数 &gt;1000 cps、连续两次 Δ 差异 &lt;0.02 nm</td>
+<td>残差 ≤0.02 nm；两遍质心差 ≤0.01 nm；单峰对称、不削顶</td>
 </tr>
 <tr>
 <td>自动化</td>
-<td>脚本 <code>py32\sp_wavelength_cal.py</code>（含 <code>--dry</code> 离线自测）；流程见《波长标定作业单_Hg253.65nm.md》</td>
+<td><code>py32\sp_wavelength_cal.py</code> 做 253.65 快检；正式四锚点按调试说明书 §5.6 的四条命令执行</td>
 </tr>
 <tr>
-<td><strong>实测 Δ</strong></td>
-<td><strong>待测</strong>（2026-09-22 仪器到位后首标；结果回填此处）</td>
+<td><strong>实测残差</strong></td>
+<td>G1：−0.002 / −0.002 / −0.003 / +0.007 nm（2026-10-30，缝 10）；G2：577/579 −0.012/−0.017、−0.020/−0.028 nm</td>
 </tr>
 <tr>
 <td>注意事项</td>
-<td>① 标定时关闭室内荧光灯 —— 荧光灯含 Hg，其 253.7 nm 线与被标线重合，会污染峰形；② 单点 Δ 仅在该波长附近有效，大范围扫描需增测 546.07 nm 做两点标定</td>
+<td>① 标定时关闭室内荧光灯（荧光灯含 Hg）；② 换缝后旧修正量不得叠加；③ 标定表文件只读，改前备份</td>
 </tr>
 </tbody>
 </table>
@@ -3832,7 +4085,7 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 </tr>
 <tr>
 <td>配置要求</td>
-<td>做 ns 级时间分辨测量必须用小档 BWTH（0~3）；日常计数率监测用 BWTH 16（1.31 ms/bin），两者用途不同，勿混用</td>
+<td>做 ns 级时间分辨测量必须用小档 BWTH（0~3）；日常计数率监测用 <strong>BWTH 14（0.328 ms/bin，rc75 起标准）</strong>，两者用途不同，勿混用</td>
 </tr>
 <tr>
 <td>待办</td>
@@ -4259,7 +4512,7 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 </tr>
 </tbody>
 </table>
-<h3 id="a-8">A-8、标准配置（工作参数）</h3>
+<h3 id="a-82026-10-31">A-8、标准配置（工作参数，2026-10-31 现行）</h3>
 <table>
 <thead>
 <tr>
@@ -4278,19 +4531,31 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 </tr>
 <tr>
 <td>触发电平</td>
-<td><strong>-0.2 V</strong></td>
+<td><strong>−0.2 V</strong></td>
 </tr>
 <tr>
 <td>触发沿</td>
 <td>下降沿</td>
 </tr>
 <tr>
+<td>触发模式</td>
+<td><strong>B（AUX1 内部自触发）</strong></td>
+</tr>
+<tr>
 <td>鉴别器电平</td>
-<td><strong>-0.002 V</strong></td>
+<td><strong>−0.004 V（−4 mV）</strong></td>
 </tr>
 <tr>
 <td>鉴别器触发沿</td>
 <td>下降沿</td>
+</tr>
+<tr>
+<td>BWTH</td>
+<td><strong>14（0.328 ms/bin，窗口 0.3355 s）</strong></td>
+</tr>
+<tr>
+<td>nrec / RSCN</td>
+<td><strong>1</strong></td>
 </tr>
 <tr>
 <td>单色仪设备号</td>
@@ -4298,11 +4563,11 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 </tr>
 <tr>
 <td>光栅</td>
-<td>1</td>
+<td>1（≤575 nm）；2（&gt;575 nm）</td>
 </tr>
 <tr>
 <td>摆镜</td>
-<td>侧出</td>
+<td><strong>侧出（位置 1）</strong></td>
 </tr>
 <tr>
 <td>波长</td>
@@ -4313,12 +4578,16 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 <td>10 µm</td>
 </tr>
 <tr>
+<td>出口手动狭缝</td>
+<td><strong>刻度 10（唯一标准）</strong></td>
+</tr>
+<tr>
 <td>filter</td>
 <td>1</td>
 </tr>
 </tbody>
 </table>
-<p><em>来源：PPT《光谱仪操作流程（20170422 更新）》第 7 页"按照上图选择硬件配置"；已连机逐项复核一致。</em></p>
+<p><em>初值来源：PPT《光谱仪操作流程（20170422 更新）》第 7 页；2026-10-31 按 rc75 现场口径更新 DCLV、BWTH、触发模式、出口缝与光栅分段。</em></p>
 <h3 id="a-9">A-9、控制机（现场工控机）</h3>
 <table>
 <thead>

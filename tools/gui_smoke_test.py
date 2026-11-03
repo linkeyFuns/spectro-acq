@@ -417,7 +417,7 @@ def main():
             print('   ✅ 每页自然高度都在 Notebook 页区内（超高页已套滚动容器）')
         # ★ P1.5：超高页必须真的有可用滚动条，否则"放得下"只是假象
         _scroll_ok = True
-        for _k in ('scan', 'opt'):
+        for _k in ('scan', 'opt', 'health'):
             _inner = getattr(app, '_scroll_inners', {}).get(_k)
             if _inner is None:
                 print('   ✗ 「%s」应有滚动容器但没有' % _k)
@@ -1006,16 +1006,46 @@ def main():
     _src_opt = open(os.path.join(ROOT, 'sp_optics.py'), encoding='utf-8').read()
     chk('FILTER_MAX = 6' in _src_opt and 'def filter_validate' in _src_opt,
         '后端 sp_optics 持同一份滤光片量表与校验器（界面/后端同源）')
+    # ★ 2026-11-02：出口摆镜补了界面入口（0 直通 / 1 侧出），同样只读下拉 +
+    #   同源校验 —— 掉电回落 0 后可在现场就地设回，不必停 daemon 跑脚本。
+    chk('FLIPPER_POSITIONS' in _src_opt and 'def flipper_validate' in _src_opt,
+        '后端 sp_optics 持摆镜合法值表与校验器（界面/后端同源）')
+    chk(list(app.cbo_flip.cget('values')) == list(sp_gui.FLIPPER_POSITIONS),
+        '出口摆镜是下拉且只有合法端口（实际 %s）'
+        % (list(app.cbo_flip.cget('values')),))
+    chk(str(app.cbo_flip.cget('state')) == 'readonly',
+        '出口摆镜下拉开只读（防止手打非法值），实际 state=%s'
+        % app.cbo_flip.cget('state'))
+    _flip_row_w = sum(c.winfo_reqwidth() + _padx_of(c)
+                      for c in _h_children(app.cbo_flip.master))
+    chk(_flip_row_w <= 618,
+        '摆镜行自然宽 %d / 618 px（滚动页内层，不超才不会被右边缘切掉）'
+        % _flip_row_w)
 
     # do_optics：非法值一个字节都不发；合法值照常发
     _sent40 = []
     app.send = _sent40.append
     app.var_wl.set('500'); app.var_slit.set('10')
-    app.var_gr.set('2'); app.var_fl.set('3')
+    app.var_gr.set('2'); app.var_fl.set('3'); app.var_flip.set('1')
     app.do_optics()
     chk(bool(_sent40) and 'optics:' in _sent40[-1]
-        and 'filter=3' in _sent40[-1] and 'wl=500' in _sent40[-1],
-        '合法光学参数照常下发：%s' % (_sent40[-1] if _sent40 else '（没发出）'))
+        and 'filter=3' in _sent40[-1] and 'wl=500' in _sent40[-1]
+        and 'flipper=1' in _sent40[-1],
+        '合法光学参数照常下发（含出口摆镜）：%s'
+        % (_sent40[-1] if _sent40 else '（没发出）'))
+    for _bad_flip in ('2', '-1', 'abc', '0.5'):
+        _sent40[:] = []
+        app.var_flip.set(_bad_flip)
+        app.do_optics()
+        chk(not _sent40, '出口摆镜填 %r → 被拒，未下发（只有 0/1）' % _bad_flip)
+    app.var_flip.set('1')
+    # 摆镜状态回填：mono 回报 / caps 快照都能刷到下拉；非法值不写
+    app.var_flip.set('1')
+    app._sync_mono_fields(flipper=0)
+    chk(app.var_flip.get() == '0', '单色仪回报 flipper=0 → 下拉同步为 0')
+    app._sync_mono_fields(flipper=7)
+    chk(app.var_flip.get() == '0', '非法 flipper 回报被忽略（不把下拉写成 7）')
+    app.var_flip.set('1')
     for _bad_wl in ('abc', '-5', '5000'):
         _sent40[:] = []
         app.var_wl.set(_bad_wl)
@@ -1038,7 +1068,7 @@ def main():
         chk(not _sent40, '光栅填 %r → 被拒，未下发（第 3 位空置，只能 1/2）' % _bad_gr)
     # 还原常用值，别把脏状态留给后面的用例
     app.var_wl.set('500'); app.var_slit.set('10')
-    app.var_gr.set('2'); app.var_fl.set('1')
+    app.var_gr.set('2'); app.var_fl.set('1'); app.var_flip.set('1')
 
     # ★ rc58：AUX2 的 NaN 与 Local 模式必须在界面就拒（后端同口径）
     _sent_aux = []
@@ -2830,6 +2860,36 @@ def main():
         app._handle({'t': 'wl', 'wl': None})
         chk10i3(app.lbl_wl.cget('text') == u'当前 700.5 nm',
                 '拿不到数值时保持上次值（不写 0 nm 假数）')
+        # ★ rc78：任务忙时不发 wl:state（否则长扫描会把它塞满 daemon 队列）
+        _old_send_i3 = app.send
+        _old_after_i3 = app.root.after
+        _old_sock_i3 = app.sock
+        _old_lost_i3 = app._sock_lost
+        _old_sham_i3 = app._stat_sham
+        _old_busy_i3 = app._instr_busy
+        _sent_i3 = []
+        app.send = _sent_i3.append
+        app.root.after = lambda *a, **k: None   # 不续排轮询链
+        app.sock = object()
+        app._sock_lost = False
+        app._stat_sham = True
+        try:
+            app._instr_busy = lambda *a, **k: (True, u'扫描')
+            app._wl_poll_tick()
+            _busy_sent = list(_sent_i3)
+            app._instr_busy = lambda *a, **k: (False, u'')
+            app._wl_poll_tick()
+            _idle_sent = list(_sent_i3)
+        finally:
+            app.send = _old_send_i3
+            app.root.after = _old_after_i3
+            app.sock = _old_sock_i3
+            app._sock_lost = _old_lost_i3
+            app._stat_sham = _old_sham_i3
+            app._instr_busy = _old_busy_i3
+        chk10i3(not _busy_sent and _idle_sent == ['wl:state'],
+                '任务忙时不发 wl:state，空闲时恢复轮询（%r / %r）'
+                % (_busy_sent, _idle_sent))
     except Exception as _e:                            # noqa: BLE001
         print('   ✗ 第 10i3 节执行异常：%r' % _e)
         _s10i3[0] = False
@@ -3119,9 +3179,9 @@ def main():
                              'file': 'x.csv', 'report': 'y.txt'})
         finally:
             app._show_hgcheck = _old_show
-        _t = app.txt_health.get('1.0', 'end')
-        chk10l(u'系统测试' in _t and u'8/8' in _t,
-               '快检结果进测试报告（含检出线数）')
+        _log10l = [m for _ts, _lv, m in app.log_lines]
+        chk10l(any(u'8 条 Hg' in m for m in _log10l),
+               '快检结论写进日志（含检出线数）')
         # ⑧b 链路异常原因（后端 summary.why）进报告
         _hr2 = _us.render_health_region(_us.UiState(
             health_chain={'ok': False, 'n': 1,
@@ -3178,9 +3238,11 @@ def main():
         chk10l(u'工作模式' in _t4 and u'Local' in _t4 and u'人工输入' in _t4,
                '报告头说明工作模式与高压来源')
 
-        # 一键自检：未判定项（ok=None）不进红/绿
+        # 一键自检：未判定项（ok=None）不进红/绿，但要单独记下来（日志汇总用）
         _old_ok, _old_bad = app._chk_ok, app._chk_bad
-        app._chk_ok, app._chk_bad, app._chk_items = [], [], []
+        _old_unk = app._chk_unk
+        app._chk_ok, app._chk_bad, app._chk_unk = [], [], []
+        app._chk_items = []
         app._health_active = 'check'
         try:
             app._ev_field({'name': u'高压', 'value': u'—（AUX2 读失败）',
@@ -3190,13 +3252,28 @@ def main():
             app._chk_ok, app._chk_bad = _old_ok, _old_bad
         chk10l(len(app._chk_items) == 1
                and app._chk_items[0]['ok'] is None
-               and not app._chk_bad,
-               '一键自检：未判定项既不算通过也不算异常')
+               and not app._chk_bad
+               and app._chk_unk == [u'高压'],
+               '一键自检：未判定项既不算通过也不算异常，单独进未判定清单')
+        app._chk_unk = _old_unk
+        # 后端 ok=True 但存在未判定项 ⇒ 汇总不能写"全绿"
+        app._chk_unk = [u'高压']
+        _n0_u = len(app.log_lines)
+        app._health_active = 'check'
+        app._ev_summary({'ok': True, 'n': 0})
+        _u10l = [m for _ts, _lv, m in app.log_lines[_n0_u:]]
+        chk10l(any(u'未判定' in m for m in _u10l)
+               and not any(u'全绿' in m for m in _u10l),
+               'ok=True 但有未判定项 → 汇总不写"全绿"（%r）' % (_u10l,))
+        _n0_10l = len(app.log_lines)
         app._health_active = 'chain'
         app._ev_summary({'ok': False, 'n': 1,
                          'why': u'MCS 忙碌/扫描中（解卡失败）'})
-        chk10l(u'MCS 忙碌' in app.txt_health.get('1.0', 'end'),
-               'App 收下 summary.why 并显示在测试报告')
+        _new10l = [m for _ts, _lv, m in app.log_lines[_n0_10l:]]
+        chk10l(any(u'集成测试发现' in m for m in _new10l)
+               and not any(u'单元测试发现' in m for m in _new10l)
+               and any(u'原因：MCS 忙碌' in m for m in _new10l),
+               '链路汇总按"集成测试"写日志，且带上后端原因（MCS 忙碌）')
 
         # ★ 2026-10-23：集成测试的 ok 是**三态**（True/False/None=未判定）。
         #   模式 A（外部 TTL）等不到外部触发时判"未判定" —— 那是"没测到"，
@@ -3266,6 +3343,7 @@ def main():
         _old_acc_ts = app._health_ts.get('accept')
         _old_hg = app._health_hg
         try:
+            _n0_acc = len(app.log_lines)
             app._ev_accept({
                 'verdict': u'先改 2 项再开工：扫描波段 vs 光栅、步长 vs 谱线宽度',
                 'items': [{'id': 'accept.range', 'dimension': 'optics',
@@ -3274,6 +3352,11 @@ def main():
                            'ok': False, 'severity': 'warn', 'note': u'',
                            'source': 'accept', 'layer': 'acceptance'}],
                 'n_bad': 1, 'n_unk': 0, 'ts': '2026-10-24 10:00:00'})
+            _acc_log = [m for _ts, _lv, m in app.log_lines[_n0_acc:]]
+            chk10l(any(u'验收测试：' in m for m in _acc_log)
+                   and any(u'扫描波段 vs 光栅' in m and u'异常' in m
+                           for m in _acc_log),
+                   '验收逐项结果写进日志（不只是 verdict）')
             _l4 = _us.render_health_region(app._ui_state())
             chk10l(u'L4 验收 ⚠' in _l4['lbl_hlt_layers'][0],
                    '验收有异常 ⇒ 层进度 L4 记 ⚠｜%s' % _l4['lbl_hlt_layers'][0])
@@ -3690,8 +3773,8 @@ def main():
     chk15(u'无响应' in _txt15 and u'未枚举到设备' in _txt15,
           '两台都未连 → 分别给出 SR430 / 单色仪的失败原因（%s）' % _txt15)
 
-    # ---- 16) rc45：测试页排版收口 + 五个动作真的能发出命令 ----
-    print('\n16) rc45：测试页排版（快速 → 结果 → 系统）与动作接线…')
+    # ---- 16) 测试页排版收口 + 五个动作真的能发出命令 ----
+    print('\n16) 测试页排版（快速 → 系统，结果写日志）与动作接线…')
     _p4_ok = True
 
     def chk16(good, what):
@@ -3702,10 +3785,15 @@ def main():
     _box16 = app._scroll_inners['health'].winfo_children()[0]
     _titles16 = [str(w.cget('text')).strip() for w in _box16.pack_slaves()
                  if w.winfo_class() == 'Labelframe']
-    chk16(len(_titles16) == 3 and _titles16[0].startswith(u'快速测试')
-          and _titles16[1] == u'测试结果'
-          and _titles16[2].startswith(u'系统测试'),
-          '分区顺序：快速测试 → 测试结果 → 系统测试（%s）' % _titles16)
+    chk16(len(_titles16) == 2 and _titles16[0].startswith(u'快速测试')
+          and _titles16[1].startswith(u'系统测试'),
+          '分区顺序：快速测试 → 系统测试（%s）' % _titles16)
+    chk16(not hasattr(app, 'txt_health') and not hasattr(app, 'lbl_hlt_sum')
+          and not hasattr(app, 'lbl_hlt_layers'),
+          '「测试结果」分区已删（结果不再在页面重复排一遍）')
+    chk16(any(u'日志' in t for t in _all_texts(app.tab_health)),
+          '页内说明指向右侧日志：%s'
+          % [t for t in _all_texts(app.tab_health) if u'日志' in t][:1])
     chk16(not hasattr(app, 'btn_sys'),
           '“系统测试”只有一个入口（顶部重复按钮已删）')
     _p16 = app._hg_preset_by_key.get(app._hg_var.get()) or {}
@@ -4038,15 +4126,24 @@ def main():
     chk20(_f20b == _us20.C_WARN and u'⚠' in _t20b
           and u'1 项不符' in _t20b,
           '有不符 → 黄字 + 短提示（%s）' % _t20b)
+    _caps20_straight = dict(_caps20_ok,
+                            flippers={'2': {'present': True, 'port': 0}})
+    _t20s, _f20s = _us20.render_mono_caps(_caps20_straight)
+    chk20(u'出口摆镜 0（直通）' in _t20s,
+          '摆镜 port=0 → 摘要明示「直通」（%s）' % _t20s)
     chk20('\n' not in _t20 and '\n' not in _t20b,
           '能力摘要保持一行（连接页高度不变）')
 
+    app.var_flip.set('0')
     app._handle({'t': 'mono_caps', 'caps': _caps20_ok})
     chk20(app._mono_caps is not None
           and u'SR-2357' in app.lbl_caps_summary.cget('text')
           and app.lbl_caps_summary.cget('fg') == _us20.sem_fg('note'),
           'mono_caps 事件 → 连接页摘要更新（%s）'
           % app.lbl_caps_summary.cget('text').splitlines()[0])
+    chk20(app.var_flip.get() == '1',
+          'mono_caps 里的摆镜实测 port=1 → 单色仪页下拉同步为 1（实际 %s）'
+          % app.var_flip.get())
     app._handle({'t': 'mono_caps', 'caps': _caps20_bad})
     chk20(app.lbl_caps_summary.cget('fg') == _us20.C_WARN,
           '有不符 → 摘要转黄字')

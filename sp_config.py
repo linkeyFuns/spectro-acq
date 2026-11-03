@@ -5,7 +5,7 @@
 ====================================
 这三份都是**实测产出的本地状态**，不是仪器状态：
 
-    光学条件.json        出口手动狭缝刻度、摆镜位置等（SDK 读不到的项）
+    光学条件.json        出口手动狭缝刻度、触发/增压方式等（SDK 读不到的项）
     暗本底基线.json      定波长暗本底（遮光测 30 点取均值）
     暗本底扫描基线.csv   逐波长暗本底（遮光扫整段，十几分钟）
 
@@ -71,7 +71,7 @@ _MAX_BYTES = {'光学条件.json': 256 * 1024,
               '暗本底基线.json': 1024 * 1024,
               '暗本底扫描基线.csv': 5 * 1024 * 1024}
 _OPTICS_KEYS = {'exit_slit_manual', 'trig_mode', 'hv_mode',
-                'hv_manual', 'updated', 'note'}
+                'hv_manual', 'trig_hz', 'updated', 'note'}
 
 
 def _safe_text(v, what, limit=200):
@@ -118,6 +118,12 @@ def _validate_optics(obj):
             return 'hv_manual 不是有限数值'
         if abs(float(hvm)) > sp_optics.AUX2_MAX_V * sp_optics.HV_SCALE + 1:
             return 'hv_manual 超出 PMT 高压上限'
+    thz = obj.get('trig_hz', '')
+    if thz not in ('', None):
+        if not _finite(thz):
+            return 'trig_hz 不是有限数值'
+        if not (0 <= float(thz) <= sp_optics.TRIG_HZ_MAX):
+            return 'trig_hz 必须在 0~%g Hz' % sp_optics.TRIG_HZ_MAX
     for k in ('updated', 'note'):
         e = _safe_text(obj.get(k, ''), k)
         if e:

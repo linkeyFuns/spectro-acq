@@ -4,7 +4,10 @@
 采集 OES 光谱的软件，用于 HiPIMS 放电的波长扫描谱与单波长时间漂移。
 
 > 面向**现场操作者**的说明在发布包里的 `发布包\SpectroConsole\README.md`
-> 与《光谱仪使用手册》（`光谱仪使用手册.html`）。本文件面向**维护这套代码的人**。
+> 与《光谱仪使用手册》（`光谱仪使用手册.html`，v1.2 · 2026-10-31）。本文件面向**维护这套代码的人**。
+>
+> 现行文档入口：异常排查 → `光谱仪调试说明书_20261031.md`；参数/验收 → `标准配置_光谱测量_20261029.md`；
+> 原理 → `光谱仪调试原理_系统方法.md`。当前版本 **1.19.10-rc78**。
 
 ---
 
@@ -14,7 +17,7 @@
 |---|---|
 | 起界面（最常用） | `sp_gui.bat`（或发布包里的 `START_GUI.bat`） |
 | 跑全部自检（**不接仪器**，约 1 分钟） | `SELFTEST.bat` |
-| 后端离线干跑（47 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
+| 后端离线干跑（68 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
 | 出谱图 | `tools\plot_spectrum.py --latest`（需隔离环境的 numpy/matplotlib） |
 | 重新打包 | `py32\python.exe tools\build_dist.py` |
 | 核对发布包是否为当前源码 | `py32\python.exe tools\check_dist_drift.py` |

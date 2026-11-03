@@ -858,10 +858,21 @@ def render_mono_caps(caps):
     _bits.append(u'狭缝 #1' if _sp else u'狭缝未在位')
     _fl = caps.get('flippers') or {}
     try:
-        _fo = bool((_fl.get(2) or _fl.get('2') or {}).get('present'))
+        _fo = _fl.get(2) or _fl.get('2') or {}
+        _fpresent = bool(_fo.get('present'))
+        _fport = _fo.get('port')
     except AttributeError:
-        _fo = False
-    _bits.append(u'出口摆镜' if _fo else u'出口摆镜未在位')
+        _fpresent, _fport = False, None
+    if not _fpresent:
+        _bits.append(u'出口摆镜未在位')
+    elif _fport == 1:
+        _bits.append(u'出口摆镜 1（侧出）')
+    elif _fport == 0:
+        # ★ 2026-11-02：只显示"在位"会让掉电回落 0 的摆镜看着一切正常；
+        #   位置是这条摘要里最该一眼看见的事（0 = 光到不了 PMT）。
+        _bits.append(u'出口摆镜 0（直通）')
+    else:
+        _bits.append(u'出口摆镜（位置未知）')
     _fw = caps.get('filter') or {}
     if _fw.get('present'):
         _cnt = int(_fw.get('count') or 0)
@@ -1548,9 +1559,11 @@ def _format_report(st, items, rep):
 
 
 def render_health_region(st):
-    """测试页 → {控件名: (文本, 前景色, 可用态)}。
+    """测试结果模型 → {字段名: (文本, 前景色, 可用态)}。
 
-    ★ 四维汇总 + 总判定 + 上次运行 + 只读报告文本（txt_health 由 GUI 特判写入）。
+    ★ 2026-11-02：页面上的「测试结果」分区已删除 —— 逐项结果统一写右侧日志。
+      本函数保留为**纯结果模型**（供测试/后续导出复用）；GUI 只取
+      `lbl_hlt_last`（「上次：…」一行），其余键不再有对应控件。
     ★ 不改变任何控件的可用态 —— 测试不拦。
     """
     items = _all_health_items(st)

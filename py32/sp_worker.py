@@ -3,7 +3,7 @@
 
 stdin  收一行命令；stdout 输出一行一个 JSON（纯 ASCII，ensure_ascii=True）
 命令： connect | check | setup | hv:<V> | once | mon:start | mon:stop
-       optics:wl=500,slit=10,grating=1,filter=1 | status | quit
+       optics:wl=500,slit=10,grating=1,filter=1,flipper=1 | status | quit
 事件： {"t":"ready"} {"t":"log"} {"t":"field"} {"t":"issue"} {"t":"summary"}
        {"t":"sample"} {"t":"status"} {"t":"done"}
 """
@@ -160,6 +160,12 @@ SCAN_BINB_S = 0.10          # 新二进制读数成本（手册值 + 余量）
 SCAN_ARM_S = float(os.environ.get('SP_SCAN_ARM_S', '0.20'))   # SSCN 上膛后的等待
 SCAN_GATE_S = float(os.environ.get('SP_SCAN_GATE_S', '0.03'))  # AUX1 门控高电平驻留
 SCAN_TAIL_S = float(os.environ.get('SP_SCAN_TAIL_S', '0.02'))  # 收尾 AUX1 回静止后的稳定余量
+# ★ 2026-11-02（rc78b）：扫描等待 `SCAN?` 的额外余量。
+#   原 `extra=0.30` ⇒ 单条记录只等 0.69 s；但现场 400–440 nm 短扫显示
+#   失败点停在 `SCAN?=0 / MCSS?=1`，而链路自检④单次成功要 4.3 s ——
+#   记录/查询在忙态下可能远慢于 0.685 s。加长等待不改变正常点（SCAN?
+#   一增长就返回），只让“慢但成功”的记录不被误判；真丢失仍由重试兜底。
+SCAN_WAIT_EXTRA_S = float(os.environ.get('SP_SCAN_WAIT_EXTRA_S', '2.0'))
 SCAN_FIX_FAST_S = 0.50      # 提速后的固定等待合计（CLRS 0.15 + SSCN 0.20 + 门控 0.03 +
                             # 收尾 0.02；2026-10-20 由 0.70 下调，实测见 CHANGELOG）
 SCAN_READ_MODE = os.environ.get('SP_READ_MODE', 'binb')   # 'binb' | 'bina'
@@ -174,6 +180,16 @@ SCAN_READ_RETRY_GAP_S = float(os.environ.get('SP_SCAN_RETRY_GAP_S', '0.20'))
                                 # 重试前的间隔（让 SR430 重新 arm）
 SCAN_SAT_RETRY = 1              # 饱和（削顶/超阈）后最多再测几次
 SCAN_SAT_RETRY_SETTLE_S = 0.80  # 饱和重测前额外静置（移波瞬态是秒级衰减）
+# ★ 2026-11-03：空缓冲判据的期望计数下限。SR430 说记录做完了（`SCAN?` 增长、
+#   PAUS 正常返回），但 1024 个 bin 一个计数都没有 —— 现场 17:27 那条 BWTH=9
+#   扫描 301 点全是 0，却按"成功 301 点 / 峰位 无"落了盘。
+#   期望计数 ≥ 此值时读到 0 不可能是统计涨落（λ=20 ⇒ P(0)=2e-9）→ 按读数失败处理；
+#   低于此值时 0 可能是真的（高压=0 / 阈值很负 / 极弱光），保持原样不拦。
+EMPTY_READ_MIN_EXP = 20.0
+# ★ 2026-11-03：自动选档探针的判稳条数与"仍在衰减"的比值门。
+#   口径来自《光谱仪调试说明书》§2.2：5 次读数、剔除削顶、无 >3 倍离群、无单调衰减。
+PROBE_STABILITY_N = 5
+PROBE_DECAY_RATIO = 2.0         # 探针前半均值 / 后半均值 超过它 ⇒ 瞬态未消退
 
 # ---- settle：波长到位后的稳定时间（★ 2026-10-20 改成按位移量缩放）----
 #   为什么：原恒定 0.9 s，与移动了多少**完全无关** —— 0.1 nm 小步进和 50 nm 大跳
@@ -202,6 +218,27 @@ BIN_WIDTH = {0: 5e-9, 1: 40e-9, 2: 80e-9, 3: 160e-9, 4: 320e-9, 5: 640e-9,
              11: 40.96e-6, 12: 81.92e-6, 13: 163.84e-6, 14: 327.68e-6,
              15: 655.36e-6, 16: 1.31072e-3, 17: 2.62144e-3, 18: 5.24288e-3,
              19: 10.48576e-3}
+
+# ---- 触发忙时 / 最高触发频率（SR430 手册公式）----
+# Tbusy = N×Tbin + N×250 ns + 150 µs
+# 触发在 SYNC/BUSY 为高期间到达会被**静默丢弃**，不报错。
+TRIG_ACCUM_PER_BIN_S = 250e-9
+TRIG_OVERHEAD_S = 150e-6
+
+
+def tbusy_s(bwth, nbins=NBINS):
+    """一次触发从开始到可再次触发的忙时（秒）；档位非法返回 None。"""
+    try:
+        t_bin = BIN_WIDTH[int(bwth)]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return nbins * t_bin + nbins * TRIG_ACCUM_PER_BIN_S + TRIG_OVERHEAD_S
+
+
+def max_trigger_hz(bwth, nbins=NBINS):
+    """该 bin 宽度下的最高触发频率（Hz）；档位非法返回 None。"""
+    t = tbusy_s(bwth, nbins)
+    return (1.0 / t) if t else None
 # ★ 默认窗口档位：按 **50000 cps** 工作点预算（fun 2026-09-26 指定）
 #   BWTH=14 ⇒ 窗口 335.5 ms ⇒ 50000 cps 下约 16777 counts ⇒ 相对噪声 0.77%
 #   想更快可设 13（窗口 167.8 ms，约 8389 counts，噪声 1.09%）
@@ -465,6 +502,14 @@ def long_task(fn):
                      getattr(self, 'mode_bad', None))
         self.mode_locked = False
         self.mode_bad = []
+        # ★ 2026-11-03：触发频率登记与 Rate Error 统计跟着长任务走。
+        #   触发频率由 do_scan/do_tscan 按参数设置；别的任务默认 0（未登记）。
+        prev_trig_hz = getattr(self, '_task_trig_hz', 0.0)
+        prev_rate = (getattr(self, '_rate_err_pts', 0),
+                     getattr(self, '_rate_err_warned', False))
+        self._task_trig_hz = 0.0
+        self._rate_err_pts = 0
+        self._rate_err_warned = False
         try:
             return fn(self, *a, **kw)
         finally:
@@ -473,6 +518,8 @@ def long_task(fn):
             self.hv_manual_given = prev_hv_given
             (self.trig_mode, self.hv_mode,
              self.mode_locked, self.mode_bad) = prev_mode
+            self._task_trig_hz = prev_trig_hz
+            (self._rate_err_pts, self._rate_err_warned) = prev_rate
             self.last_wl_delta = 0.0
             # ★ 2026-10-20：波长移动量也要复位 —— 任务第一点一律按"大行程"给足 settle
             #   （不知道光栅停在哪，宁可多等 0.9 s，也不要第一点测在没到位的位置上）。
@@ -637,6 +684,10 @@ class Worker:
         self.bwth = DEFAULT_BWTH
         self.t_bin = BIN_WIDTH[self.bwth]
         self.rec_window = NBINS * self.t_bin
+        # ★ 2026-11-03：判"空缓冲"的地板参照 —— **当前采集窗**下最近一次非空的总计数。
+        #   窗口一变就作废（0.0105 s 的窗和 0.3355 s 的窗不可比），所以连着窗宽一起存。
+        self._win_ref_total = None
+        self._win_ref_at = None
         # ★ 2026-09-26：BINB? 首次使用时的自动校验标志（见 _read_bins）。
         #   只做一次：把二进制读数与 ASCII 读数逐值比对，不一致就自动回退，绝不静默出错。
         self._binb_verified = False
@@ -1872,16 +1923,120 @@ class Worker:
           因为这里只等 SCAN?，不看终止；n_want 越大，超时窗口越长
           （n_want × (窗口+轮询)）。现在每轮先看终止，命中就立刻返回 None。
           调用方收到 None 后再用 `terminated(term0)` 区分"终止"与"超时"。
+        ★ 2026-11-02（rc78b）：`SCAN?` 改用 **T1s** 查询超时。原来用默认
+          T3s：MCS 忙时单条查询就能把整个 0.69 s 等待窗吃掉，`deadline`
+          形同虚设（查询返回时早已超时）⇒ 慢记录被误判成"触发没接受"。
+          现在单条查询最多 1 s，循环还能在窗口内再问一次；窗口本身由
+          调用方通过 `extra` 放宽（扫描用 `SCAN_WAIT_EXTRA_S`，默认 2.0）。
         """
         deadline = time.time() + n_want * (self.rec_window + poll) + extra
         while time.time() < deadline:
             if term0 is not None and self.terminated(term0):
                 return None
-            sc = self.fv('SCAN?')
+            _raw = self.qy('SCAN?', timeout=10)      # T1s：忙时不要把等待窗吃光
+            try:
+                sc = float(str(_raw).strip())
+            except (TypeError, ValueError):
+                sc = None
             if sc is not None and sc >= n_want:
                 return int(sc)
             time.sleep(poll)
         return None
+
+    def _wait_mcs_idle(self, timeout=1.0, poll=0.03):
+        """等 SR430 的 MCS 真正空闲（`MCSS?` bit0=0）。返回 (ok, 最后读数)。
+
+        ★ 2026-11-02（rc78）：现场汞氩灯 200–500 nm 扫描出现
+          268 次 `SCAN? 未增长`、258 次重试、14 个点半计数（总计数约为
+          相邻点一半）。超时诊断是 `MCSS?=1/17` + `ERRS?=64`（Rate Error
+          = 触发过快）。根因：**`SCAN?` 只说明记录已经开始/计到条数，
+          不等于 SR430 已经收尾**。此时 PAUS/读取会拿到半条记录；紧接着的
+          下一次 SSCN/触发又撞上还在忙的 MCS，于是触发被拒。
+          热路径在「PAUS/读数前」和「下一次上膛前」都先等这个位归零。
+        ⚠ `MCSS?` 可能是位掩码（现场见过 17），只判 bit0，不要判 `==0`
+          之外的整值语义。
+        """
+        deadline = time.time() + max(0.0, float(timeout))
+        last = None
+        while True:
+            try:
+                v = self.qy('MCSS?', timeout=10)   # T1s：忙时快速返回，别阻塞等待窗
+            except Exception:                       # noqa: BLE001
+                v = None
+            try:
+                last = int(round(float(str(v).strip())))
+            except (TypeError, ValueError):
+                last = None
+            if last is not None and (last & 1) == 0:
+                return True, last
+            if time.time() >= deadline:
+                return False, last
+            time.sleep(poll)
+
+    def _report_trigger_limit(self, bwth, nrec, trig_hz, what):
+        """报告本次 BWTH 下的触发上限；模式 A 有登记频率时判断是否超限。
+
+        SR430 的 Tbusy 只与 bin 数/bin 宽有关，与 RSCN 无关：
+        每条记录采完后还要 250 ns/bin 的累加时间，期间到达的触发被静默丢弃。
+        所以在模式 A 下，外部触发频率必须 < 1/Tbusy；否则"设了 nrec 条"也
+        只会采到更少的条数，且仪器不报错。
+        """
+        tbusy = tbusy_s(bwth)
+        if tbusy is None:
+            return
+        fmax = 1.0 / tbusy
+        _tg = getattr(self, 'trig_mode', sp_optics.TRIG_DEFAULT)
+        base = (u'%s：BWTH=%d → 单条记录忙时 %.4g s（%d×Tbin + 累加 + 150 µs），'
+                u'外部触发上限 %.3g Hz'
+                % (what, int(bwth), tbusy, NBINS, fmax))
+        if _tg != 'A':
+            emit({'t': 'log', 'msg': base + u'；模式 B 每点只发一条触发，不受外部频率限制'})
+            return
+        if trig_hz and trig_hz > 0:
+            if trig_hz > fmax:
+                _eff = fmax
+                emit({'t': 'issue',
+                      'msg': base + (u'；登记的 %.6g Hz 超过上限 → 超出的触发会被'
+                                     u'静默丢弃，实际累加条数会少于 nrec。'
+                                     u'按上限估算每点 %d 条至少 %.2f s。'
+                                     u'请降低触发频率或增大 BWTH。')
+                      % (trig_hz, int(nrec), nrec / _eff)})
+            else:
+                emit({'t': 'log',
+                      'msg': base + (u'；登记 %.6g Hz → 每点 %d 条约 %.2f s')
+                      % (trig_hz, int(nrec), nrec / trig_hz)})
+        else:
+            emit({'t': 'log',
+                  'msg': base + u'；模式 A 未登记触发频率（trig_hz=0），'
+                                 u'无法判断是否超限，请确认外部频率低于此值'})
+
+    def _note_rate_error(self, raw, where=u'采集'):
+        """ERRS? 里出现 bit6（Rate Error）→ 计数并**每任务只报一次**。"""
+        bits, _unexp = decode_errs(raw)
+        if u'Rate Error(触发过快)' not in bits:
+            return False
+        self._rate_err_pts = getattr(self, '_rate_err_pts', 0) + 1
+        if not getattr(self, '_rate_err_warned', False):
+            self._rate_err_warned = True
+            _fmax = max_trigger_hz(getattr(self, 'bwth', DEFAULT_BWTH))
+            emit({'t': 'issue',
+                  'msg': (u'%s：SR430 ERRS? bit6 = Rate Error（触发过快）'
+                          u'→ 上一条记录未收尾时又来了触发，部分触发被丢弃。'
+                          u'BWTH=%s 下外部触发上限约 %.3g Hz；本任务数据按'
+                          u'已接受触发累加，但有效触发率低于设定。'
+                          % (where, getattr(self, 'bwth', '?'),
+                             _fmax if _fmax else float('nan')))})
+        return True
+
+    def _note_saturation(self, reason, where=u'单次读数'):
+        """单次读数/监测的饱和告警；同一进程内 60 s 最多报一次，避免刷屏。"""
+        now = time.time()
+        if now - getattr(self, '_sat_warn_t', 0.0) < 60.0:
+            return
+        self._sat_warn_t = now
+        emit({'t': 'issue',
+              'msg': u'%s：%s → 该读数不可信；请降低高压、减小 BWTH 或增大衰减'
+                     % (where, reason)})
 
     def _sync_window(self):
         """把 `bwth / t_bin / rec_window` 同步到**仪器当前实际档位**。
@@ -1917,11 +2072,24 @@ class Worker:
         # ★ 2026-10-20：采集时序按**触发方式**分支（原来只有模式 B 一条路，
         #   登记成 A 也照走自触发 —— 数据头写"触发=A"而数据是 B 时序采的）。
         _tg = getattr(self, 'trig_mode', sp_optics.TRIG_DEFAULT) or sp_optics.TRIG_DEFAULT
+        _er = None
         with self.io_lock:
             if not self.gpib_ok:
                 return None
             # ★ 等待判据与 cps 分母，必须先跟仪器当前实际档位对齐（见 _sync_window）
             self._sync_window()
+            # ★ 2026-11-02：上膛前先确认 MCS 空闲（上一点可能还没收尾）。
+            #   忙时 CLRS 不生效；先 PAUS 再等一次，仍忙则记一行、继续让本点失败重试。
+            _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
+            if not _ok_idle:
+                self.wr('PAUS')
+                time.sleep(0.10)
+                _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
+                if not _ok_idle:
+                    emit({'t': 'log',
+                          'msg': u'  [时序] 上膛前 MCS 仍忙（MCSS?=%s）→ '
+                                 u'若本点失败会按重试规则再试' % _mc0})
+            self.wr('*CLS')          # 清状态寄存器：本次 ERRS? 只反映本点
             self.wr('CLRS')
             time.sleep(0.15)
             self.wr('SSCN')
@@ -1940,6 +2108,16 @@ class Worker:
                     #   改为轮询 SCAN? —— 采满即走，少等约 0.5 s 且能发现"没采上"。
                     #   返回值记下来：诊断路径要用它区分"没上膛"与"等得不够"。
                     self.last_wait = self._wait_records(1, extra=0.30 + extra_wait)
+                # ★ 2026-11-02：SCAN? 增长 ≠ 记录已收尾。等 MCSS? bit0=0
+                #   再 PAUS/读取；否则会读到半条记录（现场 14 个点半计数）。
+                if self.last_wait:
+                    _ok_idle, _mc = self._wait_mcs_idle(
+                        timeout=self.rec_window + 0.5)
+                    if not _ok_idle:
+                        emit({'t': 'issue',
+                              'msg': u'MCS 未收尾（MCSS?=%s）→ 本次读数作废，'
+                                     u'交由重试' % _mc})
+                        self.last_wait = None
             finally:
                 # ★ AUX1 静止值 = 0 V（用户 2026-09-23 确认）
                 #   采集波形：+5 V（开门）→ −5 V（关门）→ 回到 0 V（静止）
@@ -1947,16 +2125,21 @@ class Worker:
                 #   与「标准配置 / 退出」写入的 0 不一致，触发同步会错电平。
                 self.wr('PAUS')
                 time.sleep(0.10)                 # SR430 停累加要落实
+                self._wait_mcs_idle(timeout=0.5)  # 停完再读：确保不是半条记录
                 self.wr('AUX1 %g' % AUX1_REST)
                 time.sleep(SCAN_TAIL_S)          # ★ 2026-10-20：0.10 → 0.02
             vals = self._read_bins()
+            _er = self.qy('ERRS?', timeout=10)
+        if _er is not None:
+            self._note_rate_error(_er, u'单次读数')
         if not vals or len(vals) != NBINS:
             return None
         # ★ 模式 A：等待超时 = 外部触发根本没来 ⇒ **必须判失败**。
         #   否则 _read_bins 会返回 1024 个 0，cps=0 —— 看起来像"测到了 0"，
         #   实际是"一次都没采"。这是最难发现的假数据：它长得完全正常。
-        if _tg == 'A' and not self.last_wait:
-            if a_timeout_issue:
+        # ★ 2026-11-02：模式 B 同样处理 —— 没等到记录/收尾失败都不能当成 0 cps。
+        if not self.last_wait:
+            if _tg == 'A' and a_timeout_issue:
                 emit({'t': 'issue',
                       'msg': u'模式 A（外部 TTL）：%.1f s 内没等到触发边沿 → 本点判失败。'
                              u'请检查外部触发线是否接好、TRSL/TRLV 设置是否正确；'
@@ -1969,6 +2152,9 @@ class Worker:
         self.last_bins = vals
         self.last_peak_bin = max(vals)
         self.last_peak_idx = vals.index(self.last_peak_bin) + 1   # bin 号从 1 起数
+        _sr = sat_reason(self.last_peak_bin, tot / self.rec_window, n_got=1)
+        if _sr:
+            self._note_saturation(_sr, u'单次读数')
         return tot / self.rec_window, tot
 
     # ---------- 动作 ----------
@@ -2277,18 +2463,32 @@ class Worker:
             gr = ctypes.c_int(0); self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
             wl = ctypes.c_float(0); self.cif.ShamrockGetWavelength(0, ctypes.byref(wl))
             fl = ctypes.c_int(0); self.cif.ShamrockGetFilter(0, ctypes.byref(fl))
-            fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
+            fp = ctypes.c_int(-1)
+            rc_fp = self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
             sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
             emit({'t': 'field', 'name': '光栅', 'value': str(gr.value), 'ok': True})
             emit({'t': 'field', 'name': '波长', 'value': '%.1f nm' % wl.value, 'ok': True})
             emit({'t': 'field', 'name': '滤光片', 'value': '第 %d 位' % fl.value, 'ok': True})
-            emit({'t': 'field', 'name': '出口摆镜',
-                  'value': '位置 %d %s' % (fp.value, '(→PMT ✅)' if fp.value == 1 else '(❌ 到不了 PMT)'),
-                  'ok': fp.value == 1})
+            # ★ 2026-11-02：读失败不能当"位置 0"报 —— 那会把"读不到"说成
+            #   "摆镜在直通位"，两种问题的处置完全不同。
+            if rc_fp == SHAMROCK_OK:
+                self._note_flipper_state(fp.value)   # 实测值 → 刷新连接快照
+                emit({'t': 'field', 'name': '出口摆镜',
+                      'value': '位置 %d %s'
+                               % (fp.value, '(→PMT ✅)' if fp.value == 1
+                                  else '(❌ 到不了 PMT)'),
+                      'ok': fp.value == STD_FLIPPER})
+                if fp.value != STD_FLIPPER:
+                    issues.append('出口摆镜位置错误（=%d，应为 1）→ 光到不了 PMT'
+                                  % fp.value)
+            else:
+                emit({'t': 'field', 'name': '出口摆镜',
+                      'value': '读取失败（rc=%s）' % self._rc_text(rc_fp),
+                      'ok': None})
+                issues.append('出口摆镜位置读取失败（rc=%s）→ 无法确认光路'
+                              % self._rc_text(rc_fp))
             emit({'t': 'field', 'name': '入缝', 'value': '%.1f µm' % sw.value,
                   'ok': abs(sw.value - STD_SLIT) < 0.5})
-            if fp.value != STD_FLIPPER:
-                issues.append('出口摆镜位置错误（=%d，应为 1）→ 光到不了 PMT' % fp.value)
             if abs(sw.value - STD_SLIT) > 0.5:
                 issues.append('入缝 %.1f µm（工作态 %.1f µm）' % (sw.value, STD_SLIT))
             # ★ rc52：连接时探测到的设备指纹/部件在位 —— 进测试报告
@@ -2390,10 +2590,15 @@ class Worker:
                 self.set('ShamrockSetFlipperMirror', 0, 2, STD_FLIPPER)
                 time.sleep(0.6)
                 sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
-                fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
-                emit({'t': 'log', 'msg': '狭缝 → %.1f µm，摆镜 → 位置 %d'
-                      % (sw.value, fp.value)})
-                if fp.value != STD_FLIPPER or abs(sw.value - STD_SLIT) > 0.5:
+                fp = ctypes.c_int(-1)
+                rc_fp = self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
+                if rc_fp == SHAMROCK_OK:
+                    self._note_flipper_state(fp.value)
+                emit({'t': 'log', 'msg': '狭缝 → %.1f µm，摆镜 → %s'
+                      % (sw.value, ('位置 %d' % fp.value) if rc_fp == SHAMROCK_OK
+                         else '读取失败（rc=%s）' % self._rc_text(rc_fp))})
+                if (rc_fp != SHAMROCK_OK or fp.value != STD_FLIPPER
+                        or abs(sw.value - STD_SLIT) > 0.5):
                     emit({'t': 'issue', 'msg': '单色仪校验未通过，重插 USB 后重试'})
                 else:
                     emit({'t': 'log', 'msg': '单色仪标准配置 ✅（波长/光栅未改动）'})
@@ -2419,14 +2624,20 @@ class Worker:
             gr = ctypes.c_int(0); self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
             wl = ctypes.c_float(0); self.cif.ShamrockGetWavelength(0, ctypes.byref(wl))
             fl = ctypes.c_int(0); self.cif.ShamrockGetFilter(0, ctypes.byref(fl))
-            fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
+            fp = ctypes.c_int(-1)
+            rc_fp = self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
             sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
+            if rc_fp == SHAMROCK_OK:
+                self._note_flipper_state(fp.value)
             emit({'t': 'mono', 'grating': gr.value, 'wl': wl.value, 'filter': fl.value,
-                  'flipper': fp.value, 'slit': sw.value})
+                  'flipper': (fp.value if rc_fp == SHAMROCK_OK else None),
+                  'slit': sw.value})
             emit({'t': 'log', 'msg': '单色仪状态：光栅 %d（%s）｜ %.1f nm ｜ 滤光片第 %d 位 ｜ '
-                                     '入缝 %.1f µm ｜ 出口摆镜 %d'
+                                     '入缝 %.1f µm ｜ 出口摆镜 %s'
                   % (gr.value, GRATING_LABEL.get(gr.value, '空位/未知'), wl.value,
-                     fl.value, sw.value, fp.value)})
+                     fl.value, sw.value,
+                     ('%d' % fp.value) if rc_fp == SHAMROCK_OK
+                     else '读取失败（rc=%s）' % self._rc_text(rc_fp))})
         except Exception as e:                       # noqa: BLE001
             emit({'t': 'issue', 'msg': '读单色仪状态失败：%r' % e})
 
@@ -3016,7 +3227,10 @@ class Worker:
                     #   不再把整条阈值曲线打出一个空洞。
                     got = self._read_point_resilient(
                         v, nrec, term0, retry=_retry, retry_gap=_retry_gap,
-                        where=u'DCLV %.4f V' % v)
+                        where=u'DCLV %.4f V' % v,
+                        # ★ 2026-11-03：阈值扫描**不判空缓冲** —— 曲线低端读到 0 计数
+                        #   正是想看的物理结果，不能当采集失败重试/剔除。
+                        exp_counts=0.0)
                     if got[0] is None:
                         # ★ rc69：终止优先，不把当前点算成"读数失败"
                         if self.terminated(term0):
@@ -3472,7 +3686,7 @@ class Worker:
         self.send_status()
 
     def do_optics(self, params):
-        """光学条件下发：`optics:wl=500,slit=10,grating=1,filter=1`。
+        """光学条件下发：`optics:wl=500,slit=10,grating=1,filter=1,flipper=1`。
 
         ★★ 2026-10-14（fun）：下发前逐项校验，任何一项非法都**整体拒绝**。
           改之前的两个坑：
@@ -3482,15 +3696,28 @@ class Worker:
              "滤光片 → 99 位" ⇒ 界面显示成功、仪器没动、数据头记下假位号。
           合法范围与界面**同源**（sp_optics.Shamrock 光学件合法取值表）；
           全部通过才动仪器 —— 不做"一半生效一半没生效"的半吊子状态。
+
+        ★ 2026-11-02：补 `flipper`（出口摆镜，SDK 索引 2）。此前命令说明里
+          写了 flipper= 但实现只认四项，脚本发来会被**静默丢掉**；而界面
+          也没有入口，摆镜只能靠 setup:mono 或停 daemon 跑 flipper_home.py。
         """
         if not self.sham_ok:
             emit({'t': 'issue', 'msg': '单色仪未连接'})
             return
         vals, errs = {}, []
+        # ★ 2026-11-02：拼错的键（fliper / wave）不能再被静默忽略 ——
+        #   `flipper=` 就是这么被吞了很久：命令说"成功"，仪器没动。
+        _known = ('wl', 'slit', 'grating', 'filter', 'flipper')
+        _unknown = [k for k in params if k not in _known]
+        if _unknown:
+            emit({'t': 'issue', 'msg': '光学参数被拒 —— 未知参数：%s（合法：%s）'
+                  % ('/'.join(_unknown), '/'.join(_known))})
+            return
         for key, fn in (('wl', sp_optics.wl_validate),
                         ('slit', sp_optics.slit_validate),
                         ('grating', sp_optics.grating_validate),
-                        ('filter', sp_optics.filter_validate)):
+                        ('filter', sp_optics.filter_validate),
+                        ('flipper', sp_optics.flipper_validate)):
             if key not in params:
                 continue
             ok, v, why = fn(params[key])
@@ -3502,11 +3729,8 @@ class Worker:
             for e in errs:
                 emit({'t': 'issue', 'msg': '光学参数被拒 —— %s' % e})
             emit({'t': 'log',
-                  'msg': '本次 optics 未下发任何参数。合法范围：波长 %g~%g nm｜'
-                         '入缝 %g~%g µm｜光栅 1/2（第 3 位空置）｜滤光片 1~%d 位'
-                         % (sp_optics.WL_MIN, sp_optics.WL_MAX,
-                            sp_optics.SLIT_UM_MIN, sp_optics.SLIT_UM_MAX,
-                            sp_optics.FILTER_MAX)})
+                  'msg': '本次 optics 未下发任何参数。合法范围：%s'
+                         % sp_optics.describe_optics()})
             return
         if 'wl' in vals:
             rc, _dl = self._set_wl(vals['wl'])
@@ -3529,7 +3753,57 @@ class Worker:
             time.sleep(0.3)
             emit({'t': 'log', 'msg': '滤光片 → 第 %d 位%s'
                                      % (vals['filter'], self._sham_ok_note(rc))})
+        if 'flipper' in vals:
+            _want = int(vals['flipper'])
+            _cur = ctypes.c_int(-1)
+            self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(_cur))
+            if _cur.value == _want:
+                emit({'t': 'log', 'msg': '出口摆镜已是位置 %d（%s）→ 未动作'
+                      % (_want, '侧出 → PMT' if _want == 1 else '直通/归位')})
+                self._note_flipper_state(_want)
+            else:
+                rc = self.set('ShamrockSetFlipperMirror', 0, 2, _want)
+                time.sleep(0.8)                    # 摆镜电机走完
+                fp = ctypes.c_int(-1)
+                self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
+                emit({'t': 'log', 'msg': '出口摆镜 → 位置 %d（%s，读回 %d）%s'
+                      % (_want, '侧出 → PMT' if _want == 1 else '直通/归位',
+                         fp.value, self._sham_ok_note(rc))})
+                self._note_flipper_state(fp.value)
+                if rc != SHAMROCK_OK or fp.value != _want:
+                    emit({'t': 'issue', 'msg': '出口摆镜未到位（目标 %d，读回 %d）→ '
+                                               '检查摆镜机械/供电后再试'
+                          % (_want, fp.value)})
         log_to_file('光学参数调整 %s' % params)
+
+    def _note_flipper_state(self, port):
+        """把出口摆镜的**实测位置**同步进连接时的能力快照（mono_caps）。
+
+        ★ 为什么需要：caps['flippers']['2']['port'] 是动态状态，而 caps 是
+          连接时的一次快照。改过摆镜后不更新，测试报告/连接页摘要会拿旧
+          port 判断 —— 典型表现：刚从 0 设回 1，自检里的"出口摆镜在位"
+          还说"port=0（应为 1 侧出）"，同一页两个读数互相打架。
+        ★ issues 是 caps 的派生结论，必须跟着 port 一起改（否则摘要一直
+          黄字报"不在侧出"）。
+        """
+        caps = getattr(self, 'mono_caps', None)
+        if not isinstance(caps, dict):
+            return
+        try:
+            _p = int(port)
+            _it = (caps.get('flippers') or {}).get('2')
+            if isinstance(_it, dict):
+                _it['port'] = _p
+            _iss = caps.get('issues')
+            if isinstance(_iss, list):
+                _iss[:] = [x for x in _iss
+                           if not str(x).startswith(u'出口摆镜不在侧出')]
+                if _p != STD_FLIPPER:
+                    _iss.append(u'出口摆镜不在侧出（port=%s）' % _p)
+                caps['ok'] = not _iss
+            emit({'t': 'mono_caps', 'caps': caps})
+        except (TypeError, ValueError):
+            pass
 
     # ---------- 暗本底基线 ----------
     def load_baseline(self, kind='fixed'):
@@ -3999,6 +4273,9 @@ class Worker:
         self.task_name = '暗本底扫描基线'   # task_running 由 @long_task 管（见装饰器注释）
         rows, t0 = [], time.time()
         aborted = terminated = False
+        _empty_stop = False    # ★ 2026-11-03：连续空读数 → 停，且这份基线不写
+        _zero_run = 0          #   连续整点空（tot==0）的计数
+        _fail_run = 0          #   连续"没采到"的点数（熔断用，与波长扫描同口径）
         try:
             for i, w in enumerate(wls):
                 # ★ 终止优先于中止（终止连当前点都不留）
@@ -4038,8 +4315,21 @@ class Worker:
                               'msg': '收到「终止」请求 → %.1f nm 当前点作废不落盘'
                                      '（已采 %d 点保留）' % (w, len(rows))})
                         break
-                    emit({'t': 'log', 'msg': '  %.1f nm 读数失败，跳过' % w})
+                    _fail_run += 1
+                    emit({'t': 'log', 'msg': '  %.1f nm 读数失败，跳过（连续第 %d 次）'
+                                             % (w, _fail_run)})
+                    # ★ 2026-11-03：与波长扫描同口径加熔断。暗底是逐点采样，
+                    #   没这条的话，一次持续故障（窄窗/没上膛/掉线）会把几百点
+                    #   全跳过去，跑完十几分钟才说一句"有效点太少"。
+                    if _fail_run >= self.TSCAN_MAX_FAIL:
+                        _empty_stop = True
+                        emit({'t': 'issue',
+                              'msg': '★ 暗本底连续 %d 点没采到计数 → 停止。'
+                                     '常见原因：采集窗太窄 / 触发没被接受 / '
+                                     'SR430 或高压状态不对' % _fail_run})
+                        break
                     continue
+                _fail_run = 0
                 counts, n_got, _sat_d, _rt_d, _st_d = got
                 if _sat_d:
                     emit({'t': 'issue', 'msg': '★ %.1f nm 暗底点饱和：%s → 该点跳过'
@@ -4048,6 +4338,24 @@ class Worker:
                 tot = sum(counts)
                 span = n_got * self.rec_window
                 cps = tot / span if span > 0 else 0.0
+                # ★ 2026-11-03：连续 3 点整点空 → 停，并且这份基线不落盘。
+                #   暗底是在 HV 保持不动的前提下测的，"一个计数都没有"连着出现
+                #   三次不是物理，是没采到（上膛/触发/窗口问题）。零基线一旦被写成
+                #   正式件，之后所有 bg_sub 扣减都静默偏高 —— 比不出基线更糟。
+                #   ⚠ 单点 0 仍照原样收（阈值很负 / HV=0 时确实可以是 0）。
+                if tot == 0:
+                    _zero_run += 1
+                    if _zero_run >= 3:
+                        _empty_stop = True
+                        emit({'t': 'issue',
+                              'msg': '★ 暗本底连续 %d 点整点空（BWTH=%d，窗 %.4f s）'
+                                     '→ 停止。多半是采集没采到（触发/上膛），'
+                                     '或高压、阈值状态与"遮光测暗底"的预期不符'
+                                     % (_zero_run, self.bwth, self.rec_window)})
+                        break
+                else:
+                    _zero_run = 0
+
                 # ★ 终止落点 = "已采完、还没进 rows"这一刻 —— 与波长扫描同一口径。
                 if self.terminated(term0):
                     terminated = True
@@ -4089,6 +4397,22 @@ class Worker:
                   'min': None, 'max': None, 'outliers': [], 'tag': tag, 'arch': '',
                   'file': None, 'aborted': False, 'terminated': True})
             log_to_file('暗本底扫描基线被终止：%d 点作废，未落盘' % len(rows))
+            return
+
+        # ★ 2026-11-03：连续空读数的停法与「终止」同款 —— 一个字节都不写。
+        if _empty_stop:
+            emit({'t': 'log', 'msg': '═' * 58})
+            emit({'t': 'baseline_scan', 'n': len(rows), 'mean': None,
+                  'ts': time.strftime('%Y-%m-%d %H:%M:%S'),
+                  'wl_min': (rows[0][0] if rows else None),
+                  'wl_max': (rows[-1][0] if rows else None),
+                  'flat': None, 'ratio': None, 'seg_ratio': None, 'median': None,
+                  'min': None, 'max': None, 'outliers': [], 'tag': tag, 'arch': '',
+                  'file': None, 'aborted': False, 'terminated': False,
+                  'empty_stop': True,
+                  # 界面按这些量组织告警文案（口径只在后端算，见 _ev_baseline_scan）
+                  'bwth': self.bwth, 'rec_window': self.rec_window})
+            log_to_file('暗本底扫描因连续空读数停止：%d 点未落盘' % len(rows))
             return
 
         if len(rows) < 3:
@@ -4553,6 +4877,15 @@ class Worker:
             #   数据头里必须标出"人工登记"，否则三个月后没人分得清是登记的还是读来的。
             parts.append('触发=%s(人工登记) 增压=%s(人工登记)' % (_tm, _hm))
             parts.append('时间轴=%s' % sp_optics.TRIG_TIME_AXIS_TEXT.get(_tm, u'未知'))
+            if _tm == 'A':
+                try:
+                    _thz = float(getattr(self, '_task_trig_hz', 0.0) or 0.0)
+                except (TypeError, ValueError):
+                    _thz = 0.0
+                if _thz > 0:
+                    parts.append('触发频率=%.6gHz(人工登记)' % _thz)
+                else:
+                    parts.append('触发频率=未登记')
             if _hm == 'local':
                 if _hv_src == 'local_registered':
                     parts.append('高压=Local手动增压；上列HV为操作者登记的本次实际值(非程序读取)')
@@ -5103,11 +5436,7 @@ class Worker:
             _rc, _dl = self._set_wl(lines[0])
             if _rc == SHAMROCK_OK:
                 time.sleep(self._settle_wait({'settle': 0}))
-            probe = self.read_once()
-            cps_probe = probe[0] if probe else 0.0
-            want_bwth = pick_bwth(cps_probe) if cps_probe > 0 else DEFAULT_BWTH
-            emit({'t': 'log', 'msg': '自动选档：%.1f nm 处实测 %.0f cps → BWTH=%d'
-                                     % (lines[0], cps_probe, want_bwth)})
+            want_bwth, _ = self._probe_bwth(u'汞灯快检', seq0=seq0, term0=term0)
         want_bwth = max(0, min(19, want_bwth))
         got_bwth = self.set_bwth(want_bwth)
         if got_bwth != want_bwth:
@@ -5692,6 +6021,10 @@ class Worker:
         'bwth': DEFAULT_BWTH,  # ★ 采集窗口档位（0~19）。14 = 按 50000 cps 预算；
                                #   光更强可减小（更快），有弱信号段可加大（更稳）。
                                #   传 -1 表示"按实测光强自动选"（见 pick_bwth）。
+        # ★ 2026-11-03：模式 A 外部触发的登记频率（Hz）。0 = 未登记。
+        #   只用于**判断是否超过 SR430 的 Tbusy 上限**和估算每点耗时；
+        #   超限不会改数据，但超出的触发会被仪器静默丢弃。
+        'trig_hz': 0.0,
         'grating': 0,         # 0 = 用当前光栅不动；1/2 = 切到该光栅（切换耗时 56~62 s）
         # ★ 2026-10-10（fun 要求）：扫描过程中**按波长自动换光栅**（预设置选项）。
         #   0 = 不换（沿用上面 grating 的语义）；
@@ -5843,6 +6176,23 @@ class Worker:
             emit({'t': 'issue', 'msg': '扫描被拒绝：nrec=%d 超过上限 %d'
                                        '（单点耗时与 nrec 成正比）' % (nrec, MAX_NREC)})
             return
+        # ★ 2026-11-03：模式 A 外部触发频率（人工登记，Hz）。0 = 未登记；
+        #   只用于 Tbusy 上限判断和每点耗时估算，不改变采集时序。
+        try:
+            trig_hz = float(str(c.get('trig_hz') or '0').strip() or 0)
+        except (TypeError, ValueError):
+            trig_hz = 0.0
+        if not math.isfinite(trig_hz) or trig_hz < 0 or trig_hz > 1e6:
+            emit({'t': 'issue', 'msg': '触发频率 trig_hz=%r 不合法（应为 0 或 0~1e6 Hz）'
+                                       ' → 本次按未登记处理' % (c.get('trig_hz'),)})
+            trig_hz = 0.0
+        if trig_hz <= 0:
+            # 未在命令里给 → 用「工作模式」页登记的值（两边同源，避免各填一份）
+            try:
+                trig_hz = sp_optics.get_trig_hz()
+            except Exception:                    # noqa: BLE001
+                trig_hz = 0.0
+        self._task_trig_hz = trig_hz
         # ★ 2026-10-22 P2：备注段双端校验的后端一半。GUI 启动前已校验过
         #   （非法不发命令）；这里再校一次是防线不是副本 —— 脚本/其它客户端
         #   直连时同样不能把 `../x` 之流拼进文件名。不 ok ⇒ 拒绝使用该段
@@ -5954,10 +6304,18 @@ class Worker:
         #   硬拦会把这些 legitimate 的用途一并堵死。
         #   但要**如实告知后果**——否则用户会以为测到了想要的东西。
         #   （唯一保留硬检查的是 do_wlcal 波长标定：标定需要真实信号做基准。）
-        fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
+        fp = ctypes.c_int(-1)
+        rc_fp = self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
         sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
         hv = self._aux2_hv()
 
+        # ★ 2026-11-02：读失败 ≠ 摆镜在 0。读不到就没法确认光路，按拒绝处理
+        #   （原来的 c_int(0) 会把"读取失败"说成"在直通位"）。
+        if rc_fp != SHAMROCK_OK:
+            emit({'t': 'issue', 'msg': '出口摆镜位置读取失败（rc=%s）→ 无法确认光路，'
+                                       '扫描已拒绝。检查 USB / 重连单色仪后再试。'
+                  % self._rc_text(rc_fp)})
+            return
         if fp.value != 1:
             if bool(int(c.get('flipper0') or 0)):
                 emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（非 1 侧出）—— 已按 '
@@ -5965,9 +6323,11 @@ class Worker:
                                            '不能当信号强度用。' % fp.value})
             else:
                 emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（应为 1 侧出 → PMT）→ 扫描已拒绝。'
-                                           '先停 daemon，再跑 `py32\\python.exe py32\\flipper_home.py '
-                                           '--port 1 --slit 10` 归位；确要测无光/直通配置请显式'
-                                           '传 flipper0=1。' % fp.value})
+                                           '请在「仪器模块 → 单色仪与光路」把「出口摆镜」设为 1 '
+                                           '后点「应用光学参数」；或停 daemon 后跑 '
+                                           '`py32\\python.exe py32\\flipper_home.py '
+                                           '--port 1 --slit 10` 归位；确要测无光/直通配置，'
+                                           '请用控制台/脚本显式传 flipper0=1。' % fp.value})
                 return
         self._dclv_guard(u'扫描')
         self._exit_slit_guard(u'扫描')
@@ -5994,8 +6354,8 @@ class Worker:
         # ⚠️ 手册规定 BWTH 只能在 CLEAR 态修改 ⇒ **一次扫描内必须固定**，
         #    所以选档要照顾整段扫描中最弱的那部分信号，不能按最强段选。
         want_bwth = int(c['bwth'])
+        _probe_cps = None     # 固定档位时不探针 → 期望计数缺省，按历史地板判空缓冲
         if want_bwth < 0:
-            # 自动档：先空采一次拿光强量级，再按 pick_bwth 选（对光路变化更鲁棒）
             # ★ 2026-10-07：探针读数也是耗时点，先看有没有收到中止
             # ★ 2026-10-08：终止也判（口径与上一处一致）
             if self.stop_requested(seq0, term0):
@@ -6022,16 +6382,8 @@ class Worker:
                 emit({'t': 'log', 'msg': '自动选档探针：设波长失败(rc=%s)，'
                                          '仍在当前位置探针 → 窗口选择可能偏保守'
                                          % (self._rc_text(_rc),)})
-            probe = self.read_once()
-            cps_probe = probe[0] if probe else 0.0
-            if cps_probe > 0:
-                want_bwth = pick_bwth(cps_probe)
-                emit({'t': 'log', 'msg': '自动选档：实测 %.0f cps → BWTH=%d'
-                                         % (cps_probe, want_bwth)})
-            else:
-                want_bwth = DEFAULT_BWTH
-                emit({'t': 'log', 'msg': '自动选档失败（光强读数 0）→ 退回默认 BWTH=%d'
-                                         % want_bwth})
+            want_bwth, _probe_cps = self._probe_bwth(u'波长扫描',
+                                                     seq0=seq0, term0=term0)
         want_bwth = max(0, min(19, want_bwth))
         got_bwth = self.set_bwth(want_bwth)
         if got_bwth != want_bwth:
@@ -6046,6 +6398,10 @@ class Worker:
                     % (want_bwth, self.t_bin, self.rec_window, SCAN_READ_MODE,
                        int(50000 * self.rec_window),
                        100.0 / max(int(50000 * self.rec_window), 1) ** 0.5)})
+        self._report_trigger_limit(want_bwth, nrec, trig_hz, u'波长扫描')
+        # ★ 2026-11-03：本点的期望计数 = 探针光强 × **本次窗口**（探针是在旧档上读的，
+        #   所以必须等窗口定下来再乘）。给 _read_point_resilient 判空缓冲用。
+        _exp_cnt = (_probe_cps * self.rec_window) if _probe_cps else None
 
         # （波长序列与光栅分段已在上面算好 —— ★ 2026-10-10 上移，见上方注释）
 
@@ -6487,7 +6843,8 @@ class Worker:
                     t_b = time.time()
 
                     _res = self._read_point_resilient(w, nrec, term0,
-                                                      retry=_retry_n, retry_gap=_retry_gap)
+                                                      retry=_retry_n, retry_gap=_retry_gap,
+                                                      exp_counts=_exp_cnt)
                     t_c = time.time()
                     if _res[0] is None:
                         # ★ rc69：终止不是"读数失败"。长 nrec 单点内按终止时，
@@ -6783,6 +7140,9 @@ class Worker:
         'retry_gap': SCAN_READ_RETRY_GAP_S,
         'flipper0': 0,     # rc74：摆镜≠1 时拒绝；显式 1 = 只告警放行（无光/直通实验）
         'bwth': DEFAULT_BWTH,
+        # ★ 2026-11-03：模式 A 外部触发登记频率（Hz）。0 = 未登记；只用于
+        #   Tbusy 上限判断与每点耗时估算，不改变采集时序。
+        'trig_hz': 0.0,
         'grating': 0,      # 0 = 不动；1/2 = 先切光栅（耗时 56~62 s）
         'settle': 0.0,     # settle：0=按位移量自动（2026-10-20）；>0=强制（wl=cur 时不消耗）
         'bg_sub': 'none',     # 同 do_scan：'none'/'fixed'/'scan'
@@ -6880,6 +7240,21 @@ class Worker:
                                        % (nrec, MAX_NREC)})
             return
         try:
+            trig_hz = float(str(c.get('trig_hz') or '0').strip() or 0)
+        except (TypeError, ValueError):
+            trig_hz = 0.0
+        if not math.isfinite(trig_hz) or trig_hz < 0 or trig_hz > 1e6:
+            emit({'t': 'issue', 'msg': '触发频率 trig_hz=%r 不合法（应为 0 或 0~1e6 Hz）'
+                                       ' → 本次按未登记处理' % (c.get('trig_hz'),)})
+            trig_hz = 0.0
+        if trig_hz <= 0:
+            # 未在命令里给 → 用「工作模式」页登记的值（两边同源，避免各填一份）
+            try:
+                trig_hz = sp_optics.get_trig_hz()
+            except Exception:                    # noqa: BLE001
+                trig_hz = 0.0
+        self._task_trig_hz = trig_hz
+        try:
             interval = float(c['interval'])
         except (TypeError, ValueError):
             interval = 0.0
@@ -6935,8 +7310,14 @@ class Worker:
                     return
 
         # ---- 前置条件：与 do_scan 同口径，全部提醒不拦（fun 2026-10-07）----
-        fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
+        fp = ctypes.c_int(-1)
+        rc_fp = self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
         hv = self._aux2_hv()
+        if rc_fp != SHAMROCK_OK:
+            emit({'t': 'issue', 'msg': '出口摆镜位置读取失败（rc=%s）→ 无法确认光路，'
+                                       '时间扫描已拒绝。检查 USB / 重连单色仪后再试。'
+                  % self._rc_text(rc_fp)})
+            return
         if fp.value != 1:
             if bool(int(c.get('flipper0') or 0)):
                 emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（非 1 侧出）—— 已按 '
@@ -6944,9 +7325,11 @@ class Worker:
                                            '不能当信号强度用。' % fp.value})
             else:
                 emit({'t': 'issue', 'msg': '★ 出口摆镜在位置 %d（应为 1 侧出 → PMT）→ 时间扫描'
-                                           '已拒绝。先停 daemon，再跑 `py32\\python.exe '
-                                           'py32\\flipper_home.py --port 1 --slit 10` 归位；'
-                                           '确要测无光/直通配置请显式传 flipper0=1。' % fp.value})
+                                           '已拒绝。请在「仪器模块 → 单色仪与光路」把「出口摆镜」'
+                                           '设为 1 后点「应用光学参数」；或停 daemon 后跑 '
+                                           '`py32\\python.exe py32\\flipper_home.py --port 1 '
+                                           '--slit 10` 归位；确要测无光/直通配置，请用控制台/'
+                                           '脚本显式传 flipper0=1。' % fp.value})
                 return
         self._dclv_guard(u'时间扫描')
         self._exit_slit_guard(u'时间扫描')
@@ -6972,6 +7355,7 @@ class Worker:
 
         # ---- 采集窗口档位（BWTH 只能在 CLEAR 态改 ⇒ 一次任务内固定）----
         want_bwth = int(c['bwth'])
+        _probe_cps = None     # 固定档位时不探针 → 期望计数缺省，按历史地板判空缓冲
         if want_bwth < 0:
             # ★ 2026-10-07：探针读数也是耗时点，先看有没有收到中止
             if self.stop_requested(seq0, term0):
@@ -6979,14 +7363,8 @@ class Worker:
                 emit({'t': 'log', 'msg': '收到%s请求 → 扫描未启动'
                                          % ('「终止」' if self.terminated(term0) else '中止')})
                 return
-            probe = self.read_once()
-            cps_probe = probe[0] if probe else 0.0
-            if cps_probe > 0:
-                want_bwth = pick_bwth(cps_probe)
-                emit({'t': 'log', 'msg': '自动选档：实测 %.0f cps → BWTH=%d' % (cps_probe, want_bwth)})
-            else:
-                want_bwth = DEFAULT_BWTH
-                emit({'t': 'log', 'msg': '自动选档失败（光强读数 0）→ 退回默认 BWTH=%d' % want_bwth})
+            want_bwth, _probe_cps = self._probe_bwth(u'时间扫描',
+                                                     seq0=seq0, term0=term0)
         want_bwth = max(0, min(19, want_bwth))
         got_bwth = self.set_bwth(want_bwth)
         if got_bwth != want_bwth:
@@ -6996,6 +7374,9 @@ class Worker:
         self.bwth = want_bwth
         self.t_bin = BIN_WIDTH[want_bwth]
         self.rec_window = NBINS * self.t_bin
+        self._report_trigger_limit(want_bwth, nrec, trig_hz, u'时间扫描')
+        # ★ 2026-11-03：期望计数 = 探针光强 × 本次窗口（判空缓冲用，见 _probe_bwth）
+        _exp_cnt = (_probe_cps * self.rec_window) if _probe_cps else None
 
         # ---- 暗本底（与 do_scan 同口径：基线选择，扫描前不再现场采）----
         #  ★ 2026-10-07（fun 重构）：时间扫描波长不动，所以用**定波长基线**即可
@@ -7121,7 +7502,7 @@ class Worker:
                     got = self._read_point_resilient(
                         wl_act, nrec, term0,
                         retry=c.get('retry'), retry_gap=c.get('retry_gap'),
-                        where=u'第 %d 点' % (idx + 1))
+                        where=u'第 %d 点' % (idx + 1), exp_counts=_exp_cnt)
                     if got[0] is None:
                         # ★ rc69：终止优先，不把当前点算成"读数失败"
                         if self.terminated(term0):
@@ -7293,14 +7674,110 @@ class Worker:
         log_to_file('时间扫描 %.2f nm：%d 点，均值 %.0f cps（CV %.2f%%），漂移 %+.2f%%，用时 %.1f 分钟'
                     % (wl_act, nn, mean, cv, drift_pct, el / 60.0))
 
+    def _probe_bwth(self, where, seq0=None, term0=None):
+        """自动选档探针：连读几条、判稳之后才给档位。返回 (bwth, 判稳后的 cps)。
+
+        ★★ 2026-11-03 的由来：现场 17:25 会话刚连上就赶上冷启瞬态
+          （49.3 M → 21.5 M → 4.19 M → 1.84 M cps，约 10 分钟才落回暗底 1.6 k，
+          比 §2.2 记的 18–21 M / 40 s 回落又大又慢）。旧探针**只读一条**，
+          17:27:25 读到的正是那条还在往下掉的 1.84 M cps，按它选出 BWTH=9；
+          窄窗下读数路径一条记录都没采到，整条扫描 301 点全 0，
+          还被记成"成功 301 点 / 峰位 无"。
+          探针一次读数既可能选中窄窗，本身也可能是削顶/瞬态 —— 两个都堵住。
+
+        判稳口径（《光谱仪调试说明书》§2.2「冷启动与预热」）：
+          5 次读数、剔除削顶、无 >3 倍离群、无单调衰减。任一不过 → **不降窄档**，
+          保持 DEFAULT_BWTH（=封顶档 MAX_AUTO_BWTH=14）并说明原因，
+          别让人以为选档器坏了。取中位数而不是单点，也顺手把"一次读数定档"改了。
+        ⚠ 封顶档 14 下单 bin 撞到 32767 需要约 100 M cps 的**平坦**计数率
+          （32767 ÷ 0.32768 s），日常强线（≤5×10⁵ cps）离它还差三个数量级，
+          所以"瞬态期间不降窄档"不会把正常扫描推进削顶区。
+          真要是持续削顶（所有读数都撞顶），那是"没法测量"，同样不猜档位 ——
+          按封顶档采，削顶点由既有的饱和标记/剔除处理。
+        """
+        vals = []
+        clipped = 0
+        failed = 0
+        _fail_run = 0
+        for _i in range(PROBE_STABILITY_N):
+            if seq0 is not None and self.stop_requested(seq0, term0):
+                break
+            try:
+                r = self.read_once()
+            except Exception as _e:              # noqa: BLE001
+                failed += 1
+                _fail_run += 1
+                emit({'t': 'log', 'msg': u'%s 选档探针第 %d 次读数异常：%r'
+                                         % (where, _i + 1, _e)})
+                # 连不上就别再试：模式 A 每次要白等 EXT_TRIG_WAIT_S（3 s），
+                # 五条探针能拖 16 s 还刷五行同样的告警。
+                if _fail_run >= 2:
+                    break
+                continue
+            if not r:
+                failed += 1
+                _fail_run += 1
+                if _fail_run >= 2:
+                    break
+                continue
+            _fail_run = 0
+            if (getattr(self, 'last_peak_bin', 0) or 0) >= BIN_CEIL:
+                clipped += 1                      # 削顶读数不能用来选窗
+                continue
+            try:
+                vals.append(float(r[0]))
+            except (TypeError, ValueError):
+                failed += 1
+        if not vals:
+            emit({'t': 'issue',
+                  'msg': u'%s 选档探针没拿到可用读数（削顶 %d 次 / 失败 %d 次）'
+                         u'→ 保持默认 BWTH=%d' % (where, clipped, failed, DEFAULT_BWTH)})
+            return DEFAULT_BWTH, None
+        med = statistics.median(vals)
+        if med <= 0:
+            emit({'t': 'log',
+                  'msg': u'%s 自动选档失败（探针中位 0 cps，%d 条读数）'
+                         u'→ 退回默认 BWTH=%d' % (where, len(vals), DEFAULT_BWTH)})
+            return DEFAULT_BWTH, None
+        _h = max(1, len(vals) // 2)
+        _front = sum(vals[:_h]) / _h
+        _back = sum(vals[-_h:]) / max(1, _h)
+        _ratio = _front / _back if _back > 0 else float('inf')
+        _outlier = any(v > 3.0 * med or v < med / 3.0 for v in vals)
+        _why = []
+        if clipped:
+            _why.append(u'探针里 %d 条削顶' % clipped)
+        if _outlier:
+            _why.append(u'读数 >3 倍离群（%.3g ~ %.3g cps，中位 %.3g）'
+                        % (min(vals), max(vals), med))
+        if _ratio > PROBE_DECAY_RATIO:
+            _why.append(u'读数仍在衰减（前半/后半 = %.1f 倍）' % _ratio)
+        if _why:
+            emit({'t': 'issue',
+                  'msg': u'%s 选档探针判稳未过：%s → **不降窄档**，保持 BWTH=%d。'
+                         u'这是冷启/注入瞬态还没消退的表现，前几分钟的数据请按'
+                         u'"未稳"读（§2.2）'
+                         % (where, u'；'.join(_why), DEFAULT_BWTH)})
+            return DEFAULT_BWTH, med
+        want = pick_bwth(med)
+        emit({'t': 'log',
+              'msg': u'自动选档：%d 条探针读数判稳通过（中位 %.0f cps，散布 %.1f%%'
+                     u'）→ BWTH=%d' % (len(vals), med,
+                                       100.0 * (max(vals) - min(vals)) / med, want)})
+        return want, med
+
     def _read_point_resilient(self, w, nrec, term0, retry=None, retry_gap=None,
-                              where=None):
-        """采一个点，带**本点级**重试：读数失败重来、饱和点静置后重测。
+                              where=None, exp_counts=None):
+        """采一个点，带**本点级**重试：读数失败重来、空缓冲重来、饱和点静置后重测。
 
         retry / retry_gap：本次扫描的覆盖值（rc74）。None = 走全局常量
         （SCAN_READ_RETRY / SCAN_READ_RETRY_GAP_S），默认行为不变。
         where：日志里的位置描述（rc75）。默认按波长写成"1234.0000 nm"；
                时间/阈值扫描传"第 N 点""DCLV −0.0040 V"，免得把别的位置标成 nm。
+        exp_counts：本点**应该**拿到的计数期望（选档探针的光强 × 本次采集窗）。
+               三种取值：>0 = 按它判空缓冲；None = 没探针，退回"同窗口已见过的
+               非空总计数"当地板；0.0 = 明确**不判**（阈值扫描低端真的会读到 0）。
+               参照低于 EMPTY_READ_MIN_EXP 时同样不判，行为与以前一致。
 
         返回 (counts, n_got, sat, read_tries, sat_tries)：
           · counts / n_got —— 最终结果（None 表示所有读数尝试都失败）
@@ -7325,17 +7802,44 @@ class Worker:
         except (TypeError, ValueError):
             _gap = SCAN_READ_RETRY_GAP_S
         _gap = max(0.0, min(_gap, 5.0))
+        # ★ 2026-11-03：判"空缓冲"的地板参照。优先用本次选档探针算出的期望计数，
+        #   没有探针（固定档位扫描）才退回同窗口的历史非空总计数 —— 窗口不同不可比，
+        #   所以连 rec_window 一起核对。
+        _ref = exp_counts
+        if _ref is None and getattr(self, '_win_ref_at', None) == self.rec_window:
+            _ref = getattr(self, '_win_ref_total', None)
+        _can_judge = _ref is not None and _ref >= EMPTY_READ_MIN_EXP
         tries = 0
         tot = None
+        _empty = False
         while True:
             tot = self.read_records(nrec, term0)
-            if tot is not None or self.terminated(term0) or tries >= _retry:
-                break
-            tries += 1
-            emit({'t': 'log', 'msg': u'  %s 读数失败 → 立即重试（%d/%d）'
-                                     % (_where, tries, _retry)})
-            time.sleep(_gap)
+            _empty = bool(tot is not None and _can_judge and sum(tot[0]) == 0)
+            if (tot is None or _empty) and not self.terminated(term0) and tries < _retry:
+                tries += 1
+                if _empty:
+                    _msg = (u'  %s 读到空缓冲（BWTH=%d，窗 %.4g s，期望 ≥%.0f counts）'
+                            u'→ 重新上膛重试（%d/%d）'
+                            % (_where, self.bwth, self.rec_window, _ref,
+                               tries, _retry))
+                else:
+                    _msg = u'  %s 读数失败 → 立即重试（%d/%d）' % (_where, tries, _retry)
+                emit({'t': 'log', 'msg': _msg})
+                time.sleep(_gap)
+                continue
+            break
         if tot is None:
+            return None, 0, None, tries, 0
+        if _empty and not self.terminated(term0):
+            # 落 0 cps 会被当成"这里真的没光"，而实际上是一次都没采到 ——
+            # 判读数失败，让调用方记 fail（连续失败仍由熔断兜住）。
+            emit({'t': 'issue',
+                  'msg': u'%s 连续 %d 次读到空缓冲（BWTH=%d，窗 %.4g s，期望 ≥%.0f counts）'
+                         u'→ 本点按读数失败记账，不落 0 cps。'
+                         u'若每个点都这样：多半是采集窗选得太窄，'
+                         u'把 BWTH 固定回 %d 再扫'
+                         % (_where, tries + 1, self.bwth, self.rec_window, _ref,
+                            DEFAULT_BWTH)})
             return None, 0, None, tries, 0
         counts, n_got = tot
         sat_tries = 0
@@ -7387,6 +7891,7 @@ class Worker:
         if _want > 1 and not getattr(self, '_multi_rec_ok', True):
             _want = 1
         _rscn_changed = False
+        _er = None
         with self.io_lock:
             if not self.gpib_ok:
                 return None
@@ -7401,6 +7906,18 @@ class Worker:
             #   换掉一个静默错数据的风险，值得。
             self._sync_window()
             _t = [time.time()]
+            # ★ 2026-11-02：上膛前先确认 MCS 空闲 —— 忙时 CLRS 不生效，
+            #   随后的 SSCN/触发会撞上还没收尾的上一记录（Rate Error）。
+            _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
+            if not _ok_idle:
+                self.wr('PAUS')
+                time.sleep(0.10)
+                _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
+                if not _ok_idle:
+                    emit({'t': 'log',
+                          'msg': u'  [时序] 上膛前 MCS 仍忙（MCSS?=%s）→ '
+                                 u'本点若失败会按重试规则再试' % _mc0})
+            self.wr('*CLS')          # 清状态寄存器：本次 ERRS? 只反映本点
             self.wr('CLRS')
             time.sleep(0.15)
             # ★ rc66（修①）：把"每轮累加记录数"设成 nrec —— 一次 arm 就能收 n 条。
@@ -7439,7 +7956,10 @@ class Worker:
                         # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
                         #   改为轮询 SCAN?（采满即走）。这条判据本身就是
                         #   "触发被接受了没有" 的硬证据，一举两得。
-                        sc = self._wait_records(k + 1, term0=term0)
+                        # ★ rc78b：扫描的单条记录用更宽的等待窗（默认 +2 s），
+                        #   避免"记录慢但成功"被误判成触发丢失。
+                        sc = self._wait_records(k + 1, extra=SCAN_WAIT_EXTRA_S,
+                                                term0=term0)
                     if sc is None:
                         # ★ rc69：终止命中时不再当成"读数失败"刷 issue；
                         #   当前点由 do_scan 按"终止 → 当前点作废"处理。
@@ -7449,19 +7969,18 @@ class Worker:
                             # ★ 2026-10-30：超时后再补读一次，区分
                             #   "触发真没被接受（SCAN?=0）" 与
                             #   "采到了但轮询没读到 / 仪器忙（SCAN?=1）"。
-                            _d_sc = self.fv('SCAN?')
-                            _d_mc = (self.qy('MCSS?') or '?').strip()
-                            _d_er = (self.qy('ERRS?') or '?').strip()
+                            _d_sc = self.qy('SCAN?', timeout=10)
+                            _d_mc = (self.qy('MCSS?', timeout=10) or '?').strip()
+                            _d_er = (self.qy('ERRS?', timeout=10) or '?').strip()
                             emit({'t': 'log',
                                   'msg': u'   [诊断] 超时后 SCAN?=%s  MCSS?=%s  ERRS?=%s'
-                                         % ('读不到' if _d_sc is None else '%g' % _d_sc,
-                                            _d_mc, _d_er)})
+                                         % (_d_sc or '读不到', _d_mc, _d_er)})
                             emit({'t': 'issue',
                                   'msg': (u'模式 A（外部 TTL）：%.1f s 内没等到触发边沿 → '
                                           u'检查外部触发线是否接好、TRSL/TRLV 是否正确'
                                           % (EXT_TRIG_WAIT_S + self.rec_window)) if _tg == 'A'
-                                         else u'SCAN? 未增长 → 本次触发未被接受，'
-                                              u'检查 AUX1→TRIGGER 接线是否在位'})
+                                         else u'SCAN? 未增长（MCS 仍忙或触发未被接受）→ '
+                                              u'已自动重试；持续出现再查 AUX1→TRIGGER 短线'})
                         else:
                             # ★ rc66（修①）：第 2 条起采不到 —— 这正是"nrec>1
                             #   静默退化"的老现场。必须报出来 + 把少了多少条
@@ -7478,14 +7997,27 @@ class Worker:
                                              u'每点条数 nrec 在本仪器上不可用'
                                              % _want})
                         break
+                    # ★ 2026-11-02：SCAN? 增长 ≠ 记录已收尾。等 MCSS? bit0=0
+                    #   再进入 PAUS/读取；否则 PAUS 会把半条记录截断，得到
+                    #   "总计数约为邻居一半"的假点（现场 14 个）。
                     got = sc
+                    _ok_idle, _mc = self._wait_mcs_idle(
+                        timeout=self.rec_window + 0.5)
+                    if not _ok_idle:
+                        emit({'t': 'issue',
+                              'msg': u'MCS 未收尾（MCSS?=%s）→ 本点按失败处理，'
+                                     u'交由重试（避免写入半条记录）' % _mc})
+                        got = 0
+                        break
             finally:
                 self.wr('PAUS')
                 time.sleep(0.10)                 # SR430 停累加要落实
+                self._wait_mcs_idle(timeout=0.5)  # 停完再读：确保不是半条记录
                 self.wr('AUX1 %g' % AUX1_REST)   # ★ 异常路径也回静止值 0 V
                 time.sleep(SCAN_TAIL_S)          # ★ 2026-10-20：0.10 → 0.02
             _t.append(time.time())          # _t[2] = 触发等待 + 收尾完结
             vals = self._read_bins()
+            _er = self.qy('ERRS?', timeout=10)
             _t.append(time.time())          # _t[3] = 读数完结
             # ★ rc66（修①）：恢复 RSCN=1 —— **必须放在读数之后**：
             #   恢复失败时的补救动作要先 CLRS（有些固件只在 CLEAR 态收 RSCN），
@@ -7493,6 +8025,8 @@ class Worker:
             if _rscn_changed:
                 self._restore_rscn()
         self.last_timing = (_t[1] - _t[0], _t[2] - _t[1], _t[3] - _t[2])
+        if _er is not None:
+            self._note_rate_error(_er, u'采集')
         if not vals or len(vals) != NBINS:
             return None
         if got == 0:
@@ -7503,6 +8037,10 @@ class Worker:
         self.last_bins = vals
         self.last_peak_bin = max(vals)
         self.last_peak_idx = vals.index(self.last_peak_bin) + 1
+        # ★ 2026-11-03：非空读数才登记为"本窗地板参照"（判空缓冲用，见 EMPTY_READ_MIN_EXP）。
+        if vals and sum(vals) > 0:
+            self._win_ref_total = sum(vals)
+            self._win_ref_at = self.rec_window
         return vals, got
 
     def _restore_rscn(self):
@@ -8287,7 +8825,7 @@ def _c_tscan(w, arg):
     """单波长时间扫描（稳定性 / 漂移）。语法：
 
         tscan:wl=cur,n=60,dur=0,interval=0,nrec=1,bwth=14,bg_sub=0,tag=drift
-              [,retry=2][,retry_gap=0.2]
+              [,retry=2][,retry_gap=0.2][,trig_hz=0]
 
     `wl=cur` → 波长不动；`n` 与 `dur` 先到先停（至少给一个正数）。
     """
@@ -8299,7 +8837,7 @@ def _c_scan(w, arg):
     """波长扫描。语法：
 
         scan:start=200,stop=800,step=2,nrec=1,grating=0,gr_switch=0,bg_sub=1,save_bins=0
-             [,tag=coarse][,resume_from=<绝对路径>]
+             [,tag=coarse][,resume_from=<绝对路径>][,trig_hz=0]
 
     光栅（两种模式，二选一）：
       · `grating=0`  沿用当前光栅（默认）；`grating=1/2` 扫描前切到该片一次。
@@ -8324,6 +8862,7 @@ def _c_mode(w, arg):
         mode                    → 查询当前登记并当场校验
         mode:?                  → 同上
         mode:trig=B,hv=local    → 设置（严格校验 → 写盘 → 回读核对）
+        mode:trig=A,trig_hz=100 → 同时登记外部触发频率（模式 A 用；0=未登记）
         mode:trig=B,hv=local,hv_manual=-1000
                                 → 同时登记面板实际高压（★ 2026-10-20 fun 要求：
                                   切到 Local 就把高压一起记上，省得每次任务再问）
@@ -8338,7 +8877,13 @@ def _c_mode(w, arg):
     _a = (arg or '').strip()
     if not _a or _a in ('?', 'query'):
         t, h, bad = sp_optics.acq_mode_strict()
-        emit({'t': 'log', 'msg': u'当前采集模式：触发=%s｜增压=%s' % (t, h)})
+        _hzq = sp_optics.get_trig_hz()
+        emit({'t': 'log', 'msg': u'当前采集模式：触发=%s｜增压=%s｜外部触发频率=%s'
+                                 % (t, h, sp_optics.trig_hz_text())})
+        if t == 'A' and _hzq <= 0:
+            emit({'t': 'issue',
+                  'msg': u'★ 模式 A 尚未登记外部触发频率 → 无法判断是否超过 '
+                         u'SR430 的 Tbusy 上限；可现在登记：mode:trig_hz=100'})
         if h == 'local':
             _v = sp_optics.get_hv_manual()
             if _v is None:
@@ -8362,12 +8907,13 @@ def _c_mode(w, arg):
                                     ' / '.join(k for k, _l in sp_optics.HV_MODES))})
         return
     p = parse_kv(_a)
-    _known = ('trig', 'hv', 'hv_manual')
+    _known = ('trig', 'hv', 'hv_manual', 'trig_hz')
     _bad_key = [k for k in p if k not in _known]
     if _bad_key or not p:
         emit({'t': 'issue', 'msg': u'mode 参数写法不对：%r\n'
                                    u'   正确写法 mode:trig=B,hv=local 或 '
-                                   u'mode:hv_manual=-1000（只认 trig / hv / hv_manual）'
+                                   u'mode:hv_manual=-1000 或 mode:trig_hz=100'
+                                   u'（只认 trig / hv / hv_manual / trig_hz）'
                                    % (_a,)})
         return
     _okv, _v, _msgs_v = sp_optics.set_hv_manual(p['hv_manual']) \
@@ -8376,6 +8922,12 @@ def _c_mode(w, arg):
         emit({'t': 'issue', 'msg': u'★ %s' % m})
     if not _okv:
         return
+    if 'trig_hz' in p:
+        _okh, _vh, _msgs_h = sp_optics.set_trig_hz(p['trig_hz'])
+        for m in _msgs_h:
+            emit({'t': 'log' if _okh else 'issue', 'msg': u'★ %s' % m})
+        if not _okh:
+            return
     ok, t, h, msgs = sp_optics.set_mode(p.get('trig'), p.get('hv'))
     for m in msgs:
         emit({'t': 'log' if m.startswith(u'增压方式 = Local') else 'issue',
@@ -8391,9 +8943,11 @@ def _c_mode(w, arg):
             else:
                 _hvtxt = u'%.0f V' % _hv
             _extra = u'｜实际高压=%s' % _hvtxt
-        emit({'t': 'log', 'msg': u'采集模式已确认并写入：触发=%s｜增压=%s%s'
-                                 u'（已回读核对一致）' % (t, h, _extra)})
-        log_to_file(u'采集模式 → 触发=%s 增压=%s%s' % (t, h, _extra))
+        emit({'t': 'log', 'msg': u'采集模式已确认并写入：触发=%s｜增压=%s｜'
+                                 u'外部触发频率=%s%s（已回读核对一致）'
+                                 % (t, h, sp_optics.trig_hz_text(), _extra)})
+        log_to_file(u'采集模式 → 触发=%s 增压=%s 外部触发频率=%s%s'
+                    % (t, h, sp_optics.trig_hz_text(), _extra))
     else:
         emit({'t': 'issue', 'msg': u'采集模式未写入 → 采集任务会被模式闸门拦下'})
 

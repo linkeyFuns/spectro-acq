@@ -401,6 +401,9 @@ DEFAULTS = {
     # ★ 2026-10-20（fun）：Local 下"实际高压"登记一次就落盘，任务启动直接用它。
     #   空串 = 未登记（任务启动时会再问；Remote 下这个字段不参与任何判据）。
     'hv_manual': '',
+    # ★ 2026-11-03：模式 A 外部触发频率（Hz，人工登记）。'' / 0 = 未登记。
+    #   只用于 SR430 的 Tbusy 上限判断与每点耗时估算，不改变采集时序。
+    'trig_hz': '',
     'updated': '',
     'note': '',
 }
@@ -610,6 +613,15 @@ FILTER_POSITIONS = tuple(str(i) for i in range(FILTER_MIN, FILTER_MAX + 1))
 FILTER_DEFAULT = '1'
 # 光栅：本机 2 片（第 3 位空置）
 GRATING_POSITIONS = ('1', '2')
+# 出口摆镜（SDK 索引 2）：
+#   0 = 直通（掉电自然回落位，光到不了 PMT）
+#   1 = 侧出 → PMT（测量标准位）
+# ★ 2026-11-02：摆镜此前只能在 setup:mono / flipper_home.py 里改，界面没有
+#   入口，脚本发 `optics:flipper=` 还会被静默丢掉。这里补上与其它光学件
+#   同一套合法值/校验/文案，界面与后端共用。
+FLIPPER_MIN = 0
+FLIPPER_MAX = 1
+FLIPPER_POSITIONS = ('1', '0')     # 下拉顺序：标准位（侧出）在前
 # 电动入口狭缝宽度量程（µm）
 SLIT_UM_MIN = 10.0
 SLIT_UM_MAX = 2500.0
@@ -662,6 +674,27 @@ def grating_validate(text):
         return False, None, ('位号 %d 不合法：转塔共 3 位，本机只装 2 片'
                              '（第 3 位空置）⇒ 只能选 1 或 2' % i)
     return True, i, '光栅 %d' % i
+
+
+def flipper_validate(text):
+    """出口摆镜端口 → (ok, 值, 说明)。
+
+    SDK 里出口摆镜只有两个位置：
+      0 = 直通（掉电自然回落位，光到不了 PMT）
+      1 = 侧出 → PMT（测量标准位）
+    非整数 / 越界（2、-1、'abc'、'0.5'）一律拒绝 —— 越界值下发只会拿到
+    错误码，而日志还写"摆镜 → 位置 N"，人会以为仪器真的动了。
+    """
+    v = _num(text)
+    if v is None:
+        return False, None, '必须是数字端口（0 或 1）'
+    if abs(v - round(v)) > 1e-9:
+        return False, None, '必须是整数端口（0 或 1）'
+    i = int(round(v))
+    if i not in (FLIPPER_MIN, FLIPPER_MAX):
+        return False, None, ('端口 %d 不合法：出口摆镜只有 0（直通/归位）'
+                             '/ 1（侧出 → PMT）' % i)
+    return True, i, ('1（侧出 → PMT）' if i == 1 else '0（直通/归位）')
 
 
 def slit_validate(text):
@@ -721,18 +754,25 @@ OPTICS_SPECS = {
         'note': u'共 %d 位，本机现用第 1 位' % FILTER_MAX,
         'validate': filter_validate,
     },
+    'flipper': {
+        'name': u'出口摆镜', 'unit': u'位', 'kind': 'enum',
+        'choices': FLIPPER_POSITIONS,
+        'note': u'0 = 直通/归位（光到不了 PMT），1 = 侧出 → PMT',
+        'validate': flipper_validate,
+    },
 }
 # 界面 / 控制台 / 数据头里出现的顺序（也决定 describe_optics 的排列）
-OPTICS_ORDER = ('wl', 'slit', 'grating', 'filter')
+OPTICS_ORDER = ('wl', 'slit', 'grating', 'filter', 'flipper')
 
 
 def _enum_text(choices):
     """位号列表 → 紧凑文案：连续 ≥3 项写成 `1~6`，否则 `1 / 2`。
 
-    例：('1'..'6') → '1~6'；('1','2') → '1 / 2'。
+    例：('1'..'6') → '1~6'；('1','2') → '1 / 2'；('1','0') → '0 / 1'
+    （先排序再判断，下拉的排列顺序不影响文案）。
     """
     try:
-        nums = [int(c) for c in choices]
+        nums = sorted(int(c) for c in choices)
     except (TypeError, ValueError):
         return u' / '.join(str(c) for c in choices)
     if len(nums) >= 3 and all(b - a == 1 for a, b in zip(nums, nums[1:])):
@@ -756,7 +796,7 @@ def describe_optics(kind=None):
     """光学件合法范围的人读文案。
 
     `kind=None` → 一整行（控制台 / 日志 / docstring 用）：
-        波长 0~2000 nm｜入缝 10~2500 µm｜光栅 1 / 2（第 3 位空置）｜滤光片 1~6 位
+        波长 0~2000 nm｜入缝 10~2500 µm｜光栅 1 / 2 位｜滤光片 1~6 位｜出口摆镜 0 / 1 位
     `kind='wl'` → 单项（= optics_limits_text）。
     """
     if kind:
@@ -961,6 +1001,49 @@ def set_mode(trig=None, hv=None, hv_manual=None):
             _vtxt = u'%.0f V' % _v
         msgs.append(u'增压方式 = Local：实际高压登记 %s' % _vtxt)
     return True, t, h, msgs
+
+
+TRIG_HZ_MAX = 1e6
+
+
+def get_trig_hz():
+    """读取登记的外部触发频率（Hz）；未登记 / 非法一律返回 0.0。"""
+    try:
+        v = float(load().get('trig_hz') or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(v) or v < 0 or v > TRIG_HZ_MAX:
+        return 0.0
+    return v
+
+
+def trig_hz_text():
+    """给人看的触发频率：未登记 / '100 Hz'。"""
+    v = get_trig_hz()
+    return u'未登记' if v <= 0 else (u'%.6g Hz' % v)
+
+
+def set_trig_hz(hz):
+    """登记外部触发频率 → (ok, 值, 说明列表)。
+
+    ★ 与 set_mode 同口径：校验 → 写盘 → 回读核对。0 表示"不登记/未知"，
+      不把 0 当成"触发频率为零"的物理设定。
+    """
+    try:
+        v = float(str(hz).strip() or 0)
+    except (TypeError, ValueError):
+        return False, 0.0, [u'触发频率必须是数字（Hz）']
+    if not math.isfinite(v) or v < 0 or v > TRIG_HZ_MAX:
+        return False, 0.0, [u'触发频率必须在 0~%g Hz（0 = 未登记）' % TRIG_HZ_MAX]
+    try:
+        save(trig_hz=('' if v <= 0 else '%g' % v))
+    except (OSError, ValueError) as e:                  # noqa: BLE001
+        return False, 0.0, [u'触发频率写入失败：%r' % e]
+    rb = get_trig_hz()
+    if abs(rb - v) > max(1e-9, abs(v) * 1e-6):
+        return False, rb, [u'写入后回读不一致（写了 %g，读回 %g）—— '
+                           u'配置可能被其它进程改动，请复查 光学条件.json' % (v, rb)]
+    return True, rb, [u'外部触发频率 = %s' % (u'未登记' if rb <= 0 else u'%g Hz' % rb)]
 
 
 def trig_mode_text():

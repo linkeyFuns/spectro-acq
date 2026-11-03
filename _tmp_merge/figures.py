@@ -266,6 +266,192 @@ def _tabs():
                '采数据 → 导出 → 维护。点一个阶段，右边只显示这一步要用的页签。')
 
 
+# ================================================================ 图 7 阈值响应与工作点
+def _thresh():
+    b = []
+    # 左：阈值响应示意
+    x0, y0, w, h = 50, 46, 360, 200
+    b.append('<rect x="30" y="26" width="400" height="240" rx="10" fill="#FFFFFF" stroke="%s" stroke-width="0.5"/>'
+             % C['gray'][1])
+    b.append(_txt(48, 50, '阈值响应（有光）', 14, C['blue'][3], 500))
+    b.append('<path d="M%d %d L%d %d M%d %d L%d %d" stroke="%s" stroke-width="1"/>'
+             % (x0, y0 + h, x0 + w, y0 + h, x0, y0, x0, y0 + h, C['gray'][2]))
+    # 曲线：x 从 +4 到 -6（向右更负）
+    pts = [(4, 0), (2, 0.5), (0, 2), (-1, 8), (-2, 96), (-3, 24), (-4, 8), (-5, 3), (-6, 1.5)]
+    def X(v):
+        return x0 + (4 - v) / 10.0 * w
+    def Y(v):
+        return y0 + h - v / 110.0 * h
+    path = ' '.join('%s,%s' % (X(v), Y(c)) for v, c in pts)
+    b.append('<polyline points="%s" fill="none" stroke="%s" stroke-width="2.5"/>'
+             % (path, C['blue'][2]))
+    b.append('<line x1="%s" y1="%s" x2="%s" y2="%s" stroke="%s" stroke-dasharray="4,4"/>'
+             % (X(-2), y0, X(-2), y0 + h, C['red'][2]))
+    b.append('<line x1="%s" y1="%s" x2="%s" y2="%s" stroke="%s" stroke-dasharray="4,4"/>'
+             % (X(-4), y0, X(-4), y0 + h, C['green'][2]))
+    b.append(_txt(X(-2) + 4, y0 + 16, '−2 mV 峰顶', 12, C['red'][3], 500))
+    b.append(_txt(X(-4) + 4, y0 + 16, '−4 mV 平台', 12, C['green'][3], 500))
+    for v in (4, 2, 0, -2, -4, -6):
+        b.append(_txt(X(v), y0 + h + 18, '%+d' % v, 11, C['gray'][2], anchor='middle'))
+    b.append(_txt(x0 + w // 2, y0 + h + 36, 'DCLV / mV（向右更负）', 11, C['gray'][2],
+                  anchor='middle'))
+    # 右：读数对照
+    b.append(_txt(452, 50, '关键读数', 14, C['blue'][3], 500))
+    rows = [('−2 mV，灯开', '40–116 kcps', C['red']),
+            ('−2 mV，灯关', '≈2.8 kcps', C['red']),
+            ('−4 mV，灯关', '1.2–1.9 kcps', C['green']),
+            ('−4 mV，HV 关', '≈30 cps', C['green'])]
+    for i, (k, v, c) in enumerate(rows):
+        yy = 78 + i * 40
+        b.append('<rect x="452" y="%d" width="196" height="30" rx="5" fill="%s" stroke="%s" stroke-width="0.5"/>'
+                 % (yy, c[0], c[1]))
+        b.append(_txt(462, yy + 20, k, 11, c[3]))
+        b.append(_txt(636, yy + 20, v, 11, c[3], 500, 'end'))
+    b.append(_txt(40, 292, '−4 mV 已进入平台，读数不再随 0.5 mV 偏置大幅变化；−2 mV 正压在干扰/漫射光分布内。',
+                  12, C['blue'][3]))
+    return svg('\n  '.join(b), 312, '阈值响应与工作点',
+               'DCLV 从 +4 扫到 −6 mV 的计数率示意：−2 mV 是峰顶，−4 mV 是平台侧；右下给出灯开/灯关、−2/−4 mV 的读数对照。')
+
+
+# ================================================================ 图 8 症状判别
+def _diag():
+    b = []
+    b.append(_box(24, 140, 110, 54, C['gray'][0], C['gray'][2], '出现异常', None, C['gray'][3]))
+    items = [('没计数', '摆镜 / 高压 / 触发', C['blue']),
+             ('低一个量级', '缝 / 预热 / 光纤', C['amber']),
+             ('两遍差很多', '阈值曲线 / pb / 条件头', C['red']),
+             ('多出峰', 'kλ0 / 关灯 / DCLV', C['purple']),
+             ('丢点 / 中断', '插接 / retry / failN', C['green'])]
+    for i, (title, sub, col) in enumerate(items):
+        yy = 20 + i * 62
+        b.append('<path d="M134 167 L160 167 L160 %d L178 %d" fill="none" stroke="%s" stroke-width="1.2" marker-end="url(#ar)"/>'
+                 % (yy + 24, yy + 24, col[2]))
+        b.append(_box(180, yy, 240, 48, col[0], col[2], title, sub, col[3], col[2]))
+        # 右侧首查
+        b.append(_txt(440, yy + 22, '首查：', 12, C['gray'][2], 500))
+        b.append(_txt(440, yy + 40, {
+            '没计数': 'check 摆镜、HV、SCAN?',
+            '低一个量级': '出口缝、灯预热、光纤',
+            '两遍差很多': 'discscan、pb/tot、数据头',
+            '多出峰': '整数倍、关灯、settle',
+            '丢点 / 中断': 'BNC、retry、文件尾行',
+        }[title], 12, col[3]))
+    b.append('<rect x="24" y="336" width="628" height="38" rx="8" fill="%s" stroke="%s" stroke-width="0.5"/>'
+             % (C['blue'][0], C['blue'][1]))
+    b.append(_txt(42, 360, '先取三件套：check 输出 + 546.1 读数 + 一次 discscan；没有这三样，讨论只能停留在猜测。',
+                  12, C['blue'][3], 500))
+    return svg('\n  '.join(b), 390, '症状判别树',
+               '异常先分五类：没计数、低一个量级、两遍差很多、多出峰、丢点中断；每类给 30 秒内首查项。')
+
+
+# ================================================================ 图 9 四锚点标定
+def _calib():
+    b = []
+    # 上：锚点位置
+    x0, y0, w = 40, 66, 600
+    b.append(_txt(40, 28, '真实线（可作锚点）', 13, C['blue'][3], 500))
+    b.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-width="1"/>'
+             % (x0, y0, x0 + w, y0, C['gray'][2]))
+    def X(v):
+        return x0 + (v - 240) / 340.0 * w
+    anchors = [(313.155, '313.155'), (404.656, '404.656'),
+               (435.833, '435.833'), (546.074, '546.074')]
+    for v, lab in anchors:
+        b.append('<line x1="%s" y1="%d" x2="%s" y2="%d" stroke="%s" stroke-width="2"/>'
+                 % (X(v), y0 - 8, X(v), y0 + 8, C['blue'][2]))
+        b.append(_txt(X(v), y0 + 30, lab, 11, C['blue'][3], 500, 'middle'))
+    for v, lab in [(253.65, '253.65\n双峰'), (365.02, '365.02\n伴峰')]:
+        b.append(_txt(X(v), y0 - 18, '×', 15, C['red'][2], 700, 'middle'))
+        b.append(_txt(X(v), y0 + 48, lab, 10, C['red'][2], 400, 'middle'))
+    b.append(_txt(x0, y0 + 78, '253.65 自吸收成双峰、365.02 旁 0.4 nm 有伴峰 ⇒ 不作锚点。', 11,
+                  C['red'][3]))
+    # 下：残差
+    bx, by, bw, bh = 70, 186, 540, 70
+    b.append(_txt(40, 168, '四锚点残差（缝 10，判据 ±0.02 nm）', 13, C['blue'][3], 500))
+    b.append('<rect x="%d" y="%d" width="%d" height="%d" fill="%s" stroke="%s" stroke-width="0.5"/>'
+             % (bx, by, bw, bh, C['green'][0], C['green'][1]))
+    b.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-width="1"/>'
+             % (bx, by + bh // 2, bx + bw, by + bh // 2, C['gray'][2]))
+    vals = [-0.002, -0.002, -0.003, 0.007]
+    for i, v in enumerate(vals):
+        cx = bx + bw * (i + 0.5) / 4.0
+        cy = by + bh / 2 - v / 0.02 * (bh / 2)
+        b.append('<circle cx="%s" cy="%s" r="5" fill="%s"/>' % (cx, cy, C['blue'][2]))
+        b.append(_txt(cx, cy - 10, '%+.3f' % v, 11, C['blue'][3], 500, 'middle'))
+        b.append(_txt(cx, by + bh + 18, ['313', '404', '435', '546'][i], 10,
+                      C['gray'][2], anchor='middle'))
+    b.append(_txt(bx - 8, by + 8, '+0.02', 10, C['green'][3], anchor='end'))
+    b.append(_txt(bx - 8, by + bh - 2, '−0.02', 10, C['green'][3], anchor='end'))
+    b.append(_txt(40, 304, 'G2 577/579：−0.012/−0.017、−0.020/−0.028 nm；580 nm 以上未独立验证。',
+                  11, C['gray'][2]))
+    return svg('\n  '.join(b), 322, '波长标定：四锚点与残差',
+               '313.155 / 404.656 / 435.833 / 546.074 四条单峰作锚点，253.65 与 365.02 不作锚点；残差落在 ±0.02 nm 带内。')
+
+
+# ================================================================ 图 10 级次鬼线
+def _ghost():
+    b = []
+    x0, y0, w = 40, 92, 600
+    b.append(_txt(40, 26, '真实汞线（基频）', 12, C['blue'][3], 500))
+    b.append(_txt(40, 48, '级次鬼线（k × λ₀）', 12, C['amber'][3], 500))
+    b.append('<line x1="%d" y1="%d" x2="%d" y2="%d" stroke="%s" stroke-width="1"/>'
+             % (x0, y0, x0 + w, y0, C['gray'][2]))
+    def X(v):
+        return x0 + (v - 200) / 700.0 * w
+    real = [(253.65, '253.65', 'middle', -14), (365.0, '365.0', 'middle', -14),
+            (404.66, '404.66', 'end', -30), (435.83, '435.83', 'start', -30)]
+    for v, lab, anc, dy in real:
+        b.append('<line x1="%s" y1="%d" x2="%s" y2="%d" stroke="%s" stroke-width="2"/>'
+                 % (X(v), y0 - 8, X(v), y0 + 8, C['blue'][2]))
+        b.append(_txt(X(v), y0 + dy, lab, 10, C['blue'][3], 500, anc))
+    ghosts = [(507.3, '2×253.65', 24), (730.0, '2×365', 42), (760.9, '3×253.65', 24),
+              (809.3, '2×404.66', 42), (871.7, '2×435.83', 24)]
+    for i, (v, lab, dy) in enumerate(ghosts):
+        b.append('<line x1="%s" y1="%d" x2="%s" y2="%d" stroke="%s" stroke-width="2" stroke-dasharray="3,3"/>'
+                 % (X(v), y0 - 8, X(v), y0 + 8, C['amber'][2]))
+        b.append(_txt(X(v), y0 + dy, lab, 10, C['amber'][3], 400, 'middle'))
+    b.append('<rect x="%s" y="%d" width="%s" height="%d" fill="%s" opacity="0.35"/>'
+             % (X(700), y0 - 22, X(900) - X(700), 70, C['amber'][0]))
+    b.append(_txt(X(700) + 8, y0 - 4, '700 nm 以上：无级次滤光片', 11, C['amber'][3], 500))
+    for v in (200, 300, 400, 500, 600, 700, 800, 900):
+        b.append('<line x1="%s" y1="%d" x2="%s" y2="%d" stroke="%s" stroke-width="1"/>'
+                 % (X(v), y0, X(v), y0 + 6, C['gray'][2]))
+        b.append(_txt(X(v), y0 + 66, '%d' % v, 10, C['gray'][2], anchor='middle'))
+    b.append(_txt(x0 + w // 2, y0 + 90, '波长 / nm', 11, C['gray'][2], anchor='middle'))
+    b.append(_txt(40, y0 + 120, '判据：位置 ≈ k × 已知强线，换光栅不消失 ⇒ 鬼线；可信区间 200–700 nm。',
+                  12, C['blue'][3]))
+    return svg('\n  '.join(b), 300, '级次鬼线',
+               '汞线 253.65/365/404.66/435.83 nm 的 2 次、3 次衍射落在 507–872 nm；700 nm 以上无级次滤光片，数据不可用。')
+
+
+# ================================================================ 图 11 暗底流程
+def _dark():
+    b = []
+    steps = [('① 遮光 + 同条件', 'HV −1000 / DCLV −4 / 缝 10', C['gray']),
+             ('② darkscan 两遍', '200–700 nm / 1 nm', C['blue']),
+             ('③ 25 nm 中位平滑', '+ 均值对齐 1243 cps', C['blue']),
+             ('④ 正式基线', '暗本底扫描基线.csv', C['green']),
+             ('⑤ 扫描扣减', 'scan:...,bg_sub=scan', C['green']),
+             ('⑥ 验收', '净值中位 ≈0，SD ~167', C['amber'])]
+    for i, (title, sub, col) in enumerate(steps):
+        yy = 24 + i * 54
+        b.append('<circle cx="46" cy="%d" r="13" fill="%s" stroke="%s" stroke-width="0.5"/>'
+                 % (yy + 22, col[0], col[2]))
+        b.append('<text x="46" y="%d" font-family="%s" font-size="11" font-weight="500" fill="%s" '
+                 'text-anchor="middle" dominant-baseline="central">%d</text>'
+                 % (yy + 22, FONT, col[3], i + 1))
+        b.append('<rect x="74" y="%d" width="560" height="44" rx="7" fill="#FFFFFF" stroke="%s" stroke-width="0.5"/>'
+                 % (yy, col[2]))
+        b.append(_txt(92, yy + 18, title, 12, col[3], 500))
+        b.append(_txt(92, yy + 34, sub, 11, C['gray'][2]))
+        if i < len(steps) - 1:
+            b.append(_arw(46, yy + 36, yy + 52, col[2]))
+    b.append(_txt(40, 368, 'rc75 守卫：暗底启动检查 DCLV 与出口缝；−2 mV 或缝 ≠10 会告警，饱和点跳过。',
+                  11, C['amber'][3]))
+    return svg('\n  '.join(b), 392, '暗底基线与扣减流程',
+               '遮光同条件测两遍，25 nm 中位平滑并均值对齐到 1243 cps，写正式基线；扫描时 bg_sub=scan 逐波长扣减，净值验收。')
+
+
 FIGURES = {
     'chain': ('信号链路：光是怎么变成数字的', _chain),
     'boot':  ('开机顺序（每次照做）', _boot),
@@ -273,6 +459,11 @@ FIGURES = {
     'scan':  ('该用哪种扫描', _scan),
     'arch':  ('软件架构：为什么是两个进程', _arch),
     'tabs':  ('界面：左侧 6 阶段列 + 11 个页签', _tabs),
+    'thresh': ('阈值响应与工作点', _thresh),
+    'diag':  ('症状判别树', _diag),
+    'calib': ('波长标定：四锚点与残差', _calib),
+    'ghost': ('级次鬼线', _ghost),
+    'dark':  ('暗底基线与扣减流程', _dark),
 }
 
 # 注入表：(分块, 锚点标题, 'head'|'tail', [(小标题 or None, 图 key)])
@@ -286,6 +477,14 @@ INJECT = [
      [('★ AUX1 / AUX2 接法：接错会烧 PMT', 'aux')]),
     ('03_程序怎么用.md', '### 一、程序是什么', 'head', [(None, 'arch')]),
     ('03_程序怎么用.md', '### 三、界面：左侧阶段列（按现场流程）', 'head', [(None, 'tabs')]),
+    ('00_封面与导航.md', '## 出问题先看这里', 'head', [(None, 'diag')]),
+    ('01_操作.md', '### 七、每次实验前：Hg 灯波长检查（必做）', 'tail',
+     [('四锚点与残差判据', 'calib')]),
+    ('01_操作.md', '#### 暗本底：两类基线，按场景选（★ 2026-10-07 重构）', 'tail',
+     [('暗底流程与正式基线', 'dark')]),
+    ('01_操作.md', '### 七之三b、鉴别器阈值扫描：找计数平台（★ rc61）', 'head',
+     [(None, 'thresh')]),
+    ('01_操作.md', '#### 高阶鬼峰（长波段必看）', 'tail', [(None, 'ghost')]),
 ]
 
 

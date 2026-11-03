@@ -225,9 +225,15 @@ class Hub:
                 self.cmd_q.release()
                 dropped = False
         if dropped:
-            self.emit({'t': 'issue',
-                       'msg': '命令队列已满（%d 条）→ 丢弃：%s'
-                              % (MAX_PENDING, cmd[:60])})
+            # ★ 2026-11-02：轮询类命令（wl:state / status / ping）队列满时
+            #   静默丢弃即可 —— 它们下一跳会重来，没必要每条都刷一条 issue。
+            #   现场一次 48 分钟扫描里被 wl:state 刷了 953 条红字，把真正的
+            #   告警淹掉了；用户动作类命令仍然必须报。
+            _poll = (cmd == 'wl:state' or cmd in ('status', 'ping'))
+            if not _poll:
+                self.emit({'t': 'issue',
+                           'msg': '命令队列已满（%d 条）→ 丢弃：%s'
+                                  % (MAX_PENDING, cmd[:60])})
 
     def runner(self):
         while True:

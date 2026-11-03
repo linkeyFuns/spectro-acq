@@ -496,13 +496,15 @@ def do_optics():
     sl = input('   狭缝 µm: ').strip()
     gr = input('   光栅 (1/2，1=1200l/mm@300nm): ').strip()
     fl = input('   滤光片位 (1-6): ').strip()
+    fp = input('   出口摆镜 (1=侧出→PMT / 0=直通，回车不改): ').strip()
     # ★ 2026-10-14（fun）：与 GUI / 后端同源校验（sp_optics）—— 非法值一律不动仪器。
     #   改之前这里裸 float()/int()：填 abc 直接 traceback；填 99 位 SDK 报错却看不出来。
     vals, bad = {}, []
     for key, text, fn in (('wl', wl, sp_optics.wl_validate),
                           ('slit', sl, sp_optics.slit_validate),
                           ('grating', gr, sp_optics.grating_validate),
-                          ('filter', fl, sp_optics.filter_validate)):
+                          ('filter', fl, sp_optics.filter_validate),
+                          ('flipper', fp, sp_optics.flipper_validate)):
         if not text:
             continue
         ok, v, why = fn(text)
@@ -531,7 +533,22 @@ def do_optics():
         r = INS.sham('ShamrockSetFilter', 0, int(vals['filter']))
         time.sleep(0.3)
         info('   滤光片 → 第 %d 位 (rc=%s)' % (vals['filter'], r))
-    log('光学参数调整 wl=%s slit=%s grating=%s filter=%s' % (wl or '-', sl or '-', gr or '-', fl or '-'))
+    if 'flipper' in vals:
+        _want = int(vals['flipper'])
+        _cur = ctypes.c_int(-1)
+        INS.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(_cur))
+        if _cur.value == _want:
+            info('   出口摆镜已是位置 %d（未动作）' % _want)
+        else:
+            r = INS.sham('ShamrockSetFlipperMirror', 0, 2, _want)
+            time.sleep(0.8)
+            _fp = ctypes.c_int(-1)
+            INS.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(_fp))
+            info('   出口摆镜 → 位置 %d (rc=%s，读回 %d)' % (_want, r, _fp.value))
+            if _fp.value != _want:
+                info('   ✗ 摆镜未到位（目标 %d，读回 %d）→ 检查机械/供电' % (_want, _fp.value))
+    log('光学参数调整 wl=%s slit=%s grating=%s filter=%s flipper=%s'
+        % (wl or '-', sl or '-', gr or '-', fl or '-', fp or '-'))
 
 
 
@@ -640,7 +657,7 @@ MENU_ROWS = [
     ('4', '高压归零', '把高压降到 0，读回确认。收工/换工况时最常用的一步'),
     ('5', '读一次计数率', '单次采样 1.3 秒，立刻给一个 cps 值 —— 快速判断状态用'),
     ('6', '开启光路监测', '每 ~6 秒刷一行计数率，按 Enter 停止；数据自动存 CSV 到 现场验证_SR430快照'),
-    ('7', '设光学参数', '改波长 / 狭缝 / 光栅 / 滤光片，直接回车留空表示不改'),
+    ('7', '设光学参数', '改波长 / 狭缝 / 光栅 / 滤光片 / 出口摆镜，直接回车留空表示不改'),
     ('8', '重连仪器', 'USB 重插后、或 SR430 刚上电后用它重新建立连接'),
     ('9', '波长标定（Hg 253.65）', '调 sp_wavelength_cal.py 扫描 253.65 nm；自动算偏差 Δ，'
                                 '结果存 CSV 并写日志。前置条件不符会拒绝执行'),

@@ -178,6 +178,8 @@ class FakeInstrument:
         self.bwth = sp_worker.DEFAULT_BWTH
         # ★ 可覆盖的光学状态（测硬前置条件用；默认都在标准位）
         self.flipper2 = 1# 出口摆镜位置
+        self.flipper_rc = sp_worker.SHAMROCK_OK   # 摆镜读回返回码（测读取失败）
+        self.flipper_set_calls = 0   # SetFlipperMirror 被调次数（测"同位不动作"）
         self.slit_um = 10.0       # 入缝宽度
         # ★ 2026-10-14：optics 下发表（滤光片位 / 入缝设定值 / SDK 返回值覆盖）
         self.filter = 1           # 当前滤光片位（SetFilter 会改它）
@@ -242,7 +244,9 @@ class FakeInstrument:
             return self.std[c]
         return None
 
-    def qy(self, c):
+    def qy(self, c, timeout=None):
+        # timeout 参数与真实 Worker.qy 对齐：_wait_records/_wait_mcs_idle
+        # 会用 T1s 查询超时；桩忽略具体数值即可。
         if c.startswith('AUX2?'):
             return '%.6f' % self.aux2
         if c.startswith('AUX1?'):
@@ -371,9 +375,10 @@ def make_worker(fake, snap_dir):
 
         @staticmethod
         def ShamrockGetFlipperMirror(dev, m, ref):
-            # ★ 可被实例覆盖（fake.flipper / fake.flipper2），便于测"摆镜错位硬拦"
+            # ★ 可被实例覆盖（fake.flipper2 / fake.flipper_rc），便于测
+            #   "摆镜错位硬拦"与"位置读取失败"
             ref._obj.value = getattr(fake, 'flipper2', 1)
-            return sp_worker.SHAMROCK_OK
+            return getattr(fake, 'flipper_rc', sp_worker.SHAMROCK_OK)
 
         @staticmethod
         def ShamrockGetAutoSlitWidth(dev, s, ref):
@@ -394,6 +399,12 @@ def make_worker(fake, snap_dir):
         def ShamrockSetAutoSlitWidth(dev, s, w):
             fake.slit_um_set = w.value
             return fake.rc_over.get('slit', sp_worker.SHAMROCK_OK)
+
+        @staticmethod
+        def ShamrockSetFlipperMirror(dev, m, port):
+            fake.flipper2 = port.value if hasattr(port, 'value') else int(port)
+            fake.flipper_set_calls += 1
+            return fake.rc_over.get('flipper', sp_worker.SHAMROCK_OK)
 
     w.cif = Cif()
     w.set = lambda name, *a: getattr(Cif, name)(*a) if hasattr(Cif, name) else None
@@ -557,7 +568,8 @@ ANCHOR_FILES = sorted({f for _c, f, _w in ANCHORS})
 #   开发中改文档是正常活动，而这条断言的目的是**兜住被测代码写脏数据/配置**。
 #   ⇒ 纯文档、记忆、版本文件全部豁免；留下的是代码 / 配置 / 数据 / 手册成品，
 #     也就是"程序和仪器真正会动"的那一类。
-_ROOT_SKIP_DIRS = {'.git', '__pycache__', u'日志', 'docs', '.workbuddy'}
+_ROOT_SKIP_DIRS = {'.git', '__pycache__', u'日志', 'docs', '.workbuddy',
+                   '.qoder-credits'}   # 后者是 Qoder 会话元数据，运行期一直在变
 _ROOT_SKIP_FILES = ('.spectro_lock.json', '.spectro_gui_lock.json',
                     '.spectro_session.json',     # ★ P3：daemon 会话凭据（外部进程写/删）
                     'gui_heartbeat.txt')
@@ -3467,6 +3479,8 @@ def main():
                  (400.0, 405.0, 5.0, 1, -1, '', -1000.0)),
                 ('optics:wl=500,slit=10', 'do_optics',
                  ({'wl': '500', 'slit': '10'},)),
+                ('optics:wl=500,flipper=0', 'do_optics',
+                 ({'wl': '500', 'flipper': '0'},)),
                 ('aux2:7.240', 'do_aux2', ('7.240',)),
                 ('sr430:read', 'do_sr430_read', ()),
                 ('sr430:set:BWTH=14', 'do_sr430_set', ({'BWTH': '14'},)),
@@ -4942,9 +4956,15 @@ def main():
                        'bwth': -1, 'bg_sub': 'none', 'tag': 's39b'})
     finally:
         sp_worker.emit = _emit37
+    # ★ 2026-11-03：探针改成"连读几条判稳"（见 _probe_bwth），条数不再是 1。
+    #   本用例要钉的还是那件事：**每条读数都必须在归位后的起始波长上**，
+    #   不许有一条落在上次遗留的 500 nm。
+    _n_exp39b = sp_worker.PROBE_STABILITY_N
     check('39b 自动选档探针先归到本次起始波长 600（不继承上次停留位置 500）',
-          len(_probe_wls) == 1 and abs(_probe_wls[0] - (600.0 - _wlc39b_dl)) < 1e-4,
-          '探针时波长 = %s（上次遗留 500）' % (_probe_wls[:2],))
+          len(_probe_wls) == _n_exp39b
+          and all(abs(x - (600.0 - _wlc39b_dl)) < 1e-4 for x in _probe_wls),
+          '探针时波长 = %s（上次遗留 500，期望 %d 条都在 %.4f）'
+          % (_probe_wls[:2], _n_exp39b, 600.0 - _wlc39b_dl))
     check('39b 探针归位有日志说明（不是静默移动）',
           any('起始波长' in e.get('msg', '') for e in _evs39b if e.get('t') == 'log'),
           repr([e.get('msg', '')[:40] for e in _evs39b if e.get('t') == 'log'][:3]))
@@ -4990,7 +5010,7 @@ def main():
     check('39d do_scan：自动选档探针前有 _set_wl 归位（内含设波长+标定修正）',
           '自动选档探针：单色仪先归到本次起始波长' in _src39
           and _src39.index('_set_wl(', _src39.index('want_bwth = int'))
-          < _src39.index('probe = self.read_once()'))
+          < _src39.index('self._probe_bwth('))
     check('39d do_scan：scan_done 事件带 grating 字段（转塔实际位置）',
           "'grating': gr_end" in _src39 and 'ShamrockGetGrating' in _src39)
 
@@ -5023,13 +5043,15 @@ def main():
     #   "标定写进程序"生效的证据；其余三项不受影响。
     import wl_cal as _wlc40
     _dl40 = _wlc40.delta_for(500, 1)
-    fk40a, ev40a = _opt40({'wl': 500, 'slit': 10, 'grating': 2, 'filter': 3})
-    check('40a 合法值全部下发（wl/slit/grating/filter 都动了仪器）',
+    fk40a, ev40a = _opt40({'wl': 500, 'slit': 10, 'grating': 2, 'filter': 3,
+                           'flipper': 0})
+    check('40a 合法值全部下发（wl/slit/grating/filter/flipper 都动了仪器）',
           abs(fk40a.wl - (500.0 - _dl40)) < 1e-4 and fk40a.grating == 2
-          and fk40a.filter == 3
+          and fk40a.filter == 3 and fk40a.flipper2 == 0
           and getattr(fk40a, 'slit_um_set', None) == 10.0,
-          'wl=%s(标称500-Δ%.4f) grating=%s filter=%s slit=%s'
-          % (fk40a.wl, _dl40, fk40a.grating, fk40a.filter, fk40a.slit_um_set))
+          'wl=%s(标称500-Δ%.4f) grating=%s filter=%s slit=%s flipper=%s'
+          % (fk40a.wl, _dl40, fk40a.grating, fk40a.filter, fk40a.slit_um_set,
+             fk40a.flipper2))
     check('40a 合法值不产生 issue', not any(e.get('t') == 'issue' for e in ev40a),
           repr([e.get('msg', '')[:40] for e in ev40a if e.get('t') == 'issue']))
 
@@ -5046,7 +5068,12 @@ def main():
               ({'slit': 'wide'}, "slit='wide'（非数字）"),
               ({'wl': -5}, 'wl=-5 nm（低于 0）'),
               ({'wl': 5000}, 'wl=5000 nm（超 2000）'),
-              ({'wl': 'nan?'}, "wl='nan?'（非数字）"))
+              ({'wl': 'nan?'}, "wl='nan?'（非数字）"),
+              ({'flipper': 2}, 'flipper=2（出口摆镜只有 0/1）'),
+              ({'flipper': -1}, 'flipper=-1（负端口）'),
+              ({'flipper': 'abc'}, "flipper='abc'（非数字）"),
+              ({'flipper': 0.5}, 'flipper=0.5（小数端口）'),
+              ({'fliper': 0}, 'fliper=0（拼错的键 → 不许静默忽略）'))
     for _p40, _lab40 in _bad40:
         fk40, ev40 = _opt40(dict(_p40))
         _iss40 = [e.get('msg', '') for e in ev40 if e.get('t') == 'issue']
@@ -5054,9 +5081,11 @@ def main():
               'events=%s' % [e.get('t') for e in ev40][:4])
         check('40b %s → 未调任何 SDK（仪器状态没变）' % _lab40,
               fk40.filter == 1 and fk40.grating == 1 and fk40.wl == 500.0
+              and fk40.flipper2 == 1 and fk40.flipper_set_calls == 0
               and getattr(fk40, 'slit_um_set', None) is None,
-              'filter=%s grating=%s wl=%s slit=%s'
-              % (fk40.filter, fk40.grating, fk40.wl, fk40.slit_um_set))
+              'filter=%s grating=%s wl=%s flipper=%s slit=%s'
+              % (fk40.filter, fk40.grating, fk40.wl, fk40.flipper2,
+                 fk40.slit_um_set))
 
     # --- 40c 原子性：一个合法 + 一个非法 ⇒ 合法的也不生效 ---
     fk40c, ev40c = _opt40({'wl': 546, 'filter': 9})
@@ -5075,14 +5104,35 @@ def main():
           any('SDK 调用无返回' in e.get('msg', '')
               for e in ev40e if e.get('t') == 'log'))
 
-    # --- 40e 源码锚点：四项同源校验 + 返回值检查都在 do_optics 里 ---
+    # --- 40e 源码锚点：五项同源校验 + 返回值检查都在 do_optics 里 ---
     _src40 = _insp.getsource(sp_worker.Worker.do_optics)
-    check('40e do_optics 对 wl/slit/grating/filter 四项都走 sp_optics 同源校验',
+    check('40e do_optics 对 wl/slit/grating/filter/flipper 五项都走 sp_optics 同源校验',
           all(k in _src40 for k in ('wl_validate', 'slit_validate',
-                                    'grating_validate', 'filter_validate')))
+                                    'grating_validate', 'filter_validate',
+                                    'flipper_validate')))
     check('40e do_optics 检查 SDK 返回值（不再丢弃）', '_sham_ok_note' in _src40)
     check('40e do_scan 对非法 grating 明示 issue（不再静默当 0）',
           '不合法：只支持' in _insp.getsource(sp_worker.Worker.do_scan))
+
+    # --- 40f 摆镜：同位置不驱动电机；换位下发并回读；SDK 报错要出 issue ---
+    fk40f, ev40f = _opt40({'flipper': 1})
+    check('40f 摆镜已在目标位 → 不驱动电机（set 调用 0 次）',
+          fk40f.flipper_set_calls == 0
+          and not any(e.get('t') == 'issue' for e in ev40f),
+          'calls=%s' % fk40f.flipper_set_calls)
+    fk40g, ev40g = _opt40({'flipper': 0})
+    check('40f 摆镜 1→0 → 下发一次并回读为 0',
+          fk40g.flipper_set_calls == 1 and fk40g.flipper2 == 0
+          and any('出口摆镜 → 位置 0' in e.get('msg', '')
+                  for e in ev40g if e.get('t') == 'log')
+          and not any(e.get('t') == 'issue' for e in ev40g),
+          'calls=%s port=%s' % (fk40g.flipper_set_calls, fk40g.flipper2))
+    fk40h, ev40h = _opt40({'flipper': 0},
+                          rc_over={'flipper': sp_worker.SHAMROCK_OK + 1})
+    check('40f 摆镜 SDK 返回错误码 → 明确 issue（不许假装到位）',
+          any('出口摆镜未到位' in e.get('msg', '')
+              for e in ev40h if e.get('t') == 'issue'),
+          repr([e.get('msg', '')[:50] for e in ev40h if e.get('t') == 'issue']))
 
     # ---------- 用例 41：健壮性加固（2026-10-20 审查后第一批，11 项）----------
     # 钉死这七类，改回去必须变红：
@@ -5707,9 +5757,10 @@ def main():
     _c47 = src('py32/spectro_console.py')
     _f47 = src('tools/grating_filter_check.py')
 
-    # ① 表本身：四项齐全、顺序与 GUI 下发顺序一致
-    check('47a 注册表四项齐全且顺序固定（wl/slit/grating/filter）',
-          tuple(sp_optics.OPTICS_ORDER) == ('wl', 'slit', 'grating', 'filter')
+    # ① 表本身：五项齐全、顺序与 GUI 下发顺序一致
+    check('47a 注册表五项齐全且顺序固定（wl/slit/grating/filter/flipper）',
+          tuple(sp_optics.OPTICS_ORDER) == ('wl', 'slit', 'grating', 'filter',
+                                           'flipper')
           and set(sp_optics.OPTICS_SPECS) == set(sp_optics.OPTICS_ORDER)
           and all('validate' in sp_optics.OPTICS_SPECS[k] for k in sp_optics.OPTICS_ORDER),
           'order=%s' % (sp_optics.OPTICS_ORDER,))
@@ -5723,18 +5774,20 @@ def main():
           and sp_optics.OPTICS_SPECS['grating']['choices'] == sp_optics.GRATING_POSITIONS
           and sp_optics.OPTICS_SPECS['filter']['choices'] == sp_optics.FILTER_POSITIONS
           and sp_optics.OPTICS_SPECS['filter']['choices'][0] == str(sp_optics.FILTER_MIN)
-          and sp_optics.OPTICS_SPECS['filter']['choices'][-1] == str(sp_optics.FILTER_MAX),
+          and sp_optics.OPTICS_SPECS['filter']['choices'][-1] == str(sp_optics.FILTER_MAX)
+          and sp_optics.OPTICS_SPECS['flipper']['choices'] == sp_optics.FLIPPER_POSITIONS,
           '')
 
     # ③ 文案生成：一整行 + 一行一项
     _d47 = sp_optics.describe_optics()
-    check('47c describe_optics() 含四项、连续位号压成 1~6',
+    check('47c describe_optics() 含五项、连续位号压成 1~6',
           all(t in _d47 for t in (u'波长 0~2000 nm', u'入缝 10~2500 µm',
-                                  u'光栅 1 / 2 位', u'滤光片 1~6 位')),
+                                  u'光栅 1 / 2 位', u'滤光片 1~6 位',
+                                  u'出口摆镜 0 / 1 位')),
           _d47)
     _L47 = sp_optics.describe_optics_lines()
     check('47d describe_optics_lines() 一项一行且带 · 前缀',
-          len(_L47) == 4 and all(l.startswith(u'· ') for l in _L47)
+          len(_L47) == 5 and all(l.startswith(u'· ') for l in _L47)
           and u'· 波长 0~2000 nm' in _L47, str(_L47))
     check('47e optics_limits_text 单项 = describe_optics(kind)',
           sp_optics.optics_limits_text('slit') == sp_optics.describe_optics('slit')
@@ -5744,6 +5797,8 @@ def main():
     check('47f validate_optics 转发正确（合法 + 越界 + 未知 kind）',
           sp_optics.validate_optics('filter', '3')[:1] == (True,)
           and sp_optics.validate_optics('filter', '9')[0] is False
+          and sp_optics.validate_optics('flipper', '1')[0] is True
+          and sp_optics.validate_optics('flipper', '2')[0] is False
           and sp_optics.validate_optics('bogus', '1')[0] is False
           and sp_optics.validate_optics('wl', '2500')[0] is False, '')
 
@@ -5756,7 +5811,9 @@ def main():
                 and sp_optics.validate_optics('wl', str(sp_optics.WL_MAX))[0] is True
                 and sp_optics.validate_optics('wl', str(sp_optics.WL_MAX + 1))[0] is False
                 and sp_optics.validate_optics('grating', '2')[0] is True
-                and sp_optics.validate_optics('grating', '3')[0] is False)
+                and sp_optics.validate_optics('grating', '3')[0] is False
+                and sp_optics.validate_optics('flipper', '0')[0] is True
+                and sp_optics.validate_optics('flipper', '-1')[0] is False)
     check('47g 边界值合法 / 越界一点拒绝（spec 与校验器不脱节）', _ok_edge, '')
 
     # ⑥ 调用方不许再手写：文案、range(1,7)、getattr 兜底常量
@@ -6629,11 +6686,24 @@ def main():
     _ev57e = []
     _hub57b.emit = _ev57e.append
     for _i57 in range(_dm57.MAX_PENDING + 5):
-        _hub57b.push('ping')
+        _hub57b.push('hv:0')          # 用户动作类命令：队满必须报 issue
     check('57d 待执行队列到上限后拒绝继续排队',
           len(_hub57b.pending) == _dm57.MAX_PENDING
           and any(u'队列已满' in e.get('msg', '') for e in _ev57e),
           'pending=%d' % len(_hub57b.pending))
+
+    # ★ rc78：轮询类命令（wl:state/status/ping）队满时静默丢弃，不再刷红字。
+    #   现场一次 48 分钟扫描被 wl:state 刷了 953 条「队列已满」。
+    _hub57c = _dm57.Hub(make_worker(FakeInstrument(), tmp))
+    _ev57f = []
+    _hub57c.emit = _ev57f.append
+    for _i57 in range(_dm57.MAX_PENDING + 5):
+        _hub57c.push('wl:state')
+    check('57d 轮询命令队满 → 静默丢弃（不刷 issue）',
+          len(_hub57c.pending) == _dm57.MAX_PENDING
+          and not any(u'队列已满' in e.get('msg', '') for e in _ev57f),
+          'pending=%d ev=%r' % (len(_hub57c.pending),
+                                [e.get('msg', '')[:30] for e in _ev57f[:2]]))
 
     # ================================================================
     # 用例 58（2026-10-24 P2）：监测门禁/竞态、SR430 关键参数、日志轮转、折线抽稀
@@ -7338,7 +7408,7 @@ def main():
         _sw69 = io.open(os.path.join(BASE, 'py32', 'sp_worker.py'),
                         encoding='utf-8').read()
         check('69f read_records 把 term0 传进 _wait_records',
-              '_wait_records(k + 1, term0=term0)' in _sw69
+              '_wait_records(k + 1, extra=SCAN_WAIT_EXTRA_S,' in _sw69
               and '_wait_records(k + 1, extra=EXT_TRIG_WAIT_S,\n'
                   '                                                term0=term0)' in _sw69)
         check('69f 终止时不把当前点计入 fail（scan/discscan/darkscan/tscan 四处）',
@@ -8226,6 +8296,18 @@ def main():
           and not any(u'立即重试' in e.get('msg', '') for e in _ev71e),
           'fail=%r' % (_d71e.get('fail'),))
 
+    # 71f：摆镜位置读取失败 ≠ 位置 0 —— 必须拒绝并说"读取失败"
+    _f71f = FakeInstrument()
+    _f71f.flipper_rc = sp_worker.SHAMROCK_OK + 1
+    _d71f, _ev71f = _scan70(make_worker(_f71f, tmp))
+    check('71f 摆镜读取失败 → 不当成位置 0，扫描拒绝且提示读取失败',
+          (not _d71f)
+          and any(u'位置读取失败' in e.get('msg', '')
+                  for e in _ev71f if e.get('t') == 'issue')
+          and not any(u'在位置 0' in e.get('msg', '') for e in _ev71f),
+          'done=%r issues=%r' % (_d71f, [e.get('msg', '')[:40] for e in _ev71f
+                                         if e.get('t') == 'issue']))
+
     # ================================================================
     # 用例 72（2026-10-31 rc75）：基本测定参数收口
     #   BWTH 14 / 出口缝 10 / 暗底与时间扫描的重试与守卫
@@ -8303,6 +8385,245 @@ def main():
           and any(u'立即重试' in e.get('msg', '') for e in _ev72e),
           'done=%r' % (_t72e[-1] if _t72e else None,))
 
+    # ================================================================
+    # 用例 73（2026-11-02 rc78）：MCS 收尾等待
+    #   现场汞氩灯扫描 268 次 SCAN? 超时、14 个点半计数 —— 根因是
+    #   SCAN? 增长后 MCSS? 仍忙时 PAUS/读/下一次触发。这里钉死修复。
+    # ================================================================
+    print('[73] MCS 收尾等待：MCSS? bit0 归零后再 PAUS / 读 / 下一次触发')
+
+    _f73 = FakeInstrument()
+    _f73.mcss = '0'
+    _w73 = make_worker(_f73, tmp)
+    _ok73, _mc73 = _w73._wait_mcs_idle(timeout=0.2, poll=0.01)
+    check('73a MCSS?=0 → 立即判空闲',
+          _ok73 is True and _mc73 == 0,
+          'ok=%r mc=%r' % (_ok73, _mc73))
+
+    _f73b = FakeInstrument()
+    _f73b.mcss = '17'
+    _w73b = make_worker(_f73b, tmp)
+    _ok73b, _mc73b = _w73b._wait_mcs_idle(timeout=0.05, poll=0.01)
+    check('73b MCSS?=17（忙）→ 超时返回 False，且只按 bit0 判忙',
+          _ok73b is False and _mc73b == 17,
+          'ok=%r mc=%r' % (_ok73b, _mc73b))
+
+    _f73c = FakeInstrument()
+    _busy73 = {'n': 3}
+    _qy73c0 = _f73c.qy
+
+    def _qy73c(c, timeout=None):
+        if c.startswith('MCSS?'):
+            if _busy73['n'] > 0:
+                _busy73['n'] -= 1
+                return '17'
+            return '0'
+        return _qy73c0(c, timeout=timeout)
+
+    _f73c.qy = _qy73c
+    _w73c = make_worker(_f73c, tmp)
+    _ok73c, _mc73c = _w73c._wait_mcs_idle(timeout=0.5, poll=0.01)
+    check('73c 忙 3 次后归零 → 等待成功',
+          _ok73c is True and _mc73c == 0 and _busy73['n'] == 0,
+          'ok=%r mc=%r left=%r' % (_ok73c, _mc73c, _busy73['n']))
+
+    # read_records：忙两次后空闲 → 仍应正常返回一条记录（不是半条）
+    _f73d = FakeInstrument()
+    _busy73d = {'n': 2}
+    _qy73d0 = _f73d.qy
+
+    def _qy73d(c, timeout=None):
+        if c.startswith('MCSS?'):
+            if _busy73d['n'] > 0:
+                _busy73d['n'] -= 1
+                return '1'
+            return '0'
+        return _qy73d0(c, timeout=timeout)
+
+    _f73d.qy = _qy73d
+    _w73d = make_worker(_f73d, tmp)
+    _r73d = _w73d.read_records(1)
+    check('73d read_records：MCS 忙时先等收尾，再 PAUS/读数',
+          _r73d is not None and _r73d[1] == 1 and _busy73d['n'] == 0,
+          'got=%r left=%r' % (_r73d[1] if _r73d else None, _busy73d['n']))
+
+    # read_once：同样要等收尾（现场单次/监测/暗底也走这条路）
+    _f73e = FakeInstrument()
+    _busy73e = {'n': 2}
+    _qy73e0 = _f73e.qy
+
+    def _qy73e(c, timeout=None):
+        if c.startswith('MCSS?'):
+            if _busy73e['n'] > 0:
+                _busy73e['n'] -= 1
+                return '1'
+            return '0'
+        return _qy73e0(c, timeout=timeout)
+
+    _f73e.qy = _qy73e
+    _w73e = make_worker(_f73e, tmp)
+    # make_worker 把 read_once 换成了假仪器版本；这里换回真实现测时序
+    _w73e.read_once = types.MethodType(sp_worker.Worker.read_once, _w73e)
+    _r73e = _w73e.read_once()
+    check('73e read_once：MCS 忙时先等收尾，再返回二元组',
+          _r73e is not None and len(_r73e) == 2 and _busy73e['n'] == 0,
+          'r=%r left=%r' % (_r73e, _busy73e['n']))
+
+    _src73 = _insp.getsource(sp_worker.Worker.read_records)
+    _src73b = _insp.getsource(sp_worker.Worker.read_once)
+    check('73f read_records：SCAN? 增长后、PAUS 前等 MCS 空闲',
+          '_wait_mcs_idle(' in _src73
+          and _src73.index('_wait_mcs_idle(', _src73.index('got = sc'))
+          < _src73.index("self.wr('PAUS')", _src73.index('got = sc')))
+    check('73f read_once：触发等待后、PAUS 前等 MCS 空闲',
+          '_wait_mcs_idle(' in _src73b
+          and _src73b.index('_wait_mcs_idle(',
+                            _src73b.index('self.last_wait = self._wait_records'))
+          < _src73b.index("self.wr('PAUS')",
+                          _src73b.index('self.last_wait = self._wait_records')))
+
+    _src73c = src('py32/spectro_daemon.py')
+    check('73g daemon 队列满时轮询命令静默丢弃（不再刷 issue）',
+          "cmd == 'wl:state'" in _src73c
+          and "'status', 'ping'" in _src73c
+          and '_poll' in _src73c, '')
+
+    _gui73 = src('sp_gui.py')
+    _i73 = _gui73.index('def _wl_poll_tick')
+    _j73 = _gui73.index('\n    def ', _i73 + 10)
+    _seg73 = _gui73[_i73:_j73]
+    check('73h GUI 任务忙时不发 wl:state，空闲时恢复',
+          '_instr_busy()' in _seg73 and "self.send('wl:state')" in _seg73,
+          '')
+
+    # 73i/73j：SCAN? 查询慢/为空时不能提前判超时；扫描等待窗要加宽
+    class _SlowScan73(object):
+        rec_window = 0.3355
+
+        def __init__(self):
+            self.n = 0
+
+        def qy(self, c, timeout=None):
+            self.n += 1
+            return None if self.n < 3 else '1'
+
+        def terminated(self, term0):
+            return False
+
+    _s73 = _SlowScan73()
+    _r73 = sp_worker.Worker._wait_records(_s73, 1, extra=0.5, poll=0.01)
+    check('73i SCAN? 查询慢/返回空时不提前判超时，后续查询拿到 1',
+          _r73 == 1 and _s73.n >= 3,
+          'r=%r queries=%r' % (_r73, _s73.n))
+
+    _src73w = _insp.getsource(sp_worker.Worker._wait_records)
+    check("73i SCAN? 用 T1s 查询超时（忙态查询不再吃掉整个等待窗）",
+          "qy('SCAN?', timeout=10)" in _src73w, '')
+    check('73j read_records 用 SCAN_WAIT_EXTRA_S 加宽扫描等待窗',
+          'extra=SCAN_WAIT_EXTRA_S' in _src73, '')
+
+    print('[74] 触发忙时/最高触发频率守卫（2026-11-03）')
+    _t0 = sp_worker.tbusy_s(0)
+    check('74a BWTH=0 忙时≈0.411 ms（手册例子）',
+          _t0 is not None and abs(_t0 - 411e-6) < 2e-6, '%.6g' % (_t0 or -1))
+    _f0 = sp_worker.max_trigger_hz(0)
+    check('74b BWTH=0 最高触发≈2432 Hz（手册例子取整 2400）',
+          _f0 is not None and abs(_f0 - 2432.0) < 5.0, '%.1f' % (_f0 or -1))
+    _t16 = sp_worker.tbusy_s(16)
+    check('74c BWTH=16 忙时≈1.343 s',
+          _t16 is not None and abs(_t16 - 1.3426) < 0.002, '%.6g' % (_t16 or -1))
+    _f16 = sp_worker.max_trigger_hz(16)
+    check('74d BWTH=16 最高触发≈0.745 Hz',
+          _f16 is not None and abs(_f16 - 0.745) < 0.01, '%.4f' % (_f16 or -1))
+
+    def _trig74(trig_hz, trig='A'):
+        _w = make_worker(FakeInstrument(), tmp)
+        _w.trig_mode = trig
+        _w.bwth = 16
+        _ev = []
+        _old = sp_worker.emit
+        sp_worker.emit = _ev.append
+        try:
+            _w._report_trigger_limit(16, 10, trig_hz, u'测试')
+        finally:
+            sp_worker.emit = _old
+        return _ev
+
+    _e74a = _trig74(5.0)
+    check('74e 模式 A 登记 5 Hz > BWTH=16 上限 → 报 issue（触发会被丢弃）',
+          any(e.get('t') == 'issue' and u'超过上限' in (e.get('msg') or '')
+              for e in _e74a), repr(_e74a[-1:]))
+    _e74b = _trig74(0.5)
+    check('74f 模式 A 登记 0.5 Hz < 上限 → 只记 log，不误报',
+          not any(e.get('t') == 'issue' for e in _e74b)
+          and any(e.get('t') == 'log' and u'0.5' in (e.get('msg') or '')
+                  for e in _e74b), repr(_e74b[-1:]))
+    _e74c = _trig74(0.0)
+    check('74g 模式 A 未登记触发频率 → 明确说无法判断',
+          any(e.get('t') == 'log' and u'未登记' in (e.get('msg') or '')
+              for e in _e74c), repr(_e74c[-1:]))
+    _e74d = _trig74(5.0, trig='B')
+    check('74h 模式 B 不使用外部触发 → 不按外部频率上限误报',
+          not any(e.get('t') == 'issue' for e in _e74d),
+          repr(_e74d[-1:]))
+
+    _w74 = make_worker(FakeInstrument(), tmp)
+    _w74.bwth = 14
+    _w74._rate_err_pts = 0
+    _w74._rate_err_warned = False
+    _ev = []
+    _old = sp_worker.emit
+    sp_worker.emit = _ev.append
+    try:
+        _w74._note_rate_error('64', u'测试')
+        _w74._note_rate_error('64', u'测试')
+        _w74._note_rate_error('0', u'测试')
+    finally:
+        sp_worker.emit = _old
+    _rate_issues = [e for e in _ev
+                    if e.get('t') == 'issue' and u'Rate Error' in (e.get('msg') or '')]
+    check('74i ERRS? bit6 → 报 Rate Error；同一任务只报一次',
+          len(_rate_issues) == 1 and _w74._rate_err_pts == 2,
+          'issues=%d pts=%s' % (len(_rate_issues), _w74._rate_err_pts))
+
+    print('[75] 外部触发频率登记（工作模式页 / 配置导入）')
+    _hz_old = sp_optics.get_trig_hz()
+    try:
+        _ok75, _v75, _m75 = sp_optics.set_trig_hz('100')
+        check('75a set_trig_hz(100) → 回读 100',
+              _ok75 and abs(_v75 - 100.0) < 1e-9
+              and abs(sp_optics.get_trig_hz() - 100.0) < 1e-9,
+              '%r %r' % (_ok75, _v75))
+        _ok75b, _v75b, _m75b = sp_optics.set_trig_hz('-1')
+        check('75b 负数 → 拒绝，且不改写已登记的 100',
+              (not _ok75b) and abs(sp_optics.get_trig_hz() - 100.0) < 1e-9,
+              '%r %r' % (_ok75b, _v75b))
+        _ok75c, _v75c, _m75c = sp_optics.set_trig_hz('0')
+        check('75c 0 = 未登记（不是"频率为零"的物理设定）',
+              _ok75c and _v75c == 0 and sp_optics.get_trig_hz() == 0,
+              '%r %r' % (_ok75c, _v75c))
+
+        import sp_config
+        _good75 = {'exit_slit_manual': '10', 'trig_mode': 'A',
+                   'hv_mode': 'remote', 'hv_manual': '',
+                   'trig_hz': '100', 'updated': '', 'note': ''}
+        check('75d 配置导入接受 trig_hz=100',
+              sp_config._validate_optics(_good75) == '',
+              sp_config._validate_optics(_good75))
+        _bad75 = dict(_good75); _bad75['trig_hz'] = '-5'
+        check('75e 配置导入拒绝负 trig_hz',
+              'trig_hz' in sp_config._validate_optics(_bad75),
+              sp_config._validate_optics(_bad75))
+        _bad75b = dict(_good75); _bad75b['trig_hz'] = 'abc'
+        check('75f 配置导入拒绝非数字 trig_hz',
+              'trig_hz' in sp_config._validate_optics(_bad75b),
+              sp_config._validate_optics(_bad75b))
+    finally:
+        try:
+            sp_optics.set_trig_hz(_hz_old)
+        except Exception:                    # noqa: BLE001
+            pass
+
     print()
     print('=' * 64)
 
@@ -8337,7 +8658,7 @@ def main():
     _self48 = os.path.relpath(os.path.abspath(__file__), _real_base)
     _root_diff = [d for d in _fp_diff(_root_before, _root_after) if _self48 not in d]
     check('★★ 全仓指纹：自测期间代码/配置/数据一个字节都没动'
-          '（豁免 docs/、.workbuddy/、根目录 *.md、VERSION、CHANGELOG、README、'
+          '（豁免 docs/、.workbuddy/、.qoder-credits/、根目录 *.md、VERSION、CHANGELOG、README、'
           'SELFTEST、.spectro_*锁、本脚本自身）',
           not _root_diff, '；'.join(_root_diff[:8]) or '')
 
@@ -8643,6 +8964,195 @@ def main():
           sp_optics.trig_csv_text('A') == '外部TTL(模式A)'
           and sp_optics.trig_csv_text('B') == '内部AUX1(模式B)',
           sp_optics.trig_csv_text('A'))
+
+    # ================================================================
+    # [76] 空缓冲守卫 + 选档探针判稳（★ 2026-11-03，现场 17:27 BWTH=9 全零扫描）
+    #   钉四件事：
+    #     ① 探针没判稳（衰减 / >3 倍离群 / 削顶）→ **不许降窄档**，保持封顶档；
+    #     ② 整点空的读数在"本应有计数"时判失败，不再往 CSV 落 0 cps；
+    #     ③ 期望很低（弱光窄窗）与"明确不判"（阈值扫描低端）两种情况照旧收 0；
+    #     ④ 暗本底连续空读数 → 停，且不写正式基线文件。
+    print()
+    print('[76] 空缓冲守卫 + 自动选档判稳（2026-11-03）')
+    import inspect as _insp76
+    _d76 = tempfile.mkdtemp(prefix='empty76_')   # 主 tmp 沙箱在前面组里已回收，自建一个
+    _emit76 = sp_worker.emit
+    _evs76 = []
+    sp_worker.emit = _evs76.append
+    try:
+        wk76 = make_worker(FakeInstrument(), _d76)
+        _term76 = wk76.terminate_seq      # 正常态（不模拟终止）
+
+        def _probe_with(cps_seq, peaks=None):
+            """把 read_once 打桩成"按序列给读数"，直接单测 _probe_bwth。"""
+            _box = {'i': 0}
+
+            def _ro(**kw):
+                _j = min(_box['i'], len(cps_seq) - 1)
+                _box['i'] += 1
+                wk76.last_peak_bin = (peaks[_j] if peaks
+                                      else sp_worker.BIN_CEIL - 1)
+                return cps_seq[_j], max(1, int(cps_seq[_j] * 0.3355))
+            wk76.read_once = _ro
+            _evs76.clear()
+            return wk76._probe_bwth(u'测试')
+
+        # --- ① 判稳 ---
+        _decay = [4.9e7, 2.1e7, 4.2e6, 1.8e6, 6.0e5]      # 现场 17:25 那种单调衰减
+        _b, _c = _probe_with(_decay)
+        check('76a 探针读数单调衰减 → 不降窄档（保持 BWTH=%d）'
+              % sp_worker.DEFAULT_BWTH, _b == sp_worker.DEFAULT_BWTH,
+              'bwth=%s cps=%s' % (_b, _c))
+        check('76a 衰减拦下来要说明原因（不是静默退回默认）',
+              any('衰减' in e.get('msg', '') and '不降窄档' in e.get('msg', '')
+                  for e in _evs76 if e.get('t') == 'issue'),
+              str([e.get('msg', '')[:40] for e in _evs76][:3]))
+        _b, _c = _probe_with([1.0e3, 1.1e3, 9.0e2, 6.0e4, 1.0e3])
+        check('76b 探针有 >3 倍离群 → 不降窄档', _b == sp_worker.DEFAULT_BWTH,
+              'bwth=%s cps=%s' % (_b, _c))
+        _b, _c = _probe_with([1.0e3] * 5, peaks=[sp_worker.BIN_CEIL] * 5)
+        check('76c 探针全部削顶 → 不猜窗口，保持 BWTH=%d'
+              % sp_worker.DEFAULT_BWTH, _b == sp_worker.DEFAULT_BWTH,
+              'bwth=%s cps=%s' % (_b, _c))
+        _b, _c = _probe_with([2.0e5] * 5)
+        check('76d 判稳通过 → 按**中位**照常选窄档（2e5 cps → BWTH=12）',
+              _b == sp_worker.pick_bwth(2.0e5) == 12, 'bwth=%s' % _b)
+        check('76d 选档日志写明"几条读数判稳通过"（口径可复核）',
+              any('判稳通过' in e.get('msg', '') for e in _evs76
+                  if e.get('t') == 'log'),
+              str([e.get('msg', '')[:46] for e in _evs76][-2:]))
+
+        # 探针连续读不到时**短路**：模式 A 每次白等 EXT_TRIG_WAIT_S（3 s），
+        # 五条就是 16 s + 五行同样的告警，而且"没接触发线"这件事第二次就已经确定了。
+        _n76 = [0]
+
+        def _ro_dead(**kw):
+            _n76[0] += 1
+            return None
+        wk76.read_once = _ro_dead
+        _evs76.clear()
+        _b, _c = wk76._probe_bwth(u'测试')
+        check('76o 探针连续读不到 → 2 次就短路，不把 5 条超时全等完（%d 次调用）'
+              % _n76[0], _n76[0] == 2 and _b == sp_worker.DEFAULT_BWTH
+              and _c is None, 'calls=%d bwth=%s' % (_n76[0], _b))
+
+        # --- ② / ③ 空缓冲 ---
+        _Z = [0] * sp_worker.NBINS
+
+        def _rp(exp, hist=None):
+            wk76.read_records = lambda nrec, term0=None: (list(_Z), 1)
+            if hist is None:
+                wk76._win_ref_total = None
+                wk76._win_ref_at = None
+            else:
+                wk76._win_ref_total = hist
+                wk76._win_ref_at = wk76.rec_window
+            _evs76.clear()
+            return wk76._read_point_resilient(400.0, 1, _term76, where=u'400 nm',
+                                              exp_counts=exp)
+
+        _r = _rp(500.0)
+        check('76e 期望 500 counts 却读到整点空 → 判读数失败（不落 0 cps）',
+              _r[0] is None, repr(_r[0]))
+        check('76e 空缓冲要报 issue 并给出"窗口太窄"的下一步',
+              any('空缓冲' in e.get('msg', '') for e in _evs76
+                  if e.get('t') == 'issue'),
+              str([e.get('msg', '')[:40] for e in _evs76][:2]))
+        _r = _rp(None, hist=465)
+        check('76f 没探针但有同窗口历史非空读数 → 整点空同样判失败',
+              _r[0] is None, repr(_r[0]))
+        _r = _rp(0.0)
+        check('76g exp_counts=0.0（阈值扫描低端）→ 整点空照旧收，不判失败',
+              _r[0] is not None, repr(_r[0])[:40])
+        _r = _rp(10.0)
+        check('76h 期望 %g counts（< %.0f）→ 弱光窄窗的 0 是真可能的，不拦'
+              % (10.0, sp_worker.EMPTY_READ_MIN_EXP), _r[0] is not None,
+              repr(_r[0])[:40])
+        _r = _rp(None, hist=None)
+        check('76i 完全没参照（既无探针又无历史）→ 保持旧行为不拦',
+              _r[0] is not None, repr(_r[0])[:40])
+        # 非空读数要把地板登记上（否则 76f 无从判起）—— 走**真的** read_records，
+        # 让生产代码自己登记，而不是测试里替它赋值。
+        wk76.read_records = sp_worker.Worker.read_records.__get__(wk76)
+        wk76._read_bins = lambda: [3] + [0] * (sp_worker.NBINS - 1)
+        wk76._win_ref_total = None
+        wk76._win_ref_at = None
+        wk76.read_records(1, _term76)
+        check('76j 地板参照由 read_records 在**非空**读数时登记（含当前窗宽）',
+              wk76._win_ref_total == 3
+              and wk76._win_ref_at == wk76.rec_window,
+              '%s @ %s' % (wk76._win_ref_total, wk76._win_ref_at))
+
+        # --- ④ 暗本底：连续空读数不写基线 ---
+        #   ⚠ 主沙箱（sp_worker.BASE = tmp）在本组**之前**的 ★ 收尾里已经撤销，
+        #   这里必须自己把 BASE / sp_log.BASE 套回 _d76 —— 否则 do_darkscan 会把
+        #   合成基线写进真实仓库根目录（2026-10-10 踩过的坑，同一类）。
+        _old_base76 = sp_worker.BASE
+        _old_log76 = sp_log.BASE
+        sp_worker.BASE = _d76
+        sp_log.BASE = _d76
+        try:
+            _fkd = FakeInstrument()
+            _fkd.no_trigger = True             # 触发一直没被接受 → 每点"没采到"
+            _wkd = make_worker(_fkd, _d76)
+            _before76 = snap(_d76)
+            _evs76.clear()
+            # 点数要 > TSCAN_MAX_FAIL(10)，否则只能测到"点太少不写"，测不到熔断
+            _wkd.do_darkscan(start=400.0, stop=460.0, step=5.0, nrec=1, bwth=14)
+            check('76k 暗本底连续没采到计数 → 一份文件都不写',
+                  new_data_csvs(_d76, _before76) == [],
+                  '新增：%s' % (new_data_csvs(_d76, _before76)[:3],))
+            check('76k 熔断要报出原因并按连续失败停（阈值 %d 个点）'
+                  % sp_worker.Worker.TSCAN_MAX_FAIL,
+                  any('没采到计数' in e.get('msg', '') for e in _evs76
+                      if e.get('t') == 'issue'),
+                  str([e.get('msg', '')[:36] for e in _evs76
+                       if e.get('t') == 'issue'][:3]))
+            # 17:27 的真形态：SCAN? 说记录做完了，但 1024 个 bin 全空
+            _fkz = FakeInstrument()
+            _wkz = make_worker(_fkz, _d76)
+            _wkz._read_bins = lambda: [0] * sp_worker.NBINS
+            _before76z = snap(_d76)
+            _evs76.clear()
+            _wkz.do_darkscan(start=400.0, stop=420.0, step=5.0, nrec=1, bwth=9)
+            check('76k2 SCAN? 正常但 bin 全空 → 同样不写基线（就是 17:27 那条）',
+                  new_data_csvs(_d76, _before76z) == [],
+                  '新增：%s' % (new_data_csvs(_d76, _before76z)[:3],))
+            check('76k2 连续 3 点整点空（读数成功但 bin 全零）→ 停且不写基线',
+                  any('整点空' in e.get('msg', '') for e in _evs76
+                      if e.get('t') == 'issue'),
+                  str([e.get('msg', '')[:36] for e in _evs76
+                       if e.get('t') == 'issue'][:2]))
+        finally:
+            sp_worker.BASE = _old_base76
+            sp_log.BASE = _old_log76
+            check('76k3 本组没把基线写到真实仓库（BASE 已还原且临时目录里无基线）',
+                  sp_worker.BASE == _old_base76
+                  and not [n for n in os.listdir(_d76)
+                           if n.startswith(u'暗本底')],
+                  'BASE=%s 残留=%s' % (sp_worker.BASE,
+                                       [n for n in os.listdir(_d76)
+                                        if n.startswith(u'暗本底')]))
+        _src76 = _insp76.getsource(sp_worker.Worker.do_darkscan)
+        check('76l do_darkscan 里熔断与"连续空点"两条都在（源码锚点，防被优化掉）',
+              '_zero_run >= 3' in _src76 and '_fail_run >= self.TSCAN_MAX_FAIL'
+              in _src76 and '_empty_stop' in _src76)
+        _src76s = _insp76.getsource(sp_worker.Worker.do_scan)
+        check('76m do_scan 把期望计数传到本点读数（不是只算不用）',
+              'exp_counts=_exp_cnt' in _src76s
+              and '_exp_cnt = (_probe_cps * self.rec_window)' in _src76s)
+        check('76m2 阈值扫描明确关掉空缓冲判断（低端读到 0 是结果不是故障）',
+              'exp_counts=0.0' in _insp76.getsource(sp_worker.Worker.do_discscan))
+        check('76n 三处自动选档都走判稳探针（不留旧的单条 read_once 路径）',
+              _src76s.count('self._probe_bwth(') == 1
+              and _insp76.getsource(sp_worker.Worker.do_tscan).count(
+                  'self._probe_bwth(') == 1
+              and 'self._probe_bwth(' in _insp76.getsource(
+                  sp_worker.Worker.do_hgcheck)
+              and 'probe = self.read_once()' not in _src76s)
+    finally:
+        sp_worker.emit = _emit76
+        shutil.rmtree(_d76, ignore_errors=True)
 
     # ================================================================
     if FAILS:

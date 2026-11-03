@@ -76,10 +76,10 @@ if f:
         print(f'   [参考] GetAutoSlitWidth(0,1) → {rr} {ok(rr)}  当前缝宽 = {sw.value:.1f} µm')
 f = F('ShamrockGetFlipperMirror', [I32, I32, PI32])
 if f:
-    p = I32(); rr = f(0, 0, ctypes.byref(p))
+    p = I32(); rr = f(0, 2, ctypes.byref(p))
     if rr == SUCCESS:
         cur_port = p.value
-        print(f'   [参考] GetFlipperMirror(0,0) → {rr} {ok(rr)}  当前 port = {p.value} (0=直通 1=侧出)')
+        print(f'   [参考] GetFlipperMirror(0,2) → {rr} {ok(rr)}  当前 port = {p.value} (0=直通 1=侧出)')
 
 print('\n--- 以下 Set 全部"设回当前值"，不移动硬件 ---')
 
@@ -107,9 +107,9 @@ else:
 # ⑨ SetFlipperMirror(当前值)
 if cur_port is not None:
     f = F('ShamrockSetFlipperMirror', [I32, I32, I32])
-    r = f(0, 0, cur_port)
-    results.append(('⑨ SetFlipperMirror(flipper=0,当前port)', r, cur_port))
-    print(f'⑨ SetFlipperMirror(0,0,{cur_port})      → {r}  {ok(r)}')
+    r = f(0, 2, cur_port)
+    results.append(('⑨ SetFlipperMirror(flipper=2,当前port)', r, cur_port))
+    print(f'⑨ SetFlipperMirror(0,2,{cur_port})      → {r}  {ok(r)}')
 else:
     print('⑨ SetFlipperMirror  —— 跳过（读不到当前 port，避免误设）')
 
@@ -130,7 +130,7 @@ expect = {
     '⑥ SetWavelength(当前值)': '20202',
     '⑦ SetGrating(当前值)': '20202',
     '⑧ SetAutoSlitWidth(index=1,当前值)': '20202',
-    '⑨ SetFlipperMirror(flipper=0,当前port)': '20202',
+    '⑨ SetFlipperMirror(flipper=2,当前port)': '20202',
 }
 for name, r, v in results:
     print(f'{name:<34}{r:<10}{v}   期望:{expect.get(name,"")}')
