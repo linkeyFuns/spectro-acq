@@ -9054,7 +9054,7 @@ def main():
         _r = _rp(500.0)
         check('76e 期望 500 counts 却读到整点空 → 判读数失败（不落 0 cps）',
               _r[0] is None, repr(_r[0]))
-        check('76e 空缓冲要报 issue 并给出"窗口太窄"的下一步',
+        check('76e 空缓冲要报 issue 并给出"查上膛/触发"的下一步',
               any('空缓冲' in e.get('msg', '') for e in _evs76
                   if e.get('t') == 'issue'),
               str([e.get('msg', '')[:40] for e in _evs76][:2]))
