@@ -7418,7 +7418,16 @@ class App:
 
     def _ev_issue(self, ev):
         """后端告警行（★ 影响正确结果/有危险）"""
-        self._log('⚠ ' + ev['msg'], 'issue')
+        # ★ 2026-11-05：事件可带 severity（见 docs/contract/事件协议约定.md）。
+        #   老后端不带 ⇒ 沿用历史行为（所有 issue 红色）。
+        #   severity=warn 也只在不含危险关键词时降为橙色 —— "危险优先"不变。
+        _sev = ev.get('severity')
+        if _sev == 'warn' and self._log_guess_level(ev['msg']) != 'err':
+            self._log('⚠ ' + ev['msg'], 'warn')
+        elif _sev == 'err':
+            self._log('⚠ ' + ev['msg'], 'err')
+        else:
+            self._log('⚠ ' + ev['msg'], 'issue')
 
     def _ev_field(self, ev):
         """自检明细项（仪器参数逐项回报）"""

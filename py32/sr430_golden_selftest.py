@@ -30,7 +30,7 @@ import sys
 import time
 
 # ---------------- 路径 ----------------
-BASE = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24'
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNAPDIR = os.path.join(BASE, '现场验证_SR430快照')
 os.makedirs(SNAPDIR, exist_ok=True)
 TS = datetime.datetime.now().strftime('%Y%m%d_%H%M')

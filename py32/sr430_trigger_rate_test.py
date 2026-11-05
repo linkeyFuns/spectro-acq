@@ -12,7 +12,7 @@ import json
 import os
 import time
 
-BASE = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24'
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SNAPDIR = os.path.join(BASE, '现场验证_SR430快照')
 BASELINE = os.path.join(SNAPDIR, 'golden_baseline_20260921_1048.json')
 

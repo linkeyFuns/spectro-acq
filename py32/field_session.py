@@ -38,7 +38,7 @@ PF32 = ctypes.POINTER(ctypes.c_float)
 CP = ctypes.c_char_p
 U32 = ctypes.c_uint32
 
-BASE = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24'
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STAMP = datetime.datetime.now().strftime('%Y%m%d_%H%M')
 OUT_TXT = os.path.join(BASE, '现场验证_在线施工_%s.txt' % STAMP)
 

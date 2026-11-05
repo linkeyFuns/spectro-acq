@@ -33,8 +33,8 @@ try:
     import sp_paths
     DLL_DIR = sp_paths.DLL_DIR
 except Exception:
-    DLL_DIR = (r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24'
-               r'\LAB_work\LAB\2011andorSR430积分')
+    DLL_DIR = os.path.join(os.path.dirname(HERE), 'LAB_work', 'LAB',
+                           '2011andorSR430积分')
 
 SUCCESS = 20202          # Shamrock CIF 成功返回码（与 sp_worker.SHAMROCK_OK 一致）
 SLIT_INDEX_INPUT = 1     # 入口狭缝（侧入）

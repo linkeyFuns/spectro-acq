@@ -17,6 +17,7 @@
 | 文件 | 看什么 |
 |---|---|
 | `程序说明.md` §二/§四/§九 | 为什么两进程、模块职责、17 条压缩铁律 |
+| `docs/contract/事件协议约定.md` | 跨进程事件的字段、版本规则、issue 的 code/severity |
 | `CONTRIBUTING.md` | 完整 18 条铁律 + 测试纪律 + 行尾符约定 |
 | `docs/contract/*.md` | 仪器占用、界面文字、采集模式、配置导入等硬约定 |
 | `CHANGELOG.md` / `VERSION` | 最近改了什么；两者必须同步 |

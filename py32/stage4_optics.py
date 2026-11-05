@@ -11,7 +11,7 @@ import datetime
 import os
 import time
 
-BASE = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24'
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DLLDIR = r'C:\LabVIEW2011\user.lib\ShamrockCIF'
 
 _log = []

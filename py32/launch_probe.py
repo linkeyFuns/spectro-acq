@@ -70,7 +70,9 @@ def probe(path, label, seconds=40):
 if __name__ == '__main__':
     targets = []
     E_COPY = r'E:\LAB\寿命测量应用程序新\应用程序.exe'
-    OURS = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24\现场对照\原版exe_积分版_20170406\应用程序.exe'
+    OURS = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        '现场对照', '原版exe_积分版_20170406', '应用程序.exe')
     LVDEV = r'C:\LabVIEW2011\LabVIEW.exe'
     if len(sys.argv) > 1 and sys.argv[1] == 'e':
         targets = [(E_COPY, 'E盘原版（无附加文件）')]

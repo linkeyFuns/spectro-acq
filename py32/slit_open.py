@@ -7,7 +7,9 @@
 """
 import ctypes, os, sys
 
-DLL_DIR = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24\LAB_work\LAB\2011andorSR430积分'
+HERE = os.path.dirname(os.path.abspath(__file__))
+DLL_DIR = os.path.join(os.path.dirname(HERE), 'LAB_work', 'LAB',
+                       '2011andorSR430积分')
 os.environ['PATH'] = DLL_DIR + ';' + os.environ.get('PATH', '')
 os.add_dll_directory(DLL_DIR)
 

@@ -26,7 +26,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import sp_std  # noqa: E402  标准配置单源
 
-BASE = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24'
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTDIR = os.path.join(BASE, '现场验证_SR430快照')
 os.makedirs(OUTDIR, exist_ok=True)
 

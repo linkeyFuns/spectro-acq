@@ -21,7 +21,8 @@ try:
     import sp_paths
     DLL_DIR = sp_paths.DLL_DIR
 except Exception:
-    DLL_DIR = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24\LAB_work\LAB\2011andorSR430积分'
+    DLL_DIR = os.path.join(os.path.dirname(HERE), 'LAB_work', 'LAB',
+                           '2011andorSR430积分')
 
 
 def main():
