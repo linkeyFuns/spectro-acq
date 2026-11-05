@@ -1555,7 +1555,9 @@ def main():
             check('★ 不同步的话 cps 会差 %.1f 倍（隐蔽错误，不报错）' % (want / old),
                   want / old > 2, '比值 %.2f' % (want / old))
             check('★ read_once 里确实调用了 _sync_window（防止以后被删）',
-                  '_sync_window()' in inspect.getsource(sp_worker.Worker.read_once))
+                  'self._acq_prepare()' in inspect.getsource(sp_worker.Worker.read_once)
+                  and '_sync_window()' in inspect.getsource(
+                      sp_worker.Worker._acq_prepare))
 
             # ---------------------------------------------------------------
             # [15] 单波长时间扫描（2026-09-29 新增）
@@ -1738,8 +1740,13 @@ def main():
                   done_f and done_f.get('cv', -1) >= 0 and done_f.get('points') == 6,
                   'cv=%s points=%s' % (done_f.get('cv'), done_f.get('points'))
                   if done_f else '?')
+            _s15 = sp_worker.sp_stats.series_stats(
+                [0, 1, 2, 3, 4, 5], [10, 20, 30, 40, 50, 60], ddof=1)
             check('15f 首末各取 3 点求平均（不是拿单点比，避免噪声放大）',
-                  'min(3, nn)' in inspect.getsource(sp_worker.Worker.do_tscan))
+                  _s15.first == 20.0 and _s15.last == 50.0
+                  and 'sp_stats.series_stats' in inspect.getsource(
+                      sp_worker.Worker.do_tscan),
+                  'first=%s last=%s' % (_s15.first, _s15.last))
 
             # 15g 触发掉了必须能自己停下来 —— 不能死循环把进程挂死
             #     ★ 这条是写用例时**实测发现的真缺陷**：时间扫描的 while 靠 idx 增长
@@ -3294,7 +3301,9 @@ def main():
                   '旧 %.4f s → 新 %.4f s' % (stale24, w24.rec_window))
             src_rr24 = _insp.getsource(sp_worker.Worker.read_records)
             check('24b read_records 源码里确实调用了 _sync_window()（防后人删掉）',
-                  '_sync_window()' in src_rr24)
+                  'self._acq_prepare()' in src_rr24
+                  and '_sync_window()' in _insp.getsource(
+                      sp_worker.Worker._acq_prepare))
 
             # ---------- 用例 25：1024-bin 读数只有一份实现（sp_bins）----------
             # 背景（2026-10-08 P2）：这段逻辑原先在三个程序里各抄一份：
@@ -8394,7 +8403,18 @@ def main():
           and "('BWTH', '16')" not in _sw72)
     check('72a 一键自检期望 BWTH=DEFAULT_BWTH',
           "('BWTH?', 'Bin 宽度档', DEFAULT_BWTH, '')" in _sw72)
-    check('72a sp_check 期望 bwth=14', "'bwth': 14" in _sc72)
+    check('72a sp_check 期望 bwth=14',
+          "'bwth': sp_std.DEFAULT_BWTH" in _sc72
+          and sp_worker.sp_std.DEFAULT_BWTH == 14)
+    # ★ 2026-11-05：标准值单源守卫。改工作点时只改 sp_std.py；自检/工具脚本
+    #   若又写回字面量，会与产品漂移（2026-10-30 的六条伪峰就是这么来的）。
+    _lit72 = [f for f in ('py32/sp_check.py', 'py32/full_check.py',
+                          'py32/spectro_console.py', 'py32/field_session.py',
+                          'py32/remote_cal_scan.py', 'py32/sr430_hv_sweep.py',
+                          'py32/sr430_panel.py', 'py32/sr430_darkcount.py')
+              if '-0.010' in src(f)]
+    check('72a 自检/工具脚本不再硬编码 DCLV 字面量（统一从 sp_std 取）',
+          not _lit72, '仍有字面量：%s' % _lit72)
 
     # 72b：出口缝登记 25 → 告警；10 → 通过
     _old_es72 = sp_optics.load().get('exit_slit_manual', '')
@@ -8544,16 +8564,19 @@ def main():
 
     _src73 = _insp.getsource(sp_worker.Worker.read_records)
     _src73b = _insp.getsource(sp_worker.Worker.read_once)
+    _src73t = _insp.getsource(sp_worker.Worker._acq_tail)
     check('73f read_records：SCAN? 增长后、PAUS 前等 MCS 空闲',
           '_wait_mcs_idle(' in _src73
           and _src73.index('_wait_mcs_idle(', _src73.index('got = sc'))
-          < _src73.index("self.wr('PAUS')", _src73.index('got = sc')))
+          < _src73.index('self._acq_tail()', _src73.index('got = sc'))
+          and "self.wr('PAUS')" in _src73t)
     check('73f read_once：触发等待后、PAUS 前等 MCS 空闲',
           '_wait_mcs_idle(' in _src73b
           and _src73b.index('_wait_mcs_idle(',
                             _src73b.index('self.last_wait = self._wait_records'))
-          < _src73b.index("self.wr('PAUS')",
-                          _src73b.index('self.last_wait = self._wait_records')))
+          < _src73b.index('self._acq_tail()',
+                          _src73b.index('self.last_wait = self._wait_records'))
+          and "self.wr('PAUS')" in _src73t)
 
     _src73c = src('py32/spectro_daemon.py')
     check('73g daemon 队列满时轮询命令静默丢弃（不再刷 issue）',

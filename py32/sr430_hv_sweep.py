@@ -25,6 +25,9 @@ import re
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_std  # noqa: E402  标准配置单源
+
 BASE = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24'
 OUTDIR = os.path.join(BASE, '现场验证_SR430快照')
 os.makedirs(OUTDIR, exist_ok=True)
@@ -34,7 +37,8 @@ T_BIN = 1.3107e-3
 NBINS = 1024
 REC_WINDOW = NBINS * T_BIN     # 每条记录开门 ≈ 1.342 s
 
-STD = {'TRLV': '-0.2', 'TRSL': '1', 'DCLV': '-0.010', 'DCSL': '1',
+STD = {'TRLV': '%g' % sp_std.TRIG_LEVEL_V, 'TRSL': str(sp_std.TRIG_SLOPE),
+       'DCLV': sp_std.disc_v_str(), 'DCSL': str(sp_std.DISC_SLOPE),
        'AUX1': '0', 'AUX2': '0', 'BCLK': '0', 'BWTH': '6', 'BREC': '1',
        'RSCN': '1000', 'BOFF': '0', 'ACMD': '0'}
 
@@ -164,8 +168,10 @@ w()
 
 # --- 参数（RSCN=1：每触发一次自动采满一条并停止，循环最简）---
 setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', str(BWTH)), ('BREC', '1'),
-         ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.010'), ('DCSL', '1'),
-         ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', '1'), ('AUX1', '0')]
+         ('BOFF', '0'), ('ACMD', '0'), ('DCLV', sp_std.disc_v_str()),
+         ('DCSL', str(sp_std.DISC_SLOPE)),
+         ('TRLV', '%g' % sp_std.TRIG_LEVEL_V),
+         ('TRSL', str(sp_std.TRIG_SLOPE)), ('RSCN', '1'), ('AUX1', '0')]
 wrt('*CLS')
 wrt('CLRS')
 time.sleep(0.2)
@@ -185,8 +191,8 @@ if bad:
     w(' ★ 参数未设全: %r' % bad)
     restore()
     sys.exit(1)
-w(' 参数就绪: BWTH %d(%.2f ms/bin)  BREC 1  RSCN 1  DCLV -0.010/下降沿  触发=AUX1 +5→-5'
-  % (BWTH, T_BIN * 1e3))
+w(' 参数就绪: BWTH %d(%.2f ms/bin)  BREC 1  RSCN 1  DCLV %s/下降沿  触发=AUX1 +5→-5'
+  % (BWTH, T_BIN * 1e3, sp_std.disc_v_str()))
 w(' 每条记录开门 %.3f s' % REC_WINDOW)
 w()
 w(' %s' % '-' * 72)

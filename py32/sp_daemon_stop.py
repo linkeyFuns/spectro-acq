@@ -19,9 +19,11 @@ import time
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(BASE, 'py32'))
+sys.path.insert(0, BASE)
+import sp_proto  # noqa: E402  通道 HOST/PORT 单源
 import sp_lock  # noqa: E402  rc59：会话 token 在用户私有目录
-HOST = '127.0.0.1'
-PORT = 47653
+HOST = sp_proto.HOST
+PORT = sp_proto.PORT
 LOCK = os.path.join(BASE, '.spectro_lock.json')
 
 

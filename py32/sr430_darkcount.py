@@ -23,6 +23,9 @@ import re
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_std  # noqa: E402  标准配置单源
+
 BASE = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24'
 OUTDIR = os.path.join(BASE, '现场验证_SR430快照')
 os.makedirs(OUTDIR, exist_ok=True)
@@ -37,7 +40,8 @@ DWELL_LOW = 0.05               # AUX1=0 保持（够输出复位）
 DWELL_HIGH_PAD = 0.20          # AUX1=5 之后再等 T_busy + pad
 
 # 标准配置（结束时还原）
-STD = {'TRLV': '-0.2', 'TRSL': '1', 'DCLV': '-0.010', 'DCSL': '1',
+STD = {'TRLV': '%g' % sp_std.TRIG_LEVEL_V, 'TRSL': str(sp_std.TRIG_SLOPE),
+       'DCLV': sp_std.disc_v_str(), 'DCSL': str(sp_std.DISC_SLOPE),
        'AUX1': '0', 'AUX2': '0', 'BCLK': '0', 'BWTH': '6', 'BREC': '1',
        'RSCN': '1000', 'BOFF': '0', 'ACMD': '0', 'TCNT': '1', 'PTOG': '0'}
 
@@ -209,6 +213,8 @@ wrt('*CLS')
 time.sleep(0.2)
 wrt('CLRS')
 time.sleep(0.2)
+# ⚠ 本测量刻意用浅阈值 −2 mV + 上升沿（与标准工作点不同）：这里测的是
+#   "全暗时 SR430 自己的底噪"，不接 PMT 信号；结束时由 STD 还原标准配置。
 setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', str(BWTH)), ('BREC', str(NBINS // 1024)),
          ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.002'), ('DCSL', '1'),
          ('TRLV', '0.5'), ('TRSL', '0'), ('RSCN', '0'), ('AUX1', '0')]

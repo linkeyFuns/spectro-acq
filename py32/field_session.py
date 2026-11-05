@@ -23,6 +23,9 @@ import sys
 import time
 import datetime
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_std  # noqa: E402  标准配置单源
+
 SUCCESS = 20202
 SHAMROCK_DIR = r'C:\LabVIEW2011\user.lib\ShamrockCIF'
 DEV = 0
@@ -246,7 +249,8 @@ std = [
     ('SR430 地址 8 响应', bool(sr.ok and sr.q('*IDN?'))),
     ('触发电平 -0.2 V', (sr.q('TRLV?') or '') .startswith('-0.2')),
     ('触发沿 下降沿', (sr.q('TRSL?') or '') == '1'),
-    ('鉴别器电平 -0.010 V', (sr.q('DCLV?') or '').startswith('-0.010')),
+    ('鉴别器电平 %s V' % sp_std.disc_v_str(),
+     (sr.q('DCLV?') or '').startswith(sp_std.disc_v_str())),
     ('鉴别器沿 下降沿', (sr.q('DCSL?') or '') == '1'),
     ('单色仪设备号 0', n.value == 1),
     ('光栅 1', g.value == 1),

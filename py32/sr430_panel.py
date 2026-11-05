@@ -14,6 +14,11 @@
 命令来源：SR430 手册远程命令集（`TRLV(?)` … `*STD?` 一栏），已在本机实测通过。
 """
 import datetime
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_std  # noqa: E402  标准配置单源
 
 # ---- Bin 宽度档位表（SR430 手册：BWTH 0→19，1-2-5 序列，无 10ns / 20ns 档）----
 BIN_WIDTHS = [
@@ -152,7 +157,8 @@ SECTIONS = [
 
 # ---- 与本程序「标准配置」一致的期望值（见 spectro_console.do_standard_setup）----
 EXPECTED = {
-    'OUTP': 1, 'TRLV': -0.2, 'TRSL': 1, 'DCLV': -0.010, 'DCSL': 1,
+    'OUTP': 1, 'TRLV': sp_std.TRIG_LEVEL_V, 'TRSL': sp_std.TRIG_SLOPE,
+    'DCLV': sp_std.DISC_V, 'DCSL': sp_std.DISC_SLOPE,
     'BCLK': 0, 'BWTH': 16, 'BREC': 1, 'RSCN': 1, 'BOFF': 0, 'ACMD': 0, 'AUX1': 0.0,
 }
 # AUX2 与 PMT 高压联动（0 V = 高压 0），不参与比对。
@@ -269,9 +275,10 @@ def _selftest():
     assert len(d) == 4, d                      # TRLV / DCLV / BWTH / RSCN
     assert ('BWTH', 6, 16, '总窗口 = 1024×Bin 宽度，量级错了谱就没意义') in d
     # 标准鉴别器阈值 2026-11-04 起为 −10 mV；2026-09-20 的历史快照是 −2 mV ⇒ 应报差异
-    assert ('DCLV', -0.002, -0.010, '') in d, d
+    assert ('DCLV', -0.002, sp_std.DISC_V, '') in d, d
     ok = dict(fake)
-    ok.update({'TRLV': '-0.2', 'BWTH': '16', 'RSCN': '1', 'DCLV': '-0.010'})
+    ok.update({'TRLV': '%g' % sp_std.TRIG_LEVEL_V, 'BWTH': '16', 'RSCN': '1',
+               'DCLV': sp_std.disc_v_str()})
     assert diff(ok) == [], diff(ok)
     print('[自检] 标准配置应当 0 差异 → 通过')
     print('[自检] 全部通过 ✅')

@@ -27,10 +27,12 @@ import socket
 import sys
 import time
 
-import sp_lock  # 同目录：会话凭据（P3）
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_proto  # noqa: E402  通道 HOST/PORT 单源
+import sp_lock  # noqa: E402  同目录：会话凭据（P3）
 
-HOST = '127.0.0.1'
-PORT = 47653
+HOST = sp_proto.HOST
+PORT = sp_proto.PORT
 
 # ★ 2026-11-04：长命令的静默阈值表。
 #   下面是**实测会超过 3 秒不吐事件**的命令：换栅 56~62 s、连单色仪最长 65 s、

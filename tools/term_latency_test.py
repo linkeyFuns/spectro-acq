@@ -22,6 +22,8 @@ import time
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(BASE, 'py32'))
+sys.path.insert(0, BASE)
+import sp_proto  # noqa: E402  通道 HOST/PORT 单源
 import sp_lock  # noqa: E402
 
 HOST = '127.0.0.1'
@@ -75,7 +77,7 @@ def wait_events(s, timeout, until=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='长 nrec 终止响应 + auxstat 探针')
-    ap.add_argument('--port', type=int, default=47653)
+    ap.add_argument('--port', type=int, default=sp_proto.PORT)
     ap.add_argument('--start', default='404.6')
     ap.add_argument('--stop', default='404.8')
     ap.add_argument('--step', default='0.1')

@@ -27,6 +27,7 @@ import sp_lock  # noqa: E402  单实例锁：同一台仪器只能被一个程�
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（与 sp_worker 共用）
 sys.path.insert(0, BASE)                   # sp_optics 在根目录
 import sp_optics  # noqa: E402  光学件合法取值表 + 校验器（GUI/后端/控制台同源）
+import sp_std  # noqa: E402  标准测量配置单源（DCLV/TRLV/缝宽…）
 DLL_DIR = sp_paths.DLL_DIR
 LOG_PATH = sp_paths.LOG_PATH
 SNAP_DIR = sp_paths.SNAP_DIR
@@ -340,9 +341,12 @@ def do_selfcheck():
             info('  高压      : AUX2 %.3f → %.0f V  [%s]' % (aux2, hv, tag))
         else:
             issues.append('AUX2 读失败')
-        for cmd, name, want in (('DCLV?', '鉴别器阈值', -0.010), ('DCSL?', '鉴别器沿', 1),
-                                ('TRLV?', '触发电平', -0.2), ('TRSL?', '触发沿', 1),
-                                ('BWTH?', 'Bin 宽度档', 14), ('BREC?', '记录长度(K)', 1),
+        for cmd, name, want in (('DCLV?', '鉴别器阈值', sp_std.DISC_V),
+                                ('DCSL?', '鉴别器沿', sp_std.DISC_SLOPE),
+                                ('TRLV?', '触发电平', sp_std.TRIG_LEVEL_V),
+                                ('TRSL?', '触发沿', sp_std.TRIG_SLOPE),
+                                ('BWTH?', 'Bin 宽度档', sp_std.DEFAULT_BWTH),
+                                ('BREC?', '记录长度(K)', 1),
                                 ('RSCN?', '每轮记录数', 1), ('OUTP?', '输出接口', 1)):
             v = INS.fv(cmd)
             if v is None:
@@ -390,9 +394,12 @@ def do_standard_setup():
     """一键标准配置"""
     info('\n正在写入标准配置…')
     if INS.gpib_ok:
-        setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', '14'), ('BREC', '1'),
-                 ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.010'), ('DCSL', '1'),
-                 ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', '1'), ('AUX1', '0')]
+        setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', str(sp_std.DEFAULT_BWTH)),
+                 ('BREC', '1'),
+                 ('BOFF', '0'), ('ACMD', '0'), ('DCLV', sp_std.disc_v_str()),
+                 ('DCSL', str(sp_std.DISC_SLOPE)),
+                 ('TRLV', '%g' % sp_std.TRIG_LEVEL_V),
+                 ('TRSL', str(sp_std.TRIG_SLOPE)), ('RSCN', '1'), ('AUX1', '0')]
         ok = True
         for k, v in setup:
             if not INS.wr('%s %s' % (k, v)):

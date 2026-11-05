@@ -38,10 +38,11 @@ sys.path.insert(0, BASE)                       # 根目录：sp_log（统一日�
 import sp_lock          # noqa: E402
 import sp_log           # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
 import sp_paths         # noqa: E402  rc60：发布包清单核对
+import sp_proto         # noqa: E402  本机通道的 HOST/PORT/PROTO 唯一来源
 import sp_worker as sw  # noqa: E402
 
-HOST = '127.0.0.1'
-PORT = 47653
+HOST = sp_proto.HOST
+PORT = sp_proto.PORT
 KEEPALIVE_S = 20          # 心跳间隔：20 秒（2026-10-22 从 60 降下来 —— 配合
                           # 连续 2 次失败即判掉线，发现时间 60~180s → 20~40s；
                           # 实测代价 = 每 20 s 一次毫秒级查询，采集期间整轮让路）
@@ -63,6 +64,19 @@ STUCK_SILENT_S = 120.0
 DEDUPE_VERBS = ('scan', 'tscan', 'darkscan', 'darkbase', 'base',
                 'wlcal', 'hgcheck', 'discscan', 'mon:start')
 MAX_CONN = 16             # rc58：并发连接上限（每连接一个线程）
+
+
+def _read_app_version():
+    """读 VERSION 第一行（只读，失败返回空串）。启动时算一次。"""
+    try:
+        with open(os.path.join(BASE, 'VERSION'), encoding='utf-8') as f:
+            return f.readline().strip()
+    except OSError:
+        return ''
+
+
+APP_VERSION = _read_app_version()
+READY_EV = {'t': 'ready', 'proto': sp_proto.PROTO, 'app': APP_VERSION}
 
 
 def _write_session(token, port, require):
@@ -220,7 +234,7 @@ class Hub:
         with self.lock:
             self.clients.append(conn)
         self.emit({'t': 'log', 'msg': '客户端已连接（当前 %d 个）' % len(self.clients)})
-        self.emit({'t': 'ready'})
+        self.emit(READY_EV)
         self.status()
         self.last_client_gone = None
 
@@ -594,7 +608,7 @@ def main():
         for _s in _mi[:5]:
             hub.emit({'t': 'issue', 'msg': '  · %s' % _s})
 
-    hub.emit({'t': 'ready'})
+    hub.emit(READY_EV)
     hub.emit({'t': 'log', 'msg': '常驻服务启动：%s 端口 %d（心跳 %d 秒）'
                                  % (HOST, args.port, KEEPALIVE_S)})
     # ★ 2026-09-26：记录本次**实际加载**的 sp_worker.py 版本（文件修改时间）。

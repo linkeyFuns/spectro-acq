@@ -13,6 +13,7 @@ import sys
 import sp_paths  # 路径唯一来源：DLL 目录由它反推（★ 原先写死了开发机绝对路径）
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import sp_optics  # noqa: E402  AUX2→高压换算的唯一来源（★ 2026-10-20 收敛）
+import sp_std  # noqa: E402  标准配置单源
 
 DLL_DIR = sp_paths.DLL_DIR
 # Remote 控压标定系数（2026-09-21 实测：面板 921V @ AUX2 6.67V）
@@ -22,12 +23,12 @@ HV_SCALE = sp_optics.HV_SCALE
 EXPECT = {
     'grating': 1,           # 光栅 1
     'filter': 1,            # 滤光片第 1 位
-    'flipper2': 1,          # 出口摆镜 -> PMT
-    'slit_um': 10.0,        # 入缝工作状态
-    'dclv': -0.010,         # 鉴别器阈值 V（2026-11-04 工作点；此前 rc73 起为 −0.004）
-    'trlv': -0.200,         # 触发电平 V
-    'trsl': 1,              # 下降沿
-    'bwth': 14,             # 0.328 ms/bin（rc75 起标准统一 14）
+    'flipper2': sp_std.FLIPPER2,   # 出口摆镜 -> PMT
+    'slit_um': sp_std.SLIT_UM,     # 入缝工作状态
+    'dclv': sp_std.DISC_V,         # 鉴别器阈值 V（工作点见 sp_std）
+    'trlv': sp_std.TRIG_LEVEL_V,   # 触发电平 V
+    'trsl': sp_std.TRIG_SLOPE,     # 下降沿
+    'bwth': sp_std.DEFAULT_BWTH,   # 标准档（rc75 起统一 14）
 }
 os.environ['PATH'] = DLL_DIR + ';' + os.environ.get('PATH', '')
 os.add_dll_directory(DLL_DIR)

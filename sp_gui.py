@@ -50,6 +50,7 @@ from tkinter import filedialog, messagebox, ttk
 #   抄一份兜底常数（1250 V / 9.05 / 138.1）。抄出来的兜底会**架空"单一来源"**：
 #   哪天改了 sp_optics 的上限，界面还在按老数字放行，而且是静默的。
 import sp_optics              # 人工登记的光学条件（与界面同目录；失败即抛栈）
+import sp_proto               # 通道 HOST/PORT/协议版本单源（同目录）
 
 try:
     import sp_config          # 配置打包 / 解包（纯逻辑，py32 侧也能自测）
@@ -106,8 +107,8 @@ BASE = os.path.dirname(_HERE) if os.path.basename(_HERE).lower() == 'py32' else 
 #   （grep 只有定义处），留着只会让人以为 GUI 会直接跑 worker 脚本。
 PY32 = os.path.join(BASE, 'py32', 'python.exe')
 
-DAEMON_HOST = '127.0.0.1'
-DAEMON_PORT = 47653
+DAEMON_HOST = sp_proto.HOST
+DAEMON_PORT = sp_proto.PORT
 
 # 采集常量（与 py32/sp_worker.py 一致；界面只用来显示，不参与任何硬件操作）
 NBINS = 1024                 # 记录长度（BWTH=16、BREC=1 时的 bin 数）
@@ -398,6 +399,7 @@ from sp_curve import (          # noqa: E402,F401  几何唯一来源
     y_ticks,
 )
 import sp_curve                 # noqa: E402  需要模块对象本身（sp_curve.xxx）
+import sp_stats                 # noqa: E402  时序统计口径（与后端共用一份）
 
 
 def _fmt_dur(sec):
@@ -3519,11 +3521,14 @@ class App:
             return
         vals = self.pre['vals']
         self.pre['on'] = False
-        n = len(vals)
-        mean = sum(vals) / n if n else 0.0
-        var = sum((v - mean) ** 2 for v in vals) / n if n else 0.0
-        std = math.sqrt(var)
-        cv = (std / mean * 100.0) if mean > 0 else 999.0
+        # ★ 2026-11-05：口径收到 sp_stats。预检历史上用**总体**方差 (/n)，
+        #   而扫描/摘要用样本方差 (/(n-1)) —— 同名 CV 不可比。这里保持
+        #   ddof=0 不改判据（未上机复验前不悄悄改变进光门禁），但公式只剩一份。
+        _st = sp_stats.basic_stats(vals, ddof=0)
+        n = _st.n
+        mean = _st.mean
+        std = _st.std
+        cv = _st.cv if _st.mean > 0 else 999.0
         ok = cv <= PRECHECK_CV_LIMIT
         self.pre_last_bad = not ok
         detail = '均值 %.0f ± %.0f cps（CV %.1f%%，%d 次）' % (mean, std, cv, n)
@@ -4816,20 +4821,12 @@ class App:
         """
         ys = [r[1] for r in rows]
         xs = [r[0] for r in rows]
-        nn = len(ys)
-        mean = sum(ys) / nn
-        std = (sum((y - mean) ** 2 for y in ys) / (nn - 1)) ** 0.5 if nn > 1 else 0.0
-        cv = (std / mean * 100.0) if abs(mean) > 1e-9 else 0.0
-        k = min(3, nn)
-        first = sum(ys[:k]) / k
-        last = sum(ys[-k:]) / k
-        drift = last - first
-        drift_pct = (drift / first * 100.0) if abs(first) > 1e-9 else 0.0
-        sx, sy = sum(xs), sum(ys)
-        sxx = sum(x * x for x in xs)
-        sxy = sum(x * y for x, y in zip(xs, ys))
-        den = nn * sxx - sx * sx
-        slope = ((nn * sxy - sx * sy) / den) if abs(den) > 1e-12 else 0.0
+        # ★ 2026-11-05：公式收到 sp_stats（与后端 tscan_done 共用一份，ddof=1）。
+        _st = sp_stats.series_stats(xs, ys, ddof=1)
+        nn, mean, std, cv = _st.n, _st.mean, _st.std, _st.cv
+        first, last = _st.first, _st.last
+        drift, drift_pct = _st.drift_cps, _st.drift_pct
+        slope = _st.slope
         # 监测条件：模式/高压从盘上读（一次性，不在 120 ms 轮询里读文件）
         try:
             _tm, _hm = (sp_optics.acq_mode() if sp_optics is not None
@@ -7397,6 +7394,16 @@ class App:
         self._set_link_state(True)
         # 后端刚上线 ⇒ 之前"服务已断开"的提醒该重置了
         self._send_warned = False
+        # ★ 2026-11-05：daemon 的 ready 带通道协议版本；不一致只告警、不拒连。
+        try:
+            _p = ev.get('proto')
+            if _p is not None and int(_p) != sp_proto.PROTO:
+                self._log('后端协议版本 %s，本界面 %s —— 建议一起更新'
+                          '（仍按现有字段工作）' % (_p, sp_proto.PROTO), 'warn')
+        except (TypeError, ValueError):
+            pass
+        if ev.get('app'):
+            self._log('后端版本：%s' % ev.get('app'), 'dev')
         self._log('后端已就绪')
 
     def _ev_log(self, ev):
@@ -7975,9 +7982,9 @@ class App:
             messagebox.showwarning(
                 '暗本底扫描未生成基线',
                 '连续几个点整点没有计数（窗口 %.4g s、BWTH=%s）。\n\n'
-                '这不是"遮光很好"，而是**没采到**：\n'
+                '这不是"遮光很好"，而是「没采到」：\n'
                 '  · 触发有没有被接受（日志里 ERRS? bit6 = Rate Error）\n'
-                '  · MCS 有没有重新上膛（`SCAN?` 增长但 bin 全空）\n'
+                '  · MCS 有没有重新上膛（SCAN? 增长但 bin 全空）\n'
                 '  · 高压 / 鉴别器阈值是不是在工作点\n'
                 '  · AUX1（后面板）→ TRIGGER（前面板）那根 BNC 是否接好\n\n'
                 '暗本底扫描基线.csv 保持上一次的内容未改动。'

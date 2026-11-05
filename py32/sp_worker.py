@@ -32,6 +32,8 @@ import sp_optics  # noqa: E402  人工登记项（SDK 读不到的，如出口�
 import wl_cal  # noqa: E402  波长标定修正表（Hg-Ar 五点实测；设 W → 设 W−Δ）
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（三个程序共用，见该文件头注释）
 import sp_peaks  # noqa: E402  谱线峰值指标的唯一实现（纯函数，见该文件头注释）
+import sp_std  # noqa: E402  标准测量配置（DCLV/TRLV/缝宽…）的唯一来源
+import sp_stats  # noqa: E402  时序统计（均值/CV/漂移/斜率）的唯一实现
 import sp_log  # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
 DLL_DIR = sp_paths.DLL_DIR        # 三级回退：环境变量 → <根>/dll → 开发工作区旧位置
 SNAP_DIR = sp_paths.SNAP_DIR
@@ -244,7 +246,8 @@ def max_trigger_hz(bwth, nbins=NBINS):
 # ★ 默认窗口档位：按 **50000 cps** 工作点预算（fun 2026-09-26 指定）
 #   BWTH=14 ⇒ 窗口 335.5 ms ⇒ 50000 cps 下约 16777 counts ⇒ 相对噪声 0.77%
 #   想更快可设 13（窗口 167.8 ms，约 8389 counts，噪声 1.09%）
-DEFAULT_BWTH = 14
+# ★ 2026-11-05：值收到 sp_std（标准配置单源），这里只做别名。
+DEFAULT_BWTH = sp_std.DEFAULT_BWTH
 # ★ 自动选档的档位封顶（2026-10-07 现场实测后加，见 pick_bwth 的说明）
 #   起因：弱光（2101 cps）时不封顶会选到 BWTH=18（窗口 5.37 s），
 #   实测 7.5 s/点、151 点 18.9 分钟；封顶 14 后 2.44 s/点、6.1 分钟。
@@ -283,32 +286,19 @@ def pick_bwth(cps, target=1e4, max_bwth=MAX_AUTO_BWTH):
             return min(i, max_bwth) if i > max_bwth else i
     return max_bwth
 
-STD_SLIT = 10.0
-# ★ 2026-10-31（rc73）：鉴别器工作点 = −4 mV（2026-10-29 现场定）。
-#   −2 mV 正压在高压引线干扰的分布峰顶：远端本底被抬到几十 kcps，
-#   且与波长无关（600 nm 无灯线处同样抬高）。此前"标准配置"仍硬编码
-#   −0.002，点一次「应用标准配置」就把 −4 mV 覆盖回 −2 ⇒ 2026-10-30
-#   15:12 之后的所有扫描都在 −2 mV，六条"固定伪峰"只在该工作点出现。
-# ★ 2026-11-04：工作点从 −4 mV 移到 −10 mV。今天两条线形扫描
-#   （强线 546.07 / 弱线 313.10，各档 2 遍，比值取同一份文件内部）：
-#     −4 mV 同文件内 峰/底 = 287 / 14，暗底阈值曲线在这里斜率 37.1 %/mV
-#     （全曲线最陡）——阈值漂 0.4 mV 暗底就变 15%，这是"噪声大"的主因；
-#     −10 mV 峰/底 = 793 / 30（对比度几何均值 ×2.41），斜率 1.8 %/mV
-#     （−6…−14 段的局部最平点），暗底 446 cps（−4 的 1/3）。
-#   −16 mV 对比度再高一点（×2.69）但弱线信号只剩 52%、斜率回到 9.2 %/mV，
-#   所以定 −10：拿到几乎全部对比度收益，同时保住信号与"读数不随阈值漂"。
-#   代价：所有 −4 mV 时代的历史数据与新数据不可直接比。
-STD_DCLV = -0.010
+# ★ 2026-11-05：标准配置值统一收到 `sp_std.py`（单源）。
+#   历史：这些值曾在 sp_worker 与 6 个独立脚本里各写一份，2026-11-04 改
+#   鉴别器工作点时要手改 8 个文件；2026-10-30 的六条固定伪峰，直接原因就是
+#   标准配置把 −4 mV 覆盖回 −2 mV。现在只改 sp_std.py 一处。
+STD_SLIT = sp_std.SLIT_UM
+STD_DCLV = sp_std.DISC_V
+STD_FLIPPER = sp_std.FLIPPER2
+STD_EXIT_SLIT = sp_std.EXIT_SLIT
 # ★ 2026-10-28：SR430 Add 模式的**单 bin 累加上限**。撞到它就是削顶，
 #   该点的 cps/峰位都是削出来的假数（现场踩过：扫描起点 26.7M cps、
 #   peak_bin=32767，仍被当正常点写进 CSV）。只对 nrec=1 用这条判据 ——
 #   nrec>1 时 counts 是软件把多条记录相加的，和可以合法超过 32767。
 BIN_CEIL = 32767
-STD_FLIPPER = 1
-# ★ 2026-10-31（rc75）：出口手动狭缝**标准只保留刻度 10**。
-#   标定表与线宽基准都按 10 建立；25 只用于历史数据（峰位需 +0.045 nm 修正），
-#   不再作为可选的日常标准档。程序读不到真实刻度，只能比对人工登记值 ⇒ 告警，不硬拦。
-STD_EXIT_SLIT = 10.0
 # ★ 光栅闪耀波长 / 切换耗时 / 效率分界（2026-10-20 收敛到 sp_optics，审查第 17 条）
 #   硬件实测 2026-09-17/18（ShamrockGetGratingInfo 读出）；以前后端这里各写一份，
 #   界面 sp_gui 再写一份 —— 现在两侧都从 sp_optics 取，改名只改一处。
@@ -2072,6 +2062,64 @@ class Worker:
             self.t_bin = BIN_WIDTH[bw]
             self.rec_window = NBINS * self.t_bin
 
+    # ---------- 采集时序的公共段（read_once / read_records 唯一实现） ----------
+    # ★ 2026-11-05：这两条路径原来各写一遍"等空闲 → CLRS/SSCN → AUX1 门控 →
+    #   等收尾 → PAUS/AUX1 回静止 → 读数"。rc78b 只放宽了扫描的等待窗，监测
+    #   仍用 0.69 s ⇒ 2026-11-05 那次 13 分钟监测丢了 72 点。现在时序基元只留
+    #   这一份；两条路径的差异只剩"等待窗 / 记录条数 / 重试与诊断"这些策略参数。
+    def _acq_prepare(self):
+        """上膛前：对齐窗口 → 等 MCS 空闲 → *CLS/CLRS。
+
+        调用方必须已持有 io_lock。返回"准备开始"的时间戳（供扫描计时）。
+        """
+        # 等待判据与 cps 分母必须先跟仪器当前实际档位对齐（见 _sync_window）
+        self._sync_window()
+        t0 = time.time()
+        # 上膛前先确认 MCS 空闲（上一点可能还没收尾）。忙时 CLRS 不生效；
+        # 先 PAUS 再等一次，仍忙则记一行，让本点按调用方的重试规则走。
+        _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
+        if not _ok_idle:
+            self.wr('PAUS')
+            time.sleep(0.10)
+            _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
+            if not _ok_idle:
+                emit({'t': 'log',
+                      'msg': u'  [时序] 上膛前 MCS 仍忙（MCSS?=%s）→ '
+                             u'本点若失败会按重试规则再试' % _mc0})
+        self.wr('*CLS')          # 清状态寄存器：本次 ERRS? 只反映本点
+        self.wr('CLRS')
+        time.sleep(0.15)
+        return t0
+
+    def _acq_arm(self):
+        """SSCN 上膛并等建立。调用方必须已持有 io_lock。"""
+        self.wr('SSCN')
+        time.sleep(SCAN_ARM_S)
+
+    def _acq_pulse(self):
+        """模式 B：AUX1 制造一个触发沿（+5 → −5）。调用方已持有 io_lock。"""
+        self.wr('AUX1 %g' % AUX1_GATE_ON)
+        time.sleep(SCAN_GATE_S)   # 手册最小脉宽 10 ns；0.03 s 是 DAC/GPIB 余量
+        self.wr('AUX1 %g' % AUX1_GATE_OFF)
+
+    def _acq_tail(self):
+        """收尾：停累加 → 等空闲 → AUX1 回静止。调用方已持有 io_lock。
+
+        ★ 异常路径也必须回 0 V：−5 V 会被当成静止值，触发同步会错电平，
+          与「标准配置 / 退出」写入的 0 不一致。
+        """
+        self.wr('PAUS')
+        time.sleep(0.10)                 # SR430 停累加要落实
+        self._wait_mcs_idle(timeout=0.5)  # 停完再读：确保不是半条记录
+        self.wr('AUX1 %g' % AUX1_REST)
+        time.sleep(SCAN_TAIL_S)          # ★ 2026-10-20：0.10 → 0.02
+
+    def _acq_readback(self):
+        """读数 + 错误寄存器。返回 (vals, er)。调用方必须已持有 io_lock。"""
+        vals = self._read_bins()
+        er = self.qy('ERRS?', timeout=10)
+        return vals, er
+
     def read_once(self, extra_wait=0.0, a_timeout_issue=True):
         """采一次（1024 bins），返回 `(cps, 总计数)`；失败返回 None。
 
@@ -2089,24 +2137,9 @@ class Worker:
         with self.io_lock:
             if not self.gpib_ok:
                 return None
-            # ★ 等待判据与 cps 分母，必须先跟仪器当前实际档位对齐（见 _sync_window）
-            self._sync_window()
-            # ★ 2026-11-02：上膛前先确认 MCS 空闲（上一点可能还没收尾）。
-            #   忙时 CLRS 不生效；先 PAUS 再等一次，仍忙则记一行、继续让本点失败重试。
-            _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
-            if not _ok_idle:
-                self.wr('PAUS')
-                time.sleep(0.10)
-                _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
-                if not _ok_idle:
-                    emit({'t': 'log',
-                          'msg': u'  [时序] 上膛前 MCS 仍忙（MCSS?=%s）→ '
-                                 u'若本点失败会按重试规则再试' % _mc0})
-            self.wr('*CLS')          # 清状态寄存器：本次 ERRS? 只反映本点
-            self.wr('CLRS')
-            time.sleep(0.15)
-            self.wr('SSCN')
-            time.sleep(SCAN_ARM_S)
+            # ★ 等待判据与 cps 分母必须先跟仪器当前实际档位对齐（见 _sync_window）
+            self._acq_prepare()
+            self._acq_arm()
             try:
                 if _tg == 'A':
                     # 模式 A：只上膛（SSCN），**不发** AUX1 门控脉冲 ——
@@ -2114,12 +2147,7 @@ class Worker:
                     self.last_wait = self._wait_records(
                         1, extra=EXT_TRIG_WAIT_S + extra_wait)
                 else:
-                    self.wr('AUX1 %g' % AUX1_GATE_ON)
-                    time.sleep(SCAN_GATE_S)   # ★ 2026-10-20：0.15 → 0.03（手册 10 ns）
-                    self.wr('AUX1 %g' % AUX1_GATE_OFF)
-                    # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
-                    #   改为轮询 SCAN? —— 采满即走，少等约 0.5 s 且能发现"没采上"。
-                    #   返回值记下来：诊断路径要用它区分"没上膛"与"等得不够"。
+                    self._acq_pulse()
                     # ★ 2026-11-05：等待窗与扫描路径对齐（SCAN_WAIT_EXTRA_S，
                     #   默认 2.0 s）。原来固定 0.30 ⇒ 只等 0.686 s：MCS 忙时
                     #   SCAN? 还没增长就被判失败，光路监测随即丢点
@@ -2137,17 +2165,8 @@ class Worker:
                                      u'交由重试' % _mc})
                         self.last_wait = None
             finally:
-                # ★ AUX1 静止值 = 0 V（用户 2026-09-23 确认）
-                #   采集波形：+5 V（开门）→ −5 V（关门）→ 回到 0 V（静止）
-                #   无论中途是否异常，结束时都必须回 0，否则会把 −5 当成静止值，
-                #   与「标准配置 / 退出」写入的 0 不一致，触发同步会错电平。
-                self.wr('PAUS')
-                time.sleep(0.10)                 # SR430 停累加要落实
-                self._wait_mcs_idle(timeout=0.5)  # 停完再读：确保不是半条记录
-                self.wr('AUX1 %g' % AUX1_REST)
-                time.sleep(SCAN_TAIL_S)          # ★ 2026-10-20：0.10 → 0.02
-            vals = self._read_bins()
-            _er = self.qy('ERRS?', timeout=10)
+                self._acq_tail()
+            vals, _er = self._acq_readback()
         if _er is not None:
             self._note_rate_error(_er, u'单次读数')
         if not vals or len(vals) != NBINS:
@@ -7703,24 +7722,13 @@ class Worker:
                                      % (_state, os.path.basename(csv_path))})
 
         # ---- 统计：均值 / CV / 首末漂移 / 最小二乘斜率 ----
-        ys = [r[1] for r in rows]
-        xs = [r[0] for r in rows]
-        nn = len(ys)
-        mean = sum(ys) / nn
-        # ★ rc67：nn=1（扫了一点就被砍）时原来的 /(nn-1) 会 ZeroDivisionError ——
-        #   数据保住了却在统计这一步崩掉，等于白保。
-        var = (sum((y - mean) ** 2 for y in ys) / (nn - 1)) if nn > 1 else 0.0
-        std = var ** 0.5
-        cv = (std / mean * 100.0) if abs(mean) > 1e-9 else 0.0
-        k = min(3, nn)
-        first = sum(ys[:k]) / k
-        last = sum(ys[-k:]) / k
-        drift_cps = last - first
-        drift_pct = (drift_cps / first * 100.0) if abs(first) > 1e-9 else 0.0
-        sx = sum(xs); sy = sum(ys)
-        sxx = sum(x * x for x in xs); sxy = sum(x * y for x, y in zip(xs, ys))
-        den = nn * sxx - sx * sx
-        slope = ((nn * sxy - sx * sy) / den) if abs(den) > 1e-12 else 0.0
+        # ★ 2026-11-05：公式收到 sp_stats（与监测摘要共用一份；ddof=1 与历史一致）。
+        #   nn=1（扫一点就被砍）时由 sp_stats 返回 std=0，不再 ZeroDivisionError。
+        _st = sp_stats.series_stats([r[0] for r in rows], [r[1] for r in rows],
+                                    ddof=1)
+        nn, mean, std, cv = _st.n, _st.mean, _st.std, _st.cv
+        first, last = _st.first, _st.last
+        drift_cps, drift_pct, slope = _st.drift_cps, _st.drift_pct, _st.slope
 
         emit({'t': 'log', 'msg': '═' * 58})
         emit({'t': 'log', 'msg': '时间扫描结束：有效 %d 点，失败 %d，用时 %.1f 分钟%s'
@@ -7744,7 +7752,7 @@ class Worker:
               'hv_eff': _hv_eff, 'hv_mode': self.hv_mode,
               'trig_mode': self.trig_mode,
               'mean': mean, 'std': std, 'cv': cv,
-              'min': min(ys), 'max': max(ys),
+              'min': _st.min, 'max': _st.max,
               'first': first, 'last': last,
               'drift_cps': drift_cps, 'drift_pct': drift_pct, 'slope': slope})
         log_to_file('时间扫描 %.2f nm：%d 点，均值 %.0f cps（CV %.2f%%），漂移 %+.2f%%，用时 %.1f 分钟'
@@ -7833,7 +7841,7 @@ class Worker:
             _why.append(u'读数仍在衰减（前半/后半 = %.1f 倍）' % _ratio)
         if _why:
             emit({'t': 'issue',
-                  'msg': u'%s 选档探针判稳未过：%s → **不降窄档**，保持 BWTH=%d。'
+                  'msg': u'%s 选档探针判稳未过：%s → 「不降窄档」，保持 BWTH=%d。'
                          u'这是冷启/注入瞬态还没消退的表现，前几分钟的数据请按'
                          u'"未稳"读（§2.2）'
                          % (where, u'；'.join(_why), DEFAULT_BWTH)})
@@ -7975,31 +7983,9 @@ class Worker:
         with self.io_lock:
             if not self.gpib_ok:
                 return None
-            # ★ 2026-10-08：与 read_once 对齐，先同步窗口。
-            #   理由同 `_sync_window` 的 docstring：`rec_window` 既是
-            #   `_wait_records` 的等待判据、又是 `cps = tot / rec_window` 的分母。
-            #   扫描路径过去靠 `do_scan` 开头按配置写一次就算数，但
-            #   ① BWTH 写入被仪器拒绝时返回码不报错；② 会话中途有人用
-            #   「SR430 配置」页改过档位 —— 两种情况都会让 wait 与分母错档，
-            #   表现为"采集没采满 + cps 虚高数倍，且不报错"。
-            #   代价是每点一次 `BWTH?` 查询（约 20 ms / 每点 2.5 s ≈ 0.8%），
-            #   换掉一个静默错数据的风险，值得。
-            self._sync_window()
-            _t = [time.time()]
-            # ★ 2026-11-02：上膛前先确认 MCS 空闲 —— 忙时 CLRS 不生效，
-            #   随后的 SSCN/触发会撞上还没收尾的上一记录（Rate Error）。
-            _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
-            if not _ok_idle:
-                self.wr('PAUS')
-                time.sleep(0.10)
-                _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
-                if not _ok_idle:
-                    emit({'t': 'log',
-                          'msg': u'  [时序] 上膛前 MCS 仍忙（MCSS?=%s）→ '
-                                 u'本点若失败会按重试规则再试' % _mc0})
-            self.wr('*CLS')          # 清状态寄存器：本次 ERRS? 只反映本点
-            self.wr('CLRS')
-            time.sleep(0.15)
+            # 上膛前公共段（同步窗口 / 等空闲 / *CLS / CLRS）——
+            # 与单次读数、光路监测同一实现（见 _acq_prepare）。
+            _t = [self._acq_prepare()]
             # ★ rc66（修①）：把"每轮累加记录数"设成 nrec —— 一次 arm 就能收 n 条。
             #   写在 CLRS 之后：SR430 的采集类参数要仪器处在 CLEAR 态才收。
             if _want > 1:
@@ -8017,8 +8003,7 @@ class Worker:
                     _want = 1
                 else:
                     _rscn_changed = True
-            self.wr('SSCN')
-            time.sleep(SCAN_ARM_S)
+            self._acq_arm()
             _t.append(time.time())          # _t[1] = 准备（CLRS+SSCN）完结
             try:
                 for k in range(_want):
@@ -8030,12 +8015,7 @@ class Worker:
                         sc = self._wait_records(k + 1, extra=EXT_TRIG_WAIT_S,
                                                 term0=term0)
                     else:
-                        self.wr('AUX1 %g' % AUX1_GATE_ON)
-                        time.sleep(SCAN_GATE_S)   # ★ 2026-10-20：0.15 → 0.03（手册 10 ns）
-                        self.wr('AUX1 %g' % AUX1_GATE_OFF)
-                        # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
-                        #   改为轮询 SCAN?（采满即走）。这条判据本身就是
-                        #   "触发被接受了没有" 的硬证据，一举两得。
+                        self._acq_pulse()
                         # ★ rc78b：扫描的单条记录用更宽的等待窗（默认 +2 s），
                         #   避免"记录慢但成功"被误判成触发丢失。
                         sc = self._wait_records(k + 1, extra=SCAN_WAIT_EXTRA_S,
@@ -8090,14 +8070,9 @@ class Worker:
                         got = 0
                         break
             finally:
-                self.wr('PAUS')
-                time.sleep(0.10)                 # SR430 停累加要落实
-                self._wait_mcs_idle(timeout=0.5)  # 停完再读：确保不是半条记录
-                self.wr('AUX1 %g' % AUX1_REST)   # ★ 异常路径也回静止值 0 V
-                time.sleep(SCAN_TAIL_S)          # ★ 2026-10-20：0.10 → 0.02
+                self._acq_tail()
             _t.append(time.time())          # _t[2] = 触发等待 + 收尾完结
-            vals = self._read_bins()
-            _er = self.qy('ERRS?', timeout=10)
+            vals, _er = self._acq_readback()
             _t.append(time.time())          # _t[3] = 读数完结
             # ★ rc66（修①）：恢复 RSCN=1 —— **必须放在读数之后**：
             #   恢复失败时的补救动作要先 CLRS（有些固件只在 CLEAR 态收 RSCN），

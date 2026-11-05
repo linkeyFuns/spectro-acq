@@ -44,6 +44,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(HERE)
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
+if BASE not in sys.path:
+    sys.path.insert(0, BASE)
+import sp_proto  # noqa: E402  通道 HOST/PORT 单源
 import sp_paths  # noqa: E402  命名规范/派生件白名单（newest_spectrum 排除用）
 import sp_lock   # noqa: E402  会话 token（rc58 默认强制认证）
 PY32_PY = os.path.join(HERE, 'python.exe')
@@ -833,7 +836,7 @@ def write_report(path, args, log, mon, ver, res, end_time, exit_code):
 # ---------------------------------------------------------------- main
 def parse_args():
     ap = argparse.ArgumentParser(description='波长扫描值守 + 安全收尾')
-    ap.add_argument('--port', type=int, default=47653)
+    ap.add_argument('--port', type=int, default=sp_proto.PORT)
     ap.add_argument('--timeout', type=float, default=16200,
                     help='值守总时限 s（默认 16200=4.5 h）')
     ap.add_argument('--silence', type=float, default=900,

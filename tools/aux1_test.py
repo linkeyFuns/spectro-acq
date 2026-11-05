@@ -37,10 +37,12 @@ import time
 
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'py32'))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_proto  # noqa: E402  通道 HOST/PORT 单源
 import sp_lock  # noqa: E402  rc58：默认强制认证
 
-HOST = '127.0.0.1'
-PORT = 47653
+HOST = sp_proto.HOST
+PORT = sp_proto.PORT
 
 
 def main():

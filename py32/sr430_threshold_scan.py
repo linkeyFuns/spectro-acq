@@ -8,7 +8,7 @@
   · 信号脉冲幅度所在处 → 曲线出现拐点/肩膀
   · 最佳阈值 = 高于噪声底、仍在信号脉冲高度分布内（手册 Plateauing 章节）
 
-安全：不碰高压；全程遮光由人保证；结束自动还原标准配置（DCLV 回 -0.010）。
+安全：不碰高压；全程遮光由人保证；结束自动还原标准配置（DCLV 回 sp_std.DISC_V）。
 
 用法： python sr430_threshold_scan.py
 """
@@ -18,6 +18,9 @@ import os
 import re
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_std  # noqa: E402  标准配置单源
 
 BASE = r'C:\Users\15418\WorkBuddy\2026-09-09-10-02-24'
 OUTDIR = os.path.join(BASE, '现场验证_SR430快照')
@@ -32,7 +35,8 @@ OPEN_S = N_REC * NBINS * T_BIN # 每点开门 ≈ 2.684 s
 THRESHOLDS = ['-0.002', '-0.004', '-0.006', '-0.008', '-0.010', '-0.015',
               '-0.020', '-0.030', '-0.050', '-0.100', '-0.200', '-0.300']
 
-STD = {'TRLV': '-0.2', 'TRSL': '1', 'DCLV': '-0.010', 'DCSL': '1',
+STD = {'TRLV': '%g' % sp_std.TRIG_LEVEL_V, 'TRSL': str(sp_std.TRIG_SLOPE),
+       'DCLV': sp_std.disc_v_str(), 'DCSL': str(sp_std.DISC_SLOPE),
        'AUX1': '0', 'AUX2': '0', 'BCLK': '0', 'BWTH': '6', 'BREC': '1',
        'RSCN': '1000', 'BOFF': '0', 'ACMD': '0'}
 
@@ -147,7 +151,8 @@ w(' 鉴别器阈值扫描（DCLV）   HV 固定 -1000V 不动')
 w(' 时间: %s' % datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
 w('=' * 74)
 w()
-w(' 【提醒】全程遮光保持；高压不动；脚本只改 DCLV，结束自动还原 -0.010')
+w(' 【提醒】全程遮光保持；高压不动；脚本只改 DCLV，结束自动还原 %s'
+  % sp_std.disc_v_str())
 w()
 
 idn = qry('*IDN?')
@@ -196,7 +201,7 @@ for dclv in THRESHOLDS:
     csvf.write('%s,%d,%.1f,%s\n' % (dclv, tot, cps, res[1]))
     csvf.flush()
     w(' %-10s  %-10d  %-10.1f  %s' % (dclv, tot, cps, ''))
-wrt('DCLV -0.010')
+wrt('DCLV %s' % sp_std.disc_v_str())
 
 w()
 w(' --- 还原标准配置 ---')

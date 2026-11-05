@@ -10,6 +10,10 @@
 import ctypes
 import ctypes.wintypes as wt
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_std  # noqa: E402  标准配置单源
 
 SUCCESS = 20202
 SHAMROCK_DIR = r'C:\LabVIEW2011\user.lib\ShamrockCIF'
@@ -284,7 +288,7 @@ checks = [
     ('GPIB 端口与资源名', 'GPIB0::8::INSTR', 'GPIB0 可用且 SR430@8 有响应'
      if SR430.get('*IDN?') else '★ 未响应'),
     ('触发沿', '下降沿', {'1': '下降沿', '0': '上升沿'}.get(SR430.get('TRSL?', ''), '?')),
-    ('鉴别器电平', '-0.010 V', '%s V' % SR430.get('DCLV?')),
+    ('鉴别器电平', '%.3f V' % sp_std.DISC_V, '%s V' % SR430.get('DCLV?')),
     ('鉴别器触发沿', '下降沿', {'1': '下降沿', '0': '上升沿'}.get(SR430.get('DCSL?', ''), '?')),
     ('触发阈值电平', '-0.2 V', '%s V' % srlv),
 ]
