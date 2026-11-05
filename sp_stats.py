@@ -21,7 +21,7 @@ SeriesStats = namedtuple(
     'n mean std cv min max first last drift_cps drift_pct slope')
 
 
-def basic_stats(values, ddof=1):
+def basic_stats(values: list[float], ddof: int = 1) -> BasicStats:
     """均值 / 标准差 / CV（百分比）。空序列返回全 0。"""
     ys = [float(v) for v in values]
     n = len(ys)
@@ -34,7 +34,8 @@ def basic_stats(values, ddof=1):
     return BasicStats(n, mean, std, cv)
 
 
-def series_stats(xs, ys, ddof=1, first_n=3):
+def series_stats(xs: list[float], ys: list[float], ddof: int = 1,
+                 first_n: int = 3) -> SeriesStats:
     """时间序列摘要：均值 / CV / 首末（各取 first_n 点）/ 漂移 / 最小二乘斜率。
 
     xs、ys 必须等长；时间基准与单位由调用方保证（秒、cps）。

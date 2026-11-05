@@ -283,7 +283,7 @@ class Hub:
             #   告警淹掉了；用户动作类命令仍然必须报。
             _poll = (cmd == 'wl:state' or cmd in ('status', 'ping'))
             if not _poll:
-                self.emit({'t': 'issue',
+                self.emit({'t': 'issue', 'code': 'cmd_queue_full', 'severity': 'warn',
                            'msg': '命令队列已满（%d 条）→ 丢弃：%s'
                                   % (MAX_PENDING, cmd[:60])})
 
@@ -305,7 +305,8 @@ class Hub:
                     sp_log.write('daemon', '执行命令：%s' % cmd[:120])
                     sw.dispatch(self.w, cmd)
             except Exception as e:
-                self.emit({'t': 'issue', 'msg': '命令 %s 异常: %r' % (cmd, e)})
+                self.emit({'t': 'issue', 'code': 'cmd_exception',
+                           'msg': '命令 %s 异常: %r' % (cmd, e)})
             finally:
                 self.cur_cmd = None
                 # ★ 明确的"命令结束"信号（2026-09-23 加）：
@@ -359,7 +360,7 @@ class Hub:
             #   免得下面的高压归零逻辑把提示淹掉。
             _stuck = self._stuck_msg()
             if _stuck:
-                self.emit({'t': 'issue', 'msg': _stuck})
+                self.emit({'t': 'issue', 'code': 'cmd_stuck', 'msg': _stuck})
                 sp_log.write('daemon', _stuck)
             # 无客户端超时 → 高压归零（安全默认，但长任务/监测进行中必须让路）
             if (self.last_client_gone is not None
@@ -382,7 +383,7 @@ class Hub:
                         if a is None:
                             a = self.w.fv('AUX2?')          # 读不到，重试一次
                         if a is None:
-                            self.emit({'t': 'issue',
+                            self.emit({'t': 'issue', 'code': 'aux2_read_fail',
                                        'msg': '读不到 AUX2 → 无法判断当前高压，'
                                               '未执行自动归零（请人工确认高压是否已关）'})
                             continue
@@ -392,7 +393,7 @@ class Hub:
                             self.push('hv:0')
                 except Exception as e:                    # noqa: BLE001
                     # 不再 pass：归零是安全动作，失败必须留痕
-                    self.emit({'t': 'issue',
+                    self.emit({'t': 'issue', 'code': 'hv_zero_error',
                                'msg': '自动归零高压时出错：%r（请人工确认高压是否已关）' % (e,)})
 
 
@@ -416,7 +417,7 @@ def client_thread(hub, conn):
             if not raw:
                 break
             if len(raw) > MAX_CMD_LEN:
-                hub.emit({'t': 'issue',
+                hub.emit({'t': 'issue', 'code': 'cmd_too_long', 'severity': 'warn',
                           'msg': '客户端命令超过 %d 字符 → 已丢弃（本连接继续）'
                                  % MAX_CMD_LEN})
                 while raw and not raw.endswith('\n'):
@@ -433,7 +434,8 @@ def client_thread(hub, conn):
                     authed = bool(_tok) and bool(hub.token) and hmac.compare_digest(
                         _tok, hub.token)
                     if not authed:
-                        hub.emit({'t': 'issue',
+                        hub.emit({'t': 'issue', 'code': 'auth_failed',
+                                  'severity': 'warn',
                                   'msg': '客户端认证失败（token 不匹配）'})
                     elif not added:
                         conn.settimeout(None)      # 认证通过后恢复长任务静默
@@ -441,7 +443,7 @@ def client_thread(hub, conn):
                         added = True
                 continue
             if not authed:
-                hub.emit({'t': 'issue',
+                hub.emit({'t': 'issue', 'code': 'auth_required', 'severity': 'warn',
                           'msg': '客户端未认证 → 命令已拒绝：%s' % cmd[:40]})
                 continue
             if cmd in ('quit', 'exit'):
@@ -566,7 +568,7 @@ def main():
                     % args.port)
         else:
             _msg = '端口 %d 监听失败：%r' % (args.port, e)
-        hub.emit({'t': 'issue', 'msg': _msg})
+        hub.emit({'t': 'issue', 'code': 'port_in_use', 'msg': _msg})
         print(_msg, flush=True)
         sp_lock.release()
         time.sleep(3)
@@ -584,7 +586,7 @@ def main():
         _msg = ('会话凭据写盘失败 —— 强制认证下客户端拿不到 token。'
                 '为避免服务在无认证状态下运行，本次不启动。\n'
                 '   检查程序目录写权限；确需关闭认证可设 SPECTRO_REQUIRE_TOKEN=0。')
-        hub.emit({'t': 'issue', 'msg': _msg})
+        hub.emit({'t': 'issue', 'code': 'session_write_fail', 'msg': _msg})
         print(_msg, flush=True)
         try:
             srv.close()
@@ -594,7 +596,7 @@ def main():
         time.sleep(3)
         sys.exit(5)
     else:
-        hub.emit({'t': 'issue',
+        hub.emit({'t': 'issue', 'code': 'session_write_fail',
                   'msg': '会话凭据写盘失败 —— 客户端无法自动认证（已显式关闭强制认证）'})
 
     # ★ rc60：清单核对（只告警；开发树没有清单就跳过）
@@ -603,7 +605,7 @@ def main():
     except Exception as e:                            # noqa: BLE001
         _mi = ['清单核对异常：%r' % e]
     if _mi:
-        hub.emit({'t': 'issue',
+        hub.emit({'t': 'issue', 'code': 'dist_manifest_mismatch', 'severity': 'warn',
                   'msg': '发布包完整性：%d 项与清单不一致（只告警，不阻止启动）' % len(_mi)})
         for _s in _mi[:5]:
             hub.emit({'t': 'issue', 'msg': '  · %s' % _s})
@@ -680,7 +682,7 @@ def main():
             if getattr(w, 'task_running', False):
                 w.abort_seq += 1
                 w.terminate_seq += 1
-                hub.emit({'t': 'issue',
+                hub.emit({'t': 'issue', 'code': 'exit_with_task',
                           'msg': '服务退出时仍有任务在跑 → 已请求中止/终止；'
                                  '当前点可能未落盘，请核对数据文件'})
         except Exception:

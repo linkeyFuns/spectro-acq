@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # 本文件所在目录
 import sp_paths  # noqa: E402  路径唯一来源：根目录/DLL 目录都由它反推（见文件头注释）
@@ -558,6 +559,28 @@ def decode_errs(v):
     bits = [ERR_BITS[b] for b in range(8) if (i >> b) & 1]
     unexp = [ERR_BITS[b] for b in range(8) if b != 6 and (i >> b) & 1]
     return bits, unexp
+
+
+class Reading(NamedTuple):
+    """`read_once` 的返回值：计数率(cps) + 总计数。
+
+    ★ 2026-11-05：NamedTuple 仍可解包/下标（老的 `r[0]` / `cps, tot = r`
+      全部兼容），但多了一层可读字段名，调用方不必再猜位置含义。
+    """
+    cps: float
+    total: int
+
+
+class PointResult(NamedTuple):
+    """`_read_point_resilient` 的返回值（5 元组的老用法仍兼容）。
+
+    counts=None 表示所有读数尝试都失败；sat=None 表示正常。
+    """
+    counts: object
+    n_got: int
+    sat: object
+    read_tries: int
+    sat_tries: int
 
 
 class Worker:
@@ -1126,7 +1149,8 @@ class Worker:
             self.abort_wait(10)
         self.sham_err = 'timeout'
         self.sham_ok = False
-        emit({'t': 'issue', 'msg': '单色仪仍无响应。恢复方式：① 右键运行 '
+        emit({'t': 'issue', 'code': 'mono_lost',
+              'msg': '单色仪仍无响应。恢复方式：① 右键运行 '
                                    'fix_mono_usb_admin.bat（管理员，软拔插，不用跑腿）；'
                                    '② 拔掉 USB 线重插。恢复后必查"出口摆镜"是否为位置 1'})
         return False
@@ -1670,7 +1694,7 @@ class Worker:
         _bits.append(u'滤光片轮' if _fw.get('present') else u'滤光片轮未在位')
         _bits.append(u'快门未装' if not caps.get('shutter') else u'快门在位')
         if caps['issues']:
-            emit({'t': 'issue',
+            emit({'t': 'issue', 'code': 'mono_std_mismatch', 'severity': 'warn',
                   'msg': u'单色仪能力与本机标准不符：%s%s'
                          % (u'；'.join(caps['issues'][:4]),
                             u' …' if len(caps['issues']) > 4 else u'')})
@@ -1861,7 +1885,7 @@ class Worker:
                         diff = [(i, a, b) for i, (a, b) in enumerate(zip(v, ref)) if a != b]
                         if diff:
                             i0, a0, b0 = diff[0]
-                            emit({'t': 'issue',
+                            emit({'t': 'issue', 'code': 'binb_mismatch',
                                   'msg': 'BINB? 与 BINA? 首次比对不一致（%d/%d 个 bin 不同，'
                                          '例：bin %d 得 %d / 应为 %d）→ 已自动切回 ASCII 读数'
                                          % (len(diff), NBINS, i0, a0, b0)})
@@ -1890,7 +1914,7 @@ class Worker:
                 #   301 点白等 12 分钟，而且要重启 daemon 才能恢复；
                 #   日志里那行 issue 会被后面的扫描刷走，运维上完全看不出来。
                 self._binb_downgraded = True
-                emit({'t': 'issue',
+                emit({'t': 'issue', 'code': 'binb_fallback', 'severity': 'warn',
                       'msg': 'BINB? 连续 %d 次失败/长度不符 → 「本次任务内」切回 ASCII 读数'
                              '（每点约多 2.4 s）；下次扫描会重新尝试 BINB。'
                              '请把这一行连同上下文发给阿七排查。'
@@ -2160,7 +2184,7 @@ class Worker:
                     _ok_idle, _mc = self._wait_mcs_idle(
                         timeout=self.rec_window + 0.5)
                     if not _ok_idle:
-                        emit({'t': 'issue',
+                        emit({'t': 'issue', 'code': 'mcs_not_idle',
                               'msg': u'MCS 未收尾（MCSS?=%s）→ 本次读数作废，'
                                      u'交由重试' % _mc})
                         self.last_wait = None
@@ -2217,7 +2241,7 @@ class Worker:
         _sr = sat_reason(self.last_peak_bin, tot / self.rec_window, n_got=1)
         if _sr:
             self._note_saturation(_sr, u'单次读数')
-        return tot / self.rec_window, tot
+        return Reading(tot / self.rec_window, tot)
 
     # ---------- 动作 ----------
     def do_connect(self, parts=None):
@@ -7916,11 +7940,11 @@ class Worker:
                 continue
             break
         if tot is None:
-            return None, 0, None, tries, 0
+            return PointResult(None, 0, None, tries, 0)
         if _empty and not self.terminated(term0):
             # 落 0 cps 会被当成"这里真的没光"，而实际上是一次都没采到 ——
             # 判读数失败，让调用方记 fail（连续失败仍由熔断兜住）。
-            emit({'t': 'issue',
+            emit({'t': 'issue', 'code': 'empty_buffer',
                   'msg': u'%s 连续 %d 次读到空缓冲（BWTH=%d，窗 %.4g s，期望 ≥%.0f counts）'
                          u'→ 本点按读数失败记账，不落 0 cps。'
                          u'11-03 实测：BWTH=9 走扫描路径每点 11~17 counts 完全正常，'
@@ -7928,7 +7952,7 @@ class Worker:
                          u'（当天探针读到 1.84 M cps）之后 —— 优先查 MCS 有没有重新'
                          u'上膛、触发有没有被接受（ERRS? bit6），再考虑换档'
                          % (_where, tries + 1, self.bwth, self.rec_window, _ref)})
-            return None, 0, None, tries, 0
+            return PointResult(None, 0, None, tries, 0)
         counts, n_got = tot
         sat_tries = 0
         while True:
@@ -7937,7 +7961,7 @@ class Worker:
             pk = max(counts) if counts else 0
             sr = sat_reason(pk, cps, n_got)
             if not sr or sat_tries >= SCAN_SAT_RETRY or self.terminated(term0):
-                return counts, n_got, sr, tries, sat_tries
+                return PointResult(counts, n_got, sr, tries, sat_tries)
             sat_tries += 1
             emit({'t': 'log', 'msg': u'  %s 本点饱和（%s）→ 静置 %.1f s 后重测'
                                      % (_where, sr, SCAN_SAT_RETRY_SETTLE_S)})
@@ -7946,7 +7970,7 @@ class Worker:
             if _again is None:
                 emit({'t': 'log', 'msg': u'  %s 饱和重测失败 → 保留原读数并标记'
                                          % _where})
-                return counts, n_got, sr, tries, sat_tries
+                return PointResult(counts, n_got, sr, tries, sat_tries)
             counts, n_got = _again
 
     def read_records(self, nrec, term0=None):
@@ -8035,7 +8059,7 @@ class Worker:
                             emit({'t': 'log',
                                   'msg': u'   [诊断] 超时后 SCAN?=%s  MCSS?=%s  ERRS?=%s'
                                          % (_d_sc or '读不到', _d_mc, _d_er)})
-                            emit({'t': 'issue',
+                            emit({'t': 'issue', 'code': 'trig_timeout',
                                   'msg': (u'模式 A（外部 TTL）：%.1f s 内没等到触发边沿 → '
                                           u'检查外部触发线是否接好、TRSL/TRLV 是否正确'
                                           % (EXT_TRIG_WAIT_S + self.rec_window)) if _tg == 'A'
@@ -8064,7 +8088,7 @@ class Worker:
                     _ok_idle, _mc = self._wait_mcs_idle(
                         timeout=self.rec_window + 0.5)
                     if not _ok_idle:
-                        emit({'t': 'issue',
+                        emit({'t': 'issue', 'code': 'mcs_not_idle',
                               'msg': u'MCS 未收尾（MCSS?=%s）→ 本点按失败处理，'
                                      u'交由重试（避免写入半条记录）' % _mc})
                         got = 0
@@ -8119,7 +8143,7 @@ class Worker:
         time.sleep(0.05)
         rv = self.fv('RSCN?')
         if rv is None or int(rv) != 1:
-            emit({'t': 'issue',
+            emit({'t': 'issue', 'code': 'rscn_restore_fail',
                   'msg': u'RSCN 没能恢复成 1（读回 %s）→ 请在 SR430 面板上把'
                          u'「每轮记录数」设回 1，否则单次读数与光路监测会卡住'
                          % ('无回应' if rv is None else int(rv))})
@@ -8335,7 +8359,7 @@ class Worker:
                 if _zero:
                     emit({'t': 'log', 'msg': '高压已归零（读回 %s）' % v})
                 else:
-                    emit({'t': 'issue',
+                    emit({'t': 'issue', 'code': 'hv_zero_unconfirmed',
                           'msg': '★ 高压是否归零无法确认：写%s，回读 %r —— '
                                  '请人工确认面板高压表（Local 模式程序本来就关不掉）'
                                  % ('成功' if wrote0 else '失败', v)})

@@ -8416,6 +8416,17 @@ def main():
     check('72a 自检/工具脚本不再硬编码 DCLV 字面量（统一从 sp_std 取）',
           not _lit72, '仍有字面量：%s' % _lit72)
 
+    # ★ 2026-11-05：事件契约守卫（docs/contract/事件协议约定.md）——
+    #   issue 的 code 必须是 snake_case；severity 只能是 err/warn。
+    _evsrc = src('py32/sp_worker.py') + src('py32/spectro_daemon.py')
+    _codes = re.findall(r"'code':\s*'([a-z0-9_]+)'", _evsrc)
+    _sevs = set(re.findall(r"'severity':\s*'([a-z]+)'", _evsrc))
+    check('72a 事件契约：issue 的 code 命名合法、severity 只用 err/warn',
+          len(_codes) >= 10
+          and all(re.fullmatch(r'[a-z][a-z0-9_]+', c) for c in _codes)
+          and _sevs <= {'err', 'warn'},
+          'codes=%d sev=%s' % (len(_codes), sorted(_sevs)))
+
     # 72b：出口缝登记 25 → 告警；10 → 通过
     _old_es72 = sp_optics.load().get('exit_slit_manual', '')
     sp_optics.save(exit_slit_manual='25')

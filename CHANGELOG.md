@@ -12,6 +12,20 @@
 
 ---
 
+## [1.20.0-rc7] - 2026-11-05
+
+### 变更（接口清晰度，行为不变）
+- **采集返回值改具名类型**：`read_once` → `Reading(cps, total)`；
+  `_read_point_resilient` → `PointResult(counts, n_got, sat, read_tries,
+  sat_tries)`。NamedTuple 仍可解包/下标，老调用一行不用改。
+- **公共模块补类型标注**：`sp_std.disc_v_str`、`sp_stats.basic_stats /
+  series_stats`、`sp_proto` 常量。只补边界，不铺全仓。
+- **`issue` 事件开始带 `code`**：daemon 12 处、采集/仪器关键路径 10 处
+  （`cmd_stuck` / `mcs_not_idle` / `empty_buffer` / `trig_timeout` / `mono_lost` /
+  `hv_zero_unconfirmed` …）。`severity` 只用于明确可降级的告警（队列满、长命令、
+  认证失败、清单不符）。其余 200+ 处按"改到顺手补"迁移，客户端缺省仍按红色处理。
+  干跑新增守卫：`code` 必须 snake_case、`severity` 只能是 `err/warn`。
+
 ## [1.20.0-rc6] - 2026-11-05
 
 ### 变更（工程约束收口，行为不变）

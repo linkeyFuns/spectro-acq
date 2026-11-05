@@ -12,6 +12,6 @@
 
 ★ 依赖：零（纯常量）。
 """
-HOST = '127.0.0.1'
-PORT = 47653
-PROTO = 1
+HOST: str = '127.0.0.1'
+PORT: int = 47653
+PROTO: int = 1

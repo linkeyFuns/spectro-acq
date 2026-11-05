@@ -33,7 +33,7 @@ FLIPPER2 = 1            # 出口摆镜：1 = 侧出 → PMT
 DEFAULT_BWTH = 14       # 默认 bin 宽度档（自动选档的封顶值）
 
 
-def disc_v_str(nd=3):
+def disc_v_str(nd: int = 3) -> str:
     """DCLV 的定长字符串（默认 '-0.010'）。
 
     写 SR430 命令时必须保留 3 位小数：`%g` 会给出 '-0.01'，虽然仪器能接，
