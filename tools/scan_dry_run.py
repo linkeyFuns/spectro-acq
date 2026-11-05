@@ -40,6 +40,7 @@ import sp_paths   # noqa: E402  命名规范/派生件白名单（用例 1/2/15/
 import sp_peaks   # noqa: E402  谱线指标（用例 57 NaN 网关）
 import wl_cal     # noqa: E402  波长标定表（用例 57 NaN 网关）
 import sp_curve   # noqa: E402  曲线几何/抽稀（用例 58）
+import sp_proto   # noqa: E402  通道常量（用例 72c）
 
 FAILS = []
 
@@ -8426,6 +8427,27 @@ def main():
           and all(re.fullmatch(r'[a-z][a-z0-9_]+', c) for c in _codes)
           and _sevs <= {'err', 'warn'},
           'codes=%d sev=%s' % (len(_codes), sorted(_sevs)))
+
+    # ★ 2026-11-05：单源模块的直接用例 —— 这些值/公式以前各写一份，现在只有一份。
+    _std72 = sp_worker.sp_std
+    _stt72 = sp_worker.sp_stats
+    _prt72 = sp_proto
+    check('72c sp_std：标准值（DCLV −0.010 / 缝 10 / 摆镜 1 / BWTH 14）',
+          _std72.DISC_V == -0.010 and _std72.disc_v_str() == '-0.010'
+          and _std72.SLIT_UM == 10.0 and _std72.EXIT_SLIT == 10.0
+          and _std72.FLIPPER2 == 1 and _std72.DEFAULT_BWTH == 14)
+    _s72 = _stt72.series_stats([0, 1, 2, 3, 4, 5], [10, 20, 30, 40, 50, 60])
+    check('72c sp_stats：首末各取 3 点、ddof=1 与旧公式一致',
+          _s72.first == 20.0 and _s72.last == 50.0
+          and abs(_s72.drift_cps - 30.0) < 1e-9)
+    check('72c sp_stats：ddof=0 的 CV ≤ ddof=1；空序列不除零',
+          _stt72.basic_stats([1, 2, 3], ddof=0).cv
+          < _stt72.basic_stats([1, 2, 3], ddof=1).cv
+          and _stt72.basic_stats([]).n == 0
+          and _stt72.basic_stats([]).cv == 0.0)
+    check('72c sp_proto：HOST/PORT/PROTO 与 daemon 一致',
+          _prt72.HOST == '127.0.0.1' and _prt72.PORT == 47653
+          and _prt72.PROTO >= 1)
 
     # 72b：出口缝登记 25 → 告警；10 → 通过
     _old_es72 = sp_optics.load().get('exit_slit_manual', '')
