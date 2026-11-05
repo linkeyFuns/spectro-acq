@@ -297,8 +297,10 @@ STD_FLIPPER = sp_std.FLIPPER2
 STD_EXIT_SLIT = sp_std.EXIT_SLIT
 # ★ 2026-10-28：SR430 Add 模式的**单 bin 累加上限**。撞到它就是削顶，
 #   该点的 cps/峰位都是削出来的假数（现场踩过：扫描起点 26.7M cps、
-#   peak_bin=32767，仍被当正常点写进 CSV）。只对 nrec=1 用这条判据 ——
-#   nrec>1 时 counts 是软件把多条记录相加的，和可以合法超过 32767。
+#   peak_bin=32767，仍被当正常点写进 CSV）。
+#   ★ 2026-11-05：这条判据对 nrec>1 同样成立 —— 本机 RSCN=3 内部累加实测
+#   单 bin 仍停在 32767（per-bin 寄存器是 16 位）；"nrec>1 可以合法超过
+#   32767"的旧假设是错的，会让削顶点被当成有效数据。
 BIN_CEIL = 32767
 # ★ 光栅闪耀波长 / 切换耗时 / 效率分界（2026-10-20 收敛到 sp_optics，审查第 17 条）
 #   硬件实测 2026-09-17/18（ShamrockGetGratingInfo 读出）；以前后端这里各写一份，
@@ -8473,12 +8475,14 @@ def sat_reason(peak_bin, cps, n_got=1):
     """这一点的计数是否已饱和 → 原因文本，或 None（正常）。
 
     两条判据，任一命中即算：
-      · nrec=1 且单 bin 撞到 32767 上限 → 硬件削顶（值的上限，不是真值）；
+      · 单 bin 撞到 32767 上限 → 硬件削顶（值的上限，不是真值）。
+        ★ 2026-11-05：**不再区分 nrec**。本机实测 RSCN=3 内部累加时单 bin
+        仍然停在 32767（SR430 的 per-bin 寄存器是 16 位），以前"nrec>1 可以
+        合法超过 32767"的假设是错的 —— 那条假设会让削顶点被当成有效数据。
       · cps 超过 sp_peaks 的饱和阈（2e6）→ 可能进入计数堆积/非线性区。
     """
     try:
-        if (n_got == 1 and peak_bin is not None
-                and int(peak_bin) >= BIN_CEIL):
+        if peak_bin is not None and int(peak_bin) >= BIN_CEIL:
             return u'单 bin 撞到累加上限 %d（削顶）' % BIN_CEIL
         if cps is not None and float(cps) > sp_peaks.TH['cps_sat']:
             return u'计数率 %.3g 超过饱和阈 %.0e' % (float(cps),

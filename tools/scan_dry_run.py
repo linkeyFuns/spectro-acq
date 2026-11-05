@@ -8448,6 +8448,11 @@ def main():
     check('72c sp_proto：HOST/PORT/PROTO 与 daemon 一致',
           _prt72.HOST == '127.0.0.1' and _prt72.PORT == 47653
           and _prt72.PROTO >= 1)
+    # ★ 2026-11-05 真机发现：RSCN=3 内部累加的单 bin 仍停在 32767，
+    #   "nrec>1 可以超过 32767"的假设是错的 —— 削顶判据必须对 nrec>1 也生效。
+    check('72c 饱和判据对 nrec>1 同样生效（32767 是 16 位上限）',
+          sp_worker.sat_reason(32767, 7e5, n_got=3) is not None
+          and sp_worker.sat_reason(30000, 7e5, n_got=3) is None)
 
     # 72b：出口缝登记 25 → 告警；10 → 通过
     _old_es72 = sp_optics.load().get('exit_slit_manual', '')
