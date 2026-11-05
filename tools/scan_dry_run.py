@@ -8459,6 +8459,27 @@ def main():
           and 'partial_pts += 1' in _psrc72
           and sp_worker.NREC_RECORD_GAP_S >= 0.0)
 
+    # ★ 2026-11-05：SR430 采集类参数只在 CLEAR 态收 —— 写入前必须 CLRS。
+    class _Stub430:
+        def __init__(self):
+            self.bwth = 12
+            self.clear = False
+            self.wr_cmds = []
+        def wr(self, s):
+            self.wr_cmds.append(s)
+            if s == 'CLRS':
+                self.clear = True
+            elif s.startswith('BWTH ') and self.clear:
+                self.bwth = int(s.split()[1])
+        def qy(self, c, timeout=10):
+            return str(self.bwth) if c == 'BWTH?' else '0'
+    _sw = _Stub430()
+    _sw._ACQ_KEYS = sp_worker.Worker._ACQ_KEYS
+    _bad = sp_worker.Worker._sr430_write_checked(_sw, [('BWTH', '14')])
+    check('72d 写 BWTH 前先 CLRS、回读一致才算成功',
+          _bad == [] and _sw.bwth == 14 and 'CLRS' in _sw.wr_cmds,
+          'bad=%r bwth=%r wr=%r' % (_bad, _sw.bwth, _sw.wr_cmds))
+
     # 72b：出口缝登记 25 → 告警；10 → 通过
     _old_es72 = sp_optics.load().get('exit_slit_manual', '')
     sp_optics.save(exit_slit_manual='25')

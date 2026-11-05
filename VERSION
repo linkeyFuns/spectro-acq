@@ -1,10 +1,16 @@
-1.20.0-rc10
+1.20.0-rc11
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.20.0-rc11（2026-11-05 · SR430 采集参数写入修复）
+  · BWTH/BREC/ACMD 只在 CLEAR 态收：do_setup 先写后 CLRS、sr430:set 没先 CLRS，
+    写入被静默忽略却报成功。现在统一 _sr430_write_checked：先 CLRS、写后逐项
+    回读，不一致报 sr430_write_mismatch。
+  · 真机：BWTH 12 → setup:sr430 → 14（回读一致）；sr430:set 12/14 都通过。
+  · 干跑新增 72d。
 1.20.0-rc10（2026-11-05 · RSCN 记录间余量 + 部分点计数）
   · nrec>1 记录间重武装余量默认 0.2 s（50 ms 仍丢第 3 条；0.2 s 两次 30 点 0 丢）。
   · scan_done / tscan_done 新增 partial；摘要点名"部分点 N 个只采到 <nrec 条"。

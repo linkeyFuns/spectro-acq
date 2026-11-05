@@ -1946,6 +1946,36 @@ class Worker:
         except (TypeError, ValueError):
             return None
 
+    #: 采集类参数：SR430 手册规定只能在 CLEAR 态修改（否则写入被静默忽略）。
+    _ACQ_KEYS = ('BWTH', 'BREC', 'ACMD')
+
+    def _sr430_write_checked(self, pairs):
+        """写一组 SR430 参数：需要时先 CLRS，写后逐项回读核对。
+
+        调用方必须已持有 io_lock（或本身就是单线程测试桩）。
+        返回**不一致项**列表 [(key, 写入值, 回读值), …]；空列表 = 全部一致。
+
+        ★ 2026-11-05：以前 `do_setup` 先写参数、最后才 `CLRS` —— 顺序反了，
+          BWTH/BREC/ACMD 的写入被仪器静默忽略，日志却报"标准参数已写入 ✅"；
+          `sr430:set` 有回读但没先 CLRS，BWTH 永远写不进去。现在统一走这里。
+        """
+        if any(str(k).upper() in self._ACQ_KEYS for k, _v in pairs):
+            self.wr('CLRS')
+            time.sleep(0.15)          # 手册：采集类参数只在 CLEAR 态收
+        for k, v in pairs:
+            self.wr('%s %s' % (k, v))
+        time.sleep(0.2)
+        bad = []
+        for k, v in pairs:
+            back = self.qy(str(k) + '?')
+            try:
+                same = abs(float(back) - float(v)) <= max(1e-9, abs(float(v)) * 1e-3)
+            except (TypeError, ValueError):
+                same = False
+            if not same:
+                bad.append((k, v, back))
+        return bad
+
     def _wait_records(self, n_want, extra=0.30, poll=0.05, term0=None):
         """轮询 `SCAN?` 直到已累加条数 ≥ n_want（替代"固定睡满窗口 + 0.5 s"）。
 
@@ -2667,11 +2697,17 @@ class Worker:
                          ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', '1'),
                          ('AUX1', '%g' % AUX1_REST)]
                 with self.io_lock:
-                    for k, v in setup:
-                        self.wr('%s %s' % (k, v))
-                    time.sleep(0.4)
+                    _bad = self._sr430_write_checked(setup)
+                    time.sleep(0.2)
                     self.wr('*CLS'); self.wr('CLRS'); self.wr('PAUS')
-                emit({'t': 'log', 'msg': 'SR430 标准参数已写入 ✅'})
+                if _bad:
+                    emit({'t': 'issue', 'code': 'sr430_write_mismatch',
+                          'msg': 'SR430 标准参数写入后回读不一致（%d 项）：%s'
+                                 % (len(_bad),
+                                    '；'.join('%s 写 %s 读 %r' % b for b in _bad))})
+                else:
+                    emit({'t': 'log',
+                          'msg': 'SR430 标准参数已写入 ✅（逐项回读一致）'})
             else:
                 emit({'t': 'issue', 'msg': 'SR430 未连接，跳过'})
 
@@ -3665,6 +3701,10 @@ class Worker:
             emit({'t': 'issue', 'msg': 'SR430 未连接，无法写入配置'})
             return
         allowed = dict((p[0], p) for p in SR430_PARAMS)
+        # ★ 2026-11-05：采集类参数（BWTH/BREC/ACMD）只在 CLEAR 态收 ——
+        #   写它们之前先 CLRS，否则写入被静默忽略、回读仍是旧值。
+        _acq = any(str(k).strip().upper() in ('BWTH', 'BREC', 'ACMD') for k in pairs)
+        _cleared = False
         for k, v in pairs.items():
             k = str(k).strip().upper()
             if k == 'AUX2':
@@ -3715,6 +3755,10 @@ class Worker:
                                  % (cn, _step, _raw, val)})
             sval = ('%d' % val) if typ is int else ('%.6g' % val)
             with self.io_lock:
+                if _acq and not _cleared:
+                    self.wr('CLRS')
+                    time.sleep(0.15)
+                    _cleared = True
                 self.wr('%s %s' % (k, sval))
                 time.sleep(0.2)
                 back = self.qy(k + '?')
