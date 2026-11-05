@@ -1,10 +1,20 @@
-1.20.0-rc11
+1.21.0-rc1
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.21.0-rc1（2026-11-06 · Win8.1 工控机分发版）
+  · 发布包新增 runtime64\：Python 3.13.15 64 位 + Tcl/Tk，自包含；
+    _find_python.bat 优先用它，系统 Python 仅回退；构建凭据记录版本。
+  · CHECK_ENV 扩到 13 项：目录写测试、空间/路径长度、VC++ 2010、
+    ftd2xx、x64 UCRT、厂商 DLL 实际加载、runtime64/tkinter 与 Tcl 目录。
+  · 补齐 scan_guard.py / aux1_test.py / filter_sweep_report.py /
+    find_plot_python.py；修复包内干跑缺文件崩溃，用例 72 对不随包分发的
+    一次性诊断脚本跳过。
+  · BINARY_MANIFEST 纳入 .zip；check_dist_drift/BUILD_INFO 文案同步。
+  · 目标机实测：CHECK_ENV 13/13、SELFTEST 6/6；安装 C:\SpectroConsole。
 1.20.0-rc11（2026-11-05 · SR430 采集参数写入修复）
   · BWTH/BREC/ACMD 只在 CLEAR 态收：do_setup 先写后 CLRS、sr430:set 没先 CLRS，
     写入被静默忽略却报成功。现在统一 _sr430_write_checked：先 CLRS、写后逐项

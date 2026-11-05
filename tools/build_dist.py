@@ -27,6 +27,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import zipfile
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIST = os.path.join(BASE, '发布包', 'SpectroConsole')
@@ -48,6 +49,7 @@ PY32_PY = [
     'sp_bins.py',             # 1024-bin 读数唯一实现（三程序共用）
     'sp_peaks.py',            # 谱线峰值指标唯一实现（2026-10-23；快检与波长标定共用）
     'spectro_daemon.py', 'spectro_console.py', 'sp_client.py',
+    'scan_guard.py',          # scan_dry_run 用例 59f 会读它的源码（漏拷=干跑崩）
     'sp_daemon_stop.py', 'sp_check.py', 'sp_wavelength_cal.py',
     'sham_probe.py', 'ftdi_kick.py',
 ]
@@ -58,9 +60,11 @@ PY32_PY = [
 #   一直有这两个文件，反而看不出来）。2026-09-29 实测踩到。
 TOOLS_PY = [
     'check_gui_style.py', 'gui_smoke_test.py', 'log_verify.py',
-    'scan_dry_run.py', 'plot_spectrum.py',
+    'scan_dry_run.py', 'plot_spectrum.py', 'find_plot_python.py',
     'analyze_bins.py',          # λ×t 门控分析（读 *_bins.csv，无第三方依赖）
     'grating_filter_check.py', 'repeat_test.py',
+    'filter_sweep_report.py',   # scan_dry_run 用例 68g 会读它的源码（漏拷=干跑崩）
+    'aux1_test.py',             # scan_dry_run 用例 59f 会读它的源码（漏拷=干跑崩）
     'pe_imports.py',            # 读 PE 导入表：现场判断"缺哪个系统 DLL"
     'check_dist_drift.py',      # 现场自校验：包内文件有没有被手改过
     'check_curve_text.py',      # 曲线刻度/文字几何回归（直接 import 真实 sp_gui）
@@ -124,6 +128,9 @@ set "PY="
 echo.
 echo  Looking for a 64-bit Python with tkinter...
 echo.
+echo  NOTE: this package already carries runtime64\ - you only need
+echo        this tool if runtime64\ was removed or is broken.
+echo.
 
 for %%P in (
   "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
@@ -167,7 +174,7 @@ exit /b 0
 
 :notfound
 echo  [FAIL] No Python found.
-echo         Install Python 3.11+ (64-bit) from python.org,
+echo         Install Python 3.12 or 3.13 (64-bit) from python.org,
 echo         then run this file again.
 echo.
 echo         Or create runtime_python.txt by hand: one line,
@@ -179,11 +186,13 @@ exit /b 1
 
 FIND_PY_HOOK = r"""@echo off
 rem --- internal: sets PY (console) and PYW (windowed) for the caller ---
+rem --- bundled runtime64\ wins; system Python is only a fallback ---
 set "PY="
 set "PYW="
 set "_P="
-if exist "%~dp0runtime_python.txt" set /p _P=<"%~dp0runtime_python.txt"
-if defined _P if exist "%_P%" set "PY=%_P%"
+if exist "%~dp0runtime64\python.exe" set "PY=%~dp0runtime64\python.exe"
+if not defined PY if exist "%~dp0runtime_python.txt" set /p _P=<"%~dp0runtime_python.txt"
+if not defined PY if defined _P if exist "%_P%" set "PY=%_P%"
 if not defined PY (
   for %%Q in (
     "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
@@ -204,6 +213,8 @@ if not defined PY exit /b 1
 if defined PY set "PYW=%PY:python.exe=pythonw.exe%"
 if not defined PYW set "PYW=%PY%"
 if not exist "%PYW%" set "PYW=%PY%"
+if exist "%~dp0runtime64\tcl\tcl8.6" set "TCL_LIBRARY=%~dp0runtime64\tcl\tcl8.6"
+if exist "%~dp0runtime64\tcl\tk8.6" set "TK_LIBRARY=%~dp0runtime64\tcl\tk8.6"
 exit /b 0
 """
 
@@ -423,7 +434,7 @@ echo.
 echo   KEEP INSTALLED (they are NOT part of this program):
 echo     - NI-488.2            (SR430 over GPIB)
 echo     - FTDI USB driver     (monochromator over USB)
-echo     - 64-bit Python 3.13  (only remove it if you uninstall it too)
+echo     - 64-bit Python      (only remove it if you installed it yourself)
 echo.
 echo  Press any key to open the package folder...
 pause >nul
@@ -515,16 +526,23 @@ rem ============================================================
 chcp 437 >nul
 setlocal
 cd /d "%~dp0."
+set "PKG=%CD%"
+set "PKG_PATH=%CD%"
+set "PKG_DRIVE=%~d0"
+set "WOW=%WINDIR%\SysWOW64"
+set "SYS=%WINDIR%\System32"
 
 echo ============================================================
 echo  Environment pre-check
 echo ============================================================
 echo.
 
-echo [1] Windows version
+echo [1] Windows version / time / time zone
 ver
-echo     NOTE: Python 3.13 is the LAST release that supports
-echo           Windows 8.1. Do NOT install Python 3.14 or newer.
+echo     Date/time: see the line below (local clock)
+powershell -NoProfile -Command "Write-Host ('    ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))" 2>nul
+powershell -NoProfile -Command "Write-Host ('    Time zone: ' + (Get-TimeZone).DisplayName)" 2>nul
+echo     (A wrong clock makes every data-file timestamp wrong.)
 echo.
 
 echo [2] 32-bit Universal CRT  - required by the bundled py32 Python
@@ -543,18 +561,28 @@ echo [3] Bundled 32-bit Python - real launch test
 if errorlevel 1 echo     [FAIL]    py32\python.exe did not start - see item [2].
 echo.
 
-echo [4] 64-bit Python with tkinter  - required by the GUI
+echo [4] 64-bit runtime for the GUI
+if exist "%~dp0runtime64\python.exe" goto rt64
+echo     (no runtime64\ in this package - checking the system Python)
 call "%~dp0_find_python.bat"
 if errorlevel 1 goto py64_missing
 "%PY%" -c "import sys,tkinter;print('    [OK]      Python',sys.version.split()[0],'tk',tkinter.TkVersion)" 2>nul
 if errorlevel 1 echo     [FAIL]    that Python has no tkinter - reinstall with "tcl/tk and IDLE"
 goto py64_end
 :py64_missing
-echo     [MISSING] No 64-bit Python found.
-echo               Install Python 3.13 64-bit from python.org - use the
-echo               FULL installer and tick "tcl/tk and IDLE".
-echo               Then run FIND_PYTHON.bat once.
+echo     [MISSING] No 64-bit Python found and no runtime64\ folder.
+echo               EXPECTED for this health-check package - do NOT install
+echo               anything yet. The final package will carry runtime64\.
+echo               (If you need the GUI here before then, install Python
+echo               3.12 64-bit - the official 8.1 line - FULL installer,
+echo               tick "tcl/tk and IDLE".)
 :py64_end
+goto rt64_end
+:rt64
+"%~dp0runtime64\python.exe" -c "import sys,tkinter;print('    [OK]      bundled Python',sys.version.split()[0],'tk',tkinter.TkVersion)" 2>nul
+if errorlevel 1 echo     [FAIL]    runtime64\python.exe or its tkinter is broken.
+if not exist "%~dp0runtime64\tcl\tcl8.6" echo     [WARN]    runtime64\tcl\tcl8.6 missing - Tk window will fail.
+:rt64_end
 echo.
 
 echo [5] NI-488.2 GPIB driver  - required for the SR430
@@ -569,8 +597,15 @@ echo     [OK]      %WINDIR%\SysWOW64\gpib-32.dll present
 echo.
 
 echo [6] FTDI USB driver  - required for the monochromator
-echo     Open Device Manager and look for "USB Serial Converter".
-echo     A yellow warning mark means the FTDI driver is missing.
+if exist "%WOW%\ftd2xx.dll" goto ftdi_ok
+echo     [MISSING] %WOW%\ftd2xx.dll
+echo               Install the FTDI CDM driver (USB Serial Converter).
+echo               Without it the monochromator cannot connect.
+goto ftdi_end
+:ftdi_ok
+echo     [OK]      ftd2xx.dll present
+:ftdi_end
+echo     (Device Manager should show "USB Serial Converter" with no warning mark.)
 echo.
 
 echo [7] Instrument SDK inside the package
@@ -592,10 +627,78 @@ echo [8] Screen resolution  - the GUI designs for 1366x768
 rem Try PowerShell first - wmic was removed in Windows 11 24H2+.
 powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; '    Screen: ' + $b.Width + ' x ' + $b.Height" 2>nul
 if errorlevel 1 wmic path Win32_VideoController get CurrentHorizontalResolution,CurrentVerticalResolution 2>nul
+powershell -NoProfile -Command "$v=(Get-ItemProperty 'HKCU:\Control Panel\Desktop' -Name LogPixels -ErrorAction SilentlyContinue).LogPixels; if($v){'    LogPixels: ' + $v + '  (96=100%%, 120=125%%)'} else {'    LogPixels: 96 (100%%) or not set'}" 2>nul
 echo     If nothing appeared above, just check Display settings manually.
+echo     Keep 100%% scaling: at 125%% the layout can clip.
+echo.
+
+echo [9] Package folder is writable
+echo     (data, logs, lock files and settings all live in this folder)
+set "PROBE=%PKG%\_check_write.tmp"
+> "%PROBE%" echo probe
+if exist "%PROBE%" goto write_ok
+echo     [FAIL]    cannot create a file in this folder.
+echo               The daemon will NOT start and scans will fail.
+echo               Move the package to a short writable path, e.g.
+echo                 D:\SpectroConsole
+echo               or ask the administrator to grant Modify on this folder.
+goto write_end
+:write_ok
+del /q "%PROBE%" >nul 2>&1
+echo     [OK]      create/delete a file in the package folder
+:write_end
+echo.
+
+echo [10] Free disk space and package path length
+powershell -NoProfile -Command "$n=$env:PKG_DRIVE.TrimEnd(':'); $d=Get-PSDrive -Name $n -ErrorAction SilentlyContinue; if($d){Write-Host ('    Free on ' + $env:PKG_DRIVE + ' ' + [math]::Round($d.Free/1GB,1) + ' GB (keep at least 2 GB)')}" 2>nul
+powershell -NoProfile -Command "Write-Host ('    Package path: ' + $env:PKG_PATH)" 2>nul
+powershell -NoProfile -Command "Write-Host ('    Path length : ' + $env:PKG_PATH.Length + ' characters (keep the TOTAL under 200)')" 2>nul
+echo     Windows 8.1 has NO long-path support. A deep folder plus the long
+echo     data file names can exceed 260 characters and fail WITHOUT a clear
+echo     error. Prefer a short path such as D:\SpectroConsole.
+echo.
+
+echo [11] Visual C++ 2010 SP1 x86 runtime  - required by the vendor DLLs
+if exist "%WOW%\msvcr100.dll" goto msvcr_ok
+echo     [MISSING] MSVCR100.dll - ShamrockCIF.dll cannot load without it.
+echo               Install "Microsoft Visual C++ 2010 SP1 Redistributable (x86)"
+echo               (vcredist_x86.exe). The 2015-2022 package does NOT include it.
+goto msvcr_end
+:msvcr_ok
+echo     [OK]      msvcr100.dll
+:msvcr_end
+if exist "%WOW%\msvcp100.dll" goto msvcp_ok
+echo     [MISSING] MSVCP100.dll (same VC++ 2010 SP1 x86 package as above).
+goto msvcp_end
+:msvcp_ok
+echo     [OK]      msvcp100.dll
+:msvcp_end
+echo.
+
+echo [12] Instrument DLL stack - real load test (no device is opened)
+if exist "%~dp0dll\ShamrockCIF.dll" goto dll_present
+echo     [MISSING] dll\ShamrockCIF.dll - the package is incomplete
+goto dll_end2
+:dll_present
+"%~dp0py32\python.exe" -c "import ctypes,os;d=os.path.abspath('dll');h=os.add_dll_directory(d);ctypes.WinDLL(os.path.join(d,'ShamrockCIF.dll'));print('    [OK]      ShamrockCIF.dll + dependent DLLs loaded')" 2>nul
+if errorlevel 1 echo     [FAIL]    ShamrockCIF.dll could not load - check items [2],[6],[11]
+:dll_end2
+echo.
+
+echo [13] 64-bit Universal CRT  - needed by runtime64\ (the GUI)
+if exist "%SYS%\api-ms-win-crt-runtime-l1-1-0.dll" goto ucrt64_ok
+echo     [MISSING] Install "Visual C++ Redistributable 2015-2022 x64".
+goto ucrt64_end
+:ucrt64_ok
+echo     [OK]      api-ms-win-crt-runtime-l1-1-0.dll (x64)
+:ucrt64_end
 echo.
 
 echo ============================================================
+if exist "%~dp0runtime64\python.exe" goto summary_ready
+echo  NOTE: item [4] is expected to be MISSING in this package
+echo        (it has no runtime64\ yet). Every OTHER item must be OK.
+:summary_ready
 echo  Fix every [MISSING]/[FAIL] above, then run SELFTEST.bat
 echo ============================================================
 echo.
@@ -607,35 +710,45 @@ README = u"""# 光谱仪控制台 SpectroConsole
 一套 Python 写的光谱仪控制台，控制 **Andor Shamrock SR-500i 单色仪 + Stanford SR430 光子计数器 + PMT 高压**，
 用来采 OES 光谱（波长扫描）和看光强随时间的漂移（单波长时间扫描）。
 
+**目标机免装 Python**：包内自带 32 位后端（`py32\\`）与 64 位界面运行时（`runtime64\\`）。
+
 ---
 
-## 第一次用：四步
+## 第一次用：五步
 
-### 0. 先跑一次 `CHECK_ENV.bat`（读一读，改不动任何东西）
+### 0. 先跑一次 `CHECK_ENV.bat`（只读；除了建删一个探针文件，不改任何东西）
 
-它会逐项告诉你这台机器缺什么、该装什么。**八项全 [OK] 才继续。**
+它会逐项告诉你这台机器缺什么、该装什么。**所有项都 [OK] 才继续。**
 
-### 1. 装依赖（目标机只需要装这三样，Python 本体不用装——包里自带 32 位的）
+### 1. 检查依赖（Python 本体不用装：包内自带 `py32` + `runtime64`）
 
 | 依赖 | 为什么 | 怎么装 |
 |---|---|---|
-| **64 位 Python 3.13（带 tkinter）** | 图形界面跑在它上面 | python.org 下载 **full installer**，**务必勾选 "tcl/tk and IDLE"**。⚠️ 见下方 Win8.1 说明 |
-| **VC++ 2015-2022 运行库 (x86)** | 包里那个 32 位 Python 是靠 Universal CRT 起来的，Win7/8.1 **不自带** | 微软官网下 `VC_redist.x86.exe`；或打 Windows 更新 KB2999226 |
+| **64 位运行时** | 图形界面跑在它上面 | **包内 `runtime64\\` 已自带**（Python 3.13 + Tcl/Tk），无需安装；只有它被删掉/损坏时，才装 64 位 Python **full installer** 并勾 "tcl/tk and IDLE" |
+| **VC++ 2015-2022 运行库 (x86)** | 包里那个 32 位 Python 靠 Universal CRT 起来，Win8.1 **不自带** | `VC_redist.x86.exe`；或 Windows 更新 KB2999226 |
+| **VC++ 2010 SP1 运行库 (x86)** | 厂商 DLL（`ShamrockCIF.dll` / `atshamrock.dll`）依赖 `MSVCR100/MSVCP100`，**2015-2022 包不包含它** | 微软官网下 `vcredist_x86.exe`（2010 SP1） |
 | **NI-488.2 驱动** | SR430 通过 GPIB 通信，需要它提供 `gpib-32.dll` | 联系仪器管理员，或用 NI 官方安装包（**已装过就别重复装**） |
-| **FTDI 驱动** | 单色仪通过 USB（FTDI 芯片）通信 | Windows 通常自动装；不通再手动装 |
+| **FTDI 驱动** | 单色仪通过 USB（FTDI 芯片）通信，要提供 `ftd2xx.dll` | Windows 通常自动装；不通再手动装 |
 
 > 🖥 **Windows 8.1 工控机专属说明（重要）**
-> - **Python 3.13 是最后一个支持 Windows 8.1 的版本**（官方原话：Python 3.13 支持 Windows 8.1 及其后的版本）。
->   所以工控机上**装 3.13 就行，千万别装 3.14+**；也别用 Microsoft Store 版（Store 版要求 Win10+）。
-> - 包里的 32 位 Python 是 **VS2022 (MSVC v143) 编译**的，依赖 **Universal CRT**
->   （`api-ms-win-crt-*.dll` + `ucrtbase.dll`）。**Win10 自带，Win8.1 没有** ——
->   这是工控机上唯一真正的拦路虎，`VC_redist.x86.exe` 一装就好。
+> - **2026-11-05 在一台 8.1 工控机上实测：py32 的 Python 3.13.1 能正常启动，
+>   厂商 DLL 也能加载**；本包的 `runtime64\\` 是 3.13.x 64 位补丁版。
+>   因此这台机器**不需要再装任何 Python**。
+> - 官方口径仍不一致：Python 3.13 文档写"支持 8.1"，而 **3.14 文档写"需要 8.1 请装 3.12"**；
+>   8.1 已于 2023-01 结束延长支持。**不要装 3.14+**；换机器时以 `CHECK_ENV.bat` 的实测为准。
+> - 包里的 32 位 Python 依赖 **Universal CRT**（Win8.1 不自带），`VC_redist.x86.exe` 一装就好；
+>   64 位运行时还需要 `VC_redist.x64.exe`。
+> - 厂商 DLL 还需要 **VC++ 2010 SP1 x86** —— 这是最容易漏的一项，
+>   漏了的表现是 `ShamrockCIF.dll` 加载失败，而不是提示"缺运行库"。
 > - 硬件本身完全够：i5-4210U / 8 GB / 核显 对 tkinter 界面绰绰有余，
->   界面还专门按 **1366×768** 做了窗口自适应。
+>   界面还专门按 **1366×768** 做了窗口自适应；建议显示缩放保持 **100%**。
+> - **没有 D 盘时用 `C:\\SpectroConsole`**（短路径、可写）；安装后要让操作员账号
+>   对该文件夹有 **Modify** 权限，否则数据/日志/锁文件写不进去。
 
-### 2. 双击 `FIND_PYTHON.bat`
+### 2. （可跳过）双击 `FIND_PYTHON.bat`
 
-它会找到刚装的 64 位 Python，把路径记进 `runtime_python.txt`。**只跑一次**。
+**仅当 `runtime64\\` 被删掉或损坏时**才需要：它会找一个系统 64 位 Python，
+把路径记进 `runtime_python.txt`。包内自带 `runtime64\\` 时，这一步直接跳过。
 
 ### 3. 双击 `SELFTEST.bat`
 
@@ -738,6 +851,7 @@ SpectroConsole\\
   暗本底基线.json  暗本底扫描基线.csv  首次使用前自测的暗本底基线
   sp_gui.py sp_style.py sp_optics.py sp_config.py sp_log.py  界面 + 配置打包 + 统一日志
   py32\\                               后端 + 自带的 32 位 Python 解释器
+  runtime64\\                          64 位界面运行时（Python 3.13 + Tcl/Tk，自包含）
   dll\\                                ShamrockCIF.dll + atshamrock.dll
   tools\\                              自检 6 件套 + 出图 + 静默异常审计
   文档\\                               使用手册（.md + **.html**）+ 图示\\ + 程序说明 + 文件清单
@@ -769,7 +883,7 @@ SpectroConsole\\
 > ⚠️ **删之前请确认**：`现场验证_SR430快照\\` 里的 `spectrum_*.csv` / `timescan_*.csv`
 > 是你的**测量结果**，`UNINSTALL.bat` **不会**替你搬走；`日志\\` 是诊断日志（可以不管）。
 >
-> ✅ **不用卸的**：NI-488.2、FTDI 驱动、64 位 Python 3.13 —— 它们是系统级的，
+> ✅ **不用卸的**：NI-488.2、FTDI 驱动、64 位 Python（若你装过）—— 它们是系统级的，
 > 不是这个程序装的，留着不影响，别的软件可能也要用。
 >
 > 🔁 **更新到新版本**（而不是卸载）的正确顺序见包内 `文档\\CHANGELOG.md` 与开发仓库的
@@ -828,6 +942,103 @@ def _read_version():
     return 'dev'
 
 
+# ============================ 64 位界面运行时 ============================
+# 2026-11-05 工控机体检：py32 3.13.1 能启动，但目标机没有任何 64 位 Python。
+# 让现场另装 Python 会多一步管理员操作，且 3.13/3.12 在 8.1 上的官方口径不一致。
+# 这里直接带一个自包含的 64 位运行时：python.exe + DLLs + 标准库 zip + tcl/tk，
+# 布局与 py32 一致（python313._pth + python313.zip），启动器优先用它。
+RUNTIME64_ROOT = ('python.exe', 'pythonw.exe', 'python313.dll', 'python3.dll',
+                  'vcruntime140.dll', 'vcruntime140_1.dll')
+RUNTIME64_SKIP = {'site-packages', 'test', 'idlelib', 'lib2to3',
+                  'ensurepip', 'venv', 'turtledemo', '__pycache__'}
+
+
+def _runtime64_src():
+    """找 64 位 Python 3.13（必须带 tkinter）的安装目录。"""
+    cands = []
+    env = os.environ.get('SPECTRO_RUNTIME64')
+    if env:
+        cands.append(env)
+    la = os.environ.get('LOCALAPPDATA') or ''
+    pf = os.environ.get('ProgramFiles') or ''
+    if la:
+        cands.append(os.path.join(la, 'Programs', 'Python', 'Python313'))
+    if pf:
+        cands.append(os.path.join(pf, 'Python313'))
+    for c in cands:
+        if (os.path.isfile(os.path.join(c, 'python.exe'))
+                and os.path.isdir(os.path.join(c, 'Lib', 'tkinter'))
+                and os.path.isfile(os.path.join(c, 'DLLs', '_tkinter.pyd'))):
+            return os.path.abspath(c)
+    raise SystemExit(
+        '[FAIL] 找不到 64 位 Python 3.13（带 tkinter）。\n'
+        '  设 SPECTRO_RUNTIME64 指向安装目录，或安装 python.org 3.13 x64 完整版。')
+
+
+def _run_python(exe, code):
+    out = subprocess.check_output([exe, '-c', code], stderr=subprocess.STDOUT)
+    return out.decode('utf-8', 'replace').strip()
+
+
+def build_runtime64():
+    """把 64 位 Python 3.13 组装成 runtime64\\（自包含、可随包搬移）。"""
+    src = _runtime64_src()
+    dst = os.path.join(DIST, 'runtime64')
+    os.makedirs(dst)
+
+    for name in RUNTIME64_ROOT:
+        p = os.path.join(src, name)
+        if os.path.isfile(p):
+            shutil.copy2(p, os.path.join(dst, name))
+
+    ndll = 0
+    dllsrc = os.path.join(src, 'DLLs')
+    for name in sorted(os.listdir(dllsrc)):
+        p = os.path.join(dllsrc, name)
+        if os.path.isfile(p):
+            shutil.copy2(p, os.path.join(dst, name))
+            ndll += 1
+
+    lib = os.path.join(src, 'Lib')
+    nzip = 0
+    with zipfile.ZipFile(os.path.join(dst, 'python313.zip'), 'w',
+                         zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for root, dirs, files in os.walk(lib):
+            dirs[:] = [d for d in dirs if d not in RUNTIME64_SKIP]
+            for fn in files:
+                if fn.endswith(('.pyc', '.pyo')):
+                    continue
+                p = os.path.join(root, fn)
+                rel = os.path.relpath(p, lib).replace(os.sep, '/')
+                z.write(p, rel)
+                nzip += 1
+
+    shutil.copytree(os.path.join(src, 'tcl'), os.path.join(dst, 'tcl'))
+
+    with io.open(os.path.join(dst, 'python313._pth'), 'w',
+                 encoding='ascii', newline='\r\n') as f:
+        f.write('python313.zip\n.\n#import site\n')
+
+    ver = _run_python(os.path.join(src, 'python.exe'),
+                      'import sys;print(sys.version.split()[0])')
+    with io.open(os.path.join(dst, 'VERSION.txt'), 'w',
+                 encoding='utf-8', newline='\r\n') as f:
+        f.write(u'runtime64 = Python %s (64-bit, with tkinter)\n' % ver)
+
+    # 组装完立刻用包内这份解释器验证：能 import tkinter 才算数。
+    try:
+        tkv = _run_python(os.path.join(dst, 'python.exe'),
+                          'import tkinter;print(tkinter.TkVersion)')
+    except subprocess.CalledProcessError as e:
+        raise SystemExit('[FAIL] runtime64 组装后无法 import tkinter：\n%s'
+                         % e.output.decode('utf-8', 'replace'))
+    total = sum(os.path.getsize(os.path.join(r, f))
+                for r, _, fs in os.walk(dst) for f in fs)
+    print('  + runtime64\\  (Python %s / Tk %s, %d DLL/pyd, %d stdlib files, %.1f MB)'
+          % (ver, tkv, ndll, nzip, total / 1048576.0))
+    return ver
+
+
 def write_build_info():
     """把「这个包是哪份源码编出来的」钉进包里。
 
@@ -849,6 +1060,12 @@ def write_build_info():
                    if x.strip() and not x.startswith('??')]) if dirty else 0
     now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
+    rt_line = u'（未包含）'
+    p_rt = os.path.join(DIST, 'runtime64', 'VERSION.txt')
+    if os.path.isfile(p_rt):
+        with io.open(p_rt, encoding='utf-8') as f:
+            rt_line = f.readline().strip() or rt_line
+
     # 清单：包内每个 .py 的 sha256（相对包根，正斜杠，便于跨平台比对）
     entries = []
     for root, dirs, files in os.walk(DIST):
@@ -864,7 +1081,7 @@ def write_build_info():
     #   python.exe / *.pyd / *.dll 与 dll\ 下的厂商 DLL 是**整包拷贝**进来的，
     #   以前被替换也照样报"一致"。这里把可执行/可加载文件的 SHA256 也钉住，
     #   check_dist_drift 会逐条复核（这类文件没有开发版对照，只查"包内是否被换过"）。
-    BIN_EXT = ('.exe', '.dll', '.pyd')
+    BIN_EXT = ('.exe', '.dll', '.pyd', '.zip')
     bin_entries = []
     for root, dirs, files in os.walk(DIST):
         for fn in sorted(files):
@@ -879,6 +1096,7 @@ def write_build_info():
         u'HiPIMS 光谱采集系统 —— 构建凭据',
         u'=' * 46,
         u'版本号    : %s' % ver,
+        u'64 位运行 : %s' % rt_line,
         u'构建时间  : %s' % now,
         u'git 提交  : %s' % short,
         u'构建时工作区未提交改动: %d 个文件%s'
@@ -892,7 +1110,7 @@ def write_build_info():
         u'',
         u'源码清单（SHA256）见同目录 MANIFEST.sha256，共 %d 个 .py' % len(entries),
         u'二进制清单（SHA256）见同目录 BINARY_MANIFEST.sha256，'
-        u'共 %d 个 .exe/.dll/.pyd' % len(bin_entries),
+        u'共 %d 个 .exe/.dll/.pyd/.zip' % len(bin_entries),
     ]
     with io.open(os.path.join(DIST, 'BUILD_INFO.txt'), 'w',
                  encoding='utf-8', newline='\r\n') as f:
@@ -1075,6 +1293,9 @@ def main(argv=None):
     missing = [x for x in PY32_PY if not os.path.isfile(os.path.join(d32, x))]
     if missing:
         raise SystemExit('[FAIL] py32 缺运行时脚本：%s' % missing)
+
+    # ---------- 2b) 64 位界面运行时 ----------
+    build_runtime64()
 
     # ---------- 3) DLL ----------
     ddll = os.path.join(DIST, 'dll')

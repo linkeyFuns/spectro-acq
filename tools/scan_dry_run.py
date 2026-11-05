@@ -8409,11 +8409,13 @@ def main():
           and sp_worker.sp_std.DEFAULT_BWTH == 14)
     # ★ 2026-11-05：标准值单源守卫。改工作点时只改 sp_std.py；自检/工具脚本
     #   若又写回字面量，会与产品漂移（2026-10-30 的六条伪峰就是这么来的）。
+    # ★ 2026-11-05：这些是开发树里的一次性诊断脚本，发布包不带它们。
+    #   包内跑 SELFTEST 时跳过缺失项；开发树里仍然全量检查（少文件不会被静默放过）。
     _lit72 = [f for f in ('py32/sp_check.py', 'py32/full_check.py',
                           'py32/spectro_console.py', 'py32/field_session.py',
                           'py32/remote_cal_scan.py', 'py32/sr430_hv_sweep.py',
                           'py32/sr430_panel.py', 'py32/sr430_darkcount.py')
-              if '-0.010' in src(f)]
+              if os.path.isfile(os.path.join(BASE, f)) and '-0.010' in src(f)]
     check('72a 自检/工具脚本不再硬编码 DCLV 字面量（统一从 sp_std 取）',
           not _lit72, '仍有字面量：%s' % _lit72)
 

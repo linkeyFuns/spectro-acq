@@ -161,7 +161,7 @@ def main():
     ver, commit = read_build_info(os.path.join(PKG, 'BUILD_INFO.txt'))
     print(u'  版本     : %s   （git %s）' % (ver, commit))
     print(u'  清单源码 : %d 个 .py' % len(listed))
-    print(u'  清单二进制: %d 个 .exe/.dll/.pyd%s'
+    print(u'  清单二进制: %d 个 .exe/.dll/.pyd/.zip%s'
           % (len(bin_listed), u'' if bin_listed else u'（★ 缺清单，无法核对）'))
     print(u'  比对基准 : %s' % (u'包内文件 + 开发版源码' if MODE == 'dev'
                                 else u'包内文件自身'))

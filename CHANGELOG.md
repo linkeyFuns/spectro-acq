@@ -12,6 +12,25 @@
 
 ---
 
+## [1.21.0-rc1] - 2026-11-06
+
+### 新增
+- **发布包自带 64 位界面运行时**（`runtime64\`，Python 3.13 + Tcl/Tk）：
+  目标机不再需要安装 Python；启动器优先用它，系统 Python 只作回退。
+- `CHECK_ENV.bat` 扩到 13 项：安装目录写权限、剩余空间与路径长度、
+  VC++ 2010 SP1 x86、`ftd2xx.dll`、x64 UCRT、厂商 DLL **实际加载**测试。
+
+### 修复
+- **发布包内自检会中断**：`scan_dry_run.py` 会读 `py32/scan_guard.py`、
+  `tools/aux1_test.py`、`tools/filter_sweep_report.py` 等源码，但这些文件
+  没进包；现在补齐运行时/工具文件，一次性诊断脚本在包内按缺失跳过。
+- 二进制清单纳入 `.zip`（两份 Python 标准库），`BUILD_INFO` 记录
+  `runtime64` 版本。
+
+### 验证
+- Win8.1 x64 工控机（i5-4210U / 8 GB / 1366×768）：`CHECK_ENV` 13/13、
+  `SELFTEST` 6/6 全部通过；安装于 `C:\SpectroConsole`。
+
 ## [1.20.0-rc11] - 2026-11-05
 
 ### 修复（真机复现的已知问题）
