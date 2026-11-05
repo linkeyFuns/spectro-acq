@@ -34,7 +34,7 @@ T_BIN = 1.3107e-3
 NBINS = 1024
 REC_WINDOW = NBINS * T_BIN     # 每条记录开门 ≈ 1.342 s
 
-STD = {'TRLV': '-0.2', 'TRSL': '1', 'DCLV': '-0.004', 'DCSL': '1',
+STD = {'TRLV': '-0.2', 'TRSL': '1', 'DCLV': '-0.010', 'DCSL': '1',
        'AUX1': '0', 'AUX2': '0', 'BCLK': '0', 'BWTH': '6', 'BREC': '1',
        'RSCN': '1000', 'BOFF': '0', 'ACMD': '0'}
 
@@ -164,7 +164,7 @@ w()
 
 # --- 参数（RSCN=1：每触发一次自动采满一条并停止，循环最简）---
 setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', str(BWTH)), ('BREC', '1'),
-         ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.004'), ('DCSL', '1'),
+         ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.010'), ('DCSL', '1'),
          ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', '1'), ('AUX1', '0')]
 wrt('*CLS')
 wrt('CLRS')
@@ -185,7 +185,7 @@ if bad:
     w(' ★ 参数未设全: %r' % bad)
     restore()
     sys.exit(1)
-w(' 参数就绪: BWTH %d(%.2f ms/bin)  BREC 1  RSCN 1  DCLV -0.004/下降沿  触发=AUX1 +5→-5'
+w(' 参数就绪: BWTH %d(%.2f ms/bin)  BREC 1  RSCN 1  DCLV -0.010/下降沿  触发=AUX1 +5→-5'
   % (BWTH, T_BIN * 1e3))
 w(' 每条记录开门 %.3f s' % REC_WINDOW)
 w()

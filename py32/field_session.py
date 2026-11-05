@@ -246,7 +246,7 @@ std = [
     ('SR430 地址 8 响应', bool(sr.ok and sr.q('*IDN?'))),
     ('触发电平 -0.2 V', (sr.q('TRLV?') or '') .startswith('-0.2')),
     ('触发沿 下降沿', (sr.q('TRSL?') or '') == '1'),
-    ('鉴别器电平 -0.004 V', (sr.q('DCLV?') or '').startswith('-0.004')),
+    ('鉴别器电平 -0.010 V', (sr.q('DCLV?') or '').startswith('-0.010')),
     ('鉴别器沿 下降沿', (sr.q('DCSL?') or '') == '1'),
     ('单色仪设备号 0', n.value == 1),
     ('光栅 1', g.value == 1),

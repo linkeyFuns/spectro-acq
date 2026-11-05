@@ -165,6 +165,8 @@ SCAN_TAIL_S = float(os.environ.get('SP_SCAN_TAIL_S', '0.02'))  # 收尾 AUX1 回
 #   失败点停在 `SCAN?=0 / MCSS?=1`，而链路自检④单次成功要 4.3 s ——
 #   记录/查询在忙态下可能远慢于 0.685 s。加长等待不改变正常点（SCAN?
 #   一增长就返回），只让“慢但成功”的记录不被误判；真丢失仍由重试兜底。
+# ★ 2026-11-05：光路监测 / 单次读数（read_once）也改用这个值 —— 此前
+#   只有扫描路径放宽，监测仍旧 0.69 s 且不重试，13 分钟丢过 72 点。
 SCAN_WAIT_EXTRA_S = float(os.environ.get('SP_SCAN_WAIT_EXTRA_S', '2.0'))
 SCAN_FIX_FAST_S = 0.50      # 提速后的固定等待合计（CLRS 0.15 + SSCN 0.20 + 门控 0.03 +
                             # 收尾 0.02；2026-10-20 由 0.70 下调，实测见 CHANGELOG）
@@ -287,7 +289,16 @@ STD_SLIT = 10.0
 #   且与波长无关（600 nm 无灯线处同样抬高）。此前"标准配置"仍硬编码
 #   −0.002，点一次「应用标准配置」就把 −4 mV 覆盖回 −2 ⇒ 2026-10-30
 #   15:12 之后的所有扫描都在 −2 mV，六条"固定伪峰"只在该工作点出现。
-STD_DCLV = -0.004
+# ★ 2026-11-04：工作点从 −4 mV 移到 −10 mV。今天两条线形扫描
+#   （强线 546.07 / 弱线 313.10，各档 2 遍，比值取同一份文件内部）：
+#     −4 mV 同文件内 峰/底 = 287 / 14，暗底阈值曲线在这里斜率 37.1 %/mV
+#     （全曲线最陡）——阈值漂 0.4 mV 暗底就变 15%，这是"噪声大"的主因；
+#     −10 mV 峰/底 = 793 / 30（对比度几何均值 ×2.41），斜率 1.8 %/mV
+#     （−6…−14 段的局部最平点），暗底 446 cps（−4 的 1/3）。
+#   −16 mV 对比度再高一点（×2.69）但弱线信号只剩 52%、斜率回到 9.2 %/mV，
+#   所以定 −10：拿到几乎全部对比度收益，同时保住信号与"读数不随阈值漂"。
+#   代价：所有 −4 mV 时代的历史数据与新数据不可直接比。
+STD_DCLV = -0.010
 # ★ 2026-10-28：SR430 Add 模式的**单 bin 累加上限**。撞到它就是削顶，
 #   该点的 cps/峰位都是削出来的假数（现场踩过：扫描起点 26.7M cps、
 #   peak_bin=32767，仍被当正常点写进 CSV）。只对 nrec=1 用这条判据 ——
@@ -676,7 +687,8 @@ class Worker:
         self.task_running = False     # 长任务（扫描等）进行中 → 后台逻辑让路
         self.task_name = ''           # 当前长任务名（供界面/日志显示）
         self.mon = {'on': False, 'th': None, 'csv': None, 't0': 0.0, 'rows': 0,
-                    'peak': 0.0, 'csv_path': None}
+                    'peak': 0.0, 'csv_path': None,
+                    'drops': 0, 'retries': 0}   # 丢弃点 / 本点重试次数
         # ★ 2026-09-26：采集窗口改为实例属性（原为模块常量 REC_WINDOW）
         #   原因：提速方案要按光强切换 BWTH 档位，窗口随之改变；
         #   所有"等窗口 / 算 cps"的地方都必须用同一个值，否则 cps 口径会错。
@@ -872,7 +884,8 @@ class Worker:
     def _dclv_guard(self, what):
         """鉴别器阈值提示（rc74）：−2 mV 落在高压引线干扰的分布峰顶。
 
-        标准工作点是 −0.004 V。−2 mV 下远端本底可到几十 kcps 且与波长无关；
+        标准工作点是 −0.010 V（2026-11-04 定）。−2 mV 下远端本底可到几十 kcps
+        且与波长无关；
         扫描里还会在个别整点位置出现"固定伪峰"（2026-10-30 的六条即此，
         机制是移波后 1–2 s 的电学 EMI 瞬态）。只告警、不拦：阈值仍归操作者。
         """
@@ -884,8 +897,8 @@ class Worker:
             return
         if v > -0.003 + 1e-9:
             emit({'t': 'issue', 'msg': '★ 鉴别器阈值 DCLV=%.4f V（高于 −0.003 V）：标准工作点'
-                                       '是 −0.004 V。−2 mV 会放进高压引线干扰（本底可达几十 kcps'
-                                       '且与波长无关），%s数据不宜作定量/认线。'
+                                       '是 −0.010 V。浅阈值会放进高压引线干扰（−2 mV 本底可达几十 kcps'
+                                       '且与波长无关；−4 mV 仍踩在干扰脉冲幅度分布最陡处），%s数据不宜作定量/认线。'
                                        % (v, what)})
 
     def _exit_slit_registered(self):
@@ -2107,7 +2120,12 @@ class Worker:
                     # ★ 2026-09-26：原为固定 sleep(self.rec_window + 0.5)，
                     #   改为轮询 SCAN? —— 采满即走，少等约 0.5 s 且能发现"没采上"。
                     #   返回值记下来：诊断路径要用它区分"没上膛"与"等得不够"。
-                    self.last_wait = self._wait_records(1, extra=0.30 + extra_wait)
+                    # ★ 2026-11-05：等待窗与扫描路径对齐（SCAN_WAIT_EXTRA_S，
+                    #   默认 2.0 s）。原来固定 0.30 ⇒ 只等 0.686 s：MCS 忙时
+                    #   SCAN? 还没增长就被判失败，光路监测随即丢点
+                    #   （2026-11-05 13 分钟丢 72 点；扫描路径同窗口已宽 2.39 s）。
+                    self.last_wait = self._wait_records(
+                        1, extra=max(0.30, SCAN_WAIT_EXTRA_S) + extra_wait)
                 # ★ 2026-11-02：SCAN? 增长 ≠ 记录已收尾。等 MCSS? bit0=0
                 #   再 PAUS/读取；否则会读到半条记录（现场 14 个点半计数）。
                 if self.last_wait:
@@ -2145,6 +2163,31 @@ class Worker:
                              u'请检查外部触发线是否接好、TRSL/TRLV 设置是否正确；'
                              u'若实际没接外部触发源，请把触发方式改回模式 B。'
                              % (EXT_TRIG_WAIT_S + self.rec_window)})
+            elif _tg != 'A' and a_timeout_issue:
+                # ★ 2026-11-05：模式 B 超时也留一行诊断（限频 10 s）。
+                #   这是现场区分"触发真没被接受"（SCAN?=0）与"其实采到了、
+                #   只是轮询没赶上"（SCAN?≥1）的唯一证据 —— 监测路径以前
+                #   什么都不留，事后只能猜。
+                _now = time.time()
+                if _now - getattr(self, '_wait_diag_t', 0.0) >= 10.0:
+                    self._wait_diag_t = _now
+                    with self.io_lock:
+                        _d_sc = str(self.qy('SCAN?', timeout=10) or '?').strip()
+                        _d_mc = str(self.qy('MCSS?', timeout=10) or '?').strip()
+                    try:
+                        _sc_ok = int(round(float(_d_sc))) >= 1
+                    except (TypeError, ValueError):
+                        _sc_ok = None
+                    if _sc_ok is True:
+                        _why = u'记录已采到，只是轮询没赶上（等待窗问题）'
+                    elif _sc_ok is False:
+                        _why = u'触发未被接受（SCAN? 仍为 0）→ 查 AUX1→TRIGGER / EMI'
+                    else:
+                        _why = u'SCAN? 读数不可判'
+                    emit({'t': 'log',
+                          'msg': u'  [触发诊断] SCAN?=%s  MCSS?=%s  ERRS?=%s → %s'
+                                 % (_d_sc, _d_mc,
+                                    '?' if _er is None else str(_er).strip(), _why)})
             return None
         tot = sum(vals)
         # 单 bin 峰值计数：就是 SR430 面板上你看到的那根最高柱（面板 y = cnts/Div 的那个数）。
@@ -2891,7 +2934,7 @@ class Worker:
                                              '⑤ 手动给一次触发，看 SCAN? 是否增长'})
         else:
             emit({'t': 'log', 'msg': '④ 上膛 → 触发：连试 3 次，每次最多等 %.1f s'
-                  % (self.rec_window + 1.9)})
+                  % (self.rec_window + max(0.30, SCAN_WAIT_EXTRA_S) + 1.0)})
             for k in range(1, 4):
                 if k > 1:
                     # 上一次尝试可能把 MCS 留在忙态；忙态下 CLRS/SSCN 不生效
@@ -4061,7 +4104,14 @@ class Worker:
             if self.aborted(seq0):
                 emit({'t': 'log', 'msg': '收到中止请求，暗本底采集停止'})
                 break
+            # ★ 2026-11-04：整点 0 计数不是有效点（真实暗底每点约 150 counts）。
+            #   重试 1 次，仍为 0 就按读数失败丢弃 —— 以前 0 会混进均值
+            #   （n=30 时一个 0 就把均值拉低 3%）。
             r = self.read_once()
+            if r is not None and r[1] == 0:
+                r = self.read_once()
+                if r is not None and r[1] == 0:
+                    r = None
             if r:
                 # ★ 终止落点 = "已采完、还没进 vals"，与波长扫描同一口径
                 if self.terminated(term0):
@@ -5225,11 +5275,22 @@ class Worker:
                     break
                 x += step
                 continue
-            time.sleep(0.9)
+            # ★ 2026-11-04：固定 sleep(0.9) 换成统一 settle —— 实测 0.1 nm 步长下
+            #   0.9 s 会把峰位读低约 0.03~0.05 nm（同一台机器、2 s 后回到 ±0.01）。
+            #   标定的产出就是峰位，这里多等 1 秒比标歪 0.05 nm 划算。
+            time.sleep(self._settle_wait({'settle': 0}))
+            # ★ 2026-11-04：整点 0 计数（空缓冲）不是有效点 —— 今天 313 那次标定
+            #   就丢过 313.255 / 315.155 两个点，还在 312.655 读到一个 8178 cps
+            #   的假峰，find_peak 因此把峰位定到 313.355（偏 +0.20）。
+            #   重试 1 次，仍为 0 就按"读不到计数"记账（原来的 None 分支）。
             c = self.read_once()
+            if c is not None and c[1] == 0:
+                c = self.read_once()
+                if c is not None and c[1] == 0:
+                    c = None
             if c is not None:
                 wls.append(w)
-                # ★ 2026-10-19：同上，read_once() 是 (cps, 总计数)，只存 cps。
+                # ★ 2026-10-19：read_once() 是 (cps, 总计数)，只存 cps。
                 #   存整个 tuple 会让 find_peak 的 c - bg 再抛一次 TypeError。
                 counts.append(c[0])
                 _consec_fail = 0
@@ -5505,6 +5566,7 @@ class Worker:
                     emit({'t': 'log', 'msg': u'收到中止请求 → 快检停止'})
                     break
                 w = round(x, 4)
+                _cps = 0.0          # 本点 cps（失败时进度条显示 0）
                 # ★ 走 _set_wl（应用五点标定修正）—— 与 do_wlcal 相反：
                 #   这里验的就是"设定 546.07 时仪器到底落没落在 546.07"，
                 #   不修正的话，波长标定的功劳会被算进"峰位很准"的假象里。
@@ -5519,12 +5581,25 @@ class Worker:
                     x += step
                     continue
                 time.sleep(self._settle_wait({'settle': 0}))
-                _rd = self.read_once()          # (cps, 总计数)；失败 None
-                if _rd is not None:
+                # ★ 2026-11-04：改走与扫描同一套"本点级"读取。原来的裸
+                #   read_once() 在空缓冲时返回 0 cps 并**当成有效点**：今晚
+                #   150 点里有 102 点读到 0（线翼真实计数约 150 counts，
+                #   P(0)≈e^-150，不可能是真的），背景与 FWHM 的估计被污染。
+                #   现在空缓冲会重试，重试仍失败才按读数失败记账。
+                _got = self._read_point_resilient(
+                    w, nrec, term0, where=u'%.3f nm' % w)
+                if _got[0] is not None:
+                    counts, n_got, _sat, _rt, _st = _got
+                    total = sum(counts)
+                    _span_s = n_got * self.rec_window
+                    _cps = total / _span_s if _span_s > 0 else 0.0
+                    if _sat:
+                        emit({'t': 'issue', 'msg': u'快检 %.3f nm 读数异常：%s'
+                                                   % (w, _sat)})
                     wls.append(w)
-                    cpss.append(_rd[0])
-                    tots.append(_rd[1])
-                    raw_rows.append((li, w, _rd[0], _rd[1]))
+                    cpss.append(_cps)
+                    tots.append(total)
+                    raw_rows.append((li, w, _cps, total))
                     _consec_fail = 0
                 else:
                     _consec_fail += 1
@@ -5535,7 +5610,7 @@ class Worker:
                 _done = li * n_per + len(wls)
                 emit({'t': 'progress', 'what': 'hgcheck',
                       'done': _done, 'total': _pts,
-                      'text': u'%.2f nm  %.0f cps' % (w, _rd[0] if _rd else 0)})
+                      'text': u'%.2f nm  %.0f cps' % (w, _cps)})
                 x += step
             if len(wls) < 5:
                 results.append(sp_peaks.line_metrics([], [], nominal=center))
@@ -8109,17 +8184,54 @@ class Worker:
         self.mon['csv'].write('elapsed_s,cps,total_counts,peak_bin_counts\n')
         self.mon['rows'] = 0
         self.mon['peak'] = 0.0
+        self.mon['drops'] = 0
+        self.mon['retries'] = 0
         self.mon['t0'] = time.time()
         self.mon['on'] = True
 
         def loop():
             _fail = 0            # 连续读数失败次数（探针判据用）
+            _recent = []         # 最近 5 次成功读数的总计数（判空缓冲的参照）
+            _retry_log_t = 0.0   # 上一次"重试成功"日志时刻（防刷屏）
             while self.mon['on']:
                 res = self.read_once()
+                # ★ 2026-11-05：空缓冲（1024 个 bin 全 0）不是有效读数。
+                #   判据与扫描路径同一口径：最近正常读数的总计数达标时，
+                #   再读到 0 只能是这次没采上（2026-10-30 的监测 CSV 里
+                #   440 nm 有 39/586 行这种孤立 0，前后都是 ~1000 cps）。
+                if res is not None and res[1] == 0:
+                    _ref = sorted(_recent)[len(_recent) // 2] if _recent else 0.0
+                    if _ref >= EMPTY_READ_MIN_EXP:
+                        res = None
+                if res is None and self.mon['on']:
+                    # ★ 2026-11-05：单点重试 1 次（与扫描同一间隔）。
+                    #   触发偶发没被接受时重来一次就能补上；原来是直接丢弃 ——
+                    #   2026-11-05 13 分钟监测丢了 72 点。
+                    self.mon['retries'] += 1
+                    time.sleep(SCAN_READ_RETRY_GAP_S)
+                    if self.mon['on']:
+                        res = self.read_once()
+                        if res is not None and res[1] == 0:
+                            _ref = (sorted(_recent)[len(_recent) // 2]
+                                    if _recent else 0.0)
+                            if _ref >= EMPTY_READ_MIN_EXP:
+                                res = None
+                    if res is not None:
+                        _now = time.time()
+                        if _now - _retry_log_t >= 30.0:
+                            _retry_log_t = _now
+                            emit({'t': 'log',
+                                  'msg': u'%.0fs 读数失败 → 重试成功（累计重试 %d 次）'
+                                         % (_now - self.mon['t0'],
+                                            self.mon['retries'])})
                 el = time.time() - self.mon['t0']
                 if res is None:
+                    # 停止监测时正在进行的这次不算丢弃（没人要这个点）
+                    if not self.mon['on']:
+                        break
                     _fail += 1
-                    emit({'t': 'log', 'msg': '%.0fs 读数失败(丢弃)' % el})
+                    self.mon['drops'] += 1
+                    emit({'t': 'log', 'msg': '%.0fs 读数失败(丢弃)（已重试 1 次）' % el})
                     # ★★ 2026-10-22 修"仪器关了状态还显示在线"（fun 现场报）：
                     #   监测期间 keepalive **整轮让路**（设计上不打扰采集），
                     #   而读数失败原来只丢数据、不改任何状态 ⇒ 关掉 SR430 后
@@ -8140,6 +8252,9 @@ class Worker:
                 else:
                     _fail = 0
                     cps, tot = res
+                    _recent.append(tot)
+                    if len(_recent) > 5:
+                        _recent.pop(0)
                     self.mon['rows'] += 1
                     self.mon['peak'] = max(self.mon['peak'], cps)
                     self.mon['csv'].write('%.1f,%d,%d,%d\n'
@@ -8208,11 +8323,18 @@ class Worker:
                     _wl = _w.value
             except Exception:
                 _wl = None
-        emit({'t': 'log', 'msg': '监测已停止：%d 点，峰值 %.0f cps'
-              % (self.mon['rows'], self.mon['peak'])})
+        # ★ 2026-11-05：停止时把丢弃/重试次数一起报出来 —— 以前只报有效点数，
+        #   13 分钟丢 72 点这件事在摘要里完全看不见。
+        _drops = int(self.mon.get('drops') or 0)
+        _rets = int(self.mon.get('retries') or 0)
+        _tail = (u'，丢弃 %d 次（重试 %d 次）' % (_drops, _rets)) if _drops else ''
+        emit({'t': 'log', 'msg': '监测已停止：%d 点，峰值 %.0f cps%s'
+              % (self.mon['rows'], self.mon['peak'], _tail)})
         emit({'t': 'mon', 'on': False, 'rows': self.mon['rows'],
-              'peak': self.mon['peak'], 'wl': _wl})
-        log_to_file('停止监测 %d 点，峰值 %.0f cps' % (self.mon['rows'], self.mon['peak']))
+              'peak': self.mon['peak'], 'wl': _wl,
+              'drops': _drops, 'retries': _rets})
+        log_to_file('停止监测 %d 点，峰值 %.0f cps%s'
+                    % (self.mon['rows'], self.mon['peak'], _tail))
 
     # ---------- 收尾 ----------
     def quit(self):

@@ -267,7 +267,9 @@ TH = {
     'delta_bad': 0.50,
     'fwhm_min': 0.05,       # 窄于它 ⇒ 比物理可能还窄（步长太粗采不准 / 数据有问题）
     'fwhm_max': 1.20,       # 宽于它 ⇒ 缝太宽 / 失焦 / 有未分辨的伴线
-    'snr_min': 3.0,         # 净峰高 / 本底 < 3 ⇒ 进光不足或杂散光太强
+    'snr_min': 3.0,         # 净峰高 / 本底 < 3 ⇒ 进光不足或杂散光太强；
+                            # 2026-11-04 起**同时是检出闸门**（见"检出判定"段：
+                            # 遮光时突发点能靠泊松 σ 混成 7σ，但净高不到本底 1 倍）
     'cps_sat': 2.0e6,       # cps 高于它 ⇒ 可能已进入计数堆积/非线性
     'cps_weak': 100.0,      # cps 低于它 ⇒ 泊松 σ 占比过大（弱信号段要加窗/累加）
     'fwhm_typical': 0.35,   # 本机典型谱线半高全宽 nm（2026-10-23 hgcheck 实测
@@ -362,13 +364,27 @@ def line_metrics(wls, counts, bg=None, nominal=None, window_s=0.335544,
     if step:
         out['integral'] = sum(max(c - bg, 0.0) for c in counts) * step
     # ---- 检出判定 ----
-    if out['signif'] is not None and out['signif'] >= TH['signif']:
+    # ★ 2026-11-04：**两个条件都要过**。只看 signif 会把突发当谱线 ——
+    #   signif 的分母是"峰自己的泊松 σ"，只有在**本底已知**时才对得上；
+    #   这里 bg 是从同一条曲线自估的，而暗底的实测起伏是本底泊松的 ~2.5 倍
+    #   （EMI 突发），于是遮光扫描里一个 1.5× 的突发点能算出 7σ，净高却只有
+    #   本底的 0.5–0.8 倍 —— 今天 404/546 两个遮光窗口都被判成"有峰"。
+    #   真谱线净高至少是本底的数倍（313 nm 弱线也有 14–30 倍），加 SNR 闸门
+    #   不会误杀真峰，只砍掉"高出泊松但没高出本底"的假峰。
+    _sig_ok = out['signif'] is not None and out['signif'] >= TH['signif']
+    _snr_ok = out['snr'] is None or out['snr'] >= TH['snr_min']
+    if _sig_ok and _snr_ok:
         out['detected'] = True
-    else:
+    elif not _sig_ok:
         out['issues'].append(
             u'未检出显著峰（净高 %.0f cps，σ %.0f ⇒ %.1fσ < %.0fσ）'
             % (out['net'] or 0.0, out['sigma'] or 0.0,
                out['signif'] or 0.0, TH['signif']))
+    else:
+        out['issues'].append(
+            u'不算谱线：泊松上 %.1fσ，但净高只有本底的 %.1f 倍（<%.0f）'
+            u'⇒ 本底起伏/突发，不是峰'
+            % (out['signif'] or 0.0, out['snr'] or 0.0, TH['snr_min']))
     if not trusted:
         out['issues'].append(u'峰位落在扫描边界（真峰可能在范围外 ⇒ 加宽 span 重扫）')
     # ---- 峰位偏差（饱和时峰位是削顶削出来的假位置 ⇒ 不拿它判波长）----

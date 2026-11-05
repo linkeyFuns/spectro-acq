@@ -32,6 +32,27 @@ import sp_lock  # 同目录：会话凭据（P3）
 HOST = '127.0.0.1'
 PORT = 47653
 
+# ★ 2026-11-04：长命令的静默阈值表。
+#   下面是**实测会超过 3 秒不吐事件**的命令：换栅 56~62 s、连单色仪最长 65 s、
+#   sr430:read 要查十几个寄存器。以前只列了 scan/tscan/wlcal 等几条，漏掉的
+#   （optics / connect / sr430 / mono:state / check）会让客户端在 3 秒后
+#   以为"命令结束"主动断开 —— 后端其实还在跑，用户看不到结果就又发一遍，
+#   同一条扫描于是被排队执行两三遍（现场 404 细扫跑了三遍、tscan 跑了两遍）。
+LONG_CMDS = ('scan', 'tscan', 'wlcal', 'base', 'darkbase', 'darkscan',
+             'hgcheck', 'accept', 'mon', 'monitor', 'setup', 'discscan',
+             'optics', 'connect', 'check', 'sr430', 'mode', 'hv', 'instr',
+             'aux2')
+SILENCE_LONG_S = 180.0      # 换栅 + 慢 SDK 的余量（2026-09-23 rc69 定）
+SILENCE_SHORT_S = 8.0       # 普通命令：够查十几个寄存器，又不至于真断线还挂着
+
+
+def is_long_cmd(cmd):
+    """这条命令是否按"长任务"给静默余量（含 `cmd arg` 的空格写法）。"""
+    for c in LONG_CMDS:
+        if cmd == c or cmd.startswith(c + ':') or cmd.startswith(c + ' '):
+            return True
+    return False
+
 # 参数表来自共享模块（工作区根目录），用于把 sr430cfg 事件打印成可读表格
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
@@ -123,16 +144,15 @@ def main():
     #   ★ rc69 真机：换光栅是 SDK **阻塞调用 56~62 秒**，60 秒阈值会把正常换栅
     #     误判成掉线（实测跨 575 nm 扫描时客户端在换栅中途断开，daemon 仍在跑）。
     #     放宽到 180 秒，覆盖换栅 + 慢 SDK；--timeout 仍是最终上限。
-    _LONG = ('scan', 'tscan', 'wlcal', 'base', 'darkbase', 'darkscan',
-             'hgcheck', 'accept', 'mon', 'monitor', 'setup', 'discscan')
-    silence_limit = 3.0
-    if any(cmd == c or cmd.startswith(c + ':') or cmd.startswith(c + ' ')
-           for c in _LONG):
-        silence_limit = 180.0
+    # ★ 2026-11-04：长命令表搬到模块级（LONG_CMDS），并补上漏掉的
+    #   optics/connect/sr430/check 等 —— 见文件头注释。短命令阈值也从 3 s
+    #   提到 8 s：3 s 连 mono:state / sr430:read 都等不完。
+    silence_limit = SILENCE_LONG_S if is_long_cmd(cmd) else SILENCE_SHORT_S
 
     t0 = time.time()
     idle = 0.0
     last = t0
+    got_end = False        # 是否收到权威的"命令结束"（cmd_end / scan_done / done）
     try:
         while time.time() - t0 < args.timeout:
             line = read_line()
@@ -212,6 +232,7 @@ def main():
                     print('            峰位 %.2f nm @ %.0f cps（扣本底 %.0f）'
                           % (ev['peak_nm'], ev.get('peak_cps', 0), ev.get('bg', 0)))
                 print('            数据 → %s' % ev.get('file', ''))
+                got_end = True
                 break
             elif t == 'sr430cfg':
                 v = ev.get('vals') or {}
@@ -245,10 +266,12 @@ def main():
                                           '%d 项告警' % ev.get('n', 0)))
             elif t == 'done':
                 print('%6.1fs  完成' % (now - t0))
+                got_end = True
                 break
             elif t == 'cmd_end':
-                # 服务端明确的"命令结束"信号（比"静默 3 秒"可靠）
+                # 服务端明确的"命令结束"信号（比"静默 N 秒"可靠）
                 if not silent:
+                    got_end = True
                     break
             # 静默超过阈值且已收到过输出 → 认为命令结束（阈值见上方 silence_limit）
             if not silent and time.time() - last > silence_limit:
@@ -256,6 +279,13 @@ def main():
     except KeyboardInterrupt:
         print('\n(中断)')
     finally:
+        # ★ 2026-11-04：没等到 cmd_end 就断开时，明说"命令可能还在跑"。
+        #   以前这里静默退出，用户以为命令没执行 ⇒ 再发一遍 ⇒ 后端把同一条
+        #   任务又排进队列跑一遍（现场 404 细扫跑了三遍）。
+        if not silent and not got_end:
+            print('\n⚠ 没等到服务端的 cmd_end 就断开了 —— 命令可能仍在执行。')
+            print('  先 `sp_client.py status` 看是否还在跑；要停用 `terminate`；')
+            print('  不要直接重发（同一条长任务会被合并/排队）。')
         try:
             s.sendall(b'quit\n')
         except Exception:

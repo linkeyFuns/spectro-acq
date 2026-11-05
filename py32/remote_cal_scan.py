@@ -111,7 +111,7 @@ if not idn:
 w(' 设备: %s' % idn)
 
 setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', str(BWTH)), ('BREC', '1'),
-         ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.004'), ('DCSL', '1'),
+         ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.010'), ('DCSL', '1'),
          ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', str(N_REC)), ('AUX1', '0')]
 wrt('*CLS')
 wrt('CLRS')

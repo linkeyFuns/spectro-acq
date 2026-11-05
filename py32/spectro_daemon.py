@@ -52,6 +52,16 @@ IDLE_HV_OFF_S = 8         # 无客户端后多久把高压归零
 #   把 daemon 内存撑爆（仪器服务一死，高压就没人看管了）。
 MAX_CMD_LEN = 4096        # 现有最长命令（含参数）不到 500 字符
 MAX_PENDING = 200         # 待执行命令上限（防单客户端刷屏把队列撑爆）
+# ★ 2026-11-04：正在执行的命令**多久没有任何事件**就报警。
+#   正常扫描每点都有 tick（2~3 s），换栅是 56~62 s 且只在开始/结束各一条事件，
+#   所以门槛取 120 s —— 高于换栅、远低于"永久卡死"。
+STUCK_SILENT_S = 120.0
+# ★ 2026-11-04：这些命令**重复排队**几乎一定是"客户端没等到结果又发了一遍"
+#   （旧客户端 3 s 静默就断开，而后端还在跑）。合并成一条，避免同一趟扫描
+#   被跑两三遍（现场 404 细扫跑了三遍、tscan 跑了两遍）。控制类/轮询类不合并：
+#   它们要么立即执行（apply_control），要么重发是正常的。
+DEDUPE_VERBS = ('scan', 'tscan', 'darkscan', 'darkbase', 'base',
+                'wlcal', 'hgcheck', 'discscan', 'mon:start')
 MAX_CONN = 16             # rc58：并发连接上限（每连接一个线程）
 
 
@@ -104,6 +114,18 @@ class Hub:
         self.client_count = 0
         self.conn_count = 0            # 含未认证连接（rc58 并发上限）
         self.shutdown_event = threading.Event()   # 收到 shutdown 命令时置位
+        # ★ 2026-11-04：长任务是否**真的活着**的判据。
+        #   现场踩过（18:41）：`optics:grating=2` 进了 SDK 后一直不返回，
+        #   队列里后面所有命令都排着，客户端 3 秒静默就断开 ⇒ 表现为
+        #   "once / mono:state 全都没反应，只有连接时的 status 正常"，
+        #   没有任何一条日志说明卡在哪条命令上。现在记录：
+        #     cur_cmd/cur_t0 —— 正在执行哪条、何时开始
+        #     last_event     —— 最近一次 emit 的时刻（扫描每点都有心跳）
+        #   判决：正在执行且**超过 STUCK_SILENT_S 无任何事件** ⇒ 报一次 issue。
+        self.cur_cmd = None
+        self.cur_t0 = 0.0
+        self.last_event = 0.0
+        self.stuck_warned = False
 
     def request_shutdown(self, why='客户端请求'):
         """请服务优雅退出：归零高压 → 释放仪器 → 释放锁 → 关端口"""
@@ -130,6 +152,8 @@ class Hub:
            → 正常客户端被误判断开 → 扫描中途掉线。要限制发送请用非阻塞发送。
         """
         line = (json.dumps(obj, ensure_ascii=False) + '\n').encode('utf-8')
+        # ★ 2026-11-04：给"卡死判定"留心跳痕迹（见 _stuck_msg）。
+        self.last_event = time.time()
         with self.lock:
             dead = []
             for c in list(self.clients):
@@ -217,13 +241,27 @@ class Hub:
     def push(self, cmd):
         # ★ 2026-10-24（P1）：队列有上限。客户端连刷命令时，参数是**串行**
         #   执行的 —— 无限排队等于把后面的操作拖到几小时后，而且占内存。
+        # ★ 2026-11-04：同一条长任务还在队列里时，再收到一模一样的命令就合并。
+        #   成因是客户端静默超时先断开、后端仍在跑，用户看不到结果又发一遍。
+        dup = any(cmd == v or cmd.startswith(v + ':') for v in DEDUPE_VERBS)
+        merged = False
         with self.q_lock:
-            if len(self.pending) >= MAX_PENDING:
+            # ★ 2026-11-04（现场复验抓到）：只查 pending 不够 —— 重复命令几乎
+            #   总是"前一条**正在跑**时又发来一遍"，那时它已不在队列里。
+            #   正在执行的那条也必须算进去，否则同一条扫描照样会跑两遍。
+            if dup and (cmd in self.pending or cmd == self.cur_cmd):
+                merged = True
+                dropped = False
+            elif len(self.pending) >= MAX_PENDING:
                 dropped = True
             else:
                 self.pending.append(cmd)
                 self.cmd_q.release()
                 dropped = False
+        if merged:
+            self.emit({'t': 'log',
+                       'msg': '重复命令已合并（同一条还在队列里，不会再跑一遍）：%s'
+                              % cmd[:70]})
         if dropped:
             # ★ 2026-11-02：轮询类命令（wl:state / status / ping）队列满时
             #   静默丢弃即可 —— 它们下一跳会重来，没必要每条都刷一条 issue。
@@ -240,19 +278,46 @@ class Hub:
             self.cmd_q.acquire()
             with self.q_lock:
                 cmd = self.pending.pop(0)
+            # ★ 2026-11-04：记录"现在正在跑哪条、从什么时候开始"，
+            #   让看门狗能把"卡在 SDK 里的命令"点出来（见 _stuck_msg）。
+            self.cur_cmd = cmd
+            self.cur_t0 = time.time()
+            self.last_event = self.cur_t0
+            self.stuck_warned = False
             try:
                 if cmd == 'ping':
                     self.emit({'t': 'log', 'msg': 'pong'})
                 else:
+                    sp_log.write('daemon', '执行命令：%s' % cmd[:120])
                     sw.dispatch(self.w, cmd)
             except Exception as e:
                 self.emit({'t': 'issue', 'msg': '命令 %s 异常: %r' % (cmd, e)})
             finally:
+                self.cur_cmd = None
                 # ★ 明确的"命令结束"信号（2026-09-23 加）：
                 #   客户端原来是靠"静默 3 秒"猜命令结束的 —— 但长任务（扫描）
                 #   每点 6.7 秒，第一次心跳就晚于 3 秒，客户端会在扫描中途误判完成
                 #   并断开。有了 cmd_end，收尾有了权威依据，静默阈值退化为纯保险。
                 self.emit({'t': 'cmd_end', 'cmd': cmd})
+
+    def _stuck_msg(self, now=None):
+        """正在执行的命令是否"静默卡死" → 人读提示或 None。
+
+        判据不是"跑了多久"（扫描本来就几十分钟），而是**多久没有任何事件**：
+        正常扫描每点都有 tick，换栅 60 s 内也有开始/结束两条；超过
+        STUCK_SILENT_S 一条事件都没有，才判卡死。
+        """
+        now = time.time() if now is None else now
+        if not self.cur_cmd or self.stuck_warned:
+            return None
+        silent = now - max(self.last_event, self.cur_t0)
+        if silent < STUCK_SILENT_S:
+            return None
+        self.stuck_warned = True
+        return (u'命令「%s」已 %.0f s 没有任何事件 → 可能卡在仪器 SDK 里。'
+                u'其它命令会排在它后面、看起来像"服务没反应"。'
+                u'可发 terminate 让它收尾；若 terminate 也没反应，重启 daemon。'
+                % (self.cur_cmd[:70], silent))
 
     # ---- 看门狗：心跳 + 无客户端归零 ----
     def watchdog(self):
@@ -276,6 +341,12 @@ class Hub:
         """
         while True:
             time.sleep(5)
+            # ★ 2026-11-04：先查"命令卡死"（无事件超时）。放在最前面，
+            #   免得下面的高压归零逻辑把提示淹掉。
+            _stuck = self._stuck_msg()
+            if _stuck:
+                self.emit({'t': 'issue', 'msg': _stuck})
+                sp_log.write('daemon', _stuck)
             # 无客户端超时 → 高压归零（安全默认，但长任务/监测进行中必须让路）
             if (self.last_client_gone is not None
                     and time.time() - self.last_client_gone > IDLE_HV_OFF_S):

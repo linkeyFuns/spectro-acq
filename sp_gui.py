@@ -598,6 +598,9 @@ class App:
         #   现在后端发明确的 {'t':'mon'} 状态事件（见 _ev_mon），本标志只在
         #   "等确认"窗口里为真，用于兼容"老后端不发 mon 事件"的启动失败路径。
         self._mon_pending = False
+        # ★ 2026-11-05：本次监测的丢弃/重试次数（后端 mon 事件回报）
+        self._mon_drops = 0
+        self._mon_retries = 0
         self.samples = []
         self.peak = 0.0
         # ★ 2026-10-24（rc41）：峰值对应的**波长**（原始 cps 最大值首次出现的位置）。
@@ -1809,7 +1812,10 @@ class App:
             if getattr(self, 'monitoring', False):
                 _mon_txt = u'监测中…'
             elif self.mon_rows:
-                _mon_txt = u'监测已停止（%d 点）' % len(self.mon_rows)
+                _mon_txt = u'监测已停止（%d 点' % len(self.mon_rows)
+                if getattr(self, '_mon_drops', 0):
+                    _mon_txt += u'，丢弃 %d' % self._mon_drops
+                _mon_txt += u'）'
             else:
                 _mon_txt = u'未监测'
         except Exception:                           # noqa: BLE001
@@ -4860,6 +4866,8 @@ class App:
             u'',
             u'— 稳定性结果 —',
             u'有效点数：%d' % nn,
+            u'丢弃次数：%d（本点重试 %d 次）'
+            % (getattr(self, '_mon_drops', 0), getattr(self, '_mon_retries', 0)),
             u'时间跨度：%.1f ~ %.1f s' % (xs[0], xs[-1]),
             u'均值    ：%.0f cps' % mean,
             u'标准差  ：%.0f cps（CV %.2f%%）' % (std, cv),
@@ -7536,6 +7544,8 @@ class App:
                              if ev.get('csv') else None)
             if not self.monitoring:
                 self.monitoring = True
+                self._mon_drops = 0
+                self._mon_retries = 0
                 self._mon_ui(True)
                 self._exp_mon = 'run'
                 self._exp_flash_mon = ''
@@ -7544,6 +7554,13 @@ class App:
         # ---- 停止确认 ----
         if ev.get('wl') is not None:
             self._mon_wl = ev.get('wl')      # 停止时刻的波长（摘要用）
+        # ★ 2026-11-05：丢弃/重试次数（老后端不带这两个字段 ⇒ 保持原值）
+        if ev.get('drops') is not None:
+            try:
+                self._mon_drops = int(ev.get('drops') or 0)
+                self._mon_retries = int(ev.get('retries') or 0)
+            except (TypeError, ValueError):
+                pass
         if self.monitoring or self._exp_mon == 'run':
             self.monitoring = False
             self._mon_ui(False)

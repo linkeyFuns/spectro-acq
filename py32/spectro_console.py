@@ -340,7 +340,7 @@ def do_selfcheck():
             info('  高压      : AUX2 %.3f → %.0f V  [%s]' % (aux2, hv, tag))
         else:
             issues.append('AUX2 读失败')
-        for cmd, name, want in (('DCLV?', '鉴别器阈值', -0.004), ('DCSL?', '鉴别器沿', 1),
+        for cmd, name, want in (('DCLV?', '鉴别器阈值', -0.010), ('DCSL?', '鉴别器沿', 1),
                                 ('TRLV?', '触发电平', -0.2), ('TRSL?', '触发沿', 1),
                                 ('BWTH?', 'Bin 宽度档', 14), ('BREC?', '记录长度(K)', 1),
                                 ('RSCN?', '每轮记录数', 1), ('OUTP?', '输出接口', 1)):
@@ -391,7 +391,7 @@ def do_standard_setup():
     info('\n正在写入标准配置…')
     if INS.gpib_ok:
         setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', '14'), ('BREC', '1'),
-                 ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.004'), ('DCSL', '1'),
+                 ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '-0.010'), ('DCSL', '1'),
                  ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', '1'), ('AUX1', '0')]
         ok = True
         for k, v in setup:

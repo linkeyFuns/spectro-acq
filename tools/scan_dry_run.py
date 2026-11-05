@@ -187,10 +187,10 @@ class FakeInstrument:
         self.rc_over = {}         # {'filter': 错误码} → 让对应 SDK 调用返回错误码
         # ★ 2026-09-27：链路自检要逐项比对标准值，假仪器得能回答这些查询，
         #   否则 ② 那一段全是 None（虽然不判故障，但测不出"参数对不对"这条逻辑）。
-        self.std = {'OUTP?': 1.0, 'TRLV?': -0.2, 'TRSL?': 1.0, 'DCLV?': -0.004,
+        self.std = {'OUTP?': 1.0, 'TRLV?': -0.2, 'TRSL?': 1.0, 'DCLV?': -0.010,
                     'DCSL?': 1.0, 'BCLK?': 0.0, 'BOFF?': 0.0, 'ACMD?': 0.0,
                     'BREC?': 1.0, 'RSCN?': 1.0}
-        self.dclv = -0.004        # rc61：阈值扫描会改它并读回（rc73：标准值 −4 mV）
+        self.dclv = -0.010        # rc61：阈值扫描会改它并读回（2026-11-04：标准值 −10 mV）
         self.dcsl = 1
         self.trlv = -0.2
         self.trsl = 1
@@ -1276,11 +1276,14 @@ def main():
                   not mono_sets, '实际调用: %s' % (mono_sets or '无'))
             check('do_setup("sr430") 确实写了 SR430 参数（GPIB 有写）',
                   any(c.startswith('BWTH') for c in wrs), 'GPIB 写 %d 条' % len(wrs))
-            # ★ rc73：鉴别器工作点是 −4 mV。以前标准配置写 −0.002，
-            #   点一次就把 −4 覆盖回 −2（2026-10-30 六条"固定伪峰"即由此而来）。
-            check('do_setup("sr430") 写鉴别器 −0.004（标准工作点，不再打回 −2 mV）',
-                  'DCLV -0.004' in wrs,
-                  '实际: %s' % ([c for c in wrs if c.startswith('DCLV')] or '没写'))
+            # ★ 2026-11-04：鉴别器工作点是 −10 mV（−4 踩在干扰脉冲幅度分布最陡处）。
+            #   历史坑：标准配置曾写 −0.002，点一次就把工作点覆盖回 −2
+            #   （2026-10-30 六条"固定伪峰"即由此而来）——所以这条锚点必须钉住实际写入值。
+            _dclv_wr = 'DCLV %g' % sp_worker.STD_DCLV
+            check('do_setup("sr430") 写鉴别器 %s（标准工作点，不再打回 −2 mV）' % _dclv_wr,
+                  _dclv_wr in wrs,
+                  '实际: %s（期望 %s）' % ([c for c in wrs if c.startswith('DCLV')] or '没写',
+                                          _dclv_wr))
             check('do_setup("sr430") 明确声明"未改动单色仪"',
                   any('未改动单色仪' in (e.get('msg') or '') for e in evs))
 
@@ -6706,6 +6709,76 @@ def main():
                                 [e.get('msg', '')[:30] for e in _ev57f[:2]]))
 
     # ================================================================
+    # 用例 57g–57k（2026-11-04）：命令可靠性
+    #   现场两件事：① 同一条扫描被排队跑两三遍（客户端静默超时先断开、
+    #   后端还在跑，用户看不到结果又发一遍）；② `optics:grating=2` 卡在
+    #   SDK 里不返回，队列后面全堵住、只剩连接时的 status，日志不说卡在哪。
+    # ================================================================
+    _hub57g = _dm57.Hub(make_worker(FakeInstrument(), tmp))
+    _ev57g = []
+    _hub57g.emit = _ev57g.append
+    _hub57g.push('scan:start=404,stop=405,step=0.1')
+    _hub57g.push('scan:start=404,stop=405,step=0.1')
+    check('57g 同一条长任务重复入队 → 合并成一条',
+          len(_hub57g.pending) == 1, repr(_hub57g.pending))
+    check('57g 合并要说出来（不是静默吞掉）',
+          any(u'重复命令已合并' in e.get('msg', '') for e in _ev57g),
+          str([e.get('msg', '')[:30] for e in _ev57g]))
+
+    # ★ 2026-11-04 现场复验抓到：重复命令几乎总是"前一条**正在跑**"时发来的，
+    #   那时它已经不在 pending 里 —— 只查队列会漏，同一趟扫描照样跑两遍
+    #   （实测 19:10:41 与 19:12:09 各出一份文件）。
+    _hub57g2 = _dm57.Hub(make_worker(FakeInstrument(), tmp))
+    _ev57g2 = []
+    _hub57g2.emit = _ev57g2.append
+    _hub57g2.cur_cmd = 'scan:start=404,stop=405,step=0.1'
+    _hub57g2.push('scan:start=404,stop=405,step=0.1')
+    check('57g 正在执行的那条也要参与合并（不只查队列）',
+          _hub57g2.pending == []
+          and any(u'重复命令已合并' in e.get('msg', '') for e in _ev57g2),
+          'pending=%r ev=%r' % (_hub57g2.pending,
+                                [e.get('msg', '')[:30] for e in _ev57g2]))
+
+    _hub57h = _dm57.Hub(make_worker(FakeInstrument(), tmp))
+    _hub57h.emit = lambda *a: None
+    _hub57h.push('scan:start=400,stop=401,step=0.1')
+    _hub57h.push('scan:start=500,stop=501,step=0.1')
+    _hub57h.push('hv:0')
+    _hub57h.push('hv:0')
+    check('57h 只是"同类"不合并：不同参数的扫描都保留；控制类命令不参与合并',
+          len(_hub57h.pending) == 4, repr(_hub57h.pending))
+
+    # 卡死判定：判据是"多久没有事件"，不是"跑了多久"（扫描本来很长）
+    _hub57i = _dm57.Hub(make_worker(FakeInstrument(), tmp))
+    _hub57i.emit = lambda *a: None
+    _hub57i.cur_cmd = 'optics:grating=2'
+    _hub57i.cur_t0 = 1000.0
+    _hub57i.last_event = 1000.0
+    check('57i 有事件流（<120 s）不判卡死',
+          _hub57i._stuck_msg(now=1000.0 + _dm57.STUCK_SILENT_S - 1) is None)
+    _m57i = _hub57i._stuck_msg(now=1000.0 + _dm57.STUCK_SILENT_S + 5)
+    check('57i 静默超时 → 给出"卡在哪条命令"的提示',
+          _m57i is not None and u'optics:grating=2' in _m57i, repr(_m57i))
+    check('57i 同一条命令只报一次（不刷屏）',
+          _hub57i._stuck_msg(now=1e9) is None)
+    _hub57i.last_event = 5000.0      # 有新事件 → 不再算静默
+    _hub57i.stuck_warned = False
+    _hub57i.cur_t0 = 5000.0
+    check('57i 有新事件就把计时重置（长扫描不会被误判）',
+          _hub57i._stuck_msg(now=5000.0 + 60) is None)
+
+    import sp_client as _cl57
+    check('57j 客户端的"长命令"表包含会静默 >3 s 的那几条',
+          all(c in _cl57.LONG_CMDS for c in
+              ('optics', 'connect', 'check', 'sr430', 'scan')),
+          repr(_cl57.LONG_CMDS))
+    check('57j 空格写法也按长命令处理（scan start=…）',
+          _cl57.is_long_cmd('scan start=400') and
+          not _cl57.is_long_cmd('status'))
+    check('57j 短命令静默阈值不再 3 秒（3 秒连 sr430:read 都等不完）',
+          _cl57.SILENCE_SHORT_S >= 8.0, str(_cl57.SILENCE_SHORT_S))
+
+    # ================================================================
     # 用例 58（2026-10-24 P2）：监测门禁/竞态、SR430 关键参数、日志轮转、折线抽稀
     # ================================================================
     print('[58] P2 加固：监测门禁/竞态 + SR430 关键参数 + 日志轮转 + 折线抽稀')
@@ -8782,8 +8855,9 @@ def main():
               str(_hv52))
         _dc52 = [e for e in _ev52 if e.get('t') == 'field'
                  and e.get('name') == u'鉴别器阈值'][0]
-        check('52g 自检期望 DCLV = −0.004（rc73：与标准配置同源）',
-              _dc52.get('ok') is True and '-0.004' in (_dc52.get('value') or ''),
+        check('52g 自检期望 DCLV = %g（与标准配置同源）' % sp_worker.STD_DCLV,
+              _dc52.get('ok') is True
+              and abs(float(_dc52.get('value')) - sp_worker.STD_DCLV) < 1e-9,
               str(_dc52))
         _ev53 = _check52(None)
         _hv53 = [e for e in _ev53 if e.get('t') == 'field'
@@ -9150,6 +9224,16 @@ def main():
               and 'self._probe_bwth(' in _insp76.getsource(
                   sp_worker.Worker.do_hgcheck)
               and 'probe = self.read_once()' not in _src76s)
+        # ★ 2026-11-04：hgcheck 原来用裸 read_once()，空缓冲返回 0 cps 还当有效点
+        #   （实测 150 点里 102 点是 0，线翼真实约 150 counts）。改走本点级读取。
+        #   wlcal / darkbase 保留 read_once（测试桩按它注入），但必须先对
+        #   "总计数=0" 重试一次，不能把空缓冲当成 0 cps 的有效点。
+        _hg76 = _insp76.getsource(sp_worker.Worker.do_hgcheck)
+        check('76n2 快检走本点级读取；标定/定点暗底对空缓冲重试后再判失败',
+              'self._read_point_resilient(' in _hg76
+              and 'self.read_once()' not in _hg76
+              and _insp76.getsource(sp_worker.Worker.do_wlcal).count('c[1] == 0') >= 2
+              and _insp76.getsource(sp_worker.Worker.do_darkbase).count('r[1] == 0') >= 2)
     finally:
         sp_worker.emit = _emit76
         shutil.rmtree(_d76, ignore_errors=True)
