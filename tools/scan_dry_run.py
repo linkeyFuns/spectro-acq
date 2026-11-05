@@ -8453,6 +8453,11 @@ def main():
     check('72c 饱和判据对 nrec>1 同样生效（32767 是 16 位上限）',
           sp_worker.sat_reason(32767, 7e5, n_got=3) is not None
           and sp_worker.sat_reason(30000, 7e5, n_got=3) is None)
+    _psrc72 = src('py32/sp_worker.py')
+    check('72c nrec 部分点计数进入 scan_done / tscan_done（不掩盖少采）',
+          _psrc72.count("'partial': partial_pts") >= 2
+          and 'partial_pts += 1' in _psrc72
+          and sp_worker.NREC_RECORD_GAP_S >= 0.0)
 
     # 72b：出口缝登记 25 → 告警；10 → 通过
     _old_es72 = sp_optics.load().get('exit_slit_manual', '')

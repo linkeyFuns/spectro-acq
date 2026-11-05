@@ -171,6 +171,11 @@ SCAN_TAIL_S = float(os.environ.get('SP_SCAN_TAIL_S', '0.02'))  # 收尾 AUX1 回
 # ★ 2026-11-05：光路监测 / 单次读数（read_once）也改用这个值 —— 此前
 #   只有扫描路径放宽，监测仍旧 0.69 s 且不重试，13 分钟丢过 72 点。
 SCAN_WAIT_EXTRA_S = float(os.environ.get('SP_SCAN_WAIT_EXTRA_S', '2.0'))
+# ★ 2026-11-05：RSCN>1 时，连续两条记录之间的重武装余量。
+#   真机证据（313.15 nm 弱线）：50 ms 仍频繁丢第 3 条（60 点里 24 点只采到
+#   2 条）；改 0.2 s 后两次 30 点各 0 丢失，CV 16.8% vs nrec=1 的 32.2%。
+#   只影响 nrec>1；nrec=1 的时序不变。可用 SP_NREC_GAP_S 覆盖。
+NREC_RECORD_GAP_S = float(os.environ.get('SP_NREC_GAP_S', '0.2'))
 SCAN_FIX_FAST_S = 0.50      # 提速后的固定等待合计（CLRS 0.15 + SSCN 0.20 + 门控 0.03 +
                             # 收尾 0.02；2026-10-20 由 0.70 下调，实测见 CHANGELOG）
 SCAN_READ_MODE = os.environ.get('SP_READ_MODE', 'binb')   # 'binb' | 'bina'
@@ -6853,6 +6858,7 @@ class Worker:
         ok_pts = fail_pts = skip_pts = 0
         consec_fail = 0              # 连续读数失败（与时间扫描同口径，见下）
         sat_pts = []                 # 2026-10-28：饱和点（波长, cps, 原因），尾行留痕
+        partial_pts = 0              # 2026-11-05：本点实采条数 < nrec 的点数
         got_set = set()              # 实际每点采到的记录条数（rc69：留痕用）
         bg_peak = 0.0            # 峰点处用的基线值（逐波长扣减时不是常数）
         t_start = time.time()
@@ -7016,6 +7022,8 @@ class Worker:
                                      % (w, t_b - t_a, tm[0], tm[1], tm[2], t_c - t_a)})
 
                     counts, n_got, _sr, _rt, _st = _res
+                    if nrec > 1 and int(n_got) < int(nrec):
+                        partial_pts += 1
                     got_set.add(int(n_got))
                     total = sum(counts)
                     span = n_got * self.rec_window
@@ -7130,8 +7138,11 @@ class Worker:
                                              '%s → %s'
                                              % (_was, os.path.basename(csv_path))})
         emit({'t': 'log', 'msg': '═' * 58})
-        emit({'t': 'log', 'msg': '扫描结束：成功 %d 点，失败 %d，跳过 %d，用时 %.1f 分钟'
-                                 % (ok_pts, fail_pts, skip_pts, el / 60.0)})
+        emit({'t': 'log', 'msg': '扫描结束：成功 %d 点，失败 %d，跳过 %d%s，用时 %.1f 分钟'
+                                 % (ok_pts, fail_pts, skip_pts,
+                                    ('，部分点 %d（nrec 少采）' % partial_pts)
+                                    if partial_pts else '',
+                                    el / 60.0)})
         emit({'t': 'log', 'msg': '数据：%s' % csv_path})
         if bins_path:
             emit({'t': 'log', 'msg': '全 bin（3D 矩阵，含时间轴表头）：%s' % bins_path})
@@ -7206,6 +7217,7 @@ class Worker:
               'nrec': nrec, 'bwth': self.bwth,
               # ★ rc69：请求条数 vs 实际条数（摘要据此点名"实际每点 N 条"）
               'nrec_got': sorted(got_set),
+              'partial': partial_pts,
               'saturated': len(sat_pts),
               'wl_nm': wl_end,
               # ★ 2026-10-13：转塔**实际所在**的光栅（None=读不到）——
@@ -7556,6 +7568,7 @@ class Worker:
         rows = []
         sat_pts = []                 # 2026-10-28：饱和点（序号, cps）
         fail_pts = 0
+        partial_pts = 0              # 2026-11-05：实采条数 < nrec 的点数
         consec_fail = 0
         t_start = time.time()
         # ★ 2026-10-08：中止与终止**两套独立标志**。
@@ -7650,6 +7663,8 @@ class Worker:
                     else:
                         consec_fail = 0
                         counts, n_got, _sat_t, _rt_t, _st_t = got
+                        if nrec > 1 and int(n_got) < int(nrec):
+                            partial_pts += 1
                         total = sum(counts)
                         span = n_got * self.rec_window
                         cps = total / span if span > 0 else 0.0
@@ -7727,6 +7742,7 @@ class Worker:
                                      % len(rows)})
             emit({'t': 'log', 'msg': '═' * 58})
             emit({'t': 'tscan_done', 'file': None, 'points': len(rows), 'fail': fail_pts,
+                  'partial': partial_pts,
                   'elapsed_s': el, 'wl_nm': wl_act, 'bg': bg, 'aborted': aborted,
                   'terminated': terminated,
                   'discarded': True, 'mean': None, 'cv': None, 'slope': None,
@@ -7764,6 +7780,10 @@ class Worker:
         emit({'t': 'log', 'msg': '均值 %.0f cps（CV %.2f%%）；首 %.0f → 末 %.0f cps，'
                                  '漂移 %+.0f cps（%+.2f%%）；斜率 %+.2f cps/s'
                                  % (mean, cv, first, last, drift_cps, drift_pct, slope)})
+        if partial_pts:
+            emit({'t': 'log', 'msg': '  ⚠ 部分点 %d 个只采到 < nrec(%d) 条 → '
+                                     '这些点的信噪比低于设定（不是"全部成功"）'
+                                     % (partial_pts, nrec)})
         # ★ 2026-10-23：这条警告只在模式 B 下成立 —— 模式 A 的 t=0 有物理意义，
         #   套上去就是给模式 A 扣帽子。
         if self.trig_mode == 'B':
@@ -7771,6 +7791,7 @@ class Worker:
         emit({'t': 'log', 'msg': '数据：%s' % csv_path})
         emit({'t': 'log', 'msg': '═' * 58})
         emit({'t': 'tscan_done', 'file': csv_path, 'points': nn, 'fail': fail_pts,
+              'partial': partial_pts,
               'elapsed_s': el, 'wl_nm': wl_act, 'bg': bg, 'aborted': aborted,
               'terminated': terminated,
               'discarded': False,
@@ -8036,6 +8057,9 @@ class Worker:
                     # ★ 2026-10-24（P0）：只认终止（立即停）；中止按定义要等当前点采完。
                     if term0 is not None and self.terminated(term0):
                         break
+                    # ★ 2026-11-05：RSCN>1 记录之间的重武装余量（见常量注释）。
+                    if k > 0:
+                        time.sleep(NREC_RECORD_GAP_S)
                     if _tg == 'A':
                         # 外部触发：只等边沿，不碰 AUX1（免得抢线）
                         sc = self._wait_records(k + 1, extra=EXT_TRIG_WAIT_S,
