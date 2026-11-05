@@ -132,7 +132,7 @@ li{margin:5px 0;}
 
 </div>
 <h1 id="_1">光谱仪使用手册（合并版）</h1>
-<p><strong>版本</strong>：v1.2 · 2026-10-31 · rc75 口径统一（DCLV −4 mV / 出口缝 10 / BWTH 14）+ 新增插图
+<p><strong>版本</strong>：v1.3 · 2026-11-04 · DCLV 工作点改 −10 mV（判峰加"净高/本底 ≥3"闸门；暗底基线重测 487.5 cps）
 <strong>适用系统</strong>：Andor Shamrock SR-500i-B1-R 单色仪（S/N SR-2357）+ Hamamatsu R928 PMT + Stanford SR430 多通道定标器 + HiPIMS 等离子体收光</p>
 <blockquote>
 <p><strong>现行口径</strong>：本手册已按 2026-10-31 现场定案更新。异常排查看
@@ -542,11 +542,11 @@ scan:start=546,stop=548,step=0.05,nrec=1,bwth=14,settle=1.0,tag=fine
 </tr>
 <tr>
 <td>读数忽大忽小不可复现</td>
-<td>① 读回 DCLV 是不是 −4 mV（−2 mV 会落进漫射光/干扰地板）② 进光光纤有没有<strong>固定住</strong></td>
+<td>① 读回 DCLV 是不是 −10 mV（−2 mV 落进干扰地板；−4 mV 仍踩在干扰脉冲幅度分布最陡处）② 进光光纤有没有<strong>固定住</strong></td>
 </tr>
 <tr>
 <td>看到固定窄峰 / 六窗口出峰</td>
-<td>先查 CSV 头的 DCLV；−2 mV 下是移波 EMI 瞬态，settle ≥2 s 或保持 −4 mV</td>
+<td>先查 CSV 头的 DCLV；−2 mV 下是移波 EMI 瞬态，settle ≥2 s；标准工作点 2026-11-04 起为 −10 mV。遮光下仍报"峰"时先看净高/本底：&lt;3 倍一律判突发</td>
 </tr>
 <tr>
 <td>数据“看着对但不可比”</td>
@@ -719,9 +719,9 @@ scan:start=546,stop=548,step=0.05,nrec=1,bwth=14,settle=1.0,tag=fine
 <td>低于此基本无计数</td>
 </tr>
 <tr>
-<td>暗本底（HV −1000、DCLV −4 mV、缝 10、遮光）</td>
-<td><strong>1.1~1.5 kcps</strong></td>
-<td>与缝宽无关；HV 关约 30 cps</td>
+<td>暗本底（HV −1000、DCLV −10 mV、缝 10、遮光）</td>
+<td><strong>0.45~0.52 kcps</strong></td>
+<td>2026-11-04 两遍实测 482 / 493 cps，200–700 nm 全段平直；HV 关的电学底噪在 −10 mV 下未测（−4 mV 时 ≈30 cps）</td>
 </tr>
 <tr>
 <td><strong>出口摆镜</strong></td>
@@ -770,7 +770,7 @@ scan:start=546,stop=548,step=0.05,nrec=1,bwth=14,settle=1.0,tag=fine
 </tr>
 <tr>
 <td>鉴别器电平</td>
-<td><strong>DCLV −4 mV 下降沿</strong></td>
+<td><strong>DCLV −10 mV 下降沿</strong></td>
 <td>−2 mV 位于干扰/漫射光区，不是工作点</td>
 </tr>
 <tr>
@@ -2214,7 +2214,7 @@ tools\plot_spectrum.py &lt;csv&gt; --log              # 纵轴对数（弱信号
 py32\python.exe -u py32\sp_client.py &quot;sr430:set BWTH=14&quot;   # 单参数或多参数（逗号分隔）
 py32\python.exe -u py32\sp_client.py aux2:7.241            # AUX2 直设（→ 高压 −1000 V）
 py32\python.exe -u py32\sp_client.py aux2:0                # 高压归零
-py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.006,stop=0.004,step=0.001,nrec=3&quot;
+py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.016,stop=-0.002,step=0.001,nrec=3&quot;
                                                             # 鉴别器阈值扫描（结束后恢复原 DCLV）
 </code></pre>
 <p>写成 <code>sr430:set AUX1=0</code> 或 <code>sr430:set:AUX1=0</code> 都能识别；但 AUX1 会被拒绝。
@@ -2259,13 +2259,13 @@ py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.006,stop=0.004,step
   <text x="636" y="218" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#27500A" text-anchor="end">≈30 cps</text>
   <text x="40" y="292" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#0C447C">−4 mV 已进入平台，读数不再随 0.5 mV 偏置大幅变化；−2 mV 正压在干扰/漫射光分布内。</text>
 </svg>
-<figcaption>阈值响应与工作点</figcaption>
+<figcaption>阈值响应与工作点（图为 2026-10-31 在 −4 mV 定档时的测量；2026-11-04 起工作点已改 −10 mV，数值见下表与正文）</figcaption>
 </figure>
 
 <p><strong>它解决什么问题</strong>：SR430 的鉴别器阈值 <code>DCLV</code> 决定“多大的脉冲才算一个计数”。
-当前工作点为 <strong>−4 mV</strong>：−2 mV 正压在高压引线干扰与灯开漫射光的分布内，
-读数会被几十 kcps 的地板主导；−4 mV 已落在平台侧，暗底回到 PMT 暗计数
-（1.2–1.9 kcps）。阈值太低会把大量热噪声/漫射光计进去，太高又会把真信号削掉；
+当前工作点为 <strong>−10 mV</strong>（2026-11-04 定）：−2 mV 正压在高压引线干扰与灯开漫射光的分布内，
+读数会被几十 kcps 的地板主导；−4 mV 虽已离开漫射光区，但仍踩在干扰脉冲幅度分布的最陡处（37 %/mV），暗底随阈值漂移不可复现；−10 mV 斜率 1.8 %/mV、
+暗底 0.45–0.52 kcps。阈值太低会把大量热噪声/漫射光计进去，太高又会把真信号削掉；
 最优值仍要在<strong>当前光强/高压/触发条件</strong>下扫一遍，找“计数率随阈值变化平缓”的平台段。</p>
 <p><strong>入口</strong>：<code>SR430 配置</code> 页 → 底部「鉴别器阈值扫描…」。</p>
 <table>
@@ -2279,12 +2279,12 @@ py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.006,stop=0.004,step
 <tbody>
 <tr>
 <td>起始 V</td>
-<td>−0.006</td>
-<td>DCLV 允许 ±0.300 V；覆盖 −2 与 −4 mV</td>
+<td>−0.016</td>
+<td>DCLV 允许 ±0.300 V；覆盖 −16 ~ −2 mV（含工作点 −10）</td>
 </tr>
 <tr>
 <td>终止 V</td>
-<td>0.004</td>
+<td>−0.002</td>
 <td>可正向或负向扫</td>
 </tr>
 <tr>
@@ -2303,7 +2303,7 @@ py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.006,stop=0.004,step
 <li>程序逐点改 <code>DCLV</code>、采计数，<strong>结束后自动恢复扫描前的 DCLV</strong>；
   中途中止/终止也会在 <code>finally</code> 里恢复。</li>
 <li>结果写到 <code>现场验证_SR430快照\discscan_dclv&lt;起&gt;to&lt;止&gt;V_step&lt;步长&gt;V_&lt;时间戳&gt;.csv</code>
-  （如 <code>discscan_dclv-0.006to0.004V_step0.001V_nrec3_20261031093000.csv</code>），列：
+  （如 <code>discscan_dclv-0.016to-0.002V_step0.001V_nrec3_20261104093000.csv</code>），列：
   <code>dclv_v,cps,total_counts,records,elapsed_s</code>；文件头带当前波长/高压/光栅/
   BWTH/触发等条件。中止/终止时数据保留，文件名在戳前标 <code>_aborted</code>/<code>_terminated</code>。</li>
 <li>界面上只给摘要（cps 范围、文件路径），<strong>不会自动改设置</strong>：请打开 CSV，
@@ -2653,7 +2653,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 <tr>
 <td>discscan（鉴别器阈值扫描）</td>
 <td><code>dclv起始to终止V_step步长V</code></td>
-<td><code>discscan_dclv-0.006to0.004V_step0.001V_nrec3_20261031093000.csv</code></td>
+<td><code>discscan_dclv-0.016to-0.002V_step0.001V_nrec3_20261104093000.csv</code></td>
 </tr>
 </tbody>
 </table>
@@ -2662,7 +2662,7 @@ tscan:wl=660,n=300,interval=5,tag=drift_sparse
 2026-10-22 之前落的盘是老格式（<code>spectrum_20261021_230802_gui230750.csv</code>），
 <strong>不改名</strong>，新旧名字程序都能认。</p>
 <p>鉴别器阈值扫描的起止是<strong>带正负号的电压</strong>，所以用 <code>to</code> 而不是 <code>-</code> 分隔
-（<code>dclv-0.006to0.004V</code>），否则 <code>-0.006--0.004</code> 人和程序都难切。</p>
+（<code>dclv-0.016to-0.002V</code>），否则 <code>-0.016--0.002</code> 人和程序都难切。</p>
 <p><strong>状态段</strong>（中断/异常专用，★ rc67/rc68）：扫描没跑完时，文件名会在 <code>&lt;戳&gt;</code> 前
 多一段，不打开文件就知道为什么短：</p>
 <table>
@@ -3656,7 +3656,7 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 </tr>
 <tr>
 <td>↳ <strong>鉴别器工作点（2026-10-31 定案）</strong></td>
-<td>标准 <code>DCLV = −0.004 V</code>（−4 mV）。−2 mV 正压在高压引线干扰/灯开漫射光的分布内：灯开地板 40–116 kcps、灯关约 2.8 kcps；−4 mV 暗底 1.2–1.9 kcps（≈PMT 暗计数）。阈值响应曲线在 −4 mV 一侧已进入平台，不再采用 9-21 的 −8~−10 mV 历史建议</td>
+<td>标准 <code>DCLV = −0.010 V</code>（−10 mV）。−2 mV 正压在高压引线干扰/灯开漫射光的分布内（灯开地板 40–116 kcps、灯关约 2.8 kcps）；−4 mV 暗底 1.2–1.9 kcps，但阈值响应在这里斜率 37 %/mV（全曲线最陡）；−10 mV 暗底 0.45–0.52 kcps、斜率 1.8 %/mV，同一份扫描内峰/底 强线 287→793、弱线 14→30</td>
 <td>【实测·两遍】</td>
 </tr>
 <tr>
@@ -3728,7 +3728,7 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 <tr>
 <td><strong>鉴别器电平</strong></td>
 <td><code>DCLV?</code></td>
-<td><strong>-0.004 V</strong></td>
+<td><strong>-0.010 V</strong></td>
 <td>标准工作点；范围 ±0.300 V，0.2 mV 步进</td>
 </tr>
 <tr>
@@ -3836,12 +3836,12 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 <td>移波 EMI/电学地板仍可见</td>
 </tr>
 <tr>
-<td>灯关、−4 mV、HV −1000、缝 10</td>
-<td><strong>1.2–1.9 kcps</strong></td>
+<td>灯关、−10 mV、HV −1000、缝 10</td>
+<td><strong>0.45–0.52 kcps</strong></td>
 <td>≈PMT 暗计数；当前标准工作点</td>
 </tr>
 <tr>
-<td>HV 关、−4 mV</td>
+<td>HV 关、−4 mV（−10 mV 下未重测）</td>
 <td>≈30 cps</td>
 <td>电学底噪</td>
 </tr>
@@ -4543,7 +4543,7 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 </tr>
 <tr>
 <td>鉴别器电平</td>
-<td><strong>−0.004 V（−4 mV）</strong></td>
+<td><strong>−0.010 V（−10 mV）</strong></td>
 </tr>
 <tr>
 <td>鉴别器触发沿</td>
