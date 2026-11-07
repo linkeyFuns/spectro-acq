@@ -9327,6 +9327,187 @@ def main():
         sp_worker.emit = _emit76
         shutil.rmtree(_d76, ignore_errors=True)
 
+    # ---------- 用例 77：分段扫描（★ 2026-11-07 fun） ----------
+    # 需求：一次采集执行多个波长段（精扫多个峰），每段可独立步长/nrec。
+    # 钉死：①单段回归零变化；②段固定升序（反着填也升序）；③逐段 nrec 真生效；
+    #      ④文件头 segs= + 段头注释 + 逐段 nrec 留痕；⑤段间重叠/与 reverse 互斥；
+    #      ⑥续扫按段定义精确比对；⑦与 gr_switch 组合（段内插重叠点、段间空隙不插）；
+    #      ⑧文件名 segsN 可被 parse_name 解析。
+    # ⚠ 主 tmp 沙箱在前面组已回收 ⇒ 本组自建临时目录并沙箱 BASE/SNAP/日志/光学条件
+    #   （否则 do_scan 的模式闸门会读到开发机的真实登记值，造成假结果）。
+    def case_77():
+        print()
+        print('[77] 分段扫描：多段精扫（升序、不重叠、每段独立步长/nrec）')
+        _emit77 = sp_worker.emit
+        _d77 = tempfile.mkdtemp(prefix='segs77_')
+        _old77 = (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
+                  sp_optics.BASE, sp_optics.FILE)
+        sp_worker.BASE = _d77
+        sp_worker.SNAP_DIR = _d77
+        sp_log.BASE = _d77
+        sp_optics.BASE = _d77
+        sp_optics.FILE = os.path.join(_d77, u'光学条件.json')
+        with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _f77:
+            _f77.write(u'{"exit_slit_manual": "10", "trig_mode": "B", '
+                       u'"hv_mode": "remote", "updated": "2026-11-07 00:00", '
+                       u'"note": ""}')
+
+        def _scan77(cfg):
+            fk = FakeInstrument()
+            wk = make_worker(fk, _d77)
+            evs = []
+            sp_worker.emit = evs.append
+            before77 = snap(_d77)
+            try:
+                wk.do_scan(cfg)
+            finally:
+                sp_worker.emit = _emit77
+            txt, name = '', ''
+            for x in new_data_csvs(_d77, before77, 'spectrum'):
+                name = x
+                with io.open(os.path.join(_d77, x), encoding='utf-8') as f:
+                    txt = f.read()
+                break
+            return fk, name, txt, evs
+
+        def _rows77(txt):
+            """[(波长, 该行实际 nrec)] —— 跳过注释/表头。"""
+            out = []
+            for line in txt.splitlines():
+                if line.startswith('#') or line.startswith('wavelength'):
+                    continue
+                p = line.strip().split(',')
+                if len(p) >= 7 and p[0]:
+                    try:
+                        out.append((float(p[0]), int(float(p[6] or 0))))
+                    except ValueError:
+                        continue
+            return out
+
+        def _done77(evs):
+            d = [e for e in evs if e.get('t') == 'scan_done']
+            return d[0] if d else {}
+
+        try:
+            # --- 77a 单段回归：不带 segs ⇒ 无段头 / 无 segs= 头（旧行为零变化）---
+            _fk77a, _nm77a, tx77a, _ev77a = _scan77(
+                {'start': 400, 'stop': 402, 'step': 1, 'nrec': 1,
+                 'bg_sub': 'none'})
+            check('77a 单段回归：无 [段] 头、无 segs= 头',
+                  '[段 ' not in tx77a and '# segs=' not in tx77a)
+
+            # --- 77b 三段故意反序填写，首段 nrec=3 ⇒ 仍按波长升序执行 ---
+            _fk77b, nm77b, tx77b, ev77b = _scan77({
+                'segs': '540:542:1:3;400:402:1;500:501:0.5', 'nrec': 1,
+                'bg_sub': 'none'})
+            r77b = _rows77(tx77b)
+            check('77b 三段：点数 = 3+3+3 = 9', len(r77b) == 9,
+                  '实际 %d' % len(r77b))
+            check('77b 三段：按起始波长升序（首点 400 / 末点 542）',
+                  bool(r77b) and r77b[0][0] == 400.0 and r77b[-1][0] == 542.0,
+                  repr([r77b[0], r77b[-1]]) if r77b else 'no rows')
+            check('77b 三段：段头齐全（1/3、2/3、3/3）',
+                  '# [段 1/3]' in tx77b and '# [段 2/3]' in tx77b
+                  and '# [段 3/3]' in tx77b)
+            check('77b 三段：nrec=3 跟着它所属的段（升序后是第 3 段）',
+                  all(x[1] == 3 for x in r77b[6:]), repr(r77b[3:]))
+            check('77b 三段：文件头 segs= + 逐段 nrec 留痕（升序后 1,1,3）',
+                  '# segs=' in tx77b and '# nrec_req_by_seg=1,1,3' in tx77b,
+                  repr([l for l in tx77b.splitlines()
+                        if 'segs=' in l or 'nrec_req_by_seg' in l][:2]))
+            _d77b = _done77(ev77b)
+            check('77b 三段：scan_done 带 segs=3 / points_total=9',
+                  _d77b.get('segs') == 3 and _d77b.get('points_total') == 9,
+                  repr(_d77b))
+            check('77b 三段：tick 带 seg/nseg（GUI 段间断线用）',
+                  any(e.get('t') == 'tick' and e.get('seg') == 2
+                      and e.get('nseg') == 3 for e in ev77b),
+                  'tick 数 %d' % sum(1 for e in ev77b if e.get('t') == 'tick'))
+            check('77b 文件名带 segs3 且 parse_name 能解析',
+                  'segs3' in nm77b
+                  and (sp_paths.parse_name(nm77b) or {}).get('segs') == 3,
+                  nm77b)
+
+            # --- 77c 段间重叠 ⇒ 拒绝（不写文件、不发 scan_done）---
+            _fk77c, _nm77c, tx77c, ev77c = _scan77({
+                'segs': '400:402:1;401:403:1', 'nrec': 1, 'bg_sub': 'none'})
+            check('77c 段重叠 → 拒绝且明确点名',
+                  not tx77c and any(e.get('t') == 'issue'
+                                    and '重叠' in e.get('msg', '')
+                                    for e in ev77c),
+                  repr([e.get('msg', '')[:40] for e in ev77c
+                        if e.get('t') == 'issue'][:2]))
+
+            # --- 77d 与 reverse 互斥（分段固定升序）---
+            _fk77d, _nm77d, tx77d, ev77d = _scan77({
+                'segs': '400:402:1;500:502:1', 'reverse': 1, 'nrec': 1,
+                'bg_sub': 'none'})
+            check('77d segs + reverse → 明确拒绝',
+                  not tx77d and any(e.get('t') == 'issue'
+                                    and 'reverse' in e.get('msg', '')
+                                    for e in ev77d),
+                  repr([e.get('msg', '')[:40] for e in ev77d
+                        if e.get('t') == 'issue'][:2]))
+
+            # --- 77e 续扫：段定义不同 ⇒ 拒绝；完全一致 ⇒ 全部跳过 ---
+            _fk77e, nm77e, _tx77e, _ev77e = _scan77({
+                'segs': '400:402:1;500:502:1', 'nrec': 1, 'bg_sub': 'none'})
+            _fk77e2, _nm77e2, tx77e2, ev77e2 = _scan77({
+                'segs': '400:402:1;500:503:1',
+                'resume_from': os.path.join(_d77, nm77e),
+                'nrec': 1, 'bg_sub': 'none'})
+            check('77e 续扫：分段定义不一致 → 拒绝（段划分不同接起来会错位）',
+                  not tx77e2 and any(e.get('t') == 'issue'
+                                     and '分段定义不一致' in e.get('msg', '')
+                                     for e in ev77e2),
+                  repr([e.get('msg', '')[:40] for e in ev77e2
+                        if e.get('t') == 'issue'][:2]))
+            _fk77e3, _nm77e3, _tx77e3, ev77e3 = _scan77({
+                'segs': '400:402:1;500:502:1',
+                'resume_from': os.path.join(_d77, nm77e),
+                'nrec': 1, 'bg_sub': 'none'})
+            _d77e3 = _done77(ev77e3)
+            check('77e 续扫：段定义一致 → 全部 6 点跳过（不重测）',
+                  _d77e3.get('skip') == 6 and _d77e3.get('points') == 0,
+                  repr(_d77e3))
+
+            # --- 77f 光栅分界落在**段内** ⇒ 照常插重叠点 ---
+            _fk77f, _nm77f, tx77f, _ev77f = _scan77({
+                'segs': '400:420:10;430:440:10', 'gr_switch': 410,
+                'nrec': 1, 'bg_sub': 'none'})
+            check('77f 分界在段内：插入重叠点（410 同波长两片各一次）',
+                  '[重叠点] 410.0000' in tx77f,
+                  repr([l for l in tx77f.splitlines() if '重叠点' in l][:2]))
+
+            # --- 77g 光栅分界落在**段间空隙** ⇒ 不插重叠点 + 明确告警 ---
+            _fk77g, _nm77g, tx77g, ev77g = _scan77({
+                'segs': '400:410:10;430:440:10', 'gr_switch': 420,
+                'nrec': 1, 'bg_sub': 'none'})
+            check('77g 分界在段间空隙：不插重叠点',
+                  '[重叠点]' not in tx77g and '分界重叠点 0 个' in tx77g,
+                  repr([l for l in tx77g.splitlines() if '重叠点' in l][:2]))
+            check('77g 分界在段间空隙：明确告知缺少归一化基准',
+                  any(e.get('t') == 'issue' and '段间空隙' in e.get('msg', '')
+                      for e in ev77g),
+                  repr([e.get('msg', '')[:40] for e in ev77g
+                        if e.get('t') == 'issue'][:2]))
+
+            # --- 77h 审计修复：暂停中中止/终止后，残留 pause_req 不得带进下一次任务 ---
+            @sp_worker.long_task
+            def _probe77h(wk):
+                return wk.pause_req
+            _w77h = sp_worker.Worker()
+            _w77h.pause_req = True
+            check('77h 长任务入口清掉残留 pause_req（新扫描不会一进来就自动暂停）',
+                  _probe77h(_w77h) is False)
+        finally:
+            (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
+             sp_optics.BASE, sp_optics.FILE) = _old77
+            sp_worker.emit = _emit77
+            shutil.rmtree(_d77, ignore_errors=True)
+
+    case_77()
+
     # ================================================================
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

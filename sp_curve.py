@@ -61,6 +61,11 @@ class CurveState:
         # ★ rc51：框选放大后的横轴视野 (x0, x1)；None = 全范围。
         #   只影响显示：第 3 秒的 CSV 仍是全量；SVG 导出按当前视野。
         self.view = None
+        # ★ 2026-11-07：每个点所属的扫描段（与 pts 等长；None = 不分段）。
+        #   用途只有一个 —— 段间**未测量空隙不画连线**（分段扫描同一张图里
+        #   有多段数据时，一条贯穿空隙的直线会伪造出"测过"的假象）。
+        self.seg_ids = []
+        self.cur_seg = None
 
 
 # ============ 曲线几何常量（画图与"几何回归测试"共用同一份）============
@@ -409,6 +414,27 @@ def decimate_minmax(pts, max_points=CURVE_MAX_DRAW_PTS):
     if out[-1] is not pts[-1]:
         out.append(pts[-1])
     return out
+
+
+def split_at(pts, breaks):
+    """按索引把点列切成多段 —— `breaks` 是"新段第一个点"的下标。
+
+    分段扫描的段间空隙**不得连线**：一条贯穿空隙的直线会让人以为那里测过。
+    屏幕与 SVG 导出共用这一份切分（与 decimate_minmax 同层，纯函数）。
+    """
+    if not pts:
+        return []
+    if not breaks:
+        return [pts]
+    out, last = [], 0
+    for b in sorted({int(x) for x in breaks}):
+        if b <= last or b >= len(pts):
+            continue
+        out.append(pts[last:b])
+        last = b
+    if last < len(pts):
+        out.append(pts[last:])
+    return [p for p in out if p]
 
 
 def marker_circles(pts, L, dense):

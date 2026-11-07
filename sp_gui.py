@@ -175,6 +175,8 @@ NUM_TEXT_RE = re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$')
 #   后端仍会再判一次（脚本直连也得挡）；界面先拦是为了"不发脏命令"。
 MAX_NREC_GUI = 100
 MAX_SCAN_POINTS_GUI = 100000
+# ★ 2026-11-07：分段扫描段数上限（与后端 MAX_SCAN_SEGS 同一口径；界面先拦一道）
+MAX_SCAN_SEGS_GUI = 16
 MAX_TSCAN_DUR_GUI = 7 * 86400
 
 
@@ -1353,13 +1355,16 @@ class App:
         self.var_step = tk.StringVar(value='2')
         self.var_nrec = tk.StringVar(value='1')
         self.var_bwth = tk.StringVar(value='-1')
+        self._scan_inputs = []          # 扫描中要置灰的参数输入（_scan_busy 用）
 
         r1 = self._row(pf, pady=(6, 0))
         for label, var, wdt in (('起始 nm', self.var_start, 7),
                                 ('终止 nm', self.var_stop, 7)):
             tk.Label(r1, text=label, bg=C_BG, font=F_BODY).pack(side='left', padx=(6, 2))
-            tk.Entry(r1, textvariable=var, width=wdt, justify='center',
-                     font=F_BODY).pack(side='left')
+            _e = tk.Entry(r1, textvariable=var, width=wdt, justify='center',
+                          font=F_BODY)
+            _e.pack(side='left')
+            self._scan_inputs.append(_e)
             var.trace_add('write', lambda *a: self._scan_refresh_estimate())
         tk.Label(r1, text='步长 nm', bg=C_BG, font=F_BODY).pack(side='left', padx=(12, 2))
         self.cbo_step = ttk.Combobox(r1, textvariable=self.var_step, width=6,
@@ -1371,16 +1376,63 @@ class App:
         # 那既让人以为"这里该有句话"，又会被样式守卫当成没归位的说明文字统计。
         tk.Frame(r1, bg=C_BG, width=6, height=1).pack(side='left', padx=(6, 0))
 
+        # ★ 2026-11-07（fun）：扫描方式 —— 单段（原行为）/ 分段（一次采集精扫多个峰）。
+        #   分段时上面的「起始/终止/步长」隐藏，改由下方段表逐行填写；
+        #   全局 nrec 保留为**默认值**（段行 nrec 留空 = 用它）。
+        rm = self._row(pf, pady=(4, 0))
+        tk.Label(rm, text='扫描方式', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(6, 2))
+        self.var_segmode = tk.BooleanVar(value=False)
+        self._scan_mode_radios = []
+        for _val, _txt in ((False, '单段'), (True, '分段（多峰精扫）')):
+            _rb = tk.Radiobutton(rm, text=_txt, value=_val,
+                                 variable=self.var_segmode,
+                                 bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                                 selectcolor=C_CARD, font=F_BTN,
+                                 command=self._scan_mode_changed)
+            _rb.pack(side='left', padx=(0, 10))
+            self._scan_mode_radios.append(_rb)
+        tk.Label(rm, text='分段按波长升序执行；段间不重叠，空隙不连线',
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')
+                 ).pack(side='left', padx=(4, 0))
+
+        # ---- 分段表（单段模式下隐藏；见 _scan_mode_changed）----
+        self.fr_segs = tk.Frame(pf, bg=C_BG)
+        _sh = tk.Frame(self.fr_segs, bg=C_BG)
+        _sh.pack(fill='x', pady=(2, 0))
+        for _txt, _w in (('起始 nm', 9), ('终止 nm', 9), ('步长 nm', 9),
+                         ('nrec', 6)):
+            tk.Label(_sh, text=_txt, bg=C_BG, fg=C_TEXT, font=F_BODY,
+                     width=_w, anchor='w').pack(side='left', padx=(6, 2))
+        self.fr_seg_rows = tk.Frame(self.fr_segs, bg=C_BG)
+        self.fr_seg_rows.pack(fill='x')
+        _sb = tk.Frame(self.fr_segs, bg=C_BG)
+        _sb.pack(fill='x', pady=(2, 0))
+        self.btn_seg_add = self._btn(_sb, u'＋ 添加段', self._seg_add_row)
+        self.btn_seg_add.pack_configure(padx=(6, 0))
+        tk.Label(_sb, text=u'最多 %d 段；nrec 留空 = 用上面的全局值'
+                           u'（每段独立步长/累加，适合精扫多个峰）'
+                 % MAX_SCAN_SEGS_GUI,
+                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')
+                 ).pack(side='left', padx=(8, 0))
+        self.seg_rows = []
+        self._scan_r1 = r1
+        self._scan_rm = rm
+        self._scan_r2 = None       # 下面 r2 建好后回填（段表的插入锚点）
+
         # 次要行：nrec / BWTH / 存全 bin —— 默认即可（只有弱信号才需要动），不占主输入的位置
         r2 = self._row(pf, pady=(4, 0))
+        self._scan_r2 = r2
         for label, var, wdt in (('累加 nrec', self.var_nrec, 4),
                                 ('采集窗 BWTH', self.var_bwth, 4)):
             # ③ param：输入框左边的**字段名** ⇒ 与主行「步长 nm」同款（F_BODY + 主文字色）。
             #   原来是说明灰（比它右边要填的框还淡），看着像注释不像要填的项。
             tk.Label(r2, text=label, bg=C_BG, fg=C_TEXT, font=F_BODY).pack(
                 side='left', padx=(6, 2))
-            tk.Entry(r2, textvariable=var, width=wdt, justify='center',
-                     font=F_BODY).pack(side='left')
+            _e = tk.Entry(r2, textvariable=var, width=wdt, justify='center',
+                          font=F_BODY)
+            _e.pack(side='left')
+            self._scan_inputs.append(_e)
             var.trace_add('write', lambda *a: self._scan_refresh_estimate())
         # ★ 2026-10-08（P2-14）：这里以前把 save_bins **写死成 0** ——
         #   后端早就支持把每点的 1024 个 bin（=1024 个时间切片）全部存下来，
@@ -1390,10 +1442,11 @@ class App:
         self.var_bins = tk.BooleanVar(value=False)
         # ★ 2026-10-09 控件字号统一：复选框是"选项"不是"动作" ⇒ 次级按钮档；
         #   标签色也用主文字色（原来比它左边的字段名还淡，看着像不可点）
-        tk.Checkbutton(r2, text='存全 bin（3D）', variable=self.var_bins,
-                       bg=C_BG, fg=C_TEXT, activebackground=C_BG,
-                       selectcolor=C_CARD, font=F_BTN
-                       ).pack(side='left', padx=(12, 0))
+        self.chk_bins = tk.Checkbutton(
+            r2, text='存全 bin（3D）', variable=self.var_bins,
+            bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+            selectcolor=C_CARD, font=F_BTN)
+        self.chk_bins.pack(side='left', padx=(12, 0))
         # ★ 2026-10-23（UI/UX S5 ·M1）：「信号弱就加大 nrec」原是紧贴复选框的同行说明，
         #   视觉上像复选框的标签 ⇒ 移到本区说明区独立成行（见下方 _note）。
 
@@ -1442,6 +1495,7 @@ class App:
         _e_gc = tk.Entry(r2g, textvariable=self.var_grcross, width=7,
                          justify='center', font=F_BODY)
         _e_gc.pack(side='left')
+        self._scan_inputs.append(_e_gc)
         self.var_grcross.trace_add('write', lambda *a: self._scan_refresh_estimate())
         # ⑥ note：这句是"分界怎么用"的说明（不是数据），字号与其它说明一致
         tk.Label(r2g, text='nm（≤ 用光栅 1 / > 用光栅 2）', bg=C_BG,
@@ -1474,8 +1528,10 @@ class App:
         tk.Label(r2n, text='备注', bg=C_BG, fg=C_TEXT,
                  font=F_BODY).pack(side='left', padx=(6, 2))
         self.var_scan_note = tk.StringVar(value='')
-        tk.Entry(r2n, textvariable=self.var_scan_note, width=16,
-                 font=F_BODY).pack(side='left')
+        _e_note = tk.Entry(r2n, textvariable=self.var_scan_note, width=16,
+                           font=F_BODY)
+        _e_note.pack(side='left')
+        self._scan_inputs.append(_e_note)
         tk.Label(r2n, text='可选，进文件名', bg=C_BG, fg=sem_fg('note'),
                  font=sem_font('note')).pack(side='left', padx=(4, 0))
 
@@ -2461,32 +2517,102 @@ class App:
 
     # ================= 扫描：参数与启动 =================
     def _scan_params(self):
-        """从界面读参数并校验。返回 (dict, 错误串)；dict 里含算好的点数 n。"""
+        """从界面读参数并校验。返回 (dict, 错误串)；dict 里含算好的点数 n。
+
+        ★ 2026-11-07（fun）：两种模式 —— 单段（原行为）/ 分段（segs 列表）。
+          分段按起始波长升序执行、段间不允许重叠；每段可独立设步长与 nrec
+          （段行 nrec 留空 = 用全局 nrec）；BWTH 仍全局一份。
+        """
+        multi = bool(getattr(self, 'var_segmode', None)
+                     and self.var_segmode.get())
         try:
-            start = float(self.var_start.get())
-            stop = float(self.var_stop.get())
-            step = float(self.var_step.get())
             nrec = int(float(self.var_nrec.get()))
             bwth = int(float(self.var_bwth.get()))
         except (ValueError, OverflowError, tk.TclError):
             return None, '参数必须都是数字'
-        if not all(math.isfinite(x) for x in (start, stop, step, nrec, bwth)):
+        if not (math.isfinite(nrec) and math.isfinite(bwth)):
             return None, '参数必须是有限数字（nan/inf 不接受）'
-        if step <= 0:
-            return None, '步长必须 > 0'
-        if stop <= start:
-            return None, '终止波长必须大于起始波长'
-        # ★ 2026-10-14（fun）：起止波长必须在单色仪量程内（侧出口软限 0~2000 nm）。
-        #   原来不查：填 3000 nm 后端每个点都设不上（SDK 拒绝），扫描"跑完"却
-        #   几乎采不到点 —— 典型的"不报错、结果悄悄不可信"。
-        if not (WL_MIN <= start <= WL_MAX) or not (WL_MIN <= stop <= WL_MAX):
-            return None, '起止波长必须在 %g~%g nm（单色仪量程）' % (WL_MIN, WL_MAX)
         if nrec < 1:
             return None, 'nrec 必须 ≥ 1'
         if nrec > MAX_NREC_GUI:
             return None, 'nrec 不能超过上限 %d（单点耗时与它成正比）' % MAX_NREC_GUI
         if not (-1 <= bwth <= 19):
             return None, 'BWTH 必须在 0~19（-1 = 自动选档）'
+
+        segs = []
+        if multi:
+            if not self.seg_rows:
+                return None, '分段扫描至少要有一段'
+            for _i, _r in enumerate(self.seg_rows, 1):
+                try:
+                    s = float(_r['vars'][0].get())
+                    e = float(_r['vars'][1].get())
+                    st = float(_r['vars'][2].get())
+                    _nr_raw = str(_r['vars'][3].get()).strip()
+                    nr = int(float(_nr_raw)) if _nr_raw else nrec
+                except (ValueError, OverflowError, tk.TclError):
+                    return None, '第 %d 段参数必须都是数字' % _i
+                if not all(math.isfinite(x) for x in (s, e, st, nr)):
+                    return None, '第 %d 段参数必须是有限数字' % _i
+                if st <= 0:
+                    return None, '第 %d 段步长必须 > 0' % _i
+                # 量程校验（与单段同一口径）
+                if not (WL_MIN <= s <= WL_MAX) or not (WL_MIN <= e <= WL_MAX):
+                    return None, ('第 %d 段起止波长必须在 %g~%g nm（单色仪量程）'
+                                  % (_i, WL_MIN, WL_MAX))
+                if e < s:
+                    s, e = e, s
+                if nr < 1:
+                    return None, '第 %d 段 nrec 必须 ≥ 1' % _i
+                if nr > MAX_NREC_GUI:
+                    return None, ('第 %d 段 nrec 不能超过上限 %d'
+                                  % (_i, MAX_NREC_GUI))
+                _n = int(round((e - s) / st)) + 1
+                if _n < 2:
+                    return None, '第 %d 段点数太少（检查起止与步长）' % _i
+                segs.append(dict(start=s, stop=e, step=st, nrec=nr, n=_n))
+            if len(segs) > MAX_SCAN_SEGS_GUI:
+                return None, '分段扫描最多 %d 段' % MAX_SCAN_SEGS_GUI
+            # ★ 固定升序（与后端同一口径）：曲线 x 单调、机械行程/换片最少。
+            segs.sort(key=lambda x: (x['start'], x['stop']))
+            for a, b in zip(segs, segs[1:]):
+                if b['start'] <= a['stop'] + 1e-9:
+                    return None, ('段重叠：%g→%g nm 与 %g→%g nm —— '
+                                  '同一波长不能测两次（请合并或留空隙）'
+                                  % (a['start'], a['stop'], b['start'], b['stop']))
+            n = sum(x['n'] for x in segs)
+            if n > MAX_SCAN_POINTS_GUI:
+                return None, '总点数 %d 超过上限 %d（步长太小或范围太大）' % (
+                    n, MAX_SCAN_POINTS_GUI)
+            start, stop = segs[0]['start'], segs[-1]['stop']
+            step = min(x['step'] for x in segs)   # 仅命名/日志的代表值
+        else:
+            try:
+                start = float(self.var_start.get())
+                stop = float(self.var_stop.get())
+                step = float(self.var_step.get())
+            except (ValueError, OverflowError, tk.TclError):
+                return None, '参数必须都是数字'
+            if not all(math.isfinite(x) for x in (start, stop, step)):
+                return None, '参数必须是有限数字（nan/inf 不接受）'
+            if step <= 0:
+                return None, '步长必须 > 0'
+            if stop <= start:
+                return None, '终止波长必须大于起始波长'
+            # ★ 2026-10-14（fun）：起止波长必须在单色仪量程内（侧出口软限 0~2000 nm）。
+            #   原来不查：填 3000 nm 后端每个点都设不上（SDK 拒绝），扫描"跑完"却
+            #   几乎采不到点 —— 典型的"不报错、结果悄悄不可信"。
+            if not (WL_MIN <= start <= WL_MAX) or not (WL_MIN <= stop <= WL_MAX):
+                return None, '起止波长必须在 %g~%g nm（单色仪量程）' % (WL_MIN, WL_MAX)
+            try:
+                n = int(round((stop - start) / step)) + 1
+            except (OverflowError, ValueError):
+                return None, '步长太小，点数无法计算'
+            if n < 2:
+                return None, '点数太少（检查起止与步长）'
+            if n > MAX_SCAN_POINTS_GUI:
+                return None, '点数 %d 超过上限 %d（步长太小或范围太大）' % (
+                    n, MAX_SCAN_POINTS_GUI)
         # ★ 2026-11-03：模式 A 的外部触发频率（Hz）。0 = 未登记；
         #   只用于上限判断/耗时估算，不改变采集时序。
         _hz_var = getattr(self, 'var_trig_hz', None)
@@ -2506,15 +2632,8 @@ class App:
             trig_mode = 'B'
         if trig_mode not in ('A', 'B'):
             trig_mode = 'B'
-        try:
-            n = int(round((stop - start) / step)) + 1
-        except (OverflowError, ValueError):
-            return None, '步长太小，点数无法计算'
-        if n < 2:
-            return None, '点数太少（检查起止与步长）'
-        if n > MAX_SCAN_POINTS_GUI:
-            return None, '点数 %d 超过上限 %d（步长太小或范围太大）' % (
-                n, MAX_SCAN_POINTS_GUI)
+        # ★ 2026-11-07：点数 n 已在上面两种模式各自算好（分段 = 各段之和）——
+        #   不要再按单一 start/stop/step 重算，否则分段扫描的 n 会被算成全范围单步长。
         # ★ 2026-10-07：暗本底模式也在这里读，随扫描一起下发
         try:
             bg_sub = str(self.var_bg.get() or 'none')
@@ -2541,10 +2660,10 @@ class App:
         return dict(start=start, stop=stop, step=step, nrec=nrec, bwth=bwth,
                     n=n, bg_sub=bg_sub, save_bins=save_bins,
                     gr_switch=gr_switch, trig_mode=trig_mode,
-                    trig_hz=trig_hz), None
+                    trig_hz=trig_hz, multi=multi, segs=segs), None
 
     def _scan_estimate(self, n, nrec, bwth, bg_sub=2, gr_switch=0.0,
-                       trig_mode=None, trig_hz=0.0):
+                       trig_mode=None, trig_hz=0.0, segs=None):
         """估算总耗时（秒）。
 
         ★ 不硬编码总时间：按 `固定成本 + nrec × (采集窗 + 轮询余量)` 算出来。
@@ -2558,12 +2677,22 @@ class App:
           （56~62 s）；这里保守地加一次 —— 若当前已在目标片上则不会切，属高估。
         ★ 2026-11-03：模式 A + 已登记触发频率时，单条记录的等待时间不能小于
           外部触发周期 1/f；否则 1 Hz 源按 0.34 s 窗口估算会低估 3 倍。
+        ★ 2026-11-07：分段扫描按**每段自己的**点数/nrec 累加；段间再多一份
+          固定成本（大跳步的定位 + settle）。
         """
         b = BWTH_WINDOW[bwth if bwth >= 0 else DEFAULT_BWTH]
         per_rec = b
         if (trig_mode or '').strip().upper() == 'A' and trig_hz and trig_hz > 0:
             per_rec = max(b, 1.0 / float(trig_hz))
-        sec = n * (SCAN_FIX_S + nrec * (per_rec + SCAN_POLL_OVERHEAD_S))
+        if segs:
+            sec = 0.0
+            for _i, _x in enumerate(segs):
+                _nr = int(_x.get('nrec') or nrec)
+                sec += _x['n'] * (SCAN_FIX_S + _nr * (per_rec + SCAN_POLL_OVERHEAD_S))
+                if _i:
+                    sec += SCAN_FIX_S       # 段间定位/稳定（按一次固定成本估）
+        else:
+            sec = n * (SCAN_FIX_S + nrec * (per_rec + SCAN_POLL_OVERHEAD_S))
         if bg_sub == 1:
             sec += 5 * (b + 0.9)
         if gr_switch and gr_switch > 0:
@@ -2587,7 +2716,9 @@ class App:
             p, err = None, '参数无法解析'
         if err or not p:
             return '每步（每点）耗时 = 固定成本 + nrec×采集窗，见下方「→ 」估算行'
-        per = self._scan_estimate(1, p['nrec'], p['bwth'],
+        # ★ 2026-11-07：分段扫描各段 nrec 可能不同 ⇒ 每点耗时按**最大** nrec 估。
+        _nrec_note = max([x['nrec'] for x in (p.get('segs') or [])] or [p['nrec']])
+        per = self._scan_estimate(1, _nrec_note, p['bwth'],
                                   trig_mode=p.get('trig_mode'),
                                   trig_hz=p.get('trig_hz', 0.0))
         _bw = p['bwth'] if p['bwth'] >= 0 else DEFAULT_BWTH
@@ -2603,11 +2734,13 @@ class App:
                 (u'%.1f分' % (_d / 60.0)) if _d < 3600 else
                 (u'%.1f时' % (_d / 3600.0)))
             parts.append(u'%g→%s' % (st, _u))
-        return ('每点约 %.1f s（nrec=%d·BWTH=%d，与步长几乎无关）\n'
+        return ('每点约 %.1f s（nrec=%d·BWTH=%d，与步长几乎无关%s）\n'
                 '扫 100 nm 总耗时：%s\n'
                 '0.01 nm 远细于标定精度（0.1 nm 级）与机械重复精度，'
                 '仅作加密采样，不是真实分辨率'
-                % (per, p['nrec'], _bw, '｜'.join(parts)))
+                % (per, _nrec_note, _bw,
+                   u'（分段各段取最大）' if p.get('multi') else '',
+                   '｜'.join(parts)))
 
     def _scan_refresh_estimate(self):
         """参数变化 → 更新「点数 · 估算耗时 · 等效扫速」+ 光栅匹配提示 + 步长耗时说明。
@@ -2626,12 +2759,21 @@ class App:
             return
         sec = self._scan_estimate(p['n'], p['nrec'], p['bwth'], p.get('bg_sub', 2),
                                   p.get('gr_switch', 0.0),
-                                  p.get('trig_mode'), p.get('trig_hz', 0.0))
+                                  p.get('trig_mode'), p.get('trig_hz', 0.0),
+                                  segs=p.get('segs'))
         span = p['stop'] - p['start']
         speed = (span / sec * 60.0) if sec > 0 else 0.0
         # ★ 2026-10-10：自动换光栅时，点数会多 1 个（分界重叠点），估算里体现出来
+        # ★ 2026-11-07：分段扫描显示"N 段 · M 点"；分界落在某段内部时才有重叠点
+        #   （落在段间空隙时后端不插 —— 见 do_scan 的说明）。
         _n_txt = '%d 点' % p['n']
-        if p.get('gr_switch', 0.0) > 0 and p['start'] < p['gr_switch'] < p['stop']:
+        if p.get('multi'):
+            _n_txt = '%d 段 · %d 点' % (len(p.get('segs') or []), p['n'])
+            _ov = sum(1 for _x in (p.get('segs') or [])
+                      if _x['start'] < p.get('gr_switch', 0) < _x['stop'])
+            if _ov:
+                _n_txt += '+%d 重叠' % _ov
+        elif p.get('gr_switch', 0.0) > 0 and p['start'] < p['gr_switch'] < p['stop']:
             _n_txt = '%d 点+1 重叠' % p['n']
         self.lbl_scan_est.config(
             text=marked('derived',
@@ -2905,6 +3047,65 @@ class App:
             except Exception:                # noqa: BLE001
                 pass
 
+    # ---------- 分段扫描的段表（★ 2026-11-07 fun） ----------
+    def _scan_mode_changed(self):
+        """单段 / 分段切换：隐藏单段范围行，显示段表（首段由当前参数预填）。
+
+        分段时全局 nrec 仍是"段行 nrec 留空"的默认值 —— 不丢失单段模式的参数。
+        """
+        multi = bool(self.var_segmode.get())
+        try:
+            if multi:
+                if not self.seg_rows:
+                    self._seg_add_row(self.var_start.get(), self.var_stop.get(),
+                                      self.var_step.get(), '')
+                self._scan_r1.pack_forget()
+                self.fr_segs.pack(fill='x', padx=SEC_PAD_X, pady=(2, 0),
+                                  before=self._scan_r2)
+            else:
+                self.fr_segs.pack_forget()
+                self._scan_r1.pack(fill='x', padx=SEC_PAD_X, pady=(6, 0),
+                                   before=self._scan_rm)
+        except Exception:                # noqa: BLE001  控件尚未建好/已销毁
+            pass
+        self._scan_refresh_estimate()
+
+    def _seg_add_row(self, start='', stop='', step='', nrec=''):
+        """加一行段参数 → 控件捆（测试直接调它验段表行为）。"""
+        if len(self.seg_rows) >= MAX_SCAN_SEGS_GUI:
+            self._log('分段扫描最多 %d 段（再多请拆成多次采集）'
+                      % MAX_SCAN_SEGS_GUI, 'warn')
+            return None
+        row = tk.Frame(self.fr_seg_rows, bg=C_BG)
+        row.pack(fill='x', pady=(2, 0))
+        vs = [tk.StringVar(value=v) for v in (start, stop, step, nrec)]
+        ents = []
+        for var, wdt in zip(vs, (9, 9, 9, 6)):
+            e = tk.Entry(row, textvariable=var, width=wdt, justify='center',
+                         font=F_BODY)
+            e.pack(side='left', padx=(4, 2))
+            var.trace_add('write', lambda *a: self._scan_refresh_estimate())
+            ents.append(e)
+        btn_del = self._btn(row, u'删除',
+                            lambda r=row: self._seg_del_row(r))
+        btn_del.pack_configure(padx=(6, 0))
+        rec = {'frame': row, 'vars': vs, 'entries': ents, 'btn_del': btn_del}
+        self.seg_rows.append(rec)
+        self._scan_refresh_estimate()
+        return rec
+
+    def _seg_del_row(self, row):
+        """删除一行段参数（至少保留一段 —— 删光就没有"扫描范围"了）。"""
+        if len(self.seg_rows) <= 1:
+            self._log('分段扫描至少要保留一段', 'warn')
+            return
+        for i, r in enumerate(self.seg_rows):
+            if r['frame'] is row:
+                r['frame'].destroy()
+                del self.seg_rows[i]
+                self._scan_refresh_estimate()
+                return
+
     def _scan_busy(self, on):
         """扫描中禁用「开始」、置灰本页参数输入，避免中途改参数。
 
@@ -2916,8 +3117,25 @@ class App:
         """
         try:
             self.btn_scan.config(bg=C_DISABLED if on else C_PRIMARY)
-            self.cbo_step.config(state='disabled' if on else 'readonly')
         except Exception:                    # noqa: BLE001
+            pass
+        # ★ 2026-11-07（审计修正）：docstring 一直写"置灰本页参数输入"，但原来只
+        #   禁用了步长下拉 —— 起止/nrec/BWTH/分界/备注仍可改；扫描中改它们会让
+        #   「估算」与实际在跑的那次不一致（后端用的是启动时的参数快照）。
+        _state = 'disabled' if on else 'normal'
+        try:
+            self.cbo_step.config(state='disabled' if on else 'readonly')
+            self.chk_bins.config(state=_state)
+            for _w in getattr(self, '_scan_inputs', []):
+                _w.config(state=_state)
+            for _rb in getattr(self, '_scan_mode_radios', []):
+                _rb.config(state=_state)
+            self.btn_seg_add.config(state=_state)
+            for _r in getattr(self, 'seg_rows', []):
+                for _e in _r['entries']:
+                    _e.config(state=_state)
+                _r['btn_del'].config(state=_state)
+        except Exception:                    # noqa: BLE001  控件已销毁等
             pass
         self._apply_busy_ui()
         if not on:
@@ -2943,7 +3161,9 @@ class App:
             _path = sp_paths.spectrum_target(
                 CSV_DIR, p['start'], p['stop'], p['step'],
                 gr=('auto' if auto_gr else None), bwth=_bw, nrec=p['nrec'],
-                trig=_trig, note=note, st=_stamp)
+                trig=_trig, note=note, st=_stamp,
+                # ★ 2026-11-07：分段扫描在参数段写 segsN（与后端落盘同一份实现）
+                segs=(len(p['segs']) if p.get('multi') else None))
         except Exception as e:                     # noqa: BLE001
             self._log(u'文件名预览失败（不影响扫描）：%r' % (e,), 'warn')
             return True, '', ''
@@ -2954,10 +3174,21 @@ class App:
             u'    %s' % os.path.basename(_path),
             u'',
             u'目录  %s' % os.path.dirname(_path),
-            u'波段  %g → %g nm，步长 %g nm，共 %d 点'
-            % (p['start'], p['stop'], p['step'], p['n']),
-            u'每点  nrec %d 条 · BWTH %s'
-            % (p['nrec'], ('%d' % _bw) if p['bwth'] >= 0
+        ]
+        if p.get('multi'):
+            _lines.append(u'分段  共 %d 段（按起始波长升序执行）' % len(p['segs']))
+            for _i, _x in enumerate(p['segs'], 1):
+                _lines.append(u'  段 %d  %g → %g nm，步长 %g nm，nrec %d，%d 点'
+                              % (_i, _x['start'], _x['stop'], _x['step'],
+                                 _x['nrec'], _x['n']))
+            _lines.append(u'  ⚠ 段间空隙为未测量区间 —— 曲线/分析不跨段连线')
+        else:
+            _lines.append(u'波段  %g → %g nm，步长 %g nm，共 %d 点'
+                          % (p['start'], p['stop'], p['step'], p['n']))
+        _lines += [
+            u'每点  nrec %d 条%s · BWTH %s'
+            % (p['nrec'], u'（段行未填时使用）' if p.get('multi') else '',
+               ('%d' % _bw) if p['bwth'] >= 0
                else u'自动（当前估计 %d）' % _bw),
             u'光栅  %s' % (u'按波长自动换（分界 %g nm）' % p['gr_switch']
                           if auto_gr else u'沿用「单色仪与光路」页所选'),
@@ -2969,9 +3200,17 @@ class App:
             _lines.append(u'')
             _lines.append(u'⚠ BWTH 选了自动：文件名里的 bwth 以实测选档为准')
         # ★ rc69（现场报告）：大步长踩不到线心 / 已有基线却不扣 —— 只提示不拦
-        for _w in scan_param_warnings(p['start'], p['stop'], p['step'],
-                                      p.get('bg_sub'),
-                                      bool(self._bg_fixed or self._bg_scan)):
+        # ★ 2026-11-07：分段时逐段检查，相同提示只写一次。
+        _seg_chk = (p['segs'] if p.get('multi') else
+                    [dict(start=p['start'], stop=p['stop'], step=p['step'])])
+        _warns = []
+        for _x in _seg_chk:
+            for _w in scan_param_warnings(_x['start'], _x['stop'], _x['step'],
+                                          p.get('bg_sub'),
+                                          bool(self._bg_fixed or self._bg_scan)):
+                if _w not in _warns:
+                    _warns.append(_w)
+        for _w in _warns:
             _lines.append(u'')
             _lines.append(_w)
         _lines.append(u'')
@@ -3072,11 +3311,19 @@ class App:
         _ok_prev, _stamp, _prev_path = self._scan_preview(p, _note, auto_gr)
         if not _ok_prev:
             return
-        args = ('start=%g,stop=%g,step=%g,nrec=%d,bwth=%d,grating=0,gr_switch=%g,'
-                'hv_manual=%g,bg_sub=%s,save_bins=%d,trig_hz=%g,note=%s'
-                % (p['start'], p['stop'], p['step'], p['nrec'], p['bwth'],
-                   p.get('gr_switch', 0.0), _hvman, p['bg_sub'], p['save_bins'],
-                   p.get('trig_hz', 0.0), _note))
+        # ★ 2026-11-07：分段扫描只发 segs（后端以它为准）；单段仍是原参数串。
+        _common = ('nrec=%d,bwth=%d,grating=0,gr_switch=%g,'
+                   'hv_manual=%g,bg_sub=%s,save_bins=%d,trig_hz=%g,note=%s'
+                   % (p['nrec'], p['bwth'], p.get('gr_switch', 0.0), _hvman,
+                      p['bg_sub'], p['save_bins'], p.get('trig_hz', 0.0), _note))
+        if p.get('multi'):
+            _segs_txt = ';'.join('%g:%g:%g:%d'
+                                 % (_x['start'], _x['stop'], _x['step'],
+                                    _x['nrec']) for _x in p['segs'])
+            args = 'segs=%s,%s' % (_segs_txt, _common)
+        else:
+            args = ('start=%g,stop=%g,step=%g,%s'
+                    % (p['start'], p['stop'], p['step'], _common))
         if _stamp:
             # 预览定下的戳 ⇒ 后端不会再另起一个（否则预览的名字不是最终名字）
             args += ',stamp=%s' % _stamp
@@ -3087,14 +3334,24 @@ class App:
         self.scan_paused = False
         self._scan_busy(True)
         # ★ rc55：底部「已用 / 剩」以启动估算为基准；自动换光栅会多一个重叠点
+        # ★ 2026-11-07：分段扫描按段累加；分界落在某段内部时该段多一个重叠点
+        #   （落在段间空隙时不插 —— 与后端 same 口径）。
         _prog_est = self._scan_estimate(p['n'], p['nrec'], p['bwth'],
                                         p.get('bg_sub', 2),
                                         p.get('gr_switch', 0.0),
-                                        p.get('trig_mode'), p.get('trig_hz', 0.0))
-        if (p.get('gr_switch', 0.0) > 0
+                                        p.get('trig_mode'), p.get('trig_hz', 0.0),
+                                        segs=p.get('segs'))
+        if p.get('multi'):
+            for _x in p.get('segs') or []:
+                if 0 < p.get('gr_switch', 0) and \
+                        _x['start'] < p['gr_switch'] < _x['stop']:
+                    _prog_est += self._scan_estimate(
+                        1, _x['nrec'], p['bwth'], 0, 0.0,
+                        p.get('trig_mode'), p.get('trig_hz', 0.0))
+        elif (p.get('gr_switch', 0.0) > 0
                 and p['start'] < p['gr_switch'] < p['stop']):
             _prog_est += self._scan_estimate(1, p['nrec'], p['bwth'],
-                                             p.get('bg_sub', 2), 0.0,
+                                             0, 0.0,
                                              p.get('trig_mode'),
                                              p.get('trig_hz', 0.0))
         self._prog_start('scan', _prog_est)
@@ -3103,9 +3360,14 @@ class App:
         else:
             gtxt = (GRATING_NAMES.get(g) if g in (1, 2) else '沿用当前光栅')
         # 状态行只留"在扫什么"；nrec/BWTH/光栅策略在参数区与日志里，不重复
-        self.var_scan_state.set(
-            '扫描中：%g→%g nm / %g nm / %d 点'
-            % (p['start'], p['stop'], p['step'], p['n']))
+        if p.get('multi'):
+            self.var_scan_state.set(
+                '分段扫描中：%d 段 / %d 点（%g→%g nm）'
+                % (len(p['segs']), p['n'], p['start'], p['stop']))
+        else:
+            self.var_scan_state.set(
+                '扫描中：%g→%g nm / %g nm / %d 点'
+                % (p['start'], p['stop'], p['step'], p['n']))
         self._exp_scan = 'run'
         self._exp_flash_scan = ''
         self._render_export_region()
@@ -3549,6 +3811,8 @@ class App:
         """
         st = self._curve_state(src)
         st.pts = []
+        st.seg_ids = []
+        st.cur_seg = None
         st.range = (float(x0), float(x1))
         st.rendered = -1
         st.highlight = None              # 新任务：亮峰表的选中高亮作废
@@ -3560,16 +3824,26 @@ class App:
         self._curve_hover_off(src)
         self._curve_redraw(src)
 
-    def _curve_add(self, x, cps, src='scan'):
-        """追一个点（同 x 覆盖，x 递减忽略 —— 别把折线画乱）。"""
+    def _curve_add(self, x, cps, src='scan', seg=None):
+        """追一个点（同 x 覆盖，x 递减忽略 —— 别把折线画乱）。
+
+        ★ 2026-11-07：`seg` = 分段扫描的段号（1 起；单段/时间扫描为 None）。
+          段号变化处会在重画时断开折线 —— 段间空隙没测过，不能连一条假直线。
+        """
         x = float(x)
-        pts = self._curve_state(src).pts
+        st = self._curve_state(src)
+        pts = st.pts
         if pts and abs(pts[-1][0] - x) < 1e-9:
             pts[-1] = (x, float(cps))
+            if len(st.seg_ids) >= len(pts):
+                st.seg_ids[-1] = seg
         elif pts and x < pts[-1][0]:
             pass
         else:
             pts.append((x, float(cps)))
+            st.seg_ids.append(seg)
+        if seg is not None:
+            st.cur_seg = seg
         # ★ 2026-10-24（P2）：最多 4 Hz 重画。被限掉的那一帧用 after 补上，
         #   保证最后一个点最终一定画出来（不是"最后一个点永远不显示"）。
         now = time.time()
@@ -3610,16 +3884,24 @@ class App:
         _view = getattr(st, 'view', None)
         nm0, nm1 = _view if _view else S['rng']
         _pts = S['pts']
+        # ★ 2026-11-07：段号与点一一对应；框选放大时一起过滤，断线位置才不跑偏。
+        _ids = list(getattr(st, 'seg_ids', []) or [])
+        if len(_ids) != len(_pts):
+            _ids = [None] * len(_pts)
         if _view and len(_pts) >= 2:
             # rc51：只把视野内的点交给几何 —— 纵轴（asinh/贴底/收顶）随之
             # 按可见数据重算，放大后弱线细节才真正铺满画布。
-            _in_view = [p for p in _pts if nm0 - 1e-9 <= p[0] <= nm1 + 1e-9]
+            _in_view = [(p, _ids[i]) for i, p in enumerate(_pts)
+                        if nm0 - 1e-9 <= p[0] <= nm1 + 1e-9]
             if len(_in_view) >= 2:
-                _pts = _in_view
+                _pts = [p for p, _g in _in_view]
+                _ids = [_g for _p, _g in _in_view]
             else:
                 nm0, nm1 = S['rng']
         elif _view:
             nm0, nm1 = S['rng']
+        # 段号变化处 = 折线断开处（段间空隙是未测量区间）
+        _breaks = [i for i in range(1, len(_pts)) if _ids[i] != _ids[i - 1]]
         _vals = [v for _n, v in _pts]
         vmax = max(_vals, default=0.0)
         vmin = min(_vals, default=0.0)      # ★ 2026-10-13：允许负值（扣本底可能为负）
@@ -3627,7 +3909,7 @@ class App:
                                 vals=_vals)
         # ★ 2026-10-13：相邻点像素间距决定 marker 画法 —— 太密就只高亮当前点。
         _gap = (g['x1'] - g['x0']) / max(len(_pts) - 1, 1)
-        g.update(pts=_pts, cv=cv, xfmt=S['xfmt'], src=src,
+        g.update(pts=_pts, breaks=_breaks, cv=cv, xfmt=S['xfmt'], src=src,
                  dense=_gap < sp_curve.CURVE_MARKER_MIN_GAP)
         return g
 
@@ -3685,9 +3967,11 @@ class App:
         # 折线 + 数据点
         if pts:
             # ★ 2026-10-24（P2）：绘制抽稀（保峰），屏幕与 SVG 共用同一份。
-            flat = sp_curve.flat_polyline(sp_curve.decimate_minmax(pts), L)
-            if len(flat) >= 4:
-                cv.create_line(*flat, fill=C_DATA, width=2, smooth=False)
+            # ★ 2026-11-07：按段切开 —— 分段扫描的段间空隙不画连线。
+            for _part in sp_curve.split_at(pts, L.get('breaks') or []):
+                flat = sp_curve.flat_polyline(sp_curve.decimate_minmax(_part), L)
+                if len(flat) >= 4:
+                    cv.create_line(*flat, fill=C_DATA, width=2, smooth=False)
             # ★ 2026-10-13（fun："步长小的时候曲线上的点太密集"）：
             #   间距不足 CURVE_MARKER_MIN_GAP 时不逐点画圆（会糊成一片），
             #   只高亮"当前测量点"（最新一点，深色实心圆，随扫描移动）；
@@ -4168,10 +4452,12 @@ class App:
                     ('cps·asinh' if L.get('ylog') else 'cps')))
         pts = L['pts']
         if pts:
-            o.append('<polyline fill="none" stroke="%s" stroke-width="1.8" '
-                     'points="%s"/>' % (C_DATA,
-                                        sp_curve.polyline_points_svg(
-                                            sp_curve.decimate_minmax(pts), L)))
+            # ★ 2026-11-07：按段切开画多条 polyline（段间空隙不连线）。
+            for _part in sp_curve.split_at(pts, L.get('breaks') or []):
+                o.append('<polyline fill="none" stroke="%s" stroke-width="1.8" '
+                         'points="%s"/>' % (C_DATA,
+                                            sp_curve.polyline_points_svg(
+                                                sp_curve.decimate_minmax(_part), L)))
             pnm, pv = sp_curve.peak_point(pts)
             x, y = L['sx'](pnm), L['sy'](pv)
             o.append('<circle cx="%.2f" cy="%.2f" r="4" fill="none" stroke="%s" '
@@ -4204,15 +4490,23 @@ class App:
 
     # ================= 数据导出 =================
     # ---------- 完成凭证 fallback（★ 2026-10-22 P2，方案 6.4）----------
-    def _load_scan_points(self, path):
+    def _load_scan_points(self, path, with_segs=False):
         """从主 CSV 读 (wavelength, cps) 点序列 —— GUI 重启后重建曲线用。
 
         主 CSV = # 开头条件头 + 一行表头 + 数据（wavelength,cps,cps_bg_sub,…）。
         只取前两列，与凭证字段无关（凭证可能没写全）。
+        ★ 2026-11-07：with_segs=True 时同时返回每点所属段号（按 `# [段 i/N]`
+          段头推断）—— 重启后重建的多段曲线仍能在段间空隙断开。
         """
-        pts = []
+        pts, ids = [], []
+        _seg = 1
         with open(path, 'r', encoding='utf-8-sig') as f:
             for line in f:
+                if line.startswith('# [段 '):
+                    _m = re.match(r'# \[段 (\d+)/', line)
+                    if _m:
+                        _seg = int(_m.group(1))
+                    continue
                 if line.startswith('#') or line.startswith('wavelength'):
                     continue
                 parts = line.split(',')
@@ -4220,9 +4514,10 @@ class App:
                     continue
                 try:
                     pts.append((float(parts[0]), float(parts[1])))
+                    ids.append(_seg)
                 except ValueError:
                     continue
-        return pts
+        return (pts, ids) if with_segs else pts
 
     def _load_latest_done(self):
         """扫数据目录找最新的 `*_done.json`（overnight 场景：GUI 关着扫完）。
@@ -4276,7 +4571,7 @@ class App:
             fpath, meta = self._load_latest_done()
             if not fpath:
                 return False
-            pts = self._load_scan_points(fpath)
+            pts, _ids = self._load_scan_points(fpath, with_segs=True)
             if not pts:
                 return False
             st.file = fpath
@@ -4284,6 +4579,7 @@ class App:
             #   CSV 条件头补）。与 _ev_scan_done 走同一个 _meta_from_done。
             st.meta = self._meta_from_done(dict(meta), fpath)
             st.pts = pts
+            st.seg_ids = _ids
             st.range = (pts[0][0], pts[-1][0])
             self._log(u'已从完成凭证恢复最近一次扫描：%s（%d 点）'
                       % (os.path.basename(fpath), len(pts)), 'info')
@@ -4706,7 +5002,7 @@ class App:
         if sp_paths is not None:
             p = sp_paths.parse_name(path)
             if p:
-                for k in ('step', 'nrec', 'bwth', 'start', 'stop'):
+                for k in ('step', 'nrec', 'bwth', 'start', 'stop', 'segs'):
                     if m.get(k) in (None, '') and p.get(k) is not None:
                         m[k] = p[k]
         head = self._csv_head_fields(path)
@@ -4942,6 +5238,10 @@ class App:
         if nm0 is None or nm1 is None:
             nm0, nm1 = self.scan_state.range
         step = m.get('step') or 0
+        try:
+            _multi_n = int(m.get('segs') or 0)
+        except (TypeError, ValueError):
+            _multi_n = 0
         bwth = m.get('bwth')
         bg_mode = (m.get('bg_mode') or '').strip()
         bg = m.get('bg') or 0
@@ -4976,13 +5276,20 @@ class App:
             _nrec_line = str(_nr_req_i)
         else:
             _nrec_line = u'（未记录）'
+        if _multi_n > 1:
+            # ★ 2026-11-07：分段扫描的步长/nrec 逐段不同 —— 不写一个误导人的单值；
+            #   权威值是 CSV 里的段头与 `nrec_req_by_seg`。
+            _step_line = u'分段 %d 段（逐段步长/nrec 见 CSV 段头）' % _multi_n
+            _nrec_line += u'（全局默认；逐段见 CSV）'
+        else:
+            _step_line = u'%g nm' % step if step else u'（未记录）'
         lines = [
             '波长扫描摘要',
             '生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'),
             '',
             '— 扫描参数 —',
             '波长范围：%g → %g nm' % (nm0, nm1),
-            '步长    ：%s' % (u'%g nm' % step if step else u'（未记录）'),
+            '步长    ：%s' % _step_line,
             '点数    ：%s' % m.get('points', '?'),
             'nrec    ：%s' % _nrec_line,
             'BWTH    ：%s' % (bwth if bwth else '（未记录）'),
@@ -4998,14 +5305,18 @@ class App:
             '成功点数：%s' % m.get('points', '?'),
             '失败/跳过：%s / %s' % (m.get('fail', '?'), m.get('skip', '?')),
             '用时    ：%s' % _fmt_dur(m.get('elapsed_s', 0) or 0),
-            '峰位    ：%s' % (u'%.2f ± %.2f nm（半步长）'
-                              % (m.get('peak_nm') or 0, step / 2.0)
-                              if step else u'%.2f nm' % (m.get('peak_nm') or 0)),
+            '峰位    ：%s' % ((u'%.2f nm（分段扫描，步长逐段不同）'
+                               % (m.get('peak_nm') or 0)) if _multi_n > 1 else
+                              (u'%.2f ± %.2f nm（半步长）'
+                               % (m.get('peak_nm') or 0, step / 2.0)
+                               if step else u'%.2f nm' % (m.get('peak_nm') or 0))),
             '峰值    ：%.0f cps%s' % (m.get('peak_cps') or 0, _pk),
             '',
             '— 口径说明 —',
             u'· cps = 全部 1024 个 bin 之和 ÷ 活时间；活时间 = 1024 × T_BIN。',
         ]
+        if _multi_n > 1:
+            lines.append(u'· 分段扫描：段间空隙未测量，曲线/分析不得跨段连线。')
         # ★ 2026-10-23：原文案写死「BWTH=14 时窗口 0.33554 s」—— 那只是默认档，
         #   而 BWTH 有 0~19 档且会在扫描里被自动选档改掉（本次是 14 纯属巧合）。
         #   改成按本次真实的 bwth 从 BWTH_WINDOW 查（与界面读数同一张表）。
@@ -7727,7 +8038,8 @@ class App:
                 nm, cps = float(mt.group(1)), float(mt.group(2))
                 raw = cps
         if nm is not None and cps is not None:
-            self._curve_add(nm, cps)
+            # ★ 2026-11-07：带上段号 —— 曲线在段间空隙断开（未测量区间不连线）。
+            self._curve_add(nm, cps, seg=ev.get('seg'))
             # ★ 顶部 cps 也要随扫描实时跳（R4 当时只画了曲线、忘了更新顶部，
             #   结果扫描全程顶部 cps 停在 0，只有曲线在动 —— 2026-09-27 现场发现）。
             show = raw if raw is not None else cps

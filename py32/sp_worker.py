@@ -265,6 +265,20 @@ MAX_NREC = 100
 # ★ 2026-10-24（P0）：单次扫描/标定的点数上限（32 位进程内存 + 耗时的双重保护）。
 #   0.01 nm 步长扫 200 nm 才 2 万点，10 万点足够任何正常用法。
 MAX_SCAN_POINTS = 100000
+# ★ 2026-11-07：分段扫描的段数上限。段表是给人编辑的，16 段已远超
+#   "精扫几个峰"的实际需要；再多说明该拆成多次采集（参数/条件要分开记）。
+MAX_SCAN_SEGS = 16
+
+
+def _segs_key(segs):
+    """分段定义的规范化字符串 —— **落盘表头与续扫校验共用这一份**。
+
+    格式：`起始:终止:步长:nrec`，段间 `;`。只用于"是不是同一套段定义"的
+    精确比较；人读的分段说明另有中文段头（见 do_scan 主循环）。
+    """
+    return ';'.join('%.6f:%.6f:%.6f:%d'
+                    % (s['start'], s['stop'], s['step'], s['nrec'])
+                    for s in segs)
 # 暗本底定点采集的点数上限（每点约 1.4 s，10000 点 ≈ 4 小时）。
 MAX_DARKBASE_POINTS = 10000
 # 现场重采暗本底的点数（bg_sub=1 时用；实测 3 点噪声偏大，5 点更稳）
@@ -519,6 +533,11 @@ def long_task(fn):
         self._task_trig_hz = 0.0
         self._rate_err_pts = 0
         self._rate_err_warned = False
+        # ★ 2026-11-07（审计）：暂停是**本任务的状态**。原来「暂停中点中止/终止」
+        #   时 wait_if_paused 直接返回、没有清 pause_req ⇒ 它还留着 True，
+        #   下一次扫描一进主循环就自动暂停（现场表现为"新扫描不动"）。
+        #   长任务之间没有嵌套，进任务统一清零即可。
+        self.pause_req = False
         try:
             return fn(self, *a, **kw)
         finally:
@@ -6223,6 +6242,14 @@ class Worker:
         # ★ rc67：界面"扫描前预览文件名"时定下的戳（14 位数字）。
         #   传进来就用它，保证**预览的名字 = 真正落盘的名字**；留空 = 后端自己取当前时间。
         'stamp': '',
+        # ★ 2026-11-07（fun）：分段扫描 —— 一次采集精扫多个峰。
+        #   格式 `起始:终止:步长[:nrec];起始:终止:步长[:nrec];…`（段间 ; 分隔）。
+        #   给了它就以它为准：start/stop/step 不再使用（只用于命名/日志的代表值）。
+        #   · 段按起始波长**升序**执行（曲线/续扫都依赖波长单调递增）；
+        #   · 段间不允许重叠；段间空隙是未测量区间，落盘/出图都不得跨段连线；
+        #   · 每段可带独立 nrec（弱峰多累加），不带的用全局 nrec；
+        #   · BWTH 仍全局一次设定（SR430 窗口一次扫描内必须固定）。
+        'segs': '',
     }
 
     def _switch_grating(self, target, seq0, term0, stage=''):
@@ -6387,38 +6414,125 @@ class Worker:
             return
 
         # ---- 波长序列（★ 2026-10-10 上移：光栅分段必须先知道波长序列）----
-        if step != step:                      # NaN（'nan' 能被 float() 接受）
-            emit({'t': 'issue', 'msg': '扫描步长不是有效数字'})
-            return
-        if step <= 0:
-            emit({'t': 'issue', 'msg': '步长必须 > 0'})
-            return
-        # ★ 2026-10-24（P0）：起止波长走与界面/后端同一套量程校验 ——
-        #   以前脚本直连可以把 -1e6 / 1e9 nm 直接下发给 SDK。
-        _ok_s, _v_s, _msg_s = sp_optics.wl_validate(start)
-        _ok_e, _v_e, _msg_e = sp_optics.wl_validate(stop)
-        if not (_ok_s and _ok_e):
-            emit({'t': 'issue', 'msg': '扫描被拒绝：起止波长越界（%s / %s）—— '
-                                       '单色仪量程 %g~%g nm'
-                  % (_msg_s, _msg_e, sp_optics.WL_MIN, sp_optics.WL_MAX)})
-            return
-        start, stop = _v_s, _v_e
-        if stop < start:
-            start, stop = stop, start
-        # 生成波长序列（含浮点容差，避免 0.1 步长漏掉终点）
-        n = int(round((stop - start) / step)) + 1
-        if n < 2:
-            emit({'t': 'issue', 'msg': '点数太少（检查起止与步长）'})
-            return
-        # ★ 2026-10-24（P0）：点数上限。step=1e-5 能生成 8000 万点 ——
-        #   32 位进程会直接 MemoryError，或在扫描前就卡死几十秒。
-        if n > MAX_SCAN_POINTS:
-            emit({'t': 'issue', 'msg': '扫描被拒绝：点数 %d 超过上限 %d（步长太小或范围太大）'
-                                       % (n, MAX_SCAN_POINTS)})
-            return
-        wls = [round(start + i * step, 6) for i in range(n)]
-        if c['reverse']:
-            wls = wls[::-1]
+        # ★ 2026-11-07（fun）：**分段扫描**优先 —— 给了 segs 就按段生成序列，
+        #   start/stop/step 不再参与栅格计算（只保留为命名/日志的代表值）。
+        _segs_raw = str(c.get('segs') or '').strip()
+        segs = []                 # [{'start','stop','step','nrec','n'}...]（已升序）
+        wls_list = []             # 每段的波长序列（单段 = [wls]）
+        if _segs_raw:
+            if c['reverse']:
+                emit({'t': 'issue', 'msg': '分段扫描被拒绝：segs 与 reverse=1 不能同时用'
+                                           '（分段固定按波长升序执行；否则曲线/续扫依赖的'
+                                           '波长单调性不成立）'})
+                return
+            for _item in _segs_raw.split(';'):
+                _item = _item.strip()
+                if not _item:
+                    continue
+                _parts = [x.strip() for x in _item.split(':')]
+                if len(_parts) not in (3, 4):
+                    emit({'t': 'issue', 'msg': '分段扫描参数格式错：%r\n'
+                                               '  每段写成 起始:终止:步长[:nrec]，段间用 ; 分隔'
+                                               % _item})
+                    return
+                try:
+                    _s, _e, _st = float(_parts[0]), float(_parts[1]), float(_parts[2])
+                    _nr = int(float(_parts[3])) if len(_parts) == 4 else int(nrec)
+                except (TypeError, ValueError):
+                    emit({'t': 'issue', 'msg': '分段扫描参数不是数字：%r' % _item})
+                    return
+                if not all(math.isfinite(x) for x in (_s, _e, _st)):
+                    emit({'t': 'issue', 'msg': '分段扫描参数必须是有限数字：%r' % _item})
+                    return
+                if _st <= 0:
+                    emit({'t': 'issue', 'msg': '分段扫描步长必须 > 0：%r' % _item})
+                    return
+                if _e < _s:
+                    _s, _e = _e, _s          # 段内起止反填 → 自动交换（与单段一致）
+                _ok_s, _v_s, _msg_s = sp_optics.wl_validate(_s)
+                _ok_e, _v_e, _msg_e = sp_optics.wl_validate(_e)
+                if not (_ok_s and _ok_e):
+                    emit({'t': 'issue', 'msg': '分段扫描被拒绝：起止波长越界（%s / %s）—— '
+                                               '单色仪量程 %g~%g nm'
+                          % (_msg_s, _msg_e, sp_optics.WL_MIN, sp_optics.WL_MAX)})
+                    return
+                _s, _e = _v_s, _v_e
+                _nr = max(1, _nr)
+                if _nr > MAX_NREC:
+                    emit({'t': 'issue', 'msg': '分段扫描被拒绝：nrec=%d 超过上限 %d'
+                                               % (_nr, MAX_NREC)})
+                    return
+                _n = int(round((_e - _s) / _st)) + 1
+                if _n < 2:
+                    emit({'t': 'issue', 'msg': '分段扫描被拒绝：%.4f→%.4f nm 步长 %.4f '
+                                               '只有 %d 个点（至少 2 个）'
+                          % (_s, _e, _st, _n)})
+                    return
+                segs.append({'start': _s, 'stop': _e, 'step': _st,
+                             'nrec': _nr, 'n': _n})
+            if not segs:
+                emit({'t': 'issue', 'msg': '分段扫描被拒绝：segs 里没有任何有效段'})
+                return
+            if len(segs) > MAX_SCAN_SEGS:
+                emit({'t': 'issue', 'msg': '分段扫描被拒绝：%d 段超过上限 %d 段'
+                                           % (len(segs), MAX_SCAN_SEGS)})
+                return
+            # ★ 固定升序（fun 2026-11-07 定）：机械行程/换光栅最少，且曲线的
+            #   x 单调递增 —— GUI 的 _curve_add 依赖这一点。
+            segs.sort(key=lambda _x: (_x['start'], _x['stop']))
+            for _a, _b in zip(segs, segs[1:]):
+                if _b['start'] <= _a['stop'] + 1e-9:
+                    emit({'t': 'issue', 'msg': '分段扫描被拒绝：%.4f→%.4f nm 与 '
+                                               '%.4f→%.4f nm 重叠 —— 同一波长会被测两次，'
+                                               '曲线/续扫无法判定归属'
+                          % (_a['start'], _a['stop'], _b['start'], _b['stop'])})
+                    return
+            _n_all = sum(_x['n'] for _x in segs)
+            if _n_all > MAX_SCAN_POINTS:
+                emit({'t': 'issue', 'msg': '分段扫描被拒绝：总点数 %d 超过上限 %d'
+                                           % (_n_all, MAX_SCAN_POINTS)})
+                return
+            start = min(_x['start'] for _x in segs)
+            stop = max(_x['stop'] for _x in segs)
+            step = min(_x['step'] for _x in segs)   # 仅作命名/日志的代表步长
+            n = _n_all
+            wls_list = [[round(_x['start'] + i * _x['step'], 6)
+                         for i in range(_x['n'])] for _x in segs]
+            wls = [w for _l in wls_list for w in _l]
+        else:
+            if step != step:                      # NaN（'nan' 能被 float() 接受）
+                emit({'t': 'issue', 'msg': '扫描步长不是有效数字'})
+                return
+            if step <= 0:
+                emit({'t': 'issue', 'msg': '步长必须 > 0'})
+                return
+            # ★ 2026-10-24（P0）：起止波长走与界面/后端同一套量程校验 ——
+            #   以前脚本直连可以把 -1e6 / 1e9 nm 直接下发给 SDK。
+            _ok_s, _v_s, _msg_s = sp_optics.wl_validate(start)
+            _ok_e, _v_e, _msg_e = sp_optics.wl_validate(stop)
+            if not (_ok_s and _ok_e):
+                emit({'t': 'issue', 'msg': '扫描被拒绝：起止波长越界（%s / %s）—— '
+                                           '单色仪量程 %g~%g nm'
+                      % (_msg_s, _msg_e, sp_optics.WL_MIN, sp_optics.WL_MAX)})
+                return
+            start, stop = _v_s, _v_e
+            if stop < start:
+                start, stop = stop, start
+            # 生成波长序列（含浮点容差，避免 0.1 步长漏掉终点）
+            n = int(round((stop - start) / step)) + 1
+            if n < 2:
+                emit({'t': 'issue', 'msg': '点数太少（检查起止与步长）'})
+                return
+            # ★ 2026-10-24（P0）：点数上限。step=1e-5 能生成 8000 万点 ——
+            #   32 位进程会直接 MemoryError，或在扫描前就卡死几十秒。
+            if n > MAX_SCAN_POINTS:
+                emit({'t': 'issue', 'msg': '扫描被拒绝：点数 %d 超过上限 %d（步长太小或范围太大）'
+                                           % (n, MAX_SCAN_POINTS)})
+                return
+            wls = [round(start + i * step, 6) for i in range(n)]
+            if c['reverse']:
+                wls = wls[::-1]
+            wls_list = [wls]
 
         # ---- 光栅分段（★ 2026-10-10 fun：扫描过程中**按波长自动换光栅**）----
         # 两种模式：
@@ -6431,19 +6545,38 @@ class Worker:
             emit({'t': 'issue', 'msg': '「按波长自动换光栅」与「指定光栅 %d」同时给了 → '
                                        '忽略“指定光栅”，按分界规则自动决定每段用哪片'
                                        % c['grating']})
-        tasks = []          # 每项 {'w': 波长, 'g': 目标光栅(0=不动), 'ov': 是否分界重叠点}
+        # 每项 {'w': 波长, 'g': 目标光栅(0=不动), 'ov': 是否分界重叠点,
+        #       'seg': 段号（1 起）, 'nrec': 该段的累加条数}
+        tasks = []
         if gr_sw > 0:
-            prev_g, prev_w = 0, None
-            for w in wls:
-                g = 1 if w <= gr_sw else 2
-                if prev_g and g != prev_g and prev_w is not None:
-                    # ★ 分界重叠点：分界前最后一个波长，用**新光栅**再测一次。
-                    #   两段光栅不同 ⇒ 效率口径不同（600~700 nm 上 G2 约为 G1 的 2 倍），
-                    #   这一个点给出"同波长、两片各测一次"的实测比值，后处理才能把两段
-                    #   拼平；否则曲线在分界处必然出现、且事后无法消除的"台阶"。
-                    tasks.append({'w': prev_w, 'g': g, 'ov': True})
-                tasks.append({'w': w, 'g': g, 'ov': False})
-                prev_g, prev_w = g, w
+            prev_g, prev_w, prev_seg = 0, None, 0
+            _gap_cross = False
+            for _si, _seg_wls in enumerate(wls_list):
+                _s_nrec = segs[_si]['nrec'] if segs else nrec
+                for w in _seg_wls:
+                    g = 1 if w <= gr_sw else 2
+                    if prev_g and g != prev_g and prev_w is not None:
+                        if segs and _si != prev_seg:
+                            # ★ 分段扫描：分界落在段间空隙 → 没有"同波长的另一片"
+                            #   参照点。硬插重叠点会覆盖曲线上的同波长点，所以不插，
+                            #   但把"缺归一化基准"这件事明确说出来。
+                            if not _gap_cross:
+                                _gap_cross = True
+                                emit({'t': 'issue',
+                                      'msg': '光栅分界 %.1f nm 落在段间空隙'
+                                             '（%.4f→%.4f nm 之间未测量）→ 未插入重叠点；'
+                                             '两段光栅不同，跨分界拼接缺少归一化基准'
+                                             % (gr_sw, prev_w, w)})
+                        else:
+                            # ★ 分界重叠点：分界前最后一个波长，用**新光栅**再测一次。
+                            #   两段光栅不同 ⇒ 效率口径不同（600~700 nm 上 G2 约为 G1 的 2 倍），
+                            #   这一个点给出"同波长、两片各测一次"的实测比值，后处理才能把两段
+                            #   拼平；否则曲线在分界处必然出现、且事后无法消除的"台阶"。
+                            tasks.append({'w': prev_w, 'g': g, 'ov': True,
+                                          'seg': _si + 1, 'nrec': _s_nrec})
+                    tasks.append({'w': w, 'g': g, 'ov': False,
+                                  'seg': _si + 1, 'nrec': _s_nrec})
+                    prev_g, prev_w, prev_seg = g, w, _si
         else:
             # ★ 2026-10-14：grating 只接受 0(不动)/1/2 —— 以前 3 / 99 / -1 被
             #   **静默当 0**（沿用当前片），人以为按指定片扫了。现在明说不合法。
@@ -6452,11 +6585,18 @@ class Worker:
                                            '0(沿用当前) / 1 / 2，本次按"不动"处理'
                                            % c['grating']})
             _g_pre = int(c['grating']) if c['grating'] in (1, 2) else 0
-            tasks = [{'w': w, 'g': _g_pre, 'ov': False} for w in wls]
+            tasks = [{'w': w, 'g': _g_pre, 'ov': False,
+                      'seg': (_si + 1 if segs else 1),
+                      'nrec': (segs[_si]['nrec'] if segs else nrec)}
+                     for _si, _seg_wls in enumerate(wls_list)
+                     for w in _seg_wls]
         n_tasks = len(tasks)
         # 扫描**中途**的切换次数（不含准备阶段切第一段那一次）—— 用于耗时预估
         _sg = [t['g'] for t in tasks if not t['ov']]
         sw_count = sum(1 for _a, _b in zip(_sg, _sg[1:]) if _a != _b)
+        # ★ 2026-11-07：实际重叠点个数（分段模式下分界落在段间空隙时为 0 ——
+        #   表头/日志不能再写死"1 个"）。
+        _ov_count = sum(1 for t in tasks if t['ov'])
 
         # ---- 光栅准备：先切到**第一段**需要的那片（耗时 56~62 s，必须回读校验）----
         if tasks and tasks[0]['g']:
@@ -6568,7 +6708,10 @@ class Worker:
                     % (want_bwth, self.t_bin, self.rec_window, SCAN_READ_MODE,
                        int(50000 * self.rec_window),
                        100.0 / max(int(50000 * self.rec_window), 1) ** 0.5)})
-        self._report_trigger_limit(want_bwth, nrec, trig_hz, u'波长扫描')
+        # ★ 2026-11-07：分段扫描每段可带独立 nrec —— Tbusy 上限按**最大** nrec 判
+        #   （触发间隔由单点内最多条数决定，取最坏情况才安全）。
+        _nrec_max = max([_x['nrec'] for _x in segs] or [nrec])
+        self._report_trigger_limit(want_bwth, _nrec_max, trig_hz, u'波长扫描')
         # ★ 2026-11-03：本点的期望计数 = 探针光强 × **本次窗口**（探针是在旧档上读的，
         #   所以必须等窗口定下来再乘）。给 _read_point_resilient 判空缓冲用。
         _exp_cnt = (_probe_cps * self.rec_window) if _probe_cps else None
@@ -6669,7 +6812,10 @@ class Worker:
             return
         csv_path = sp_paths.spectrum_target(
             SNAP_DIR, start, stop, step, gr=_gr_seg, bwth=self.bwth, nrec=nrec,
-            trig=self.trig_mode, note=_note, st=_st or None)
+            trig=self.trig_mode, note=_note, st=_st or None,
+            # ★ 2026-11-07：分段扫描在文件名参数段写 `segs<N>`（不写代表步长 ——
+            #   各段步长不同，写任一个都会误导）。
+            segs=(len(segs) if segs else None))
         done = {}
         if c['resume'] and c.get('resume_from'):
             rp = os.path.abspath(os.path.expanduser(str(c['resume_from'])))
@@ -6749,39 +6895,55 @@ class Worker:
                                      ''.join(hdr_txt)):
                     hdr.setdefault(m.group(1), m.group(2))
                 if hdr:
-                    try:
-                        h_step = float(hdr.get('step', 'nan'))
-                    except ValueError:
-                        h_step = float('nan')
-                    if h_step == h_step and abs(h_step - step) > 1e-6:
-                        emit({'t': 'issue',
-                              'msg': '续扫被拒绝：步长不一致（文件 %.4f nm / 本次 %.4f nm）'
-                                     '——波长栅格不同，接起来会错位' % (h_step, step)})
-                        return
-                    # ★ 2026-10-24（P0）：起止波长也要一致 —— 否则会往另一个波段的
-                    #   文件里追加本段数据（文件头说 A 段、内容混进 B 段，下游无法分辨）。
-                    try:
-                        h_start = float(hdr.get('start', 'nan'))
-                        h_stop = float(hdr.get('stop', 'nan'))
-                    except ValueError:
-                        h_start = h_stop = float('nan')
-                    _tol = max(abs(step), 1e-6)
-                    if ((h_start == h_start and abs(h_start - start) > _tol)
-                            or (h_stop == h_stop and abs(h_stop - stop) > _tol)):
-                        emit({'t': 'issue',
-                              'msg': '续扫被拒绝：起止波长不一致\n'
-                                     '  文件：%.4f ~ %.4f nm（step %.4f）\n'
-                                     '  本次：%.4f ~ %.4f nm（step %.4f）\n'
-                                     '  请改用同一参数范围续扫，或新建。'
-                                     % (h_start, h_stop, h_step, start, stop, step)})
-                        return
-                    try:
-                        h_nrec = int(float(hdr.get('nrec', '0')))
-                    except ValueError:
-                        h_nrec = 0
+                    # ★ 2026-11-07：分段定义必须精确一致 —— 段划分不同（起止/步长/
+                    #   逐段 nrec 任一不同）⇒ 栅格与波长归属都不同，接起来必然错位。
+                    _file_segs = hdr.get('segs') or ''
+                    _cur_segs = _segs_key(segs) if segs else ''
+                    if segs or _file_segs:
+                        if _file_segs != _cur_segs:
+                            emit({'t': 'issue',
+                                  'msg': '续扫被拒绝：分段定义不一致\n'
+                                         '  文件：%s\n  本次：%s\n'
+                                         '  段划分不同（起止/步长/nrec 任一不同）'
+                                         '⇒ 接起来会错位。'
+                                         % (_file_segs or '（非分段）',
+                                            _cur_segs or '（非分段）')})
+                            return
+                    else:
+                        try:
+                            h_step = float(hdr.get('step', 'nan'))
+                        except ValueError:
+                            h_step = float('nan')
+                        if h_step == h_step and abs(h_step - step) > 1e-6:
+                            emit({'t': 'issue',
+                                  'msg': '续扫被拒绝：步长不一致（文件 %.4f nm / 本次 %.4f nm）'
+                                         '——波长栅格不同，接起来会错位' % (h_step, step)})
+                            return
+                        # ★ 2026-10-24（P0）：起止波长也要一致 —— 否则会往另一个波段的
+                        #   文件里追加本段数据（文件头说 A 段、内容混进 B 段，下游无法分辨）。
+                        try:
+                            h_start = float(hdr.get('start', 'nan'))
+                            h_stop = float(hdr.get('stop', 'nan'))
+                        except ValueError:
+                            h_start = h_stop = float('nan')
+                        _tol = max(abs(step), 1e-6)
+                        if ((h_start == h_start and abs(h_start - start) > _tol)
+                                or (h_stop == h_stop and abs(h_stop - stop) > _tol)):
+                            emit({'t': 'issue',
+                                  'msg': '续扫被拒绝：起止波长不一致\n'
+                                         '  文件：%.4f ~ %.4f nm（step %.4f）\n'
+                                         '  本次：%.4f ~ %.4f nm（step %.4f）\n'
+                                         '  请改用同一参数范围续扫，或新建。'
+                                         % (h_start, h_stop, h_step, start, stop, step)})
+                            return
                     diffs = []
-                    if h_nrec and h_nrec != nrec:
-                        diffs.append('累加次数 %d → %d' % (h_nrec, nrec))
+                    if not segs:
+                        try:
+                            h_nrec = int(float(hdr.get('nrec', '0')))
+                        except ValueError:
+                            h_nrec = 0
+                        if h_nrec and h_nrec != nrec:
+                            diffs.append('累加次数 %d → %d' % (h_nrec, nrec))
                     for key, label in (('grating', '光栅'), ('slit', '入口缝'),
                                        ('出口缝刻度', '出口缝刻度'),
                                        ('HV', '高压'), ('BWTH', 'BWTH')):
@@ -6838,19 +7000,48 @@ class Worker:
         # 预估耗时：用现场实测的固定成本（见文件头 SCAN_*_S 注释）
         # ★ 2026-09-26：改用提速后的固定等待 + 二进制读数成本
         # ★ 2026-10-20：settle 按步长估（c['settle']>0 时用它强制值）
-        _settle_est = (c['settle'] if float(c.get('settle') or 0) > 0
-                       else settle_for(abs(float(step))))
-        per_pt = (SCAN_MOVE_S + _settle_est + SCAN_FIX_FAST_S
-                  + nrec * (self.rec_window + 0.05) + SCAN_BINB_S)
+        # ★ 2026-11-07：分段扫描按**每段自己的**步长/nrec 估；段间还多一次
+        #   大跳步的 settle（按上一段末 → 本段首的位移算）。
+        if segs:
+            est_s = 0.0
+            _prev_end = None
+            for _x in segs:
+                _settle_est = (c['settle'] if float(c.get('settle') or 0) > 0
+                               else settle_for(abs(float(_x['step']))))
+                if _prev_end is not None:
+                    est_s += SCAN_MOVE_S + settle_for(abs(_x['start'] - _prev_end))
+                est_s += _x['n'] * (SCAN_MOVE_S + _settle_est + SCAN_FIX_FAST_S
+                                    + _x['nrec'] * (self.rec_window + 0.05) + SCAN_BINB_S)
+                _prev_end = _x['stop']
+            per_pt = est_s / max(n, 1)
+            est_s += (n_tasks - n) * per_pt        # 分界重叠点（若有）
+        else:
+            _settle_est = (c['settle'] if float(c.get('settle') or 0) > 0
+                           else settle_for(abs(float(step))))
+            per_pt = (SCAN_MOVE_S + _settle_est + SCAN_FIX_FAST_S
+                      + nrec * (self.rec_window + 0.05) + SCAN_BINB_S)
+            est_s = n_tasks * per_pt
         # ★ 2026-10-10：点数用 tasks 长度（按波长自动换光栅时可能比 n 多 1 个分界重叠点），
         #   并把"扫描中途切光栅"的时间也估进去（每次 56~62 s，按 GRATING_SWITCH_S 计）。
         _sw_s = sw_count * GRATING_SWITCH_S
-        est_s = n_tasks * per_pt + _sw_s
+        est_s += _sw_s
         emit({'t': 'log', 'msg': '═' * 58})
-        _ov_note = ('（含分界重叠点，共 %d 点）' % n_tasks) if n_tasks != n else ''
-        emit({'t': 'log', 'msg': '波长扫描开始：%.2f → %.2f nm，步长 %.3f nm，%d 点%s，'
-                                 '每点 %d 条' % (wls[0], wls[-1], step, n, _ov_note, nrec)})
-        emit({'t': 'log', 'msg': '预计耗时约 %s（每点约 %.1f 秒；切换光栅 %d 次各加约 %.0f 秒）'
+        if segs:
+            emit({'t': 'log', 'msg': '分段扫描开始：共 %d 段，合计 %d 点%s'
+                                     % (len(segs), n,
+                                        ('（含分界重叠点，共 %d 点）' % n_tasks)
+                                        if n_tasks != n else '')})
+            for _i, _x in enumerate(segs, 1):
+                emit({'t': 'log', 'msg': '  段 %d/%d：%.4f → %.4f nm，步长 %.4f nm，'
+                                         '每点 %d 条，%d 点'
+                                         % (_i, len(segs), _x['start'], _x['stop'],
+                                            _x['step'], _x['nrec'], _x['n'])})
+            emit({'t': 'log', 'msg': '段间空隙为未测量区间 —— 曲线/分析不得跨段连线'})
+        else:
+            _ov_note = ('（含分界重叠点，共 %d 点）' % n_tasks) if n_tasks != n else ''
+            emit({'t': 'log', 'msg': '波长扫描开始：%.2f → %.2f nm，步长 %.3f nm，%d 点%s，'
+                                     '每点 %d 条' % (wls[0], wls[-1], step, n, _ov_note, nrec)})
+        emit({'t': 'log', 'msg': '预计耗时约 %s（平均每点约 %.1f 秒；切换光栅 %d 次各加约 %.0f 秒）'
                                  % (('%.0f 秒' % est_s) if est_s < 90
                                     else ('%.0f 分钟（%.1f 小时）' % (est_s / 60.0, est_s / 3600.0)),
                                     per_pt, sw_count, GRATING_SWITCH_S)})
@@ -6861,8 +7052,11 @@ class Worker:
                                         if sw_count else
                                         '；本波段不跨分界，仅准备阶段选一次片')})
             emit({'t': 'log', 'msg': '⚠ 两段光栅不同 ⇒ 效率口径不同，曲线在分界处会有台阶；'
-                                     '分界处已插入重叠点（同波长两片各测一次）供归一化拼接，'
-                                     '但「跨分界的数据不可直接当一条连续谱用」'})
+                                     '%s，'
+                                     '但「跨分界的数据不可直接当一条连续谱用」'
+                                     % ('分界处已插入重叠点（同波长两片各测一次）供归一化拼接'
+                                        if _ov_count else
+                                        '分界落在段间空隙，未插重叠点 → 缺少归一化基准')})
         if self.trig_mode == 'B':
             emit({'t': 'log', 'msg': '触发模式：内部 AUX1（模式 B）— 不需要 HiPIMS 触发线'})
         else:
@@ -6921,15 +7115,24 @@ class Worker:
                     f.write('# T_BIN=%.6gs window=%.6gs nbins=%d bg_mode=%s bg_at_start=%.1f bg_src=%s grating_req=%s\n'
                             % (self.t_bin, self.rec_window, NBINS, bg_mode, bg0,
                                bg_src, _gr_req))
+                    if segs:
+                        # ★ 2026-11-07：分段定义必须随文件走 —— 续扫要按它
+                        #   精确比对（段划分不同 ⇒ 两份数据接不起来）。
+                        f.write('# segs=%s\n' % _segs_key(segs))
+                        f.write('# 分段扫描：共 %d 段，按起始波长升序执行；'
+                                '段间空隙为未测量区间（曲线/分析不得跨段连线）；'
+                                '各段 nrec 见正文段头\n' % len(segs))
                     if gr_sw > 0:
                         # gr_switch= 这个 key 是**给续扫校验用的**（见下方续扫段）：
                         # 分界不同 ⇒ 段划分不同，两份数据接不起来。
                         f.write('# gr_switch=%.4f  （光栅策略=按波长自动换：λ≤分界→光栅1/闪耀300nm，'
-                                'λ>分界→光栅2/闪耀850nm；扫描中途切换 %d 次；分界重叠点 1 个）\n'
-                                % (gr_sw, sw_count))
+                                'λ>分界→光栅2/闪耀850nm；扫描中途切换 %d 次；分界重叠点 %d 个）\n'
+                                % (gr_sw, sw_count, _ov_count))
                         f.write('# ⚠ 本文件含「两种光栅」的数据（效率口径不同）⇒ 以 # [光栅 N] '
                                 '注释行分段；跨分界「不可直接当一条连续谱」（分界处有台阶），'
-                                '重叠点供两段归一化拼接\n')
+                                '%s\n'
+                                % ('重叠点供两段归一化拼接' if _ov_count
+                                   else '分界落在段间空隙，未插重叠点 → 缺少归一化基准'))
                     f.write('# BWTH=%d read_mode=%s（2026-09-26 提速：二进制读数 + 按光强选窗口；'
                             '2026-10-07 自动选档封顶 BWTH<=%d）\n'
                             % (self.bwth, SCAN_READ_MODE, MAX_AUTO_BWTH))
@@ -6954,6 +7157,8 @@ class Worker:
                 #   不换模式时 tasks 与 wls 一一对应，行为与改前完全一致（回归靠用例 1/37 钉住）。
                 cur_g = tasks[0]['g'] if tasks else 0   # 当前生效光栅（准备阶段已切好）
                 marked_g = None                          # 已写进文件头的"当前段光栅"
+                marked_seg = None                        # 已写进文件头的"当前分段扫描段"
+                n_seg = len(segs) if segs else 1
                 for idx, t in enumerate(tasks):
                     w, want_g, is_ov = t['w'], t['g'], t['ov']
                     if self.terminated(term0):
@@ -6991,6 +7196,20 @@ class Worker:
                                                     stage='（扫描中，请勿操作仪器）'):
                             break
                         cur_g = want_g
+                    # ★ 2026-11-07：分段扫描的段头（'#' 开头 ⇒ 8 列结构不变）。
+                    #   段头在**该段第一个实际采集点**前写一次；续扫跳过的点不算。
+                    if segs and t['seg'] != marked_seg:
+                        _sx = segs[t['seg'] - 1]
+                        f.write('# [段 %d/%d] %.4f → %.4f nm，步长 %.4f nm，'
+                                '每点 %d 条，%d 点（段间空隙未测量）\n'
+                                % (t['seg'], n_seg, _sx['start'], _sx['stop'],
+                                   _sx['step'], _sx['nrec'], _sx['n']))
+                        marked_seg = t['seg']
+                        emit({'t': 'log', 'msg': '── 进入第 %d/%d 段：%.4f → %.4f nm'
+                                                 '（步长 %.4f，每点 %d 条）'
+                                                 % (t['seg'], n_seg, _sx['start'],
+                                                    _sx['stop'], _sx['step'],
+                                                    _sx['nrec'])})
                     # ★ 段 / 重叠点写进 CSV 注释行（'#' 开头 ⇒ 出图与解析脚本一律忽略，
                     #   不改变 8 列结构；但人从上往下读能立刻看出"哪几行属于哪片光栅"）。
                     #   顺序：先写"本段用哪片"的段头，再写（若是）重叠点说明。
@@ -7013,7 +7232,9 @@ class Worker:
                     time.sleep(self._settle_wait(c))
                     t_b = time.time()
 
-                    _res = self._read_point_resilient(w, nrec, term0,
+                    # ★ 2026-11-07：每段可带独立 nrec（弱峰多累加）；单段时就是全局值。
+                    t_nrec = int(t.get('nrec') or nrec)
+                    _res = self._read_point_resilient(w, t_nrec, term0,
                                                       retry=_retry_n, retry_gap=_retry_gap,
                                                       exp_counts=_exp_cnt)
                     t_c = time.time()
@@ -7066,7 +7287,7 @@ class Worker:
                                      % (w, t_b - t_a, tm[0], tm[1], tm[2], t_c - t_a)})
 
                     counts, n_got, _sr, _rt, _st = _res
-                    if nrec > 1 and int(n_got) < int(nrec):
+                    if t_nrec > 1 and int(n_got) < int(t_nrec):
                         partial_pts += 1
                     got_set.add(int(n_got))
                     total = sum(counts)
@@ -7123,6 +7344,9 @@ class Worker:
                     emit({'t': 'tick',
                           'i': idx + 1, 'n': n_tasks, 'nm': w,
                           'cps': cps, 'cps_net': cps - bg_here,
+                          # ★ 2026-11-07：段号（1 起）—— GUI 据此在段间空断开折线
+                          #   （未测量区间不能被一条假直线连起来）；老客户端忽略即可。
+                          'seg': t['seg'], 'nseg': n_seg,
                           'msg': '%d/%d  %.2f nm  %.0f cps'
                                  % (idx + 1, n_tasks, w, cps - bg_here)})
                     if done_seq % 10 == 0 or idx == n_tasks - 1:
@@ -7149,6 +7373,11 @@ class Worker:
                 if got_set:
                     f.write('# nrec_req=%d nrec_got=%s\n'
                             % (nrec, ','.join(str(x) for x in sorted(got_set))))
+                if segs:
+                    # ★ 2026-11-07：全局 nrec 只是"未单独指定的段"的默认值 ——
+                    #   逐段请求值单独留痕，否则读文件的人会以为整份都是 nrec=<全局>。
+                    f.write('# nrec_req_by_seg=%s\n'
+                            % ','.join(str(_x['nrec']) for _x in segs))
                 # ★ 2026-10-28：饱和点单独留痕（9 列不变，读侧不受影响）
                 if sat_pts:
                     f.write('# saturated=%d nm=%s\n'
@@ -7242,6 +7471,8 @@ class Worker:
                 'wl_end': wl_end, 'gr_end': gr_end,
                 'gr_switch': gr_sw, 'gr_switches': sw_count,
                 'points_total': n_tasks, 'hv_manual': self._hv_manual_eff(),
+                # ★ 2026-11-07：分段扫描（segs=0/空 = 单段，字段仍给便于统一读取）
+                'segs': len(segs), 'seg_defs': (_segs_key(segs) if segs else ''),
                 # ★ 2026-10-23（fun）：生效高压 + 增压方式也进凭证 ——
                 #   摘要要写清"这个 HV 是在线读的还是人工登记的"，不能只靠
                 #   hv_manual=0 猜（Remote 下它恒为 0）。
@@ -7276,6 +7507,8 @@ class Worker:
               # ★ 2026-10-10：光栅分段信息随结果一起回传，界面据此提示"这是一份双光栅数据"。
               'gr_switch': gr_sw, 'gr_switches': sw_count,
               'points_total': n_tasks,
+              # ★ 2026-11-07：分段扫描段数 + 规范化段定义（GUI 摘要/续扫核对用）
+              'segs': len(segs), 'seg_defs': (_segs_key(segs) if segs else ''),
               # ★ 2026-10-10：回传本次登记的实际高压（0 = 未登记/Remote 模式）
               'hv_manual': self._hv_manual_eff(),
               # ★ 2026-10-23：生效高压 + 来源 —— 摘要据此写「在线读回 / 人工登记」
@@ -7284,8 +7517,10 @@ class Worker:
               #   「时间轴有没有物理零点」，不能写死模式 B。
               'trig_mode': self.trig_mode,
               'bins_file': bins_path})
-        log_to_file('波长扫描 %.1f→%.1f nm 步长 %.3f：成功 %d 点，峰位 %s，用时 %.1f 分钟'
-                    % (start, stop, step, ok_pts,
+        log_to_file('波长扫描 %.1f→%.1f nm 步长 %.3f%s：成功 %d 点，峰位 %s，用时 %.1f 分钟'
+                    % (start, stop, step,
+                       ('（分段 %d 段）' % len(segs)) if segs else '',
+                       ok_pts,
                        ('%.2f nm @ %.0f cps' % (peak_nm, peak_cps)) if peak_nm else '无',
                        el / 60.0))
 
@@ -9036,12 +9271,23 @@ def _c_scan(w, arg):
 
         scan:start=200,stop=800,step=2,nrec=1,grating=0,gr_switch=0,bg_sub=1,save_bins=0
              [,tag=coarse][,resume_from=<绝对路径>][,trig_hz=0]
+        scan:segs=400:420:0.1:1;540:550:0.05:3,nrec=1,gr_switch=575,bg_sub=scan
+
+    分段扫描（★ 2026-11-07 fun：一次采集精扫多个峰）：
+      · `segs=起始:终止:步长[:nrec];…`，段间用 `;`（也接受逗号，解析时自动并回）。
+      · 给了 segs 就以它为准，start/stop/step 不再参与栅格计算。
+      · 段固定按起始波长**升序**执行；段间**不允许重叠**；段间空隙是未测量区间
+        （落盘段头与出图都不得跨段连线）。
+      · 每段可带独立 nrec（弱峰多累加），不带的用全局 nrec；BWTH 仍全局一次设定。
+      · 与 `reverse=1` 互斥（分段固定升序）。
 
     光栅（两种模式，二选一）：
       · `grating=0`  沿用当前光栅（默认）；`grating=1/2` 扫描前切到该片一次。
       · `gr_switch=<nm>` 扫描中**按波长自动换光栅**：λ≤分界用光栅 1、λ>分界用光栅 2，
         跨分界时自动切一次（+56~62 s）并在分界处插入 1 个重叠点
         （同波长两片各测一次，供两段效率归一化拼接）。给了它就以它为准。
+        ⚠ 分段扫描时分界若落在段间空隙里，不会插重叠点（没有同波长的另一片可参照），
+          日志会明确提示"缺少归一化基准"。
 
     高压：`hv_manual=<V>` 登记**本次实际高压**（仅当增压方式=Local 手动增压时有意义）——
       那种模式下程序读不到面板上的高压，不登记则数据头只能写 AUX2 残留值（不可信），
@@ -9049,7 +9295,7 @@ def _c_scan(w, arg):
 
     纯 `scan` 或 `scan:dry` 走默认 200→800 / 2 nm。
     """
-    w.do_scan(parse_kv(arg))
+    w.do_scan(parse_kv_listy(arg, 'segs'))
 
 
 # ----------------------------- 采集模式 -------------------------------

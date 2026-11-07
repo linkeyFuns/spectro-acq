@@ -4280,6 +4280,65 @@ def main():
         'daemon 事件文件路径越界 → 不采纳（实际 %r）' % app.scan_state.file)
     app.scan_state.file = _before_path58
 
+    # ★ 2026-11-07：分段扫描（段表 / 参数解析 / 升序 / 重叠拒绝 / 忙时禁用 /
+    #   曲线段间断线）。结束时切回单段，避免影响后续断言。
+    _set('600', '610', '0.1', '1', '14')
+    app.var_segmode.set(True)
+    app._scan_mode_changed()
+    chk(app.fr_segs.winfo_manager() == 'pack',
+        '切到分段 → 段表显示（manager=%r）' % app.fr_segs.winfo_manager())
+    chk(app._scan_r1.winfo_manager() == '',
+        '切到分段 → 单段起止行隐藏（manager=%r）'
+        % app._scan_r1.winfo_manager())
+    chk(bool(app.seg_rows) and app.seg_rows[0]['vars'][0].get() == '600'
+        and app.seg_rows[0]['vars'][1].get() == '610',
+        '首段由单段参数预填（%s→%s）'
+        % (app.seg_rows[0]['vars'][0].get(),
+           app.seg_rows[0]['vars'][1].get()))
+    app.seg_rows[0]['vars'][3].set('')
+    app._seg_add_row('540', '550', '0.05', '3')
+    _p, _e = app._scan_params()
+    _rows_dbg = [[v.get() for v in r['vars']] for r in app.seg_rows]
+    chk(_e is None and _p and _p.get('multi')
+        and len(_p['segs']) == 2
+        and _p['segs'][0]['start'] == 540.0
+        and _p['segs'][1]['start'] == 600.0,
+        '分段参数：两段升序解析（err=%s，rows=%s，segs=%s）'
+        % (_e, _rows_dbg,
+           _p and [(x['start'], x['stop'], x['step'], x['nrec'])
+                   for x in _p['segs']]))
+    chk(_p and sum(x['n'] for x in _p['segs']) == _p['n'],
+        '分段点数 = 各段点数之和（%s；rows=%s）'
+        % (_p and _p['n'], _rows_dbg))
+    app.seg_rows[1]['vars'][0].set('609')
+    app.seg_rows[1]['vars'][1].set('615')
+    _p, _e = app._scan_params()
+    chk(_e is not None and u'重叠' in _e,
+        '段重叠被拒（%s）' % _e)
+    app.seg_rows[1]['vars'][0].set('540')
+    app.seg_rows[1]['vars'][1].set('550')
+    app._scan_busy(True)
+    chk(str(app.seg_rows[0]['entries'][0].cget('state')) == 'disabled'
+        and str(app.btn_seg_add.cget('state')) == 'disabled',
+        '扫描中 → 段表输入与添加键置灰')
+    app._scan_busy(False)
+    chk(str(app.seg_rows[0]['entries'][0].cget('state')) == 'normal',
+        '扫描结束 → 段表输入恢复')
+    app._curve_reset(400.0, 550.0)
+    app._curve_add(400.0, 1.0, seg=1)
+    app._curve_add(401.0, 2.0, seg=1)
+    app._curve_add(540.0, 3.0, seg=2)
+    app._curve_add(541.0, 4.0, seg=2)
+    _Lseg = app._curve_layout(src='scan')
+    chk(_Lseg.get('breaks') == [2],
+        '曲线按段断开：breaks=%r（段间空隙不连线）' % _Lseg.get('breaks'))
+    app.var_segmode.set(False)
+    app._scan_mode_changed()
+    _p, _e = app._scan_params()
+    chk(app.fr_segs.winfo_manager() == '' and _p and not _p.get('multi')
+        and _e is None,
+        '切回单段 → 段表隐藏且参数恢复单段（err=%s）' % _e)
+
     ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok and _p8_ok and _p9_ok
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))

@@ -190,14 +190,21 @@ def _join(kind, params, conds, st, note):
 
 
 def spectrum_name(start, stop, step, gr=None, bwth=None, nrec=None,
-                  trig=None, note=None, st=None):
-    """波长扫描：spectrum_200-1000nm_step0.1nm_grAuto_<戳>[_备注]"""
-    params = ['%s-%snm' % (_num(start), _num(stop)), 'step%snm' % _num(step)]
+                  trig=None, note=None, st=None, segs=None):
+    """波长扫描：spectrum_200-1000nm_step0.1nm_grAuto_<戳>[_备注]
+
+    ★ 2026-11-07：分段扫描（segs>1）参数段写 `segs<N>` 而不是 `step` ——
+      各段步长不同，写任一个都会误导；段定义以 CSV 头 `# segs=` 为权威。
+    """
+    if segs and int(segs) > 1:
+        params = ['%s-%snm' % (_num(start), _num(stop)), 'segs%d' % int(segs)]
+    else:
+        params = ['%s-%snm' % (_num(start), _num(stop)), 'step%snm' % _num(step)]
     return _join('spectrum', params, _cond(gr, bwth, nrec, trig), st, note)
 
 
 def spectrum_target(dir_, start, stop, step, gr=None, bwth=None, nrec=None,
-                    trig=None, note=None, st=None):
+                    trig=None, note=None, st=None, segs=None):
     """波长扫描目标路径 —— **后端落盘与界面预览共用同一份命名实现**。
 
     ★ rc67：以前"拼名 + unique_path"只写在 sp_worker.do_scan 里。界面要做
@@ -209,7 +216,7 @@ def spectrum_target(dir_, start, stop, step, gr=None, bwth=None, nrec=None,
     所以预览里看到的就是真正会写的那个名字。
     """
     fname = spectrum_name(start, stop, step, gr=gr, bwth=bwth, nrec=nrec,
-                          trig=trig, note=note, st=st) + '.csv'
+                          trig=trig, note=note, st=st, segs=segs) + '.csv'
     return unique_path(os.path.join(dir_, fname))
 
 
@@ -406,6 +413,9 @@ _SEG_RES = {
     'bwth':  _re.compile(r'^bwth(\d{1,2})$'),
     'nrec':  _re.compile(r'^nrec(\d+)$'),
     'trig':  _re.compile(r'^trig([AB])$'),
+    # ★ 2026-11-07：分段扫描的段数（`segs3`）。分段时参数段不写 step ——
+    #   各段步长不同，段定义见 CSV 头 `# segs=`。
+    'segs':  _re.compile(r'^segs(\d+)$'),
     # ★ rc68：鉴别器阈值扫描的 DCLV 起止（`to` 分隔，兼容负电压）与步长。
     #   字段单独命名（dclv_*），不与波长扫描的 nm 起止/步长混用。
     'dclv':  _re.compile(r'^dclv(-?\d+(?:\.\d+)?)to(-?\d+(?:\.\d+)?)V$'),
@@ -441,7 +451,8 @@ def parse_name(filename):
            'start': None, 'stop': None, 'step': None, 'wl': None,
            'n': None, 'dur': None, 'grating': None, 'bwth': None,
            'nrec': None, 'trig': None, 'state': None,
-           'dclv_start': None, 'dclv_stop': None, 'dclv_step': None}
+           'dclv_start': None, 'dclv_stop': None, 'dclv_step': None,
+           'segs': None}
     for seg in (m.group('params') or '').split('_'):
         if not seg:
             continue
@@ -467,6 +478,8 @@ def parse_name(filename):
                 out['nrec'] = int(sm.group(1))
             elif key == 'trig':
                 out['trig'] = sm.group(1)
+            elif key == 'segs':
+                out['segs'] = int(sm.group(1))
             elif key == 'dclv':
                 out['dclv_start'] = float(sm.group(1))
                 out['dclv_stop'] = float(sm.group(2))
