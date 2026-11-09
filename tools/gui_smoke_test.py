@@ -302,7 +302,7 @@ def main():
         """逐阶段切换，核对显示的页签名与 STAGES 定义一致（顺序也要对）。
 
         同时确认：所有页的 frame 都**已构建**（哪怕当前阶段没显示它）——
-        切阶段用的是 forget/add，页里填的参数必须保留，不能是空壳。
+        切阶段只 pack/forget，页里填的参数必须保留，不能是空壳。
         """
         why = []
         ok = True
@@ -336,7 +336,7 @@ def main():
         (str(app.curve_box).startswith(str(app.tab_scan)),
          '曲线画在「波长扫描」页内（R2b 由左栏移入，别再挪回去）'),
         # ★ 2026-10-23：页签不再一次全显示 —— 按**现场阶段**分，切阶段换一批页签。
-        #   这里逐阶段核对：切到第 i 个阶段时，Notebook 里显示的页签名
+        #   这里逐阶段核对：切到第 i 个阶段时，当前阶段显示的页签名
         #   必须与 STAGES 定义**逐个对齐**（顺序也要对）。
         _stages_res,
         (str(getattr(app, 'tscan_box', '')).startswith(str(app.tab_tscan)),
@@ -354,6 +354,21 @@ def main():
              getattr(app, 'tscan_canvas', None)),
          '监测有独立第三画布（不与扫描 / 时间扫描共用）'),
     ]
+
+    # ★ 2026-11-09 P1：说明页有内容；扫描「更多参数」默认收起且能展开
+    _help_txt = app.txt_help.get('1.0', 'end')
+    checks2.append(('快速开始' in _help_txt and '本机硬件档案' in _help_txt,
+                    '「说明」页含快速开始与本机硬件档案'))
+    _more0 = (app.fr_more.winfo_manager() == '')
+    app.var_more.set(True)
+    app._scan_more_toggled()
+    root.update_idletasks()
+    _more1 = (app.fr_more.winfo_manager() == 'pack')
+    app.var_more.set(False)
+    app._scan_more_toggled()
+    root.update_idletasks()
+    checks2.append((_more0 and _more1 and app.fr_more.winfo_manager() == '',
+                    '「更多参数」默认收起且可展开 / 再收起'))
 
     def _has_labelframe(w):
         for c in w.winfo_children():
@@ -401,7 +416,7 @@ def main():
             app._switch_stage(_gi)
             root.update_idletasks()
             for _tid in app.nb.tabs():
-                app.nb.select(_tid)              # 未选中的页 height=1，必须先选
+                app.nb.select(_tid)              # 未选中的页不显示，必须先选
                 root.update_idletasks()
                 _t = app.nb.tab(_tid, 'text').strip()
                 _w = app.nb.nametowidget(_tid)
@@ -414,10 +429,10 @@ def main():
             print('   ✗ 超高页 %d 个：必须压高度或套 _scroll_region' % len(_tall))
             layout_ok = False
         else:
-            print('   ✅ 每页自然高度都在 Notebook 页区内（超高页已套滚动容器）')
+            print('   ✅ 每页自然高度都在页区内（超高页已套滚动容器）')
         # ★ P1.5：超高页必须真的有可用滚动条，否则"放得下"只是假象
         _scroll_ok = True
-        for _k in ('scan', 'opt', 'health'):
+        for _k in ('scan', 'health'):
             _inner = getattr(app, '_scroll_inners', {}).get(_k)
             if _inner is None:
                 print('   ✗ 「%s」应有滚动容器但没有' % _k)
@@ -1436,7 +1451,7 @@ def main():
         '★ 单色仪与光路页不放测基线按钮：%s' % [t for t in cal_btns if '基线' in t])
 
     # ⑬c ★ 2026-10-24（测试分层 T3）：测试行为入口唯一 —— 系统测试（hgcheck）
-    #   与进光预检都收口到「测试」阶段，采集/光路页只留交叉引用 note。
+    #   与进光预检都收口到「测试」阶段；采集/光路页不再放入口。
     #   ⚠ 收口最容易被做错的地方：按钮搬走但**档位选择**留在原页（那等于入口还有半个）。
     _test_btns = _all_texts(app.tab_health)
     # ★ rc45：顶部重复的「系统测试（3~7 分钟）」按钮已删，唯一执行入口是
@@ -1452,8 +1467,8 @@ def main():
     def _in(w, tab):
         """控件是否真挂在某个页签下（按 widget 树判，不按文字判）。
 
-        ★ 为什么不能按文字判：收口后原页会留一句交叉引用 note，
-          note 里提着同一个名字 —— 按文字判会把"按钮没了"误判成"还有"。
+        ★ 为什么不能按文字判：收口后别处仍可能提到同一个名字，
+          note 一提就会把"按钮没了"误判成"还有"。
         """
         while w is not None:
             if w is tab:
@@ -1464,7 +1479,7 @@ def main():
     chk(_in(app.btn_precheck, app.tab_health),
         '★ 进光预检按钮挂在「测试」页下（widget 树判定）')
     chk(not _in(app.btn_precheck, app.tab_scan),
-        '★ 波长扫描页已无进光预检按钮（收口到测试页；页内只剩交叉引用 note）')
+        '★ 波长扫描页已无进光预检按钮（收口到测试页）')
     chk(not any('光路快检' in t for t in _all_texts(app.tab_opt)),
         '★ 单色仪与光路页已无光路快检按钮（收口到测试页）')
     # 档位选择（4 个 radio：hg4/hg6/hg8/ar4）必须跟着按钮一起搬
@@ -1472,9 +1487,9 @@ def main():
         and [p['key'] for p in app._HG_PRESETS] == ['hg4', 'hg6', 'hg8', 'ar4']
         and app._hg_var.get() == 'hg4',
         '★ 系统测试四档选择已随按钮搬到测试页（默认 hg4）')
-    # 交叉引用还在（按钮没了，人得知道去哪）
-    chk(any('测试' in t and '预检' in t for t in _all_texts(app.tab_scan)),
-        '★ 波长扫描页留有指向测试页的交叉引用：%s'
+    # ★ 2026-11-09 P0：跨页交叉引用已删 —— 阶段导航本身就是入口
+    chk(not any('预检' in t for t in _all_texts(app.tab_scan)),
+        '★ 波长扫描页不再放指向测试页的交叉引用：%s'
         % [t for t in _all_texts(app.tab_scan) if '预检' in t])
 
     # ⑬b ★ 2026-10-23 P5：手动导出入口只在「导出数据」阶段
@@ -1535,8 +1550,8 @@ def main():
         '★ 单色仪页 / SR430 页已不再摆标准配置按钮（实际 %s / %s）'
         % ([t for t in _opt_t if '标准' in t], [t for t in _sr_t if '标准' in t]))
     # ⚠ 收口最容易做错的地方：把 reset_optics 也一起收走 —— 它只改界面输入框，不写仪器
-    chk(any('恢复常用值' in t for t in _opt_t),
-        '★ 单色仪页仍保留「恢复常用值」（只改输入框、不写仪器）：%s'
+    chk(any('填入常用值' in t for t in _opt_t),
+        '★ 单色仪页仍保留「填入常用值（不写仪器）」（只改输入框、不写仪器）：%s'
         % [t for t in _opt_t if '常用' in t])
 
     # ---- 5k 时间扫描链（2026-09-29 新增第 5 页）----

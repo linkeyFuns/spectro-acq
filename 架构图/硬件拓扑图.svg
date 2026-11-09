@@ -13,7 +13,7 @@
 <text x="84" y="92" font-size="14" font-weight="bold" fill="#1565c0">工控机 Lab PC · i5-4210U / 8GB</text>
 <rect x="60" y="100" width="340" height="46" rx="8" ry="8" fill="#ffffff" stroke="#1565c0" stroke-width="2" filter="url(#sh)"/>
 <text x="230" y="119.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">sp_gui.py（64 位）</text>
-<text x="230" y="137.0" font-size="11.5" fill="#62707b" text-anchor="middle">界面 · 6 阶段 11 页</text>
+<text x="230" y="137.0" font-size="11.5" fill="#62707b" text-anchor="middle">界面 · 6 阶段 12 页</text>
 <rect x="60" y="156" width="340" height="46" rx="8" ry="8" fill="#ffffff" stroke="#8e24aa" stroke-width="2" filter="url(#sh)"/>
 <text x="230" y="175.0" font-size="14.5" font-weight="bold" fill="#1b2a41" text-anchor="middle">spectro_daemon.py（32 位）</text>
 <text x="230" y="193.0" font-size="11.5" fill="#62707b" text-anchor="middle">独占 USB · 命令队列 · 看门狗</text>
