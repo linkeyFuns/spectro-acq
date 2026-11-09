@@ -214,9 +214,8 @@ STAGES = (
       ('光路监测', 'tab_mon'))),
     ('export', u'导出数据', u'按数据类型导出曲线图 / 数据 / 摘要',
      (('导出', 'tab_export'),)),
-    ('maintain', u'说明与维护', u'说明 / 服务与配置 / 日志与诊断',
-     (('说明', 'tab_help'), ('服务与配置', 'tab_svc'),
-      ('日志与诊断', 'tab_diag'))),
+    ('maintain', u'说明与维护', u'说明 / 维护',
+     (('说明', 'tab_help'), ('维护', 'tab_maint'))),
 )
 
 # ---- 「说明」页文案（只放解释，不放操作入口）----
@@ -275,8 +274,20 @@ HELP_SECTIONS = (
     (u'维护与迁移', (
         u'换机器 / 重装系统前先导出配置（光学条件 + 两份暗本底基线），否则基线要重测。',
         u'停服务前先关闭仪器连接并确认高压。',
-        u'日志按天分文件，自动保留 180 天；程序启动会自动清一次，日志与诊断页也有手动清理入口。',
+        u'日志按天分文件，自动保留 180 天；程序启动会自动清一次，维护页也有手动清理入口。',
         u'本机硬件档案见下方；换仪器时改配置模块，不要在界面文案里改数值。',
+    )),
+)
+
+# ---- 工程备注：默认隐藏（说明页勾选「显示工程备注」才展开）----
+#   构建/调试期的坑不再出现在操作页，但维护时还要找得到。
+DEV_SECTIONS = (
+    (u'工程备注（默认隐藏）', (
+        u'源码 / 发布包核对：py32\\python.exe tools\\check_dist_drift.py（不是日常操作）。',
+        u'换机器 / 更新版本的完整顺序见 docs/contract/版本更新与回滚流程.md。',
+        u'切光栅实测 56~62 s；等待上限 ≥120 s。',
+        u'日志清理判据是文件名里的日期；程序每次启动会自动清一次。',
+        u'PMT(R928) 在 >900 nm 响应很弱，只剩很小一部分。',
     )),
 )
 # 阶段列固定宽：pack_propagate(False) 钉死，内部标签不能把它撑宽 ——
@@ -1034,6 +1045,14 @@ class App:
             rail, text='', bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
             justify='left', anchor='nw', wraplength=STAGE_RAIL_W - 14)
         self.lbl_stage_detail.pack(fill='x', padx=7, pady=(6, 4))
+        # 常驻说明入口：切到「说明」页并定位到当前页对应章节。
+        self.btn_help = tk.Button(
+            rail, text='打开说明', command=self._open_help_for_current,
+            bg=C_CARD, fg=C_TEXT, activebackground=C_HOVER,
+            activeforeground=C_TEXT, bd=0, relief='flat',
+            highlightthickness=0, font=F_BTN, cursor='hand2',
+            padx=8, pady=4)
+        self.btn_help.pack(anchor='w', padx=7, pady=(10, 0))
 
     # ---------- 页容器：只显示当前阶段的子页 ----------
     def _build_modules(self, parent):
@@ -1063,9 +1082,21 @@ class App:
         self.tab_conn = tk.Frame(self.page_area, bg=C_BG)     # 仪器阶段 · 连接与高压
         self.tab_opt = tk.Frame(self.page_area, bg=C_BG)
         self.tab_sr = tk.Frame(self.page_area, bg=C_BG)
-        self.tab_svc = tk.Frame(self.page_area, bg=C_BG)      # 维护阶段 · 服务与配置
-        self.tab_diag = tk.Frame(self.page_area, bg=C_BG)     # 维护阶段 · 日志与诊断
         self.tab_help = tk.Frame(self.page_area, bg=C_BG)     # 维护阶段 · 说明
+        self.tab_maint = tk.Frame(self.page_area, bg=C_BG)    # 维护阶段 · 维护
+        self._help_section_by_page = {
+            self.tab_conn: u'连接与高压',
+            self.tab_opt: u'本机硬件档案（由配置生成）',
+            self.tab_sr: u'术语',
+            self.tab_mode: u'工作模式与时间轴',
+            self.tab_health: u'测试',
+            self.tab_scan: u'采集参数',
+            self.tab_tscan: u'采集参数',
+            self.tab_mon: u'采集参数',
+            self.tab_export: u'数据与导出',
+            self.tab_help: u'怎么用这一页',
+            self.tab_maint: u'维护与迁移',
+        }
 
         self._build_tab_mode()
         self._build_tab_health()
@@ -1076,8 +1107,7 @@ class App:
         self._build_tab_conn()
         self._build_tab_optics()
         self._build_sr430_panel(self.tab_sr)
-        self._build_tab_svc()
-        self._build_tab_diag()
+        self._build_tab_maint()
         self._build_tab_help()
         # ★ 2026-10-13：所有页建完后再刷新一次扫描估算 —— 放在这里是因为
         #   `_scan_refresh_grating` 要读「单色仪与光路」页的 var_gr（本函数后面才建）。
@@ -5666,17 +5696,18 @@ class App:
         self._reg_busy_btn(self.btn_darkscan, gate=self._need_both)
         self._note(f3, '换高压或换光源后重测。')
 
-    def _build_tab_svc(self):
-        """常驻服务 + 配置备份（原「统一管理」页的框架③，搬进「说明与维护」阶段）。"""
-        box = tk.Frame(self.tab_svc, bg=C_BG)
+    def _build_tab_maint(self):
+        """常驻服务 + 配置备份 + 日志/版本 —— 都是维护动作，不碰仪器。"""
+        box = tk.Frame(self.tab_maint, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
-        f3 = self._section(box, '服务与配置')
-        bar3 = self._row(f3, pady=(6, 0))
-        self._btn(bar3, '停止服务', self.do_stop_daemon, danger=True)
-        self._btn(bar3, '导出配置…', self.do_export_config)
-        self._btn(bar3, '导入配置…', self.do_import_config)
-        self._note(f3, '停服务前先关闭仪器连接并确认高压。', pady=(2, 0))
-        self._note(f3, '换机器 / 重装系统前先导出配置。')
+
+        f_svc = self._section(box, '服务与配置')
+        bar = self._row(f_svc, pady=(6, 0))
+        self._btn(bar, '停止服务', self.do_stop_daemon, danger=True)
+        self._btn(bar, '导出配置…', self.do_export_config)
+        self._btn(bar, '导入配置…', self.do_import_config)
+        self._note(f_svc, '停服务前先关闭仪器连接并确认高压。', pady=(2, 0))
+        self._note(f_svc, '换机器 / 重装系统前先导出配置。')
 
         # ---- 配置文件：把"导出/导入到底搬了什么"列清楚（白名单三个文件）----
         f_cfg = self._section(box, '配置文件（导出 / 导入只认这三个）')
@@ -5693,6 +5724,18 @@ class App:
                      font=sem_font('note'), anchor='w').grid(
                 row=_i, column=1, sticky='w', padx=(14, 0), pady=1)
         self._note(f_cfg, '导入时只覆盖这三个文件。')
+
+        # ---- 日志与诊断：打开目录 / 看版本 / 清旧日志 ----
+        f_log = self._section(box, '日志与诊断')
+        bar2 = self._row(f_log, pady=(6, 0))
+        self._btn(bar2, '打开日志目录',
+                  lambda: self._open_dir(os.path.join(BASE, '日志'), '打开日志目录'))
+        self.lbl_ver = tk.Label(bar2, text='', bg=C_BG, font=F_BODY_B,
+                                justify='left')
+        self.lbl_ver.pack(side='left', padx=(12, 0))
+        self._refresh_ver()
+        self._btn(bar2, '清 180 天前旧日志', self._prune_logs)
+        self._note(f_log, '日志按天分文件，自动保留 180 天。')
 
     # ---------- 阶段②：工作模式（接线方式登记）----------
     def _build_tab_mode(self):
@@ -5936,38 +5979,18 @@ class App:
         #   这里只负责触发一次渲染（以前是四个地方各自 configure，口径会打架）。
         self._render_hv_region()
 
-    # ---------- 阶段⑥：日志与诊断 ----------
-    def _build_tab_diag(self):
-        """打开日志目录、看版本、清旧日志 —— 都是本地操作，不碰仪器。
-
-        为什么要有这一页：这三件事原来"没有入口" —— 想看日志得自己去资源管理器
-        找目录，想确认版本得翻 VERSION 文件。排障时正好是最急着要的几样。
-        """
-        box = tk.Frame(self.tab_diag, bg=C_BG)
-        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
-
-        f1 = self._section(box, '目录')
-        bar = self._row(f1, pady=(6, 0))
-        self._btn(bar, '打开日志目录',
-                  lambda: self._open_dir(os.path.join(BASE, '日志'), '打开日志目录'))
-        self._note(f1, '日志按天分文件，自动保留 180 天。')
-
-        f2 = self._section(box, '版本')
-        r_ver = self._row(f2, pady=(6, 0))
-        self.lbl_ver = tk.Label(r_ver, text='', bg=C_BG, font=F_BODY_B,
-                                justify='left')
-        self.lbl_ver.pack(side='left')
-        self._refresh_ver()
-
-        f3 = self._section(box, '清理')
-        bar3 = self._row(f3, pady=(6, 0))
-        self._btn(bar3, '清 180 天前旧日志', self._prune_logs)
-
     def _build_tab_help(self):
         """说明页：只读、可滚；内容按现场流程分段，硬件档案由配置生成。"""
         box = tk.Frame(self.tab_help, bg=C_BG)
         box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
         f = self._section(box, '使用说明')
+        r_dev = self._row(f, pady=(6, 0))
+        self.var_help_dev = tk.BooleanVar(value=False)
+        tk.Checkbutton(r_dev, text='显示工程备注（构建 / 调试细节）',
+                       variable=self.var_help_dev,
+                       command=self._toggle_help_dev,
+                       bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                       selectcolor=C_CARD, font=F_BTN).pack(side='left')
         body = tk.Frame(f, bg=C_BG)
         body.pack(fill='both', expand=True, padx=SEC_PAD_X, pady=(6, SEC_PAD_Y))
         sb = ttk.Scrollbar(body, orient='vertical')
@@ -5982,17 +6005,49 @@ class App:
                                     spacing1=10, spacing3=4)
         self.txt_help.tag_configure('b', font=F_BODY, foreground=C_TEXT,
                                     spacing3=2, lmargin1=12, lmargin2=12)
-        for _title, _lines in self._help_sections():
-            self.txt_help.insert('end', _title + '\n', 'h')
+        self.txt_help.tag_configure('dev', elide=True)
+        self._help_marks = {}
+        _secs = ([(t, ln, False) for t, ln in self._help_sections()]
+                 + [(t, ln, True) for t, ln in DEV_SECTIONS])
+        for _i, (_title, _lines, _dev) in enumerate(_secs):
+            _mark = 'help_sec_%d' % _i
+            self.txt_help.mark_set(_mark, 'insert')
+            self.txt_help.mark_gravity(_mark, 'left')
+            self._help_marks[_title] = _mark
+            _ht = ('h', 'dev') if _dev else ('h',)
+            _bt = ('b', 'dev') if _dev else ('b',)
+            self.txt_help.insert('end', _title + '\n', *_ht)
             for _ln in _lines:
-                self.txt_help.insert('end', u'· %s\n' % _ln, 'b')
-            self.txt_help.insert('end', '\n', 'b')
+                self.txt_help.insert('end', u'· %s\n' % _ln, *_bt)
+            self.txt_help.insert('end', '\n', *_bt)
         self.txt_help.configure(state='disabled')
+
+    def _toggle_help_dev(self):
+        """显示 / 隐藏工程备注（只切 Text 的 elide，不重建控件）。"""
+        try:
+            self.txt_help.tag_configure(
+                'dev', elide=not self.var_help_dev.get())
+        except Exception:                # noqa: BLE001  控件尚未建好
+            pass
 
     def _help_sections(self):
         """静态文案 + 由 sp_optics 生成的本机硬件档案。"""
         return list(HELP_SECTIONS) + [
             (u'本机硬件档案（由配置生成）', self._help_hardware_lines())]
+
+    def _open_help_for_current(self):
+        """切到「说明」页，并滚到当前页对应的章节。"""
+        _title = self._help_section_by_page.get(
+            self._selected_page, u'怎么用这一页')
+        for _i, _s in enumerate(STAGES):
+            if _s[0] == 'maintain':
+                self._switch_stage(_i)
+                break
+        self._select_page(0)
+        self.root.update_idletasks()
+        _mark = self._help_marks.get(_title)
+        if _mark:
+            self.txt_help.see(_mark)
 
     def _help_hardware_lines(self):
         """硬件档案不写死：换仪器只改 sp_optics，说明页跟着变。"""

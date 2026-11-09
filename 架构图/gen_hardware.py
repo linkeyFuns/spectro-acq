@@ -20,7 +20,7 @@ K.legend(p, [('solid', '信号 / 控制连接'), ('dash', '外部触发')])
 # ---------- ① 控制主机 ----------
 K.band(p, 40, 70, 380, 170, '#e3f2fd', '#1565c0', 1,
        '工控机 Lab PC · i5-4210U / 8GB', title_size=14)
-K.card(p, 60, 100, 340, 46, 'sp_gui.py（64 位）', '界面 · 6 阶段 12 页', '#1565c0')
+K.card(p, 60, 100, 340, 46, 'sp_gui.py（64 位）', '界面 · 6 阶段 11 页', '#1565c0')
 K.card(p, 60, 156, 340, 46, 'spectro_daemon.py（32 位）', '独占 USB · 命令队列 · 看门狗', '#8e24aa')
 K.label(p, 60, 224, 'USB/FTDI → 单色仪 · GPIB → SR430', anchor='start', size=11)
 K.label(p, 60, 240, '两进程仅经 TCP 127.0.0.1:47653 通信', anchor='start', size=11)

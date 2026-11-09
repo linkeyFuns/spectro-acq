@@ -12,7 +12,7 @@ BANDS = [
     dict(key='gui', title='展示层 · 64 位 Python 3.13（界面）',
          fill='#e3f2fd', stroke='#1565c0', y=62, h=96,
          nodes=[('uist', 'sp_uistate', '单向数据流 · 快照 / 渲染', False),
-                ('main', 'sp_gui.py 主界面', '6 阶段 12 页 · 事件分发', True),
+                ('main', 'sp_gui.py 主界面', '6 阶段 11 页 · 事件分发', True),
                 ('style', 'sp_style', '样式常量 · 字号白名单', False),
                 ('cfg', 'sp_config', '配置导入 / 导出', False)]),
     dict(key='proto', title='进程间协议',

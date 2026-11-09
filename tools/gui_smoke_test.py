@@ -370,6 +370,21 @@ def main():
     checks2.append((_more0 and _more1 and app.fr_more.winfo_manager() == '',
                     '「更多参数」默认收起且可展开 / 再收起'))
 
+    # ★ 2026-11-09 P2：阶段列说明入口能定位；工程备注默认隐藏、可显示
+    app._switch_stage(0)
+    app._select_page(0)                  # 连接与高压
+    app._open_help_for_current()
+    _jump_ok = (app._selected_page is app.tab_help)
+    _dev0 = str(app.txt_help.tag_cget('dev', 'elide')).lower() in ('1', 'true')
+    app.var_help_dev.set(True)
+    app._toggle_help_dev()
+    _dev1 = str(app.txt_help.tag_cget('dev', 'elide')).lower() in ('0', 'false')
+    app.var_help_dev.set(False)
+    app._toggle_help_dev()
+    app._switch_stage(_ACQ)
+    checks2.append((_jump_ok and _dev0 and _dev1,
+                    '说明入口能定位；工程备注默认隐藏 / 可显示'))
+
     def _has_labelframe(w):
         for c in w.winfo_children():
             if isinstance(c, tk.LabelFrame):
