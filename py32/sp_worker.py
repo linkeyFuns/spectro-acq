@@ -7549,6 +7549,12 @@ class Worker:
         self.task_name = '波长扫描'          # task_running 由 @long_task 管（见装饰器注释）
         ok_pts = fail_pts = skip_pts = 0
         consec_fail = 0              # 连续读数失败（与时间扫描同口径，见下）
+        # ★ 2026-11-10（P0-C）：光栅接缝比值。
+        #   分界处会"用新光栅把分界前最后一点再测一次"，那两次读数是**同一波长、
+        #   两片光栅各一次** —— 它们的比就是拼接归一化系数。以前只插点不算比值，
+        #   跨分界那个台阶到底是真结构还是效率差，事后说不清。
+        _last_pt = None              # 上一个成功点（w/g/cps/bg/total）
+        seam = None                  # 本次扫描的接缝结果（最多一个分界）
         sat_pts = []                 # 2026-10-28：饱和点（波长, cps, 原因），尾行留痕
         partial_pts = 0              # 2026-11-05：本点实采条数 < nrec 的点数
         got_set = set()              # 实际每点采到的记录条数（rc69：留痕用）
@@ -7828,6 +7834,57 @@ class Worker:
                     f.write('%.4f,%.1f,%.1f,%d,%d,%d,%d,%.1f,%.1f\n'
                             % (w, cps, cps - bg_here, total, pk, pidx, n_got, el, _sig))
                     f.flush()                      # ★ 逐点落盘 → 断了也不丢
+                    # ★ 2026-11-10（P0-C）：接缝比值 —— 只**记录**，不改任何数值。
+                    #   触发条件：本点是分界重叠点（用新光栅重测分界前最后一点），
+                    #   且上一个成功点正是**同波长、另一片光栅**。
+                    #   两个比值都给：
+                    #     ratio_raw = 原始 cps 之比（两片效率 + 暗本底的混合）
+                    #     ratio_net = 扣基线后之比（只反映效率差，拼接时该用这个）
+                    #   相对不确定度按泊松：σ_rel = √(1/N₁ + 1/N₂)。
+                    if is_ov:
+                        _ok_ref = (_last_pt is not None
+                                   and abs(_last_pt['w'] - w) < 1e-9
+                                   and _last_pt['g'] != want_g)
+                        if _ok_ref:
+                            _r_raw = (cps / _last_pt['cps']
+                                      if _last_pt['cps'] > 0 else None)
+                            _den = _last_pt['cps'] - _last_pt['bg']
+                            _r_net = ((cps - bg_here) / _den) if _den > 0 else None
+                            _ru = (math.sqrt(1.0 / total + 1.0 / _last_pt['total'])
+                                   if total > 0 and _last_pt['total'] > 0 else None)
+                            seam = {'wl': w, 'g_old': _last_pt['g'], 'g_new': want_g,
+                                    'ratio_raw': _r_raw, 'ratio_net': _r_net,
+                                    'rel_u': _ru,
+                                    'n_old': _last_pt['total'], 'n_new': total,
+                                    'cps_old': _last_pt['cps'], 'cps_new': cps}
+                            f.write('# [光栅接缝] %.4f nm：光栅%d→%d 同波长各测一次，'
+                                    '比值(新/旧) 原始=%s 扣基线=%s；'
+                                    '相对不确定度 %s（泊松，N=%d/%d）\n'
+                                    % (w, _last_pt['g'], want_g,
+                                       ('%.4f' % _r_raw) if _r_raw is not None else '?',
+                                       ('%.4f' % _r_net) if _r_net is not None else '?',
+                                       ('%.3f' % _ru) if _ru is not None else '?',
+                                       _last_pt['total'], total))
+                            f.flush()
+                            emit({'t': 'log',
+                                  'msg': ('   光栅接缝 %.4f nm：比值(新/旧) 原始=%s '
+                                          '扣基线=%s（±%s）→ 后处理按它把两段拼平'
+                                          % (w,
+                                             ('%.4f' % _r_raw) if _r_raw is not None else '?',
+                                             ('%.4f' % _r_net) if _r_net is not None else '?',
+                                             ('%.3f' % _ru) if _ru is not None else '?'))})
+                        else:
+                            seam = {'wl': w, 'missing': True,
+                                    'g_old': (_last_pt or {}).get('g'),
+                                    'g_new': want_g}
+                            f.write('# [光栅接缝] %.4f nm：没有可用的同波长旧光栅参照点'
+                                    ' → 无法给出归一化比值\n' % w)
+                            f.flush()
+                            emit({'t': 'log',
+                                  'msg': '   光栅接缝 %.4f nm：缺同波长参照点 → 无法归一化'
+                                         '（跨分界只能当两条谱看）' % w})
+                    _last_pt = {'w': w, 'g': want_g, 'cps': cps, 'bg': bg_here,
+                                'total': total}
                     if bins_f:
                         bins_f.write('%s\n' % ','.join(
                             ['%.4f' % w] + [str(x) for x in counts]))
@@ -8025,6 +8082,9 @@ class Worker:
               'segs': len(segs), 'seg_defs': (_segs_key(segs) if segs else ''),
               # ★ 2026-11-09：逐段统计（GUI 摘要/段视图/峰表用）
               'seg_stats': seg_stats,
+              # ★ 2026-11-10（P0-C）：光栅接缝比值（有重叠点才有；缺参照时为
+              #   {'wl':…, 'missing':True}）。GUI 摘要可据此提示"两段能否拼平"。
+              'seam': seam,
               # ★ 2026-10-10：回传本次登记的实际高压（0 = 未登记/Remote 模式）
               'hv_manual': self._hv_manual_eff(),
               # ★ 2026-10-23：生效高压 + 来源 —— 摘要据此写「在线读回 / 人工登记」

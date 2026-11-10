@@ -154,6 +154,8 @@ class FakeInstrument:
         self.wr_log = []
         self.wl = 500.0
         self.grating = 1
+        # ★ 2026-11-10（P0-C）：每片光栅的响应增益，默认全 1.0（不影响旧用例）
+        self.grating_gain = {1: 1.0, 2: 1.0}
         self.aux1 = 0.0
         self.aux2 = 7.24           # → 高压 ≈ -1000 V（过前置检查）
         self.scan_count = 0
@@ -288,11 +290,15 @@ class FakeInstrument:
         amp = 500.0 * (1.0 - min(abs(self.wl - peak_wl) / 400.0, 1.0))
         base = 20.0 + 30.0 * (800.0 - min(self.wl, 800.0)) / 600.0
         vals = []
+        # ★ 2026-11-10（P0-C 用例）：两片光栅可以有不同响应（真实系统里 G2 在
+        #   600~700 nm 上约为 G1 的 2 倍）。默认 1.0/1.0 ⇒ 不影响任何既有用例。
+        _gain = (getattr(self, 'grating_gain', None) or {}).get(
+            getattr(self, 'grating', 1), 1.0)
         for i in range(self.nbins):
             v = base
             if abs(i - 500) <= 3:
                 v += amp
-            vals.append(int(round(v * mult)))
+            vals.append(int(round(v * mult * _gain)))
         # ★ 2026-10-28：模拟削顶。nrec=1 时直接顶到 32767（真削顶）；
         #   nrec>1 时给 12000，三条相加 36000 > 32767 —— 那是**合法的和**，
         #   不该被判成削顶（防误报）。
@@ -10122,6 +10128,73 @@ def main():
           '%r vs %r' % (_s86, sp_paths.file_sha1(_b86)))
     check('86i 指纹位数固定 8（日志里放得下、够区分）',
           len(_s86) == 8, repr(_s86))
+
+    # ================================================================
+    print('[87] 光栅接缝比值（P0-C）')
+    #  分界处会"用新光栅把分界前最后一点再测一次"。以前只插点、不算比值，
+    #  跨分界那个台阶到底是真结构还是效率差，事后说不清。
+    #  桩里把 G2 设成 G1 的 1.1 倍 ⇒ 同波长两次读数之比应 = 1.1。
+    os.makedirs(tmp, exist_ok=True)
+    _f87 = FakeInstrument()
+    _f87.flipper2 = 1
+    _f87.grating_gain = {1: 1.0, 2: 1.1}
+    _ev87 = []
+    _old87 = sp_worker.emit
+    sp_worker.emit = _ev87.append
+    try:
+        _w87 = make_worker(_f87, tmp)
+        _w87.do_scan({'start': 570, 'stop': 580, 'step': 5, 'nrec': 1,
+                      'bwth': 14, 'bg_sub': 0, 'gr_switch': 575, 'tag': 'seam87'})
+    finally:
+        sp_worker.emit = _old87
+    _sd87 = [e for e in _ev87 if e.get('t') == 'scan_done']
+    _sm87 = ((_sd87[-1].get('seam') if _sd87 else None) or {})
+    check('87a 分界扫描产出接缝比值（不是 None）',
+          bool(_sm87) and 'ratio_raw' in _sm87, repr(_sm87))
+    check('87b 比值 = 新光栅/旧光栅（桩设 1.1，同波长各测一次）',
+          abs((_sm87.get('ratio_raw') or 0) - 1.1) < 0.01,
+          repr(_sm87.get('ratio_raw')))
+    check('87c 带相对不确定度（泊松 √(1/N₁+1/N₂)）',
+          _sm87.get('rel_u') is not None and 0 < _sm87['rel_u'] < 1,
+          repr(_sm87.get('rel_u')))
+    check('87d 记下两片各是哪一片、各多少计数（事后能复核）',
+          _sm87.get('g_old') == 1 and _sm87.get('g_new') == 2
+          and _sm87.get('n_old', 0) > 0 and _sm87.get('n_new', 0) > 0,
+          repr((_sm87.get('g_old'), _sm87.get('g_new'))))
+
+    _csv87 = (_sd87[-1].get('file') if _sd87 else None) or ''
+    _txt87 = io.open(_csv87, encoding='utf-8').read() if _csv87 else ''
+    _pts87 = []
+    for _ln in _txt87.splitlines():
+        if not _ln or _ln.startswith('#'):
+            continue
+        _p = _ln.split(',')
+        try:
+            _pts87.append((float(_p[0]), float(_p[1])))
+        except (ValueError, IndexError):
+            continue
+    _seam_lines = [l for l in _txt87.splitlines() if u'[光栅接缝]' in l]
+    check('87e CSV 里有 # [光栅接缝] 行（后处理不看 GUI 也能拿到比值）',
+          len(_seam_lines) == 1 and u'比值' in _seam_lines[0]
+          and u'不确定度' in _seam_lines[0], _seam_lines[:1])
+    _v575 = [c for (x, c) in _pts87 if abs(x - 575) < 1e-6]
+    check('87f 只记录不改数：同波长两行 cps 保留原值（没有偷偷归一化）',
+          len(_v575) == 2 and abs(_v575[1] / _v575[0] - 1.1) < 0.01,
+          repr(_v575))
+
+    # 不跨分界（默认 gr_switch=0）⇒ 不该凭空造一个比值
+    _ev87b = []
+    sp_worker.emit = _ev87b.append
+    try:
+        _w87b = make_worker(FakeInstrument(), tmp)
+        _w87b.do_scan({'start': 500, 'stop': 504, 'step': 2, 'nrec': 1,
+                       'bwth': 14, 'bg_sub': 0, 'tag': 'noseam87'})
+    finally:
+        sp_worker.emit = _old87
+    _sd87b = [e for e in _ev87b if e.get('t') == 'scan_done']
+    check('87g 不跨分界时 seam=None（缺省不写 0，避免被读成"比值等于 0"）',
+          bool(_sd87b) and _sd87b[-1].get('seam') is None,
+          repr(_sd87b[-1].get('seam') if _sd87b else 'no scan_done'))
 
     # ================================================================
     if FAILS:
