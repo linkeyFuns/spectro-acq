@@ -461,8 +461,43 @@ def peak_point(pts):
     return pnm, pv
 
 
+def segment_groups(pts, seg_ids):
+    """按段号把点列分组 → [(seg_id, [pts...]), …]（保持原顺序）。
+
+    分段扫描的判峰/统计必须**逐段**做：段内是等步长栅格，跨段既有空隙又有
+    不同步长（0.1 / 1 nm），合在一起算步长或抛物线峰位都会错。
+    """
+    if not pts:
+        return []
+    if not seg_ids or len(seg_ids) != len(pts):
+        return [(None, list(pts))]
+    out = []
+    sid = seg_ids[0]
+    cur = [pts[0]]
+    for p, s in zip(pts[1:], seg_ids[1:]):
+        if s != sid:
+            out.append((sid, cur))
+            sid, cur = s, [p]
+        else:
+            cur.append(p)
+    out.append((sid, cur))
+    return out
+
+
+def peak_table_segments(pts, seg_ids, **kw):
+    """逐段亮峰表：[(seg_id, rank, x, v, ratio), …]。
+
+    与 peak_table 同一套判据，只是先按段切开（每段独立算最高峰/间距）。
+    """
+    rows = []
+    for sid, sub in segment_groups(pts, seg_ids):
+        for rank, x, v, ratio in peak_table(sub, **kw):
+            rows.append((sid, rank, x, v, ratio))
+    return rows
+
+
 def bright_peaks(pts, L, max_n=CURVE_PEAK_MAX, min_frac=CURVE_PEAK_FRAC,
-                 min_sep_px=CURVE_PEAK_MIN_SEP_PX):
+                 min_sep_px=CURVE_PEAK_MIN_SEP_PX, breaks=None):
     """亮峰（供自动标注）：[(x, v), …]，按 x 递增。
 
     规则（保持简单，见文件头常量）：
@@ -480,8 +515,13 @@ def bright_peaks(pts, L, max_n=CURVE_PEAK_MAX, min_frac=CURVE_PEAK_FRAC,
     if vmax < CURVE_PEAK_MIN_KNEE * max(quantile(vals, 0.5), 1.0):
         return []
     thr = min_frac * vmax
+    _brk = set(breaks or ())
     cand = []
     for i in range(1, n - 1):
+        # ★ 2026-11-09：段边界不判峰 —— pts[i-1]/pts[i+1] 可能属于另一段，
+        #   x 相距很远，"列表相邻"不等于"谱线相邻"。
+        if i in _brk or (i + 1) in _brk:
+            continue
         x, v = pts[i]
         if v < thr:
             continue
@@ -556,7 +596,8 @@ def peak_labels(pts, L, max_pt=None, max_n=CURVE_PEAK_MAX,
     out = []
     _mx = L['sx'](max_pt[0]) if max_pt else None
     for x, v in bright_peaks(pts, L, max_n=max_n, min_frac=min_frac,
-                             min_sep_px=min_sep_px):
+                             min_sep_px=min_sep_px,
+                             breaks=L.get('breaks')):
         px, py = L['sx'](x), L['sy'](v)
         if _mx is not None and abs(px - _mx) < CURVE_PEAK_MAX_GAP_PX:
             continue

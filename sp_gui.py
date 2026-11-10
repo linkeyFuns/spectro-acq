@@ -136,8 +136,16 @@ from sp_style import (  # noqa: E402
     # ---- 控件字号两档（2026-10-09）：按钮别再用 F_CAPTION / 裸字号 ----
     # 规则与例外见 sp_style.py「控件的字号档」；验收在 gui_smoke_test 第 8 节
     F_BTN_PRIMARY, F_BTN,
+    # ---- tooltip（L3 说明层的承载；★ 2026-11-10）----
+    C_TIP_BG, C_TIP_FG, C_TIP_LINE, BORDER, RELIEF, PAD_IN,
     sem, sem_font, sem_fg, marked,
 )
+
+# ★ 2026-11-10：界面说明文字的**唯一来源**。新文案先登记到 sp_uitext.TEXT，
+#   这里只引用 ID（`_ui_text('hv.section.help')` / `_tip(w, 'hv.section.help')`），
+#   不再各写一份字面量。分层/寿命判据见 sp_uitext.py 头部。
+import sp_uitext  # noqa: E402
+from sp_uitext import text as _ui_text  # noqa: E402  短别名（不用 _t：多处局部量叫 _t）
 
 # ★ 2026-10-21：界面显示口径收敛成"事实快照 → 渲染表"的单向数据流。
 #   本文件里的控件**不再各自 configure**，统一由 sp_uistate 的 render_* 决定。
@@ -214,8 +222,11 @@ STAGES = (
       ('光路监测', 'tab_mon'))),
     ('export', u'导出数据', u'按数据类型导出曲线图 / 数据 / 摘要',
      (('导出', 'tab_export'),)),
-    ('maintain', u'说明与维护', u'说明 / 维护',
-     (('说明', 'tab_help'), ('维护', 'tab_maint'))),
+    ('maintain', u'维护与说明', u'维护 / 说明',
+     # ★ 2026-11-10（fun）：维护在前、说明在后 —— 维护是"动手"，说明是"查"；
+     #   现场顺序先动手后查资料。说明页仍是「打开说明」的落点，见
+     #   `_open_help_for_current()`（按页面名定位，不再写死 index 0）。
+     (('维护', 'tab_maint'), ('说明', 'tab_help'))),
 )
 
 # ---- 「说明」页文案（只放解释，不放操作入口）----
@@ -235,15 +246,21 @@ HELP_SECTIONS = (
         u'5. 导出数据：选类型后导出全套或单件。',
     )),
     (u'连接与高压', (
-        u'仪器连接开关：打开 = 开始连接（冷态可能需要数分钟）；关闭 = 释放 GPIB 与单色仪句柄，不改高压。断开前请确认面板高压已按需归零。',
-        u'恢复标准配置：按当前已连接设备列出范围（全套 / 只单色仪 / 只 SR430）。单色仪范围会动狭缝与摆镜，有电机声响属正常。',
-        u'PMT 高压：Remote 由程序经 AUX2 设定并读回；Local 由面板电位器手动，程序读不到，必须在工作模式页登记实际高压。',
+        # ★ 2026-11-10：这三条与操作页的 tooltip 是**同一份文案** ⇒ 从
+        #   `sp_uitext` 取，别在这里再抄一遍（抄了就会两处不一致）。
+        u'仪器连接开关：打开 = 开始连接；' + sp_uitext.help('conn.close.help'),
+        u'恢复标准配置：' + sp_uitext.help('conn.setup.help'),
+        u'PMT 高压：' + sp_uitext.help('hv.section.help'),
+        u'升压速率：' + sp_uitext.help('hv.rate.help'),
         u'暗本底：必须在当前高压与进光条件下测；换高压或换光源后要重测。用不用基线、用哪条，是采集页的参数选择。',
     )),
     (u'工作模式与时间轴', (
-        u'模式 B（内部 AUX1）：t=0 由程序制造，没有物理意义；只能看秒级以上慢变化，不能据此下寿命结论。',
-        u'模式 A（外部 TTL）：t=0 有物理意义；已进采集路径但尚未上机验证，首次使用前人工核对触发沿与电平。',
-        u'Remote：高压经 AUX2 设定且可读回。Local：程序设不动也读不到，数据头里的 HV 只认人工登记值；未登记就不写 HV。',
+        # ★ 2026-11-10：两种触发方式的定义与限制原先只在页面上零散出现，
+        #   现由注册表统一提供（tooltip 与说明页同源）。
+        sp_uitext.help('mode.trig.help').replace(u'\n', u' '),
+        u'Remote / Local：' + sp_uitext.help('mode.hv.help'),
+        u'手动登记实际高压：' + sp_uitext.help('hv.local.help'),
+        u'登记生效方式：' + sp_uitext.help('mode.commit.help'),
     )),
     (u'测试', (
         u'单元 = 查零件；集成 = 查链路；系统 = 真扫特征峰；验收 = 查这次设置（设备 / 量程 / PMT / 步长 / 强度 / 基线 / 模式 / 标定）。',
@@ -259,7 +276,8 @@ HELP_SECTIONS = (
         u'时间扫描：内部触发只用于秒级以上慢过程，不能测寿命。',
     )),
     (u'数据与导出', (
-        u'导出全套 = 曲线 SVG + 摘要 TXT + Excel 副本 CSV，落在主数据同目录、同 stem，不弹对话框。',
+        # ★ 2026-11-10：与「导出全套」按钮的 tooltip 同源（不再各存一份）
+        sp_uitext.help('export.fullset.help'),
         u'CSV 同时包含 cps（原始）与 cps_bg_sub（扣暗本底后）两列；曲线使用扣本底后的值。',
         u'光路监测要先在采集任务里跑一段；没有主文件时，三件跟后端回报的记录同 stem。',
         u'自动导出只在波长扫描正常完成时生效；中止 / 终止不导。',
@@ -274,6 +292,7 @@ HELP_SECTIONS = (
     (u'维护与迁移', (
         u'换机器 / 重装系统前先导出配置（光学条件 + 两份暗本底基线），否则基线要重测。',
         u'停服务前先关闭仪器连接并确认高压。',
+        u'导入配置只覆盖三个配置文件（光学条件 / 定波长基线 / 逐波长基线），不碰数据与日志。',
         u'日志按天分文件，自动保留 180 天；程序启动会自动清一次，维护页也有手动清理入口。',
         u'本机硬件档案见下方；换仪器时改配置模块，不要在界面文案里改数值。',
     )),
@@ -1209,7 +1228,11 @@ class App:
 
         def _sync(_e=None):
             try:
-                cv.configure(scrollregion=cv.bbox('all'))
+                _bb = cv.bbox('all') or (0, 0, 0, 0)
+                # 内容放得下时把 scrollregion 钉到视口高，滚轮/滚动条都滚不动。
+                _h = max(inner.winfo_reqheight(), cv.winfo_height())
+                cv.configure(scrollregion=(
+                    0, 0, max(_bb[2], cv.winfo_width()), _h))
                 need = inner.winfo_reqheight() > cv.winfo_height() + 1
                 if need:
                     if not sb.winfo_ismapped():
@@ -1229,6 +1252,8 @@ class App:
         def _wheel(e):
             if isinstance(e.widget, tk.Text):
                 return                      # 明细框自己滚
+            if inner.winfo_reqheight() <= cv.winfo_height() + 1:
+                return                      # 内容放得下就不滚
             cv.yview_scroll(int(-1 * (e.delta / 120.0)), 'units')
 
         inner.bind('<Configure>', _sync)
@@ -1307,6 +1332,82 @@ class App:
         lb.pack(fill='x', padx=SEC_PAD_X, pady=pady)
         return lb
 
+    def _tip(self, widget, tid, wrap=380, delay=500):
+        """L3 说明层的轻量 tooltip：把长解释挂到控件上，不占版面。
+
+        ★ 2026-11-10（说明文字分层 P0）：fun 指出"说明文字跟控件放一起很臃肿"，
+          其中**定义/范围类**（永久有效、但不必常驻）最适合放这里。
+        规矩：
+          · **只收 TEXT ID**，不收字面量 —— 文案唯一来源仍是 `sp_uitext`；
+          · 延迟 ~500 ms 出现，离开/销毁即消失；不 grab、不抢焦点、不置顶抢窗；
+          · 快速划过不会叠窗口（进入前先杀掉 pending 与旧窗口）；
+          · 颜色全取 `sp_style`（`C_TIP_BG/C_TIP_FG/C_TIP_LINE`），不自己配。
+        ⚠ 定义型事实（如"Local 下数据头 HV 不可信"）不能只放这里 ——
+          状态行必须仍有一句短的；tooltip 只放展开解释（交接书 §7.2）。
+        """
+        txt = sp_uitext.help(tid)
+        st = {'after': None, 'win': None}
+
+        def _kill(_e=None):
+            if st['after'] is not None:
+                try:
+                    widget.after_cancel(st['after'])
+                except Exception:                   # noqa: BLE001
+                    pass
+                st['after'] = None
+            if st['win'] is not None:
+                try:
+                    st['win'].destroy()
+                except Exception:                   # noqa: BLE001
+                    pass
+                st['win'] = None
+
+        def _show():
+            st['after'] = None
+            if st['win'] is not None:
+                return
+            try:
+                x = widget.winfo_rootx() + 10
+                y = widget.winfo_rooty() + widget.winfo_height() + 4
+            except Exception:                       # noqa: BLE001  控件已销毁
+                return
+            # ⚠ parent 必须是**真控件**（self.root）—— App 是普通对象不是 widget，
+            #   传 self 会在 Toplevel 里取 .tk 时抛 AttributeError（静默炸）。
+            w = tk.Toplevel(self.root)
+            try:
+                w.wm_overrideredirect(True)
+                # 内部名字：冒烟测试/调试要靠它把 tooltip 与普通对话框区分开
+                w.title('spectro-tip')
+                try:
+                    w.attributes('-topmost', True)
+                except Exception:                   # noqa: BLE001  WM 不支持置顶
+                    pass
+                tk.Label(w, text=txt, bg=C_TIP_BG, fg=C_TIP_FG, font=F_CAPTION,
+                         justify='left', anchor='w', wraplength=wrap,
+                         bd=BORDER, relief=RELIEF, highlightthickness=0,
+                         padx=PAD_X, pady=PAD_IN).pack()
+                w.geometry('+%d+%d' % (x, y))
+            except Exception:                       # noqa: BLE001
+                # 半成品窗口必须清掉 —— 否则界面上会留一个空白小方块
+                try:
+                    w.destroy()
+                except Exception:                   # noqa: BLE001
+                    pass
+                return
+            st['win'] = w
+
+        def _enter(_e=None):
+            _kill()
+            try:
+                st['after'] = widget.after(delay, _show)
+            except Exception:                       # noqa: BLE001
+                pass
+
+        widget.bind('<Enter>', _enter, add='+')
+        widget.bind('<Leave>', _kill, add='+')
+        widget.bind('<Destroy>', _kill, add='+')
+        return widget
+
     def _btn(self, parent, text, cmd, primary=False, width=None,
              danger=False, side='left', font=None):
         """标准动作按钮：同一行内**同字号**；primary/danger 只用颜色区分主次。
@@ -1369,13 +1470,10 @@ class App:
             ② 系统测试（参考线组 → 当前档位 → 执行快检 / 进光预检）
           结果统一看右侧日志；阶段列的状态灯仍显示「全通过 / N 项异常」。
         """
-        # ★ 2026-10-24（T3）：本页接管了"系统测试"的档位选择与明细区
-        #   （从「单色仪与光路」页搬来）⇒ 内容自然高会超过页区，套滚动容器。
-        body = self._scroll_region(self.tab_health)
-        self._scroll_inners['health'] = body
-        box = tk.Frame(body, bg=C_BG)
-        # 去页签条后单页高度只剩约 3 px 余量；上下各收 2 px，避免无意义滚动条。
-        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=(PANE_PAD - 2))
+        # ★ 2026-11-09：内容已放得下（约 518/581），不再套滚动容器，
+        #   避免“没有滚动条但滚轮还能滚”的困惑。
+        box = tk.Frame(self.tab_health, bg=C_BG)
+        box.pack(fill='both', expand=True, padx=PANE_PAD, pady=PANE_PAD)
 
         # ---- ① 快速测试：单元 / 集成 / 验收（都是"秒级、不动仪器"）----
         #   ★ 2026-10-24 rc45：把原来单独的「验收测试」区并进这一行。
@@ -1397,7 +1495,9 @@ class App:
                                      fg=sem_fg('note'), font=sem_font('note'))
         self.lbl_hlt_last.pack(side='left')
         # ★ 四个词对非软件背景的人很陌生 ⇒ 每个词必须跟一句白话。
-        self._note(f_act, '结果见右侧日志（异常项自动展开）。')
+        # ★ 2026-11-10：这句是**机制说明**（结果在哪、怎么看）⇒ 挂主按钮 tooltip，
+        #   不再占段底一行（交接书 §2.1："它是什么意思"→ L3）。
+        self._tip(self.btn_health_all, 'test.result.help')
 
         # ★ 2026-11-02（fun）：结果统一看右侧日志 —— 逐项明细（正常项默认
         #   折叠为 dev 级、异常项自动展开）与汇总行都在那里；日志工具条可导出，
@@ -1486,8 +1586,10 @@ class App:
         # ★ 必须在按钮建好之后再初始化：_on_hg_preset 会写明细 + **按档位改按钮文案**。
         #   放在按钮之前 ⇒ 按钮文案停在「▶ 执行快检」，切档时宽度还会跳一下。
         self._on_hg_preset()
-        self._note(hg, '会动狭缝与摆镜（有声响），不碰 SR430。')
-        self._note(hg, '连采 5 次算 CV；光纤未固定会超标。')
+        # ★ 2026-11-10：两条改成各自按钮的 tooltip —— 它们说的正是"按下去会怎样"，
+        #   跟着按钮比堆在段底更容易被读到。
+        self._tip(self.btn_hgcheck, 'test.system.help')
+        self._tip(self.btn_precheck, 'test.hgcheck.help')
 
 
     # ---------- 标签页④：波长扫描（★ 2026-10-07 原名「扫描模式」）----------
@@ -1555,9 +1657,9 @@ class App:
                                  command=self._scan_mode_changed)
             _rb.pack(side='left', padx=(0, 10))
             self._scan_mode_radios.append(_rb)
-        tk.Label(rm, text='分段按波长升序执行；段间不重叠，空隙不连线',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')
-                 ).pack(side='left', padx=(4, 0))
+            # ★ 2026-11-10：原先这行尾挂了一句 21 字的规则（升序 / 不重叠 / 不连线）
+            #   ⇒ 改 tooltip；控件行只留控件与单位。
+            self._tip(_rb, 'optics.seg.help')
 
         # ---- 分段表（单段模式下隐藏；见 _scan_mode_changed）----
         self.fr_segs = tk.Frame(pf, bg=C_BG)
@@ -1573,11 +1675,12 @@ class App:
         _sb.pack(fill='x', pady=(2, 0))
         self.btn_seg_add = self._btn(_sb, u'＋ 添加段', self._seg_add_row)
         self.btn_seg_add.pack_configure(padx=(6, 0))
-        tk.Label(_sb, text=u'最多 %d 段；nrec 留空 = 用上面的全局值'
-                           u'（每段独立步长/累加，适合精扫多个峰）'
-                 % MAX_SCAN_SEGS_GUI,
+        # ★ 2026-11-10：原先按钮右边挂了 27 字说明（段数上限 + nrec 留空 + 用途），
+        #   挤在控件行里 ⇒ 只留"最多 N 段"，其余进 tooltip（同 optics.seg.help）。
+        tk.Label(_sb, text=u'最多 %d 段' % MAX_SCAN_SEGS_GUI,
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')
                  ).pack(side='left', padx=(8, 0))
+        self._tip(self.btn_seg_add, 'optics.seg.help')
         self.seg_rows = []
         self._scan_r1 = r1
         self._scan_rm = rm
@@ -1586,6 +1689,7 @@ class App:
         # 次要行：nrec / BWTH / 存全 bin —— 默认即可（只有弱信号才需要动），不占主输入的位置
         r2 = self._row(pf, pady=(4, 0))
         self._scan_r2 = r2
+        _e_nrec = None          # ⚠ 循环里赋值的局部量先置空，下面用前判空
         for label, var, wdt in (('累加 nrec', self.var_nrec, 4),
                                 ('采集窗 BWTH', self.var_bwth, 4)):
             # ③ param：输入框左边的**字段名** ⇒ 与主行「步长 nm」同款（F_BODY + 主文字色）。
@@ -1596,6 +1700,8 @@ class App:
                           font=F_BODY)
             _e.pack(side='left')
             self._scan_inputs.append(_e)
+            if label.startswith(u'累加'):
+                _e_nrec = _e          # 供下方 tooltip 用（说明归到这一格）
             var.trace_add('write', lambda *a: self._scan_refresh_estimate())
         # ★ 2026-10-08（P2-14）：这里以前把 save_bins **写死成 0** ——
         #   后端早就支持把每点的 1024 个 bin（=1024 个时间切片）全部存下来，
@@ -1679,7 +1785,7 @@ class App:
         # 这里只做匹配检查 —— 不匹配就黄字提醒"该去换片了"，不代替用户切。
         r2b = self._row(pf, pady=(2, 0))
         # ⑥ note 作底；一旦有结论就由 _scan_refresh_grating 覆盖成 C_OK / C_WARN ——
-        #   这是**三态状态行**（属日志色系），与「连接与高压」页 lbl_hv_mode 同一处理。
+        #   这是**三态状态行**（属日志色系），与「连接与高压」页 lbl_hv_state 同一处理。
         # ★ rc46：必须换行 —— 不匹配时的长句原来一行 785 px（视口约 600），
         #   在工控机上会被右边缘直接切掉。wraplength 与 _note 同宽。
         self.lbl_gr_note = tk.Label(r2b, text='', bg=C_BG, fg=sem_fg('note'),
@@ -1709,9 +1815,10 @@ class App:
         tk.Label(r2n, text='可选，进文件名', bg=C_BG, fg=sem_fg('note'),
                  font=sem_font('note')).pack(side='left', padx=(4, 0))
 
-        # 短说明放在参数区末尾 —— 不打断"填参数"的视线。
-        self._note(pf, '信号弱可加大 nrec（单点更久、噪声更低）。',
-                   pady=(2, SEC_PAD_Y))
+        # ★ 2026-11-10：nrec 那句说明改成输入框 tooltip（交接书 §3 P1 点名的一条），
+        #   参数区末尾不再留说明行 —— 曲线多一格高度。
+        if _e_nrec is not None:
+            self._tip(_e_nrec, 'scan.nrec.help')
 
         # ★ rc46：动作 / 估算 / 状态收进一个「启动与状态」分区。
         # ★ rc47：整块再压缩成两行 —— 按钮 + 估算同一行、状态一行；
@@ -1760,7 +1867,7 @@ class App:
     # ---------- 曲线框（扫描页 / 时间扫描页 / 监测页共用） ----------
     def _build_curve(self, parent, src='scan', title=' 扫描曲线 ',
                      tip='暂无数据 —— 点「开始扫描」后在此逐点绘制',
-                     info0='最近点 —　峰值 —　进度 —　（曲线为扣暗本底后的计数率）',
+                     info0='最近点 —　峰值 —　进度 —',
                      expand=True, footer_btn=None):
         """曲线框：画布**填满本页剩余空间**（最小 CURVE_MIN_H）。
 
@@ -1801,6 +1908,25 @@ class App:
             _fr.pack(fill='x', padx=8, pady=(0, 4))
             # ★ 按钮先放左边：信息行再长也不会把按钮挤出可视区。
             self.btn_peaks = self._btn(_fr, footer_btn[0], footer_btn[1])
+            # ★ 2026-11-09：分段扫描的「段视图」——全范围会把 1 nm 精扫窗压成
+            #   不可见；选某段即把横轴收到该段（复用框选放大的 st.view），
+            #   「跟随当前段」在扫描中自动跟到正在扫的那段。
+            if src == 'scan':
+                self.var_segfollow = tk.BooleanVar(value=False)
+                tk.Checkbutton(_fr, text=u'跟随',
+                               variable=self.var_segfollow, bg=C_BG,
+                               fg=C_TEXT, activebackground=C_BG,
+                               selectcolor=C_CARD, font=F_BTN).pack(
+                    side='right', padx=(6, 0))
+                self.cbo_segview = ttk.Combobox(
+                    _fr, state='readonly', width=13, font=F_BODY,
+                    values=[u'总览'])
+                self.cbo_segview.current(0)
+                self.cbo_segview.pack(side='right', padx=(6, 0))
+                self.cbo_segview.bind('<<ComboboxSelected>>',
+                                      self._scan_seg_view_changed)
+                tk.Label(_fr, text=u'段', bg=C_BG, fg=C_TEXT,
+                         font=F_BODY).pack(side='right')
             tk.Label(_fr, textvariable=var_info, bg=C_BG, fg=sem_fg('readout'),
                      font=sem_font('readout'), anchor='w').pack(
                 side='left', fill='x', expand=True)
@@ -1949,8 +2075,8 @@ class App:
     #   _fill_sr430 四处，各自算一遍"当前高压是多少"、各自 configure ——
     #   于是出现 Local 下拿 AUX2 换算当高压显示的 bug（面板 −1000 V 显示成 0 V）。
     #   现在：事实只收集一次，显示全由 sp_uistate 的纯函数决定。
-    _HV_REGION_ORDER = ('lbl_aux2', 'lbl_hv_warn', 'lbl_hv_manual',
-                        'lbl_hv_mode', 'lbl_mode_reg', 'lbl_mode_note',
+    _HV_REGION_ORDER = ('lbl_aux2', 'lbl_hv_state', 'lbl_hv_manual',
+                        'lbl_mode_reg', 'lbl_mode_note',
                         'ent_hv_manual', 'btn_hv_manual')
     # P2：光学件区的三个只读标签（可编辑输入框的值不走渲染表，见 sp_uistate 头部）
     _OPTICS_REGION_ORDER = ('lbl_gr_note', 'lbl_wl_cal', 'lbl_exit_calc')
@@ -3512,6 +3638,17 @@ class App:
             # 预览定下的戳 ⇒ 后端不会再另起一个（否则预览的名字不是最终名字）
             args += ',stamp=%s' % _stamp
         self._curve_reset(p['start'], p['stop'])
+        # ★ 2026-11-09：段视图初始化（分段扫描默认显示第一段并跟随当前段）
+        self._scan_segs = list(p.get('segs') or [])
+        self._scan_seg_refresh()
+        try:
+            if p.get('multi'):
+                self.var_segfollow.set(True)
+                self._scan_seg_follow(1)
+            else:
+                self.var_segfollow.set(False)
+        except Exception:                    # noqa: BLE001
+            pass
         self.peak = 0.0          # ★ 扫描峰值按"本次扫描"重新计（否则会带进扫描前单次读数/监测的旧峰值）
         self.peak_nm = None      # ★ rc41：峰位与峰值同生命周期
         self.scan_active = True
@@ -3985,6 +4122,84 @@ class App:
             self.var_scan_state.set('⚠ 进光预检未通过：%s（%s）' % (detail, hint))
 
     # ================= 曲线：几何 / 绘制 / 悬停 / SVG =================
+    # ---------- 分段扫描：段视图 / 跟随当前段（★ 2026-11-09） ----------
+    def _scan_seg_ranges(self):
+        """分段范围 [(start, stop), …]；优先启动时下发的 segs，其次完成凭证。"""
+        segs = getattr(self, '_scan_segs', None)
+        if segs:
+            return [(float(x['start']), float(x['stop'])) for x in segs]
+        st = self.scan_state
+        stats = (st.meta or {}).get('seg_stats') or []
+        if stats:
+            return [(float(x['start']), float(x['stop'])) for x in stats]
+        out = {}
+        for (x, _v), sid in zip(st.pts, getattr(st, 'seg_ids', []) or []):
+            if sid is None:
+                continue
+            lo, hi = out.get(sid, (x, x))
+            out[sid] = (min(lo, x), max(hi, x))
+        return [out[k] for k in sorted(out)]
+
+    def _scan_seg_refresh(self):
+        """更新「段视图」下拉：总览 + 每段范围。"""
+        cbo = getattr(self, 'cbo_segview', None)
+        if cbo is None:
+            return
+        rng = self._scan_seg_ranges()
+        vals = [u'总览'] + [u'%d:%g–%g' % (i + 1, a, b)
+                            for i, (a, b) in enumerate(rng)]
+        try:
+            _cur = cbo.current()
+            cbo.configure(values=vals)
+            if not (0 <= _cur < len(vals)):
+                cbo.current(0)
+        except Exception:                    # noqa: BLE001
+            pass
+
+    def _scan_seg_view_changed(self, _e=None):
+        """手动选段：横轴收到该段（总览 = 复位）。"""
+        cbo = getattr(self, 'cbo_segview', None)
+        if cbo is None:
+            return
+        idx = cbo.current()
+        rng = self._scan_seg_ranges()
+        st = self.scan_state
+        st.view = None if (idx <= 0 or idx > len(rng)) else rng[idx - 1]
+        try:                                 # 手动选择 = 不再跟随
+            self.var_segfollow.set(False)
+        except Exception:                    # noqa: BLE001
+            pass
+        self._curve_title_update('scan')
+        self._curve_redraw('scan')
+
+    def _scan_seg_follow(self, seg_i):
+        """扫描中把横轴跟到当前段（仅当勾了「跟随当前段」）。"""
+        try:
+            if not self.var_segfollow.get():
+                return
+        except Exception:                    # noqa: BLE001
+            return
+        rng = self._scan_seg_ranges()
+        try:
+            _i = int(seg_i)
+        except (TypeError, ValueError):
+            return
+        if not (1 <= _i <= len(rng)):
+            return
+        _v = rng[_i - 1]
+        st = self.scan_state
+        if st.view != _v:
+            st.view = _v
+            self._curve_title_update('scan')
+            self._curve_redraw('scan')
+        cbo = getattr(self, 'cbo_segview', None)
+        if cbo is not None:
+            try:
+                if cbo.current() != _i:
+                    cbo.current(_i)          # 程序设置不触发 Selected 事件
+            except Exception:                # noqa: BLE001
+                pass
+
     def _curve_reset(self, x0, x1, src='scan'):
         """开始新任务：清空曲线、设定 x 轴范围。
 
@@ -4250,6 +4465,7 @@ class App:
             pass
         frm = tk.Frame(win, bg=C_BG)
         frm.pack(fill='both', expand=True, padx=12, pady=10)
+        # ui-note-long: 峰表弹窗的判据/上限说明 —— 弹窗无版面压力，藏进 tooltip 反而看不到
         tk.Label(frm, text=u'规则：局部最高、高度 ≥ 最高峰 10%；表格最多 20 个'
                           u'（图内只标前 5 个）。点一行在曲线上竖线高亮。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
@@ -4314,21 +4530,31 @@ class App:
                 return
         except Exception:                    # noqa: BLE001
             return
-        rows = sp_curve.peak_table(self.scan_state.pts)
-        _sig = tuple((round(x, 4), round(v, 1)) for _r, x, v, _p in rows)
+        st = self.scan_state
+        _ids = getattr(st, 'seg_ids', []) or []
+        # ★ 2026-11-09：分段扫描逐段判峰（段内等步长；跨段步长/空隙不同，
+        #   合在一起算会把峰位和"占最高峰"都算错）。
+        if _ids and len(_ids) == len(st.pts):
+            rows = sp_curve.peak_table_segments(st.pts, _ids)
+        else:
+            rows = [(0,) + tuple(r) for r in sp_curve.peak_table(st.pts)]
+        _sig = tuple((s, round(x, 4), round(v, 1))
+                     for s, _r, x, v, _p in rows)
         if _sig == getattr(self, '_peak_sig', None):
             return                           # 内容没变：不动文本框（保住选择/滚动）
         _old_x = None
         if self._peak_sel is not None and 0 <= self._peak_sel < len(self._peak_rows):
-            _old_x = self._peak_rows[self._peak_sel][1]
+            _old_x = self._peak_rows[self._peak_sel][2]
         self._peak_sig = _sig
         self._peak_rows = rows
         if rows:
-            _lines = [u'%-6s  %-10s  %-11s  %s'
-                      % (u'序号', u'波长(nm)', u'计数(cps)', u'占最高峰')]
-            for rank, x, v, ratio in rows:
-                _lines.append(u'%-6d  %-10.2f  %-11.0f  %.1f%%'
-                              % (rank, x, v, ratio))
+            _lines = [u'%-5s  %-5s  %-10s  %-11s  %s'
+                      % (u'段', u'序号', u'波长(nm)', u'计数(cps)',
+                         u'占段最高')]
+            for seg, rank, x, v, ratio in rows:
+                _lines.append(u'%-5s  %-5d  %-10.2f  %-11.0f  %.1f%%'
+                              % ((u'—' if not seg else str(seg)), rank, x, v,
+                                 ratio))
             body = '\n'.join(_lines)
         else:
             body = u'（暂无亮峰：数据不足，或没有 ≥10% 最高峰的峰）'
@@ -4342,7 +4568,7 @@ class App:
         # 刷新后尽量保住原来选中的峰（按波长 ±0.2 nm 对齐）；找不到就清高亮。
         self._peak_sel = None
         if _old_x is not None:
-            for i, (_r, x, _v, _p) in enumerate(rows):
+            for i, (_s, _r, x, _v, _p) in enumerate(rows):
                 if abs(x - _old_x) <= 0.2:
                     self._peak_sel = i
                     break
@@ -4388,7 +4614,7 @@ class App:
             self.scan_state.highlight = None
         else:
             self._peak_sel = row
-            _rank, x, v, _p = self._peak_rows[row]
+            _seg, _rank, x, v, _p = self._peak_rows[row]
             self.scan_state.highlight = (x, v)
             # 选中的峰在放大视野外 ⇒ 先回到全范围，否则高亮看不见。
             _v = getattr(self.scan_state, 'view', None)
@@ -4400,20 +4626,22 @@ class App:
 
     def _peak_tsv(self):
         """亮峰表的制表符文本（复制到 Excel 用）。"""
-        _lines = [u'序号\t波长(nm)\t计数(cps)\t占最高峰(%)']
-        for rank, x, v, ratio in self._peak_rows:
-            _lines.append(u'%d\t%.2f\t%.0f\t%.1f' % (rank, x, v, ratio))
+        _lines = [u'段\t序号\t波长(nm)\t计数(cps)\t占段最高(%)']
+        for seg, rank, x, v, ratio in self._peak_rows:
+            _lines.append(u'%s\t%d\t%.2f\t%.0f\t%.1f'
+                          % ((u'—' if not seg else seg), rank, x, v, ratio))
         return '\n'.join(_lines)
 
     def _peak_csv_text(self):
         """亮峰表 CSV 正文（屏幕与导出共用同一份格式）。"""
         _src = getattr(self.scan_state, 'file', None)
         _src_name = os.path.basename(_src) if _src else u'未落盘'
-        _lines = [u'# 亮峰表  源=%s  规则=局部最高且高度>=最高峰10%%  最多20个'
-                  % _src_name,
-                  'rank,wavelength_nm,cps,ratio_pct']
-        for rank, x, v, ratio in self._peak_rows:
-            _lines.append('%d,%.4f,%.1f,%.2f' % (rank, x, v, ratio))
+        _lines = [u'# 亮峰表  源=%s  规则=局部最高且高度>=所在段最高峰10%%  '
+                  u'每段最多20个' % _src_name,
+                  'segment,rank,wavelength_nm,cps,ratio_pct']
+        for seg, rank, x, v, ratio in self._peak_rows:
+            _lines.append('%s,%d,%.4f,%.1f,%.2f'
+                          % ((seg or ''), rank, x, v, ratio))
         return '\n'.join(_lines) + '\n'
 
     def _peak_copy(self):
@@ -4762,6 +4990,12 @@ class App:
             st.pts = pts
             st.seg_ids = _ids
             st.range = (pts[0][0], pts[-1][0])
+            # ★ 2026-11-09：恢复段视图下拉（凭证里有逐段统计就用它）
+            _ss = (st.meta or {}).get('seg_stats') or []
+            if _ss:
+                self._scan_segs = [{'start': x.get('start'),
+                                    'stop': x.get('stop')} for x in _ss]
+            self._scan_seg_refresh()
             self._log(u'已从完成凭证恢复最近一次扫描：%s（%d 点）'
                       % (os.path.basename(fpath), len(pts)), 'info')
             return True
@@ -5498,6 +5732,23 @@ class App:
         ]
         if _multi_n > 1:
             lines.append(u'· 分段扫描：段间空隙未测量，曲线/分析不得跨段连线。')
+        # ★ 2026-11-09：逐段结果（窗口/点数/成功失败/段内峰位）。
+        _ss = m.get('seg_stats') or []
+        if _ss:
+            lines.append('')
+            lines.append('— 逐段结果 —')
+            lines.append(u'段  窗口(nm)           点数  成功/失败  段内峰位(nm)  峰强(cps)')
+            for _x in _ss:
+                try:
+                    _pk = ('%.2f' % _x['peak_nm']) if _x.get('peak_nm') else u'未检出'
+                    _pv = ('%.0f' % _x.get('peak_cps', 0)
+                           if _x.get('peak_nm') else u'—')
+                    lines.append(u'%2s  %7.2f → %-7.2f  %4s  %4s/%-4s  %-12s  %s'
+                                 % (_x.get('i', '?'), _x['start'], _x['stop'],
+                                    _x.get('n', '?'), _x.get('ok', 0),
+                                    _x.get('fail', 0), _pk, _pv))
+                except (KeyError, TypeError, ValueError):
+                    continue
         # ★ 2026-10-23：原文案写死「BWTH=14 时窗口 0.33554 s」—— 那只是默认档，
         #   而 BWTH 有 0~19 档且会在扫描里被自动选档改掉（本次是 14 纯属巧合）。
         #   改成按本次真实的 bwth 从 BWTH_WINDOW 查（与界面读数同一张表）。
@@ -5601,7 +5852,7 @@ class App:
         ★ 2026-10-08：这是原「统一管理」页拆出来的两半之一。
           原页把三件事塞在一起：连接+高压（**改仪器状态**）与
           服务启停+配置备份（**搬数据**）—— 用途不同，分组后拆成两页：
-          本页进「仪器模块」阶段，配置那半进「说明与维护」阶段。
+          本页进「仪器模块」阶段，配置那半进「维护与说明」阶段。
 
         状态在顶部常显、进度在底部常显，所以本页只放「动作」，不放状态 —— 避免同一信息两处显示。
         """
@@ -5640,7 +5891,11 @@ class App:
                                           font=F_CAPTION, wraplength=560,
                                           justify='left')
         self.lbl_instr_hv_note.pack(anchor='w', padx=SEC_PAD_X, pady=(2, 0))
-        self._note(f1, '关闭只释放连接，不改高压；断开前请确认面板高压。')
+        # ★ 2026-11-10（说明文字分层 P0）：原来这里是段底一行长句
+        #   「关闭只释放连接，不改高压；断开前请确认面板高压。」
+        #   —— 它讲的是"这个开关到底关了什么"（定义，永久有效），不是当前状态，
+        #   所以改挂 tooltip：悬停即得，不占版面。文案唯一来源 = sp_uitext。
+        self._tip(self.chk_instr, 'conn.close.help')
         # ★ rc52：连接时读回的设备指纹/部件在位（只读；不符会红/黄字点名）
         self.lbl_caps_summary = tk.Label(
             f1, text=u'设备能力：未读取（连接单色仪后自动读取）', bg=C_BG,
@@ -5652,8 +5907,7 @@ class App:
         self._reg_busy_btn(self.btn_once, gate=self._need_sr430)
         self.btn_setup = self._btn(bar2, '恢复标准配置…', self.do_setup_menu)
         self._reg_busy_btn(self.btn_setup, gate=self._need_any)
-        self._note(f1, '「恢复标准配置」按当前已连接设备列出可执行范围。',
-                   pady=(2, 0))
+        self._tip(self.btn_setup, 'conn.setup.help')
 
         # ② PMT 高压 —— 只放"改状态"的动作；状态在顶部常显
         f2 = self._section(box, 'PMT 高压')
@@ -5669,19 +5923,24 @@ class App:
             self._reg_busy_btn(_b, gate=self._hv_gate)
         # ★ rc62：升压斜坡速率（归零始终立即，安全优先）
         self.var_hv_rate = tk.StringVar(value='100')
-        tk.Label(bar3, text='升压速率 V/s', bg=C_BG, fg=C_TEXT,
-                 font=F_BODY).pack(side='left', padx=(8, 2))
+        _rate_lbl = tk.Label(bar3, text='升压速率 V/s', bg=C_BG, fg=C_TEXT,
+                             font=F_BODY)
+        _rate_lbl.pack(side='left', padx=(8, 2))
         tk.Entry(bar3, textvariable=self.var_hv_rate, width=5,
                  justify='center', font=F_BODY).pack(side='left')
-        # 三态状态行（未开高压 / 工作点 / 偏离）与"增压方式后果"紧跟按钮，
-        # 不再留空行 —— 未知时渲染表会给中性的"—（未读取）"。
-        self.lbl_hv_warn = tk.Label(f2, text='', bg=C_BG, fg=C_BAD,
-                                    font=F_CAPTION)
-        self.lbl_hv_warn.pack(anchor='w', padx=SEC_PAD_X, pady=(0, 2))
-        self.lbl_hv_mode = tk.Label(f2, text='', bg=C_BG,
-                                    fg=sem_fg('note'), font=sem_font('note'),
-                                    wraplength=560, justify='left')
-        self.lbl_hv_mode.pack(anchor='w', padx=SEC_PAD_X, pady=(2, 2))
+        self._tip(_rate_lbl, 'hv.rate.help')
+        for _b in self._hv_btns:
+            self._tip(_b, 'hv.section.help')
+        # ★ 2026-11-10（说明文字分层 P0）：本分区只留**一条** L2 状态行。
+        #   原名 lbl_hv_warn（"警告"），但它装的是本区唯一的动态事实 ⇒ 改名
+        #   lbl_hv_state（`_state` 后缀是 L2 容器的命名口径，守卫按它统计）。
+        #   同时删掉 lbl_hv_mode：它说的"Local 下程序读不到高压 ⇒ 数据头 HV 不可信"
+        #   与上面这条状态是**同一事实**两种说法（fun 说的"臃肿"就是这种重复）；
+        #   定义部分已进 tooltip（hv.section.help），后果部分进说明页。
+        self.lbl_hv_state = tk.Label(f2, text='', bg=C_BG, fg=C_BAD,
+                                     font=sem_font('note'), justify='left',
+                                     anchor='w', wraplength=560)
+        self.lbl_hv_state.pack(anchor='w', padx=SEC_PAD_X, pady=(0, SEC_PAD_Y))
         self._sync_hv_mode(save=False)
 
         # ③ 暗本底测量 —— ★ 2026-10-23（UI/UX S2）：原先「波长扫描」「时间扫描」两页
@@ -5694,7 +5953,10 @@ class App:
         self._reg_busy_btn(self.btn_darkbase, gate=self._need_sr430)
         self.btn_darkscan = self._btn(bar4, '测本波段基线', self.do_darkscan)
         self._reg_busy_btn(self.btn_darkscan, gate=self._need_both)
-        self._note(f3, '换高压或换光源后重测。')
+        # ★ 2026-11-10（下沉第二批）：原段底「换高压或换光源后重测。」改挂到两个按钮 ——
+        #   它说的正是"什么时候该按这个键"。
+        self._tip(self.btn_darkbase, 'conn.darkbase.help')
+        self._tip(self.btn_darkscan, 'conn.darkbase.help')
 
     def _build_tab_maint(self):
         """常驻服务 + 配置备份 + 日志/版本 —— 都是维护动作，不碰仪器。"""
@@ -5703,11 +5965,16 @@ class App:
 
         f_svc = self._section(box, '服务与配置')
         bar = self._row(f_svc, pady=(6, 0))
-        self._btn(bar, '停止服务', self.do_stop_daemon, danger=True)
-        self._btn(bar, '导出配置…', self.do_export_config)
-        self._btn(bar, '导入配置…', self.do_import_config)
-        self._note(f_svc, '停服务前先关闭仪器连接并确认高压。', pady=(2, 0))
-        self._note(f_svc, '换机器 / 重装系统前先导出配置。')
+        self.btn_stop_svc = self._btn(bar, '停止服务', self.do_stop_daemon,
+                                      danger=True)
+        self.btn_exp_cfg = self._btn(bar, '导出配置…', self.do_export_config)
+        self.btn_imp_cfg = self._btn(bar, '导入配置…', self.do_import_config)
+        # ★ 2026-11-10（下沉第二批）：三条段底说明改挂到各自的键上 ——
+        #   它们都是"按这个键之前/之后要知道的事"，跟着键比堆在段底更容易被读到；
+        #   全文仍在说明页「维护与迁移」。
+        self._tip(self.btn_stop_svc, 'maint.stop.help')
+        self._tip(self.btn_exp_cfg, 'maint.export.help')
+        self._tip(self.btn_imp_cfg, 'maint.import.help')
 
         # ---- 配置文件：把"导出/导入到底搬了什么"列清楚（白名单三个文件）----
         f_cfg = self._section(box, '配置文件（导出 / 导入只认这三个）')
@@ -5723,7 +5990,7 @@ class App:
             tk.Label(g_cfg, text=_desc, bg=C_BG, fg=sem_fg('note'),
                      font=sem_font('note'), anchor='w').grid(
                 row=_i, column=1, sticky='w', padx=(14, 0), pady=1)
-        self._note(f_cfg, '导入时只覆盖这三个文件。')
+        # 导入的覆盖范围挂在「导入配置」键上（上面那三条段底说明已下沉）
 
         # ---- 日志与诊断：打开目录 / 看版本 / 清旧日志 ----
         f_log = self._section(box, '日志与诊断')
@@ -5734,8 +6001,8 @@ class App:
                                 justify='left')
         self.lbl_ver.pack(side='left', padx=(12, 0))
         self._refresh_ver()
-        self._btn(bar2, '清 180 天前旧日志', self._prune_logs)
-        self._note(f_log, '日志按天分文件，自动保留 180 天。')
+        self.btn_prune = self._btn(bar2, '清 180 天前旧日志', self._prune_logs)
+        self._tip(self.btn_prune, 'maint.log.help')
 
     # ---------- 阶段②：工作模式（接线方式登记）----------
     def _build_tab_mode(self):
@@ -5776,32 +6043,42 @@ class App:
         for _i, (key, label) in enumerate(
                 (('B', '模式 B · 内部自触发（AUX1）'),
                  ('A', '模式 A · 外部 TTL 边沿触发'))):
-            tk.Radiobutton(f1, text=label, variable=self.var_trig, value=key,
-                           bg=C_BG, font=F_BTN, anchor='w',
-                           command=self._sync_hv_mode).pack(
-                anchor='w', padx=SEC_PAD_X,
-                pady=(6 if _i == 0 else 2, SEC_PAD_Y if _i == 1 else 0))
+            _rb = tk.Radiobutton(f1, text=label, variable=self.var_trig, value=key,
+                                 bg=C_BG, font=F_BTN, anchor='w',
+                                 command=self._sync_hv_mode)
+            _rb.pack(anchor='w', padx=SEC_PAD_X,
+                     pady=(6 if _i == 0 else 2, SEC_PAD_Y if _i == 1 else 0))
+            # L3：两种触发方式的差异与限制（定义，永久有效）→ tooltip
+            self._tip(_rb, 'mode.trig.help')
         # ★ 2026-11-03：模式 A 的外部触发频率（Hz）。只用于 Tbusy 上限判断
         #   与耗时估算；模式 B 不用。0 = 未登记。
+        # ★ 2026-11-10：行尾那句「Hz（模式 A 用；0 = 未登记）」属 L3 → 拆成
+        #   单位 `Hz` + tooltip。控件行只留单位，不留句子（交接书 §2.1 L1）。
         r_hz = self._row(f1, pady=(ROW_GAP, 0))
-        tk.Label(r_hz, text='外部触发频率', bg=C_BG, fg=C_TEXT,
-                 font=F_BODY).pack(side='left', padx=(SEC_PAD_X, 2))
-        tk.Entry(r_hz, textvariable=self.var_trig_hz, width=8, justify='center',
-                 font=F_BODY).pack(side='left')
-        tk.Label(r_hz, text='Hz（模式 A 用；0 = 未登记）', bg=C_BG,
+        _hz_lbl = tk.Label(r_hz, text='外部触发频率', bg=C_BG, fg=C_TEXT,
+                           font=F_BODY)
+        _hz_lbl.pack(side='left', padx=(SEC_PAD_X, 2))
+        _hz_ent = tk.Entry(r_hz, textvariable=self.var_trig_hz, width=8,
+                           justify='center', font=F_BODY)
+        _hz_ent.pack(side='left')
+        tk.Label(r_hz, text=_ui_text('mode.hz.tail'), bg=C_BG,
                  fg=sem_fg('note'), font=sem_font('note')).pack(
             side='left', padx=(4, 6))
         self.btn_trig_hz = self._btn(r_hz, '确认频率', self._do_confirm_trig_hz)
+        self._tip(_hz_ent, 'mode.hz.help')
+        self._tip(_hz_lbl, 'mode.hz.help')
 
         # ---- 增压方式 ----
         f2 = self._section(box, '增压方式（决定高压读数可不可信）')
         for _i, (key, label) in enumerate(
                 (('remote', 'Remote · 程序控压（AUX2）'),
                  ('local', 'Local · 面板电位器手动'))):
-            tk.Radiobutton(f2, text=label, variable=self.var_hvmode, value=key,
-                           bg=C_BG, font=F_BTN, anchor='w',
-                           command=self._sync_hv_mode).pack(
-                anchor='w', padx=SEC_PAD_X, pady=(6 if _i == 0 else 2, 0))
+            _rb2 = tk.Radiobutton(f2, text=label, variable=self.var_hvmode,
+                                  value=key, bg=C_BG, font=F_BTN, anchor='w',
+                                  command=self._sync_hv_mode)
+            _rb2.pack(anchor='w', padx=SEC_PAD_X,
+                      pady=(6 if _i == 0 else 2, 0))
+            self._tip(_rb2, 'mode.hv.help')
 
         # ---- Local 手动增压：面板实际高压登记（★ 2026-10-20 fun：弹框 → 界面控件）----
         #   值一直可见、改面板电位器就改这里、点「确认默认值」才落盘。
@@ -5831,8 +6108,10 @@ class App:
                                       fg=sem_fg('reg'), font=sem_font('reg'),
                                       wraplength=560, justify='left')
         self.lbl_hv_manual.pack(anchor='w', padx=SEC_PAD_X, pady=(2, 0))
-        self._note(f2, '仅 Local 需要填：Remote 下高压由程序设定并读回，'
-                       '以实测为准（这里填了也不生效）。')
+        # ★ 2026-11-10（说明文字分层 P0）：原段底长句「仅 Local 需要填：Remote 下
+        #   高压由程序设定并读回，以实测为准（这里填了也不生效）。」
+        #   是**定义**（什么时候该填、填了算不算数）⇒ tooltip；控件行不再留句子。
+        self._tip(self.ent_hv_manual, 'hv.local.help')
 
         # ---- 当前登记 ----
         #   触发/增压都是**人选后登记的**（程序只能读回自己写进 json 的字，
@@ -5847,7 +6126,9 @@ class App:
                                       fg=sem_fg('note'), font=sem_font('note'),
                                       wraplength=560, justify='left')
         self.lbl_mode_note.pack(anchor='w', pady=(4, 0))
-        self._note(f3, '改动即刻写入 光学条件.json，并随每次扫描写进数据文件头。')
+        # ★ 2026-11-10：「改动即刻写入 光学条件.json…」是**机制说明**（永久有效、
+        #   与当前状态无关）⇒ 挂到登记行上作 tooltip，不再占页尾一行。
+        self._tip(self.lbl_mode_reg, 'mode.commit.help')
         self._sync_hv_mode(save=False)
 
     def _sync_wl_cal(self):
@@ -6042,8 +6323,12 @@ class App:
         for _i, _s in enumerate(STAGES):
             if _s[0] == 'maintain':
                 self._switch_stage(_i)
+                # ★ 2026-11-10：本阶段页序改为「维护 / 说明」，说明不再是 index 0 ——
+                #   按页面名定位（写死 0 会切到维护页，见冒烟第 21 节后的定位用例）。
+                _pages = [p[1] for p in _s[3]]
+                self._select_page(_pages.index('tab_help')
+                                  if 'tab_help' in _pages else 0)
                 break
-        self._select_page(0)
         self.root.update_idletasks()
         _mark = self._help_marks.get(_title)
         if _mark:
@@ -6385,17 +6670,18 @@ class App:
                                      state='readonly', values=FLIPPER_POSITIONS,
                                      font=F_BODY)
         self.cbo_flip.pack(side='left')
-        tk.Label(r_flip, text='（1 = 侧出 → PMT ｜ 0 = 直通/归位，光到不了 PMT）',
+        tk.Label(r_flip, text=_ui_text('optics.flip.tail'),
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
             side='left', padx=(4, 0))
+        self._tip(self.cbo_flip, 'optics.flip.help')
         r_btn = self._row(opt, pady=(4, 0))
         self.btn_optics = self._btn(r_btn, '应用光学参数', self.do_optics,
                                     primary=True)
         self._reg_busy_btn(self.btn_optics, gate=self._need_mono)
         self._btn(r_btn, '填入常用值（不写仪器）', self.reset_optics)
-        # ★ 2026-10-23（UI/UX S5 ·M2）：这条是**安全提示**（切光栅耗时），
-        #   需要紧邻按钮 ⇒ 放在按钮下方独立一行。
-        self._note(opt, '切光栅约 1 分钟。', pady=(2, 0))
+        # ★ 2026-11-10（下沉第二批）：原段底「切光栅约 1 分钟。」挂到「应用光学参数」——
+        #   换片耗时是按下这个键的后果（56~62 s，等待上限 ≥120 s）。
+        self._tip(self.btn_optics, 'optics.grating.help')
         # ★ 2026-10-19：波长标定修正状态行（wl_cal 五点表）—— 是否启用、配置版本、
         #   两段 Δ 概要。三态行（已启用/未启用/读取失败），颜色按语义、不走 sem()。
         self.lbl_wl_cal = tk.Label(opt, text='', bg=C_BG, fg=C_TEXT,
@@ -6409,8 +6695,9 @@ class App:
         tk.Label(r_exit, text='螺旋刻度', bg=C_BG, font=F_BODY).pack(
             side='left', padx=(0, 4))
         self.var_exit = tk.StringVar(value='')
-        tk.Entry(r_exit, textvariable=self.var_exit, width=10,
-                 justify='center').pack(side='left')
+        self.ent_exit = tk.Entry(r_exit, textvariable=self.var_exit, width=10,
+                                 justify='center')
+        self.ent_exit.pack(side='left')
         self._btn(r_exit, '登记本次', self.save_exit_slit)
         # ② reg：出口手动狭缝是**人手读刻度登记的**，可能过时 ⇒ 归"登记"类（深色 + 登记时间），
         #   与下面"程序读不到…"的说明（note，灰小字）明确分开
@@ -6418,7 +6705,8 @@ class App:
                                       fg=sem_fg('reg'), font=sem_font('reg'))
         self.lbl_exit_calc.pack(side='left')
         # ★ 说明只留必要的操作信息：不讲换算历史，只讲"必须每次登记"这件事（⑥ note）
-        self._note(opt2, '程序读不到，需读旋钮刻度登记。')
+        # ★ 2026-11-10（下沉第二批）：这句改挂到登记框上（"程序读不到"是这一格的定义）。
+        self._tip(self.ent_exit, 'optics.exitslit.help')
         if sp_optics is not None:
             try:
                 self.var_exit.set(sp_optics.exit_slit_text())
@@ -6439,7 +6727,8 @@ class App:
         self._reg_busy_btn(self.btn_wlcal, gate=self._need_both)
         # ★ 2026-10-23（UI/UX S3）：「恢复单色仪标准值」已从本页移除 ——
         #   三处标准配置入口（全套 / 只单色仪 / 只 SR430）收口到「连接与高压」页一个按钮。
-        self._note(cal, '波长标定会独占仪器，跑完再采集。')
+        # ★ 2026-11-10（下沉第二批）：「波长标定会独占仪器」挂到按钮上。
+        self._tip(self.btn_wlcal, 'optics.wlcal.help')
         # ★ 2026-10-24（测试分层 T3）：光路快检（= 系统测试）已收口到「测试」阶段 ——
         #   它是"真扫一遍验整条光路"，属**系统层测试**，不是仪器配置；
         #   档位选择 / 每档扫哪几条线 / 执行按钮 整体搬过去了。
@@ -6466,12 +6755,14 @@ class App:
         # own='mon'：监测自己跑着时要保持可点（否则"停止监测"被自己灰掉，成死锁）
         self._reg_busy_btn(self.btn_mon, own='mon', gate=self._need_sr430)
         r_st = self._row(f_run, pady=(3, SEC_PAD_Y))
+        # ★ 2026-11-10（说明文字分层）：原来这一行装了状态 + 操作指引 + 导出去向
+        #   （32 字）。状态层只留"现在是什么"，其余进 tooltip。
         self.lbl_mon_state = tk.Label(
-            r_st, text='未运行。点「▶ 光路监测」开始连续采样；'
-                       '数据到「导出数据」阶段导出。',
+            r_st, text=_ui_text('mon.state.off'),
             bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
             justify='left', anchor='w', wraplength=560)
         self.lbl_mon_state.pack(anchor='w', fill='x')
+        self._tip(self.lbl_mon_state, 'mon.help')
 
         self._build_curve(box, src='mon', title=' 光路监测曲线 ',
                           tip='暂无数据 —— 点「▶ 光路监测」后在此逐点绘制',
@@ -6509,15 +6800,20 @@ class App:
             justify='left', anchor='w', wraplength=560)
         self.lbl_export_type_note.pack(fill='x', padx=SEC_PAD_X, pady=(2, 2))
         self.lbl_export_hub = tk.Label(
-            f_type, text=u'暂无导出记录（跑完任务后可导出）',
+            f_type, text=_ui_text('export.hub.empty'),
             bg=C_BG, fg=sem_fg('note'), font=sem_font('note'))
         self.lbl_export_hub.pack(anchor='w', padx=SEC_PAD_X, pady=(0, SEC_PAD_Y))
+        self._tip(self.lbl_export_hub, 'export.hub.help')
 
         # ---- 导出动作 ----
         f_act = self._section(box, '导出')
         r_a = self._row(f_act, pady=(6, 3))
-        self._btn(r_a, u'导出全套（三件）',
-                  self.do_export_bundle_sel, primary=True, width=24)
+        self.btn_export_all = self._btn(r_a, u'导出全套（三件）',
+                                        self.do_export_bundle_sel,
+                                        primary=True, width=24)
+        # ★ 2026-11-10（下沉第二批）：原段底「导出全套 = 曲线 + 摘要 + Excel…」
+        #   挂到主键上（它解释的正是这三件是什么、落到哪）。
+        self._tip(self.btn_export_all, 'export.fullset.help')
         for text, cb in ((u'曲线图 (SVG)',
                           lambda: self.do_export_svg(self._export_src())),
                          (u'另存数据 (CSV)',
@@ -6539,8 +6835,9 @@ class App:
                        command=self._auto_export_changed,
                        bg=C_BG, fg=C_TEXT, activebackground=C_BG,
                        selectcolor=C_CARD, font=F_BTN).pack(side='left')
-        self._note(f_act, u'导出全套 = 曲线 + 摘要 + Excel，落主数据同目录。',
-                   pady=(0, SEC_PAD_Y))
+        # ★ 2026-11-10（下沉第二批）：这里原来还有一条「导出全套 = 曲线 + 摘要 + Excel，
+        #   落主数据同目录。」—— 它说的就是主键做的事，已并进该键的 tooltip
+        #   （export.fullset.help）；段底不再重复。
         self._render_export_region()
 
     def _export_src(self):
@@ -6900,9 +7197,8 @@ class App:
         # 框架④：写入（改动集中在这里提交，写后自动回读核对）
         foot = self._section(box, '写入', pady=(0, 2))
         r_foot = self._row(foot, pady=(6, 6))
-        tk.Label(r_foot, text='只写差异项，写后回读核对。',
-                 bg=C_BG, fg=sem_fg('note'), font=sem_font('note')).pack(
-            side='left')
+        # ★ 2026-11-10：原行首一句「只写差异项，写后回读核对。」（13 字）挤在按钮行里
+        #   ⇒ 改挂到提交键的 tooltip（它说的正是这个键的行为）。
         self.btn_discscan = self._btn(
             r_foot, u'鉴别器阈值扫描…', self.do_discscan, width='fit')
         self._reg_busy_btn(self.btn_discscan, gate=self._need_sr430)
@@ -6912,6 +7208,7 @@ class App:
         self.btn_sr_apply = self._btn(
             r_foot, '应用修改（写后自动读回核对）', self.do_sr430_set,
             primary=True, side='right', width='fit')
+        self._tip(self.btn_sr_apply, 'sr430.write.help')
         self._reg_busy_btn(self.btn_sr_apply, gate=self._need_sr430)
 
     def _sr_mark_dirty(self):
@@ -6949,6 +7246,7 @@ class App:
         win.resizable(False, False)
         frm = tk.Frame(win, bg=C_BG)
         frm.pack(fill='both', expand=True, padx=14, pady=12)
+        # ui-note-long: DCLV 扫描弹窗的操作须知 —— 执行前必须读到，不能藏
         tk.Label(frm, text='逐点改 DCLV，看计数率随阈值怎么变；结束后自动恢复原 DCLV。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
                  justify='left').pack(anchor='w', pady=(0, 8))
@@ -7121,6 +7419,7 @@ class App:
                            selectcolor=C_CARD, anchor='w',
                            padx=2).grid(row=i // 2, column=i % 2,
                                         sticky='w', padx=(0, 26), pady=3)
+        # ui-note-long: 参数显示同步弹窗的写入边界 —— 说明写什么、不写什么
         tk.Label(frm, text='只同步这四项；HSCL / VSCL / CURM 语义未确认，程序不写。',
                  bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
                  anchor='w', justify='left').pack(fill='x', pady=(2, 8))
@@ -7233,6 +7532,7 @@ class App:
         tk.Label(frm, text='只读：不会写 AUX1/AUX2，也不会改变接线。',
                  bg=C_BG, fg=C_TEXT, font=F_BODY, anchor='w').pack(
             fill='x', pady=(0, 4))
+        # ui-note-long: AUX 诊断弹窗的接线对照 —— 诊断时就在手边看
         tk.Label(frm,
                  text='接线：AUX1 → TRIGGER（模式 B 回环）｜'
                       ' AUX2 → PMT Remote In',
@@ -7515,7 +7815,7 @@ class App:
 
         ★ 2026-10-20：`local=True`（面板手动增压）时**不能按 AUX2 判工作点** ——
           那时 hv 是登记值而非实测，判"未开/偏离"都会是假结论。改为只报登记值
-          并提示"面板拧过请到工作模式页改"。
+          （"面板拧过请到工作模式页改"这句操作指引 2026-11-10 移入 tooltip/说明页）。
 
         ★ 2026-10-21：口径已收敛到 `sp_uistate.render_hv_mode_region` ——
           这里只负责"把新读到的事实存进快照，然后触发一次渲染"。
@@ -8112,10 +8412,7 @@ class App:
         try:
             if getattr(self, 'lbl_mon_state', None) is not None:
                 self.lbl_mon_state.config(
-                    text=(u'监测中… 再点一次停止；曲线为原始计数率（未扣暗本底）。'
-                          if on else
-                          u'未运行。点「▶ 光路监测」开始连续采样；'
-                          u'数据到「导出数据」阶段导出。'))
+                    text=_ui_text('mon.state.on' if on else 'mon.state.off'))
         except Exception:                    # noqa: BLE001
             pass
         self._apply_busy_ui()
@@ -8236,6 +8533,9 @@ class App:
         if nm is not None and cps is not None:
             # ★ 2026-11-07：带上段号 —— 曲线在段间空隙断开（未测量区间不连线）。
             self._curve_add(nm, cps, seg=ev.get('seg'))
+            # ★ 2026-11-09：分段扫描按 tick.seg 跟随当前段（勾选时）
+            if ev.get('seg'):
+                self._scan_seg_follow(ev.get('seg'))
             # ★ 顶部 cps 也要随扫描实时跳（R4 当时只画了曲线、忘了更新顶部，
             #   结果扫描全程顶部 cps 停在 0，只有曲线在动 —— 2026-09-27 现场发现）。
             show = raw if raw is not None else cps
@@ -8292,6 +8592,12 @@ class App:
         #   已有的不会被覆盖）。摘要从此不会再出现「步长 0 nm / BWTH 未记录」。
         self.scan_state.meta = (self._meta_from_done(dict(ev), _f)
                                 if _f else dict(ev))
+        # ★ 2026-11-09：用逐段统计刷新段视图下拉（续扫/后端补发也能拿到）
+        _ss = ev.get('seg_stats') or []
+        if _ss:
+            self._scan_segs = [{'start': x.get('start'), 'stop': x.get('stop')}
+                               for x in _ss]
+        self._scan_seg_refresh()
         try:                                   # P3：阶段灯的数据可用性
             if (ev.get('file') and os.path.exists(ev['file'])
                     and (ev.get('points') or 0) > 0):

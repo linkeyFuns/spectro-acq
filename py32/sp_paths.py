@@ -5,7 +5,7 @@
 ------------------
 原先 sp_worker / spectro_console / sp_check / sp_wavelength_cal 各自写死了
 
-    BASE = r'C:\\Users\\15418\\WorkBuddy\\2026-09-09-10-02-24'
+    BASE = r'C:\\<开发机用户目录>\\<工作区>'
 
 只要把程序拷到别的机器、别的目录、别的盘符，这行就失效 —— 表现为
 "找不到 ShamrockCIF.dll" 或 "sp_optics 导入失败"。

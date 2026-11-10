@@ -27,6 +27,8 @@
 **64 位侧**
 - `sp_gui.py` 界面与流程编排（很大，269 个方法；改前先定位到页/区）
 - `sp_uistate.py` 显示口径纯函数（事实 → 文本/颜色/可用态，**不 import tkinter**）
+- `sp_uitext.py` 说明文字唯一来源（tier L1/L2/L3 + life；新增文案先登记，
+  页面只引 ID，`App._tip()` 承载 L3）
 - `sp_curve.py` 曲线几何；`sp_style.py` 字号/颜色常量；`sp_optics.py` 光学条件与原子写
 
 **两侧共用（根目录，纯标准库）**

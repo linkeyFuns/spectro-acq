@@ -13,6 +13,13 @@
   ⑦ 按钮 / 复选框 / 单选钮不得挂在 F_CAPTION 档（8pt 太小，看着像注释）；
      动态的"同行必须同档"核对在 tools/gui_smoke_test.py 第 8 节。
   ⑧ **WCAG 对比度**：正文/说明 ≥4.5:1、数据线 ≥3:1（rc53 色彩系统门禁）。
+  ⑨ **说明文字注册表自检**（rc4）：sp_uitext.audit() —— 分层/字数/寿命/模板非法即失败。
+  ⑩ **控件行说明长度**：`tk.Label` 里写死的说明文字 >12 个汉字 ⇒ 违规（rc4 起硬失败）。
+  ⑪ **长句特征**：说明文字含 `；` / `——` / `请先` / `请到` / 解释性括号 ⇒ 违规
+     （单位/格式说明白名单 + `# ui-note-long` 例外除外）。判据见
+     docs/contract/界面文字与控件风格规范.md §十三。
+  ⑫ **L2 状态唯一性**：同一个父容器里 `self.lbl_*_state` 只能有一个。
+  ⑬ **字面量来源**：说明文字应引用 `sp_uitext`，不该再写中文长字面量（只报数）。
 用法：python tools/check_gui_style.py
 """
 import ast
@@ -102,6 +109,135 @@ def _ctrl_caption_buttons(path):
         if font is None or font == 'F_CAPTION':
             out.append((node.lineno, text[:20] or '<闭包/循环里生成>'))
     return out
+
+
+# ---------------- ⑨–⑬：说明文字分层（rc4）----------------
+_CJK_RANGES = ((0x3000, 0x303F), (0x4E00, 0x9FFF), (0xFF00, 0xFFEF))
+_CTRL_ROW_MAX = 12          # 控件行里说明文字的字数预算（CJK 计 1）
+_UNIT_HEAD = re.compile(r'^[A-Za-z\u00b5%\u03bc]{1,3}\s*[\uff08(]')
+# 显式例外（§十三）：`# ui-note-long: 理由` —— 只用在"长不是缺点"的地方
+#   （弹窗内的操作须知：没有版面压力，藏进 tooltip 反而看不到）。
+#   每条例外都会被统计并打印，避免默默放行。
+_EXEMPT = re.compile(r'#\s*ui-note-long')
+
+
+def _cjk_len(s):
+    return sum(1 for ch in s
+               if any(a <= ord(ch) <= b for a, b in _CJK_RANGES))
+
+
+def _parent_src(node):
+    """Label 的父容器在源码里长什么样（f1 / r_hz / self._row(...)）。"""
+    if not node.args:
+        return '<无父容器>'
+    try:
+        return ast.unparse(node.args[0])[:40]
+    except Exception:                            # noqa: BLE001  py<3.9 降级
+        return '?'
+
+
+def _func_of(tree):
+    """行号 → 所在函数名的查找表（⑫ 按"函数 + 父容器"分组，避免同名 f2 串页）。"""
+    spans = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            spans.append((node.lineno, getattr(node, 'end_lineno', node.lineno),
+                          node.name))
+
+    def find(line):
+        best = ''
+        for a, b, name in spans:
+            if a <= line <= b:
+                best = name
+        return best
+    return find
+
+
+def _label_specs(path):
+    """扫 `tk.Label(...)`，返回说明类/状态类标签的事实清单。
+
+    每条：{line, func, parent, attr, text, note}，其中
+      note=True 表示 fg 走 `sem_fg('note')` 或 C_SUB/C_MUTED/C_IDLE（即"说明灰"）。
+    """
+    src = path.read_text(encoding='utf-8')
+    tree = ast.parse(src)
+    _find_func = _func_of(tree)
+    _lines = src.splitlines()
+    attr_by_call = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for t in getattr(node, 'targets', []):
+                if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) \
+                        and t.value.id == 'self' and isinstance(node.value, ast.Call):
+                    attr_by_call[id(node.value)] = t.attr
+    out = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        nm = fn.attr if isinstance(fn, ast.Attribute) else (
+            fn.id if isinstance(fn, ast.Name) else '')
+        if nm != 'Label':
+            continue
+        text = ''
+        fg = None
+        for kw in node.keywords:
+            if kw.arg == 'text' and isinstance(kw.value, ast.Constant):
+                text = str(kw.value.value)
+            elif kw.arg == 'fg':
+                fg = kw.value
+        fg_s = ''
+        if isinstance(fg, ast.Call) and isinstance(fg.func, ast.Name):
+            a0 = fg.args[0] if fg.args else None
+            fg_s = '%s(%s)' % (fg.func.id,
+                               a0.value if isinstance(a0, ast.Constant) else '?')
+        elif isinstance(fg, ast.Attribute):
+            fg_s = fg.attr
+        out.append(dict(line=node.lineno, func=_find_func(node.lineno),
+                        parent=_parent_src(node),
+                        attr=attr_by_call.get(id(node), ''), text=text,
+                        src_line=(_lines[node.lineno - 1]
+                                  if node.lineno <= len(_lines) else ''),
+                        src_prev=(_lines[node.lineno - 2]
+                                  if 1 <= node.lineno - 1 <= len(_lines) else ''),
+                        note=(fg_s.startswith('sem_fg')
+                              or fg_s in ('C_SUB', 'C_MUTED', 'C_IDLE',
+                                          'C_TEXT2'))))
+    return out
+
+
+def _style_layering(specs):
+    """⑩–⑬ 的判据 → (长文, 长句, 同父重复状态, 字面量条数, 显式例外条数)。"""
+    long_, sentence, dup, literals, exempt = [], [], [], 0, 0
+    by_parent = {}
+    for s in specs:
+        if s['attr'].endswith('_state'):
+            by_parent.setdefault((s['func'], s['parent']), []).append(s)
+        if not s['note'] or not s['text']:
+            continue
+        n = _cjk_len(s['text'])
+        if n >= 8:
+            literals += 1
+        if _EXEMPT.search((s.get('src_prev') or '') + (s.get('src_line') or '')):
+            exempt += 1
+            continue
+        # ① 控件行长度：超过 12 字就不是"单位/字段名"，是句子
+        if n > _CTRL_ROW_MAX:
+            long_.append(s)
+        # ② 长句特征：分号 / 破折号 / 请先请到 / 解释性括号（单位括号白名单除外）
+        bad = [k for k in (u'；', u'——', u'请先', u'请到') if k in s['text']]
+        # 括号白名单：① 以单位开头（`V（含符号…）`）；② 整条就是一段紧凑的
+        #   括号提示且不超预算（`（cur = 用当前波长不动）`）—— 两种都是"这一格填什么"。
+        if u'（' in s['text'] and not _UNIT_HEAD.match(s['text']) \
+                and not (s['text'].startswith(u'（') and n <= _CTRL_ROW_MAX):
+            bad.append(u'括号解释')
+        if bad:
+            sentence.append((s, bad))
+    for parent, items in by_parent.items():
+        if len(items) > 1:
+            dup.append((parent, items))
+    return long_, sentence, dup, literals, exempt
+
 
 
 def main():
@@ -252,6 +388,55 @@ def main():
         problems.extend(u'    ' + x for x in _cbad)
     else:
         print(u'   ✅ 正文/说明达到 AA；图形/禁用文字达到各自阈值')
+
+    # ⑨ 说明文字注册表自检（rc4）
+    #    为什么放在样式守卫里：分层/寿命判据是"文字的口径"，与六类样式是同一件事的
+    #    两条轴；写错一个 tier/life，界面上就会冒出"迁移说明常驻操作页"这类问题。
+    reg_bad = []
+    reg_n = 0
+    try:
+        sys.path.insert(0, str(ROOT))
+        import sp_uitext                           # noqa: E402
+        reg_n = len(sp_uitext.TEXT)
+        reg_bad = sp_uitext.audit()
+    except Exception as e:                          # noqa: BLE001
+        reg_bad = [('<import>', u'注册表导入失败：%r' % (e,))]
+    print(u'⑨ 说明文字注册表：%d 条，自检问题 %d 条（要求 0）'
+          % (reg_n, len(reg_bad)))
+    if reg_bad:
+        problems.append(u'  注册表问题：')
+        problems.extend(u'    %s  %s' % (a, b) for a, b in reg_bad[:12])
+    else:
+        print(u'   ✅ 分层 / 寿命 / 字数 / 模板全部合法')
+
+    # ⑩–⑬ 说明文字分层（rc4）
+    #    ★ 2026-11-10：⑩⑪⑫ 已全量归零 ⇒ 转**硬门禁**（fun 拍板）。
+    #      再涨回来就是有人把句子塞回控件行、或在一个分区放了两条状态。
+    _warn_only = False
+    specs = _label_specs(GUI)
+    _long, _sent, _dup, _lit, _ex = _style_layering(specs)
+    print(u'⑩ 控件行说明 >%d 字：%d 处%s'
+          % (_CTRL_ROW_MAX, len(_long), u'（P0 只告警）' if _warn_only else u''))
+    for s in _long[:8]:
+        print(u'   %s:%d [%s] %s' % (GUI.name, s['line'], s['parent'],
+                                     s['text'][:48]))
+    print(u'⑪ 说明文字含长句特征（；/——/请先/请到/括号解释）：%d 处' % len(_sent))
+    for s, why in _sent[:8]:
+        print(u'   %s:%d %s  「%s」' % (GUI.name, s['line'], u'/'.join(why),
+                                       s['text'][:44]))
+    print(u'⑫ 同一分区里 L2 状态标签 >1：%d 处' % len(_dup))
+    for parent, items in _dup[:6]:
+        print(u'   %s → %s' % (parent[1], [i['attr'] for i in items]))
+    print(u'⑬ 仍是字面量的说明文字（≥8 字）：%d 处 —— 应逐步改引 sp_uitext' % _lit)
+    print(u'   显式例外（`# ui-note-long`）：%d 处' % _ex)
+    if not _warn_only:
+        problems.extend(u'  ⑩ %s:%d %s' % (GUI.name, s['line'], s['text'][:40])
+                        for s in _long)
+        problems.extend(u'  ⑪ %s:%d %s' % (GUI.name, s['line'], s['text'][:40])
+                        for s, _w in _sent)
+        problems.extend(u'  ⑫ %s 里有多条 L2 状态：%s'
+                        % (p[1], [i['attr'] for i in items])
+                        for p, items in _dup)
 
     print()
     if problems:

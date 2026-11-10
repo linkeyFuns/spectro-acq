@@ -149,6 +149,43 @@ def load(path):
             np.array(tot), np.array(nrec), np.array(sig), meta)
 
 
+_SEG_HDR_RE = re.compile(r'^# \[段 \d+/\d+\]\s+([\d.]+)\s*→\s*([\d.]+)\s*nm')
+
+
+def segment_bounds(meta, wls):
+    """从 CSV 的 `# [段 i/N] 起 → 止 nm` 段头解析 [(start, stop), …]。
+
+    ★ 2026-11-09：分段扫描的段间有空隙、步长也不同。出图必须按段切开 ——
+      一条贯穿空隙的线会伪造"测过"的假象，且 1 nm 精扫窗在全范围里被压扁。
+    没有段头时按大空隙（>10× 中位步长）推断；仍没有则返回 []（普通单段谱）。
+    """
+    out = []
+    for line in meta:
+        m = _SEG_HDR_RE.match(line)
+        if m:
+            out.append((float(m.group(1)), float(m.group(2))))
+    if out:
+        return out
+    x = np.sort(np.asarray(wls, dtype=float))
+    if len(x) < 3:
+        return []
+    d = np.diff(x)
+    d = d[d > 0]
+    if not len(d):
+        return []
+    med = float(np.median(d))
+    cuts = np.where(d > max(10.0 * med, 0.5))[0]
+    if not len(cuts):
+        return []
+    bounds = []
+    start = float(x[0])
+    for c in cuts:
+        bounds.append((start, float(x[c])))
+        start = float(x[c + 1])
+    bounds.append((start, float(x[-1])))
+    return bounds
+
+
 def sigma_cps(cps, tot):
     """计数率的标准不确定度：σ = √N/(nrec·window) = cps/√N（泊松）。
 
@@ -421,6 +458,8 @@ def main():
                     help='Hg 标定汇总：分组 SNAP_DIR/wlcal_*.csv（每组最新 2 次），'
                          '出三联峰形图 + Δ-λ 标定曲线（PPT 汇报用）')
     ap.add_argument('--cal-out', help='--cal 输出目录（默认 SNAP_DIR）')
+    ap.add_argument('--facets', action='store_true',
+                    help='分段扫描：每段一张子图（抓带head/峰细节用）')
     args = ap.parse_args()
 
     if args.cal:
@@ -445,6 +484,18 @@ def main():
     # 优先用数据文件里自带的不确定度列；旧文件（没有这一列）就按泊松公式现算。
     use_file_sig = np.any(np.isfinite(sig_f))
 
+    # ★ 2026-11-09：分段扫描按段切开（段头优先；无段头按大空隙推断）
+    _bounds = segment_bounds(meta, wls)
+    groups = []
+    for _a, _b in _bounds:
+        _m = (wls >= _a - 1e-6) & (wls <= _b + 1e-6)
+        if int(_m.sum()) >= 2:
+            groups.append((_m, (_a, _b)))
+    if not groups:
+        groups = [(np.ones(len(wls), dtype=bool),
+                   (float(wls.min()), float(wls.max())))]
+    _segmented = len(groups) > 1
+
     # ---- 峰位：用扣本底后的曲线，且排除边界点（边界峰不可信）----
     y = csub - np.nanmin(csub) if np.all(np.isfinite(csub)) else csub
     i_pk = int(np.argmax(y))
@@ -464,14 +515,53 @@ def main():
     # ★ 峰位不确定度（2026-10-11）：峰位受**步长**限制，不是无限精确。
     #   以前直接打印 "%.2f nm"，步长 2 nm 时这等于宣称 0.01 nm 的精度 ——
     #   那是虚假精度。峰位不确定度取半个步长，有效数字也跟着步长走。
-    d = np.diff(np.sort(wls))
-    step = float(np.median(np.abs(d))) if len(d) else 0.0
+    # ★ 2026-11-09：步长只在**段内**取（跨段既有 0.1/1 nm 不同步长，也有空隙；
+    #   对全数组取 diff 会把段间跳步当成"步长"）。
+    _diffs = []
+    for _m, _jb in groups:
+        _w = wls[_m]
+        if len(_w) >= 2:
+            _diffs.extend(np.abs(np.diff(_w)).tolist())
+    step = float(np.median(_diffs)) if _diffs else 0.0
     peak_u = step / 2.0 if step > 0 else float('nan')
     _dec = max(0, int(round(-np.log10(step)))) if step > 0 else 2
 
     # ★ 2026-10-22：命名规范（方案第五章）——出版级图统一 `<stem>_光谱图.png`，
     #   与 GUI 导出的 `_曲线/_摘要/_excel` 同一套部件后缀（sp_paths 白名单）。
     out = args.out or os.path.splitext(path)[0] + u'_光谱图.png'
+    # ★ 2026-11-09：--facets —— 分段扫描每段一张子图（段间空隙/步长不同，分开看）
+    if args.facets and _segmented:
+        _n = len(groups)
+        _ncols = 2 if _n > 6 else 1
+        _nrows = int(np.ceil(_n / float(_ncols)))
+        _fig, _axes = plt.subplots(_nrows, _ncols,
+                                   figsize=(7.0, 1.9 * _nrows), squeeze=False)
+        for _k, (_m, (_a, _b)) in enumerate(groups):
+            _ax = _axes[_k // _ncols][_k % _ncols]
+            _ax.plot(wls[_m], cps[_m], '-', lw=0.8, color='#9aa5b1',
+                     label='原始')
+            _ax.plot(wls[_m], csub[_m], '-', lw=1.3, color='#1f6feb',
+                     label='扣本底')
+            _i = int(np.argmax(csub[_m]))
+            _ax.plot([wls[_m][_i]], [csub[_m][_i]], 'v',
+                     color='#d1242f', ms=5)
+            _ax.set_title(u'段 %d：%.2f–%.2f nm' % (_k + 1, _a, _b),
+                          fontsize=8, loc='left')
+            _ax.tick_params(labelsize=7)
+            _ax.set_ylabel(u'cps', fontsize=7)
+        for _k in range(_n, _nrows * _ncols):
+            _axes[_k // _ncols][_k % _ncols].axis('off')
+        _foot = cond_summary(meta)
+        _foot = (_foot + ('\n' if _foot else '')) + os.path.basename(path)
+        _fig.tight_layout(rect=(0.0, 0.05, 1.0, 1.0))
+        _fig.text(0.5, 0.01, _foot, ha='center', va='bottom',
+                  fontsize=6, color='#444444', linespacing=1.3)
+        _fig.savefig(out, dpi=args.dpi)
+        print(u'[ok] 分段图: %s（%d 段）' % (out, _n))
+        if args.pdf:
+            _fig.savefig(os.path.splitext(out)[0] + '.pdf')
+        plt.close(_fig)
+        return 0
     # 双栏期刊正文宽约 7 in；两联 3:1
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7.0, 5.6), sharex=True,
                                    gridspec_kw={'height_ratios': [3, 1]})
@@ -480,15 +570,21 @@ def main():
     #   ⚠ 误差带**最后**画（zorder=1 保证压在最下层），这样图例里
     #     "原始 / 扣本底 / ±1σ" 的顺序才是数据在前、带宽在后 ——
     #     反过来（带宽排第一）会让人以为主结果是那个带。
-    ax1.plot(wls, cps, '-', lw=1.0, color='#9aa5b1', label='原始 cps', zorder=3)
-    ax1.plot(wls, csub, '-', lw=1.6, color='#1f6feb', label='扣暗本底', zorder=4)
-    if not args.no_err and np.any(np.isfinite(sig)):
-        lo = csub - sig
-        hi = csub + sig
-        if args.log:
-            lo = np.where(lo > 0, lo, np.nan)      # 对数轴下界不能 ≤0
-        ax1.fill_between(wls, lo, hi, color='#1f6feb', alpha=0.28,
-                         lw=0, zorder=1, label=u'±1σ（计数统计）')
+    # ★ 2026-11-09：按段画 —— 段间空隙**不连线**（一条贯穿空隙的线会伪造
+    #   "测过"的假象）；图例只由第一段提供，避免重复条目。
+    for _k, (_m, _jb) in enumerate(groups):
+        ax1.plot(wls[_m], cps[_m], '-', lw=1.0, color='#9aa5b1',
+                 label=('原始 cps' if _k == 0 else None), zorder=3)
+        ax1.plot(wls[_m], csub[_m], '-', lw=1.6, color='#1f6feb',
+                 label=(u'扣暗本底' if _k == 0 else None), zorder=4)
+        if not args.no_err and np.any(np.isfinite(sig)):
+            lo = csub - sig
+            hi = csub + sig
+            if args.log:
+                lo = np.where(lo > 0, lo, np.nan)      # 对数轴下界不能 ≤0
+            ax1.fill_between(wls[_m], lo[_m], hi[_m], color='#1f6feb',
+                             alpha=0.28, lw=0, zorder=1,
+                             label=(u'±1σ（计数统计）' if _k == 0 else None))
     if peak_ok:
         ax1.axvline(peak_nm, color='#d1242f', ls='--', lw=1, alpha=0.7)
         ax1.plot([peak_nm], [peak_v], 'v', color='#d1242f', ms=8, zorder=5)
@@ -521,21 +617,26 @@ def main():
         ax1.text(0.012, 0.97, '峰位落在边界，不可信', transform=ax1.transAxes,
                  ha='left', va='top', fontsize=9, color='#d1242f')
 
-    # ---- 下联：单 bin 峰值 ----
-    ax2.plot(wls, pk, '-', lw=1.3, color='#8250df')
+    # ---- 下联：单 bin 峰值（按段画，不跨空隙连线）----
+    for _m, _jb in groups:
+        ax2.plot(wls[_m], pk[_m], '-', lw=1.3, color='#8250df')
     ax2.set_xlabel(u'波长 λ (nm)')
     ax2.set_ylabel(u'单 bin 峰值 (counts)')
     if args.log:
         ax2.set_yscale('log')
 
-    # ---- 光栅切换台阶提示：相邻点比值突变 ----
-    if len(csub) > 3:
+    # ---- 光栅切换台阶提示：相邻点比值突变（只在段内判，段间跳步不算）----
+    for _m, _jb in groups:
+        _c = csub[_m]
+        _w = wls[_m]
+        if len(_c) <= 3:
+            continue
         with np.errstate(divide='ignore', invalid='ignore'):
-            ratio = csub[1:] / np.maximum(csub[:-1], 1e-9)
+            ratio = _c[1:] / np.maximum(_c[:-1], 1e-9)
         jump = np.where((ratio > 3) | (ratio < 1 / 3.0))[0]
         for j in jump[:3]:
-            if 0 < j + 1 < len(wls):
-                ax1.axvline(wls[j + 1], color='#bf8700', ls=':', lw=0.8, alpha=0.6)
+            if 0 < j + 1 < len(_w):
+                ax1.axvline(_w[j + 1], color='#bf8700', ls=':', lw=0.8, alpha=0.6)
 
     # ---- 图脚脚注：测量条件 + 数据文件（图被单独拷走后条件不能跟着丢）----
     #   rect 给底部留出空间，脚注才不会压到 x 轴标签。

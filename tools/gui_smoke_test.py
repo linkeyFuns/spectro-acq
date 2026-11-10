@@ -18,6 +18,7 @@ import math
 import os
 import re
 import sys
+import time
 import types
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -27,6 +28,7 @@ import socket as _realsock          # noqa: E402
 import tkinter as tk                # noqa: E402
 
 import sp_style                     # noqa: E402
+import sp_uitext                   # noqa: E402  说明文字唯一来源（tooltip 断言用）
 
 # ★ 2026-10-20：允许档位从 sp_style.FONT_SIZES 导入（唯一来源，不再抄一份）
 ALLOWED_SIZE = set(sp_style.FONT_SIZES) if hasattr(sp_style, 'FONT_SIZES') \
@@ -447,7 +449,7 @@ def main():
             print('   ✅ 每页自然高度都在页区内（超高页已套滚动容器）')
         # ★ P1.5：超高页必须真的有可用滚动条，否则"放得下"只是假象
         _scroll_ok = True
-        for _k in ('scan', 'health'):
+        for _k in ('scan',):
             _inner = getattr(app, '_scroll_inners', {}).get(_k)
             if _inner is None:
                 print('   ✗ 「%s」应有滚动容器但没有' % _k)
@@ -1523,21 +1525,21 @@ def main():
 
     # ⑭ ★ 高压提醒（fun 指出自检会"全绿但没高压"）
     app._refresh_hv_warn(0)
-    t0 = app.lbl_hv_warn.cget('text')
+    t0 = app.lbl_hv_state.cget('text')
     chk('未开' in t0 or '无增益' in t0,
         '★ 高压 0 V → 明确警告（实际「%s」）' % t0)
     app._refresh_hv_warn(-1000)
-    t1 = app.lbl_hv_warn.cget('text')
+    t1 = app.lbl_hv_state.cget('text')
     chk('工作点' in t1, '★ 高压 −1000 V → 报工作点（实际「%s」）' % t1)
     app._refresh_hv_warn(-600)
-    t2 = app.lbl_hv_warn.cget('text')
+    t2 = app.lbl_hv_state.cget('text')
     # ★ 2026-10-20：判据收敛成四档（sp_optics.hv_workpoint_state）——
     #   −600 V 属「<800 V 未达工作点」，不再是笼统的「偏离」；
     #   −880 V（偏离 120 V、但已过 800 V 线）才是「偏离」。
     chk('未达工作点' in t2 and '不可比' in t2,
         '★ 高压 −600 V（<800 V）→ 报未达工作点且不可比（实际「%s」）' % t2)
     app._refresh_hv_warn(-880)
-    t2b = app.lbl_hv_warn.cget('text')
+    t2b = app.lbl_hv_state.cget('text')
     chk('偏离' in t2b, '★ 高压 −880 V（超过 ±120 容差）→ 报偏离（实际「%s」）' % t2b)
 
     # 5j 配置解耦（GUI 侧）：三个按钮必须发三条**不同**的命令，别都走全套 setup
@@ -2060,7 +2062,7 @@ def main():
         _aux_txt = str(app.lbl_aux2.cget('text'))
         chk(u'登记值' in _aux_txt and u'-1000' in _aux_txt,
             'Local 下显示登记值而非 AUX2 换算｜%s' % (_aux_txt,))
-        _warn_txt = str(app.lbl_hv_warn.cget('text'))
+        _warn_txt = str(app.lbl_hv_state.cget('text'))
         chk(u'Local' in _warn_txt and u'登记值' in _warn_txt,
             'Local 下告警改报登记值（不再误判"高压未开"）｜%s' % (_warn_txt[:56],))
         # Remote 下仍按 AUX2 实测换算显示（不能把这条也改坏）
@@ -2101,8 +2103,8 @@ def main():
                                aux2='0.000', hv_meas=0))
         chk10(u'登记值 -1000 V' in _r['lbl_aux2'][0],
               'Local：AUX2=0 时仍显示登记值｜%s' % (_r['lbl_aux2'][0],))
-        chk10(u'未开' not in _r['lbl_hv_warn'][0],
-              'Local：不因 AUX2=0 误报「高压未开」｜%s' % (_r['lbl_hv_warn'][0][:40],))
+        chk10(u'未开' not in _r['lbl_hv_state'][0],
+              'Local：不因 AUX2=0 误报「高压未开」｜%s' % (_r['lbl_hv_state'][0][:40],))
 
         # ② Remote 下按 AUX2 实测换算（不能把这条也改坏）
         _r2 = sp_uistate.render_hv_mode_region(
@@ -2113,10 +2115,10 @@ def main():
         # ③ 还没读过（hv_meas=None）⇒ 不置评："没数据"不等于"高压是 0 V"
         _r3 = sp_uistate.render_hv_mode_region(
             sp_uistate.UiState(hv_mode='remote', hv_meas=None))
-        chk10(u'未读取' in _r3['lbl_hv_warn'][0]
-              and u'未开' not in _r3['lbl_hv_warn'][0],
+        chk10(u'未读取' in _r3['lbl_hv_state'][0]
+              and u'未开' not in _r3['lbl_hv_state'][0],
               'Remote 未读回 ⇒ 中性"—（未读取）"（不误报未开、也不留空行）｜%r'
-              % (_r3['lbl_hv_warn'][0],))
+              % (_r3['lbl_hv_state'][0],))
 
         # ④ 校验规则唯一来源（空 / 非数字 / 超限 / 高压恒为负）
         chk10(sp_uistate.hv_field_check('')[0] is False, '校验：空 → 拒')
@@ -3812,7 +3814,7 @@ def main():
         print('   %s %s' % ('✅' if good else '✗', what))
         _p4_ok &= good
 
-    _box16 = app._scroll_inners['health'].winfo_children()[0]
+    _box16 = app.tab_health.winfo_children()[0]
     _titles16 = [str(w.cget('text')).strip() for w in _box16.pack_slaves()
                  if w.winfo_class() == 'Labelframe']
     chk16(len(_titles16) == 2 and _titles16[0].startswith(u'快速测试')
@@ -3821,9 +3823,12 @@ def main():
     chk16(not hasattr(app, 'txt_health') and not hasattr(app, 'lbl_hlt_sum')
           and not hasattr(app, 'lbl_hlt_layers'),
           '「测试结果」分区已删（结果不再在页面重复排一遍）')
-    chk16(any(u'日志' in t for t in _all_texts(app.tab_health)),
-          '页内说明指向右侧日志：%s'
-          % [t for t in _all_texts(app.tab_health) if u'日志' in t][:1])
+    # ★ 2026-11-10（说明文字分层）：这句「结果见右侧日志」已从段底移进
+    #   「跑前两层」按钮的 tooltip（L3），断言跟着改成"tooltip 已挂上 + 文案仍指向日志"。
+    #   绑 <Enter> 才算真挂 —— 只查注册表会漏掉"登记了但没挂"的情况。
+    _tip16 = sp_uitext.help('test.result.help')
+    chk16(u'日志' in _tip16 and bool(app.btn_health_all.bind('<Enter>')),
+          '测试页结果去向说明挂在「跑前两层」tooltip 上：%s' % _tip16[:30])
     chk16(not hasattr(app, 'btn_sys'),
           '“系统测试”只有一个入口（顶部重复按钮已删）')
     _p16 = app._hg_preset_by_key.get(app._hg_var.get()) or {}
@@ -4369,7 +4374,169 @@ def main():
         and _e is None,
         '切回单段 → 段表隐藏且参数恢复单段（err=%s）' % _e)
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok and _p8_ok and _p9_ok
+    # ★ 2026-11-09：段视图 / 跟随当前段 / 逐段判峰
+    app._scan_segs = [{'start': 400.0, 'stop': 401.0},
+                      {'start': 540.0, 'stop': 550.0}]
+    app._scan_seg_refresh()
+    chk(len(app.cbo_segview.cget('values')) == 3,
+        '段视图下拉 = 总览 + 2 段（%s）'
+        % (app.cbo_segview.cget('values'),))
+    app.var_segfollow.set(True)
+    app._scan_seg_follow(2)
+    chk(app.scan_state.view == (540.0, 550.0)
+        and app.cbo_segview.current() == 2,
+        '跟随当前段 → 横轴收到第 2 段（view=%s）' % (app.scan_state.view,))
+    app.cbo_segview.current(0)
+    app._scan_seg_view_changed()
+    chk(app.scan_state.view is None,
+        '选「总览」→ 横轴复位（view=%s）' % (app.scan_state.view,))
+
+    def _bump(v):
+        _v = [10.0] * 11
+        _v[5] = v
+        return _v
+    _pts9 = ([(400.0 + i * 0.1, v) for i, v in enumerate(_bump(100.0))]
+             + [(540.0 + i * 0.1, v) for i, v in enumerate(_bump(60.0))])
+    _ids9 = [1] * 11 + [2] * 11
+    _rows9 = sp_gui.sp_curve.peak_table_segments(_pts9, _ids9)
+    chk(bool(_rows9) and {r[0] for r in _rows9} == {1, 2},
+        '逐段判峰：两段都出峰且带段号（%s）'
+        % ([(r[0], r[2]) for r in _rows9][:4],))
+
+    # ================= 21) 说明文字分层（rc4）=================
+    #  ★ 2026-11-10：静态守卫（check_gui_style ⑩–⑫）只能看源码里写了什么；
+    #    下面三条**遍历真控件树**，查的是"屏幕上到底长什么样" —— 上一版按钮字号
+    #    参差就是靠人眼漏掉的（同为 §六 的教训）。
+    print('\n21) 说明文字分层：tooltip / L2 唯一 / 控件行长度 …')
+    _s21 = [True]
+
+    def chk21(good, what):
+        print('   %s %s' % ('✅' if good else '✗', what))
+        _s21[0] = _s21[0] and bool(good)
+
+    def _cjk(s):
+        return sum(1 for ch in s if u'\u4e00' <= ch <= u'\u9fff')
+
+    _CTRLS = ('Button', 'TButton', 'Entry', 'TEntry', 'TCombobox',
+              'Radiobutton', 'Checkbutton')
+
+    def _row_notes(w):
+        """遍历控件树：同一容器里既有控件又有说明 Label 时，Label 的字数。
+
+        ⚠ 只查**行级**容器（Frame）。分区本身（Labelframe）里也会有控件，但那里
+          放的是 L2 状态行（如 `lbl_hv_state`），不是"控件旁边的说明"。
+        """
+        out = []
+        kids = list(w.winfo_children())
+        if not kids:
+            return out
+        ctrl_n = sum(1 for c in kids if c.winfo_class() in _CTRLS)
+        if ctrl_n and w.winfo_class() != 'Labelframe':
+            for c in kids:
+                if c.winfo_class() != 'Label' or not c.cget('text'):
+                    continue
+                out.append((str(c.cget('text')), _cjk(str(c.cget('text')))))
+        for c in kids:
+            out.extend(_row_notes(c))
+        return out
+
+    try:
+        # ① tooltip：挂上 → 出现（不等 500 ms 延迟，直接触发内部 _show）
+        #   ⚠ 探针窗口必须**可见**（放到屏幕外即可）——Tk 不给 withdraw 的控件
+        #     投递 <Enter>；冒烟前面把主窗 withdraw 了，这里临时显示回来。
+        root.deiconify()
+        root.update()
+        _w = tk.Toplevel(root)
+        _w.geometry('+4000+4000')
+        _lbl = tk.Label(_w, text='x')
+        _lbl.pack()
+        app._tip(_lbl, 'hv.section.help')
+        root.update()                       # 先让探针真的映射出来（viewable）
+        _lbl.event_generate('<Enter>', when='now')
+        # ⚠ tooltip 的父窗口是 app.root（主窗 Toplevel，不是 Tk root）；
+        #   按**内部标题**认，别把前面测试残留的
+        #   对话框算进来（那会让"没弹窗"恒为假）。
+        def _tip_wins():
+            out = []
+            for w in app.root.winfo_children():
+                if w.winfo_class() != 'Toplevel':
+                    continue
+                try:
+                    if str(w.title()) == 'spectro-tip':
+                        out.append(w)
+                except Exception:                   # noqa: BLE001
+                    pass
+            return out
+
+        _tips0 = _tip_wins()
+        # 延迟未到 ⇒ 还不该出现（"划过不弹窗"）
+        chk21(not _tips0, 'tooltip 悬停未满 500 ms 不弹窗（%d 个）' % len(_tips0))
+        _t_end = time.time() + 0.9
+        while time.time() < _t_end:                 # 让 after(500) 真正跑到
+            root.update()
+            time.sleep(0.02)
+        _tips1 = _tip_wins()
+        chk21(len(_tips1) == 1, 'tooltip 悬停后弹出（%d 个）' % len(_tips1))
+        _lbl.event_generate('<Leave>', when='now')
+        root.update()
+        _tips2 = _tip_wins()
+        chk21(not _tips2, 'tooltip 离开即销毁（%d 个）' % len(_tips2))
+        _w.destroy()
+
+        # ② 每个分区里 L2 状态标签（名字以 _state 结尾）≤1
+        _name_of = {}
+        for _k, _v in list(app.__dict__.items()):
+            if _k.startswith('lbl_'):
+                _name_of[id(_v)] = _k
+        _dup = []
+        for _page in (app.tab_conn, app.tab_opt, app.tab_sr, app.tab_mode,
+                      app.tab_health, app.tab_scan, app.tab_tscan,
+                      app.tab_mon, app.tab_export):
+            for _sec in _page.winfo_children()[0].winfo_children() \
+                    if _page.winfo_children() else ():
+                if _sec.winfo_class() != 'Labelframe':
+                    continue
+                _names = [_name_of.get(id(c), '') for c in _sec.winfo_children()]
+                _sts = [n for n in _names if n.endswith('_state')]
+                if len(_sts) > 1:
+                    _dup.append((str(_sec.cget('text')).strip(), _sts))
+        chk21(not _dup, '每个分区最多一条 L2 状态标签（重复：%s）' % (_dup or '无'))
+
+        # ③ 控件行里的说明 Label ≤12 汉字（真控件树）
+        _long = []
+        for _page in (app.tab_conn, app.tab_opt, app.tab_sr, app.tab_mode,
+                      app.tab_health, app.tab_scan, app.tab_tscan,
+                      app.tab_mon, app.tab_export):
+            for _txt, _n in _row_notes(_page):
+                if _n > 12:
+                    _long.append((_n, _txt[:26]))
+        chk21(not _long, '控件行说明 ≤12 汉字（超长：%s）' % (_long[:3] or '无'))
+
+        # ④ 说明页的 durable 长文来自注册表（不是又抄了一份）
+        _help_txt = str(app.txt_help.get('1.0', 'end'))
+        _pick = sp_uitext.help('hv.section.help').split(u'。')[0]
+        chk21(_pick[:18] in _help_txt,
+              '说明页的长文取自 sp_uitext（%r）' % _pick[:18])
+
+        # ⑤ 阶段页序：维护在前、说明在后（rc4 · fun）——
+        #   `_open_help_for_current()` 曾经写死 `_select_page(0)`，改序后会切到维护页，
+        #   所以这条既查顺序也查"打开说明"仍落在说明页。
+        _mp = [p[1] for _s in sp_gui.STAGES if _s[0] == 'maintain' for p in _s[3]]
+        chk21(_mp == ['tab_maint', 'tab_help'],
+              '「维护与说明」阶段页序 = 维护 → 说明（%s）' % (_mp,))
+        app._open_help_for_current()
+        chk21(app._selected_page is app.tab_help,
+              '「打开说明」仍落在说明页（按页名定位，不写死 index）')
+    except Exception as _e:                          # noqa: BLE001
+        print('   ✗ 21) 执行异常：%s' % _e)
+        _s21[0] = False
+    finally:
+        try:
+            root.withdraw()                          # 恢复"不显示主窗"的默认
+        except Exception:                            # noqa: BLE001
+            pass
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok and _p8_ok and _p9_ok and _s21[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

@@ -10,6 +10,7 @@
 输出：能用的解释器绝对路径（找不到则返回空并 exit 1）
 """
 import os
+import shutil
 import subprocess
 import sys
 
@@ -18,13 +19,12 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CANDIDATES = [
     # 1) 环境变量显式指定（最优先）
     os.environ.get('PLOT_PYTHON'),
-    # 2) WorkBuddy 隔离环境（本机实测有 numpy + matplotlib）
-    r'C:\Users\15418\.workbuddy\binaries\python\envs\default\Scripts\python.exe',
-    # 3) 项目 venv（若以后装了 numpy 也能用）
+    # 2) 项目 venv（若装了 numpy/matplotlib 也能用）
     os.path.join(BASE, '.venv', 'Scripts', 'python.exe'),
-    # 4) 系统 Python（可能装了）
-    r'C:\Users\15418\AppData\Local\Programs\Python\Python313\python.exe',
-    # 5) 兜底：当前解释器自己
+    # 3) PATH 上的解释器
+    shutil.which('python'),
+    shutil.which('python3'),
+    # 4) 兜底：当前解释器自己
     sys.executable,
 ]
 

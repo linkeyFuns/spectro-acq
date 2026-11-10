@@ -85,7 +85,7 @@ li{margin:5px 0;}
 <li><a href="#hg">七、每次实验前：Hg 灯波长检查（必做）</a></li>
 <li><a href="#2026-10-23">七之二、汞灯特征峰快检：光路调试的"一号工具"（2026-10-23）</a></li>
 <li><a href="#_21">七之一、波长扫描（采谱）：扫出一整条光谱曲线</a></li>
-<li><a href="#2026-10-07">扫描的前置条件：只提醒，不拦（2026-10-07）</a></li>
+<li><a href="#rc74rc76">扫描的前置条件（rc74–rc76 当前行为）</a></li>
 <li><a href="#_27">七之二、出口手动狭缝：每次测量前登记刻度，之后靠自检核对</a></li>
 <li><a href="#sr430-aux">七之三、SR430 配置面板与 AUX 输出（改错会出事故）</a></li>
 <li><a href="#b-rc61">七之三b、鉴别器阈值扫描：找计数平台（★ rc61）</a></li>
@@ -542,11 +542,11 @@ scan:start=546,stop=548,step=0.05,nrec=1,bwth=14,settle=1.0,tag=fine
 </tr>
 <tr>
 <td>读数忽大忽小不可复现</td>
-<td>① 读回 DCLV 是不是 −10 mV（−2 mV 落进干扰地板；−4 mV 仍踩在干扰脉冲幅度分布最陡处）② 进光光纤有没有<strong>固定住</strong></td>
+<td>① 读回 DCLV 是不是 −10 mV（−2 mV 落进干扰地板；−4 mV 仍踩在干扰脉冲幅度分布最陡处，37 %/mV）② 进光光纤有没有<strong>固定住</strong></td>
 </tr>
 <tr>
 <td>看到固定窄峰 / 六窗口出峰</td>
-<td>先查 CSV 头的 DCLV；−2 mV 下是移波 EMI 瞬态，settle ≥2 s；标准工作点 2026-11-04 起为 −10 mV。遮光下仍报"峰"时先看净高/本底：&lt;3 倍一律判突发</td>
+<td>先查 CSV 头的 DCLV；−2 mV 下是移波 EMI 瞬态，settle ≥2 s；标准工作点 2026-11-04 起为 −10 mV。遮光下仍报"峰"时先看净高/本底：&lt;3 倍一律判突发，不是谱线</td>
 </tr>
 <tr>
 <td>数据“看着对但不可比”</td>
@@ -771,7 +771,7 @@ scan:start=546,stop=548,step=0.05,nrec=1,bwth=14,settle=1.0,tag=fine
 <tr>
 <td>鉴别器电平</td>
 <td><strong>DCLV −10 mV 下降沿</strong></td>
-<td>−2 mV 位于干扰/漫射光区，不是工作点</td>
+<td>−2 mV 位于干扰/漫射光区；−4 mV 仍在干扰脉冲幅度分布最陡处；2026-11-04 起用 −10 mV</td>
 </tr>
 <tr>
 <td>触发</td>
@@ -1509,38 +1509,36 @@ py32\python.exe -u py32\sp_wavelength_cal.py --dry    # 不连仪器，先熟悉
 <p><strong>方式一：双击 <code>RUN_SPECTRUM_SCAN.bat</code>（最简单）</strong></p>
 <p>会自动：检查前置条件 → 读已存暗本底基线 → 逐点扫描 → 扫完自动出图。</p>
 <blockquote>
-<h3 id="2026-10-07">扫描的前置条件：只提醒，不拦（2026-10-07）</h3>
-<p>以前<strong>摆镜位置、入缝宽度、高压</strong>任一不对就直接中止扫描。现在全部改为
-<strong>红色提醒后继续扫描</strong>，因为这三种情况下的测量<strong>本身仍然有意义</strong>：</p>
+<h3 id="rc74rc76">扫描的前置条件（rc74–rc76 当前行为）</h3>
 <table>
 <thead>
 <tr>
 <th>条件不对</th>
-<th>提醒会告诉你</th>
-<th>什么时候是有意为之</th>
+<th>程序怎么做</th>
+<th>为什么 / 什么时候是有意为之</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><strong>无高压</strong></td>
-<td>PMT 无增益，测到的基本是暗噪声/杂散光；<strong>不能与有高压的数据比较</strong></td>
-<td>测暗本底、杂散光、环境光</td>
-</tr>
-<tr>
-<td><strong>摆镜≠位置 1</strong></td>
-<td>摆镜不在出射位置，<strong>PMT 收不到单色仪的光</strong>，读到的只是杂散光</td>
-<td>做侧出/背面出光的对比测量</td>
+<td><strong>摆镜≠位置 1 或位置读不到</strong></td>
+<td><strong>拒绝启动</strong></td>
+<td>光到不了 PMT，读到的只是杂散光；掉电/重插后最常见。请在「仪器模块 → 单色仪与光路」把「出口摆镜」设回 1。确要测无光/直通配置，只能在控制台/脚本里显式传 <code>flipper0=1</code></td>
 </tr>
 <tr>
 <td><strong>入缝≠10 µm</strong></td>
-<td>缝宽影响强度与分辨率，<strong>与 10 µm 的数据不可直接比较</strong></td>
-<td>做缝宽对信号/分辨率的影响实验</td>
+<td>红色提醒后继续</td>
+<td>缝宽影响强度与分辨率，<strong>与 10 µm 的数据不可直接比较</strong>；可做缝宽实验</td>
+</tr>
+<tr>
+<td><strong>高压异常 / 无高压</strong></td>
+<td>红色提醒后继续</td>
+<td>PMT 无增益时测到的基本是暗噪声/杂散光，<strong>不能与有高压的数据比较</strong>；可测暗本底</td>
 </tr>
 </tbody>
 </table>
 <p>全部条件正常时，会报一行「光学与高压条件正常：摆镜 1（侧出）、入缝 10 µm、高压 −1000 V」。</p>
-<p>★ <strong>唯一保留硬检查的是波长标定（四锚点）</strong>——标定要拿真实谱线当基准，
-没有信号就没有标定对象，摆镜/缝宽/高压不对时标定结果不可信，故仍会拒绝执行。
+<p>★ <strong>波长标定仍是硬检查</strong>——标定要拿真实谱线当基准，
+没有信号就没有标定对象，摆镜/缝宽/高压不对时标定结果不可信，故会拒绝执行。
 扫描参数写在 bat 文件里的 <code>SCAN_ARGS</code> 那一行，改完存盘再双击即可。</p>
 </blockquote>
 <p><strong>方式二：命令行（可脚本化）</strong></p>
@@ -1776,7 +1774,7 @@ darkbase:n=30,hv_manual=-1000
    出图与解析脚本会自动忽略这些注释行 —— 原来的数据列一个没变。</li>
 <li>如果扫描范围<strong>整个落在分界的一侧</strong>，就只在开始前选一次片，中途不切，不会多花时间。</li>
 </ol>
-<h4 id="2026-10-07_1">暗本底：两类基线，按场景选（★ 2026-10-07 重构）</h4>
+<h4 id="2026-10-07">暗本底：两类基线，按场景选（★ 2026-10-07 重构）</h4>
 <p><strong>为什么要分两类</strong>：暗计数<strong>本身随波长变</strong>（PMT 量子效率、滤光片透过率、
 光栅闪耀都随 λ 变）。拿"一个固定波长的暗值"去扣 400~700 整段，<strong>物理上是错的</strong>。</p>
 <table>
@@ -1984,7 +1982,7 @@ scan:start=546,stop=548,step=0.05,nrec=1,bwth=14,settle=1.0,tag=fine
 ⚠ 0.01 nm 远细于波长标定精度（0.1 nm 级）与机械重复精度 —— 它给的是更密的栅格、
 不是更高的分辨率，只该用于极窄谱线的加密采样。</p>
 </blockquote>
-<h4 id="2026-10-07_2">曲线显示（★ 2026-10-07 修）</h4>
+<h4 id="2026-10-07_1">曲线显示（★ 2026-10-07 修）</h4>
 <ul>
 <li><strong>暗本底扫描会同步画曲线</strong>（测基线时波形逐步长出来），启动时会先清空，
   避免和上一次的谱混在一起。基线"应该是平的"是判断遮光是否有效的主要依据，
@@ -2077,7 +2075,7 @@ tools\plot_spectrum.py &lt;csv&gt; --log              # 纵轴对数（弱信号
 </ol>
 <blockquote>
 <p>登记值存在工作区根目录的 <code>光学条件.json</code>，随便什么时候都能改；
-它也在「统一管理 → 服务与配置」的导出白名单里（换机 / 重装不丢）。
+它也在「维护与说明 → 维护」的导出白名单里（换机 / 重装不丢）。
 不填的话，自检会一直提示"未登记"——这是有意的，提醒你这是个未知条件。</p>
 <p>★ rc58 起登记值限 <strong>≤40 字符的普通文本</strong>（字母/数字/中文/空格/点/括号等），
 <strong>禁止换行、<code>=</code>、<code>,</code>、<code>#</code></strong> —— 它会写进每份 CSV 的数据头；非法值会被拒绝，
@@ -2086,31 +2084,7 @@ tools\plot_spectrum.py &lt;csv&gt; --log              # 纵轴对数（弱信号
 <hr />
 <h3 id="sr430-aux">七之三、SR430 配置面板与 AUX 输出（改错会出事故）</h3>
 <p><strong>★ AUX1 / AUX2 接法：接错会烧 PMT</strong></p>
-<figure>
-<svg viewBox="0 0 680 352" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>AUX1 接前面板 TRIGGER 做自触发；AUX2 接高压电源 Remote 输入控 −1000 V。两者互换会烧 PMT。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
-<rect x="40" y="20" width="600" height="230" rx="20" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
-  <text x="62" y="48" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#2C2C2A">SR430 后面板 —— 两个 AUX 口，用途完全不同</text>
-  <rect x="70" y="74" width="200" height="56" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
-  <text x="170" y="98" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#0C447C" text-anchor="middle">AUX1</text>
-  <text x="170" y="117" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#185FA5" text-anchor="middle">触发脉冲输出</text>
-  <path d="M270 102 L330 102" fill="none" stroke="#185FA5" stroke-width="1.5" marker-end="url(#ar)"/>
-  <rect x="334" y="74" width="250" height="56" rx="8" fill="#FFFFFF" stroke="#85B7EB" stroke-width="0.5"/>
-  <text x="459" y="98" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#0C447C" text-anchor="middle">SR430 前面板 TRIGGER</text>
-  <text x="459" y="117" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#185FA5" text-anchor="middle">本机自触发（模式 B）</text>
-  <rect x="70" y="156" width="200" height="56" rx="8" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
-  <text x="170" y="180" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#633806" text-anchor="middle">AUX2</text>
-  <text x="170" y="199" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#854F0B" text-anchor="middle">PMT 高压控制电压</text>
-  <path d="M270 184 L330 184" fill="none" stroke="#854F0B" stroke-width="1.5" marker-end="url(#ar)"/>
-  <rect x="334" y="156" width="250" height="56" rx="8" fill="#FFFFFF" stroke="#EF9F27" stroke-width="0.5"/>
-  <text x="459" y="180" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#633806" text-anchor="middle">高压电源 Remote 输入</text>
-  <text x="459" y="199" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#854F0B" text-anchor="middle">AUX2 = 7.24 → −1000 V</text>
-  <rect x="40" y="272" width="600" height="60" rx="12" fill="#FCEBEB" stroke="#A32D2D" stroke-width="0.5"/>
-  <text x="62" y="298" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="14" font-weight="500" fill="#791F1F">这两根线绝不能互换</text>
-  <text x="62" y="320" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="400" fill="#A32D2D">AUX2 的高压灌进触发电路 = 烧 PMT。插之前看清丝印写的是 AUX1 还是 AUX2。</text>
-</svg>
-<figcaption>AUX1 / AUX2 接法：接错会烧 PMT</figcaption>
-</figure>
-
+<p><img alt="AUX1 / AUX2 接法：接错会烧 PMT" src="图示/aux_wiring.svg" /></p>
 <p>界面上有一整块 <strong>「SR430 配置」</strong>，分三个子模块，每项都同时显示
 <strong>「仪器当前值 | 待写入值 | 允许范围」</strong>，一眼能看出是否一致。</p>
 <table>
@@ -2259,7 +2233,7 @@ py32\python.exe -u py32\sp_client.py &quot;discscan:start=-0.016,stop=-0.002,ste
   <text x="636" y="218" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="11" font-weight="500" fill="#27500A" text-anchor="end">≈30 cps</text>
   <text x="40" y="292" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#0C447C">−4 mV 已进入平台，读数不再随 0.5 mV 偏置大幅变化；−2 mV 正压在干扰/漫射光分布内。</text>
 </svg>
-<figcaption>阈值响应与工作点（图为 2026-10-31 在 −4 mV 定档时的测量；2026-11-04 起工作点已改 −10 mV，数值见下表与正文）</figcaption>
+<figcaption>阈值响应与工作点</figcaption>
 </figure>
 
 <p><strong>它解决什么问题</strong>：SR430 的鉴别器阈值 <code>DCLV</code> 决定“多大的脉冲才算一个计数”。
@@ -2924,7 +2898,9 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
   “未枚举到设备”，不会白等 120 秒；只有设备在、但 SDK 挂起时才安静等 120 秒再重试。</li>
 <li>仪器意外掉线（断电/拔线）时，界面同样会显示掉线前最后一次有效高压，方便判断 PMT 状态。</li>
 <li><strong>设备能力自检</strong>（连接单色仪时自动做，只读）：连接页会显示一行
-  「设备：SR-2357 · 光栅 2 片 · 狭缝 #1 · 出口摆镜 · 滤光片轮 6 位 · 快门未装」。
+  「设备：SR-2357 · 光栅 2 片 · 狭缝 #1 · 出口摆镜 1（侧出） · 滤光片轮 6 位 · 快门未装」。
+  出口摆镜会写明<strong>实际端口</strong>：<code>1（侧出）</code> 才是光能到 PMT 的标准位，
+  <code>0（直通）</code> 说明掉电/重插后回落了，界面转黄字提示，可在「单色仪与光路」页设回。
   与本机标准不符时转黄字写「⚠ N 项不符（见测试报告）」并写日志，<strong>不阻断连接</strong>；
   断开后这行自动作废，不拿旧快照说“在位”。细节（焦距、每片光栅刻线/闪耀/
   波长范围、各部件在位、偏移）在「测试」页的单元测试报告里。
@@ -2945,7 +2921,7 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 </tr>
 <tr>
 <td>只有单色仪</td>
-<td>「应用光学参数」（狭缝 / 摆镜 / 光栅 / 波长）</td>
+<td>「应用光学参数」（波长 / 入缝 / 光栅 / 滤光片位 / 出口摆镜）</td>
 </tr>
 <tr>
 <td>两台都在</td>
@@ -3655,7 +3631,7 @@ stem。监测没有落盘主文件，三件用界面上的监测数据现场生�
 <td>【官方规格 + 推断】</td>
 </tr>
 <tr>
-<td>↳ <strong>鉴别器工作点（2026-10-31 定案）</strong></td>
+<td>↳ <strong>鉴别器工作点（2026-11-04 改定）</strong></td>
 <td>标准 <code>DCLV = −0.010 V</code>（−10 mV）。−2 mV 正压在高压引线干扰/灯开漫射光的分布内（灯开地板 40–116 kcps、灯关约 2.8 kcps）；−4 mV 暗底 1.2–1.9 kcps，但阈值响应在这里斜率 37 %/mV（全曲线最陡）；−10 mV 暗底 0.45–0.52 kcps、斜率 1.8 %/mV，同一份扫描内峰/底 强线 287→793、弱线 14→30</td>
 <td>【实测·两遍】</td>
 </tr>
@@ -3838,12 +3814,12 @@ AUX1 自触发 + 实时计数率监测，用户从最低小步升压至 −1000 
 <tr>
 <td>灯关、−10 mV、HV −1000、缝 10</td>
 <td><strong>0.45–0.52 kcps</strong></td>
-<td>≈PMT 暗计数；当前标准工作点</td>
+<td>2026-11-04 两遍实测 482 / 493 cps；200–700 nm 全段平直</td>
 </tr>
 <tr>
-<td>HV 关、−4 mV（−10 mV 下未重测）</td>
+<td>HV 关、−4 mV</td>
 <td>≈30 cps</td>
-<td>电学底噪</td>
+<td>电学底噪（−10 mV 下未重测）</td>
 </tr>
 </tbody>
 </table>
@@ -4784,7 +4760,7 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 </ul>
 <h3 id="_51">三、界面：左侧阶段列（按现场流程）</h3>
 <figure>
-<svg viewBox="0 0 680 366" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>左边一列是阶段，从上到下就是现场操作顺序：把仪器调好 → 登记接法 → 体检 → 采数据 → 导出 → 维护。点一个阶段，右边只显示这一步要用的页签。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
+<svg viewBox="0 0 680 366" width="100%" xmlns="http://www.w3.org/2000/svg" role="img"><desc>左边一列是阶段，从上到下就是现场操作顺序：把仪器调好 → 登记接法 → 测试 → 采数据 → 导出 → 维护。点一个阶段，右边只显示这一步要用的页签。</desc><defs><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>
 <rect x="36" y="28" width="140" height="270" rx="10" fill="#F7F6F2" stroke="#E3E1DA" stroke-width="0.5"/>
   <text x="44" y="22" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#5F5E5A">阶段列（按现场流程）</text>
   <rect x="44" y="44" width="124" height="32" rx="8" fill="#185FA5" stroke="#185FA5" stroke-width="0.5"/>
@@ -4800,9 +4776,9 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
   <rect x="190" y="91" width="142" height="26" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.5"/>
   <text x="261" y="104" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#3C3489" text-anchor="middle" dominant-baseline="central">工作模式</text>
   <rect x="44" y="132" width="124" height="32" rx="8" fill="#854F0B" stroke="#854F0B" stroke-width="0.5"/>
-  <text x="106" y="148" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">③ 体检</text>
+  <text x="106" y="148" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">③ 测试</text>
   <rect x="190" y="135" width="142" height="26" rx="8" fill="#FAEEDA" stroke="#854F0B" stroke-width="0.5"/>
-  <text x="261" y="148" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#633806" text-anchor="middle" dominant-baseline="central">体检</text>
+  <text x="261" y="148" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#633806" text-anchor="middle" dominant-baseline="central">测试</text>
   <rect x="44" y="176" width="124" height="32" rx="8" fill="#3B6D11" stroke="#3B6D11" stroke-width="0.5"/>
   <text x="106" y="192" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">④ 采集任务</text>
   <rect x="190" y="179" width="142" height="26" rx="8" fill="#EAF3DE" stroke="#3B6D11" stroke-width="0.5"/>
@@ -4816,11 +4792,11 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
   <rect x="190" y="223" width="142" height="26" rx="8" fill="#E6F1FB" stroke="#185FA5" stroke-width="0.5"/>
   <text x="261" y="236" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#0C447C" text-anchor="middle" dominant-baseline="central">导出</text>
   <rect x="44" y="264" width="124" height="32" rx="8" fill="#5F5E5A" stroke="#5F5E5A" stroke-width="0.5"/>
-  <text x="106" y="280" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">⑥ 说明与维护</text>
+  <text x="106" y="280" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="13" font-weight="500" fill="#FFFFFF" text-anchor="middle" dominant-baseline="central">⑥ 维护与说明</text>
   <rect x="190" y="267" width="142" height="26" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
-  <text x="261" y="280" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#2C2C2A" text-anchor="middle" dominant-baseline="central">服务与配置</text>
+  <text x="261" y="280" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#2C2C2A" text-anchor="middle" dominant-baseline="central">维护</text>
   <rect x="340" y="267" width="142" height="26" rx="8" fill="#F1EFE8" stroke="#5F5E5A" stroke-width="0.5"/>
-  <text x="411" y="280" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#2C2C2A" text-anchor="middle" dominant-baseline="central">日志与诊断</text>
+  <text x="411" y="280" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="500" fill="#2C2C2A" text-anchor="middle" dominant-baseline="central">说明</text>
   <text x="40" y="322" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#5F5E5A">切阶段只换页签：不丢参数、不打断正在跑的任务</text>
   <text x="40" y="342" font-family="ui-sans-serif,-apple-system,'Segoe UI','Microsoft YaHei',sans-serif" font-size="12" font-weight="400" fill="#A32D2D">「波长扫描」与「时间扫描」不能同时跑：SR430 同一时刻只能被一个任务独占</text>
 </svg>
@@ -4885,14 +4861,14 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 <td>选数据类型 → 导出全套 / 单件另存 / 补导出缺件</td>
 </tr>
 <tr>
-<td><strong>⑥ 说明与维护</strong></td>
-<td>服务与配置</td>
-<td>常驻服务开关、配置导出/导入（换机器前先做这个）</td>
+<td><strong>⑥ 维护与说明</strong></td>
+<td>维护</td>
+<td>常驻服务开关、配置导出/导入、打开日志目录、看版本、清旧日志</td>
 </tr>
 <tr>
 <td></td>
-<td>日志与诊断</td>
-<td>打开日志/数据目录、看版本、清旧日志</td>
+<td>说明</td>
+<td>使用说明：流程、术语、数据口径、本机硬件档案、维护与迁移；工程备注默认隐藏</td>
 </tr>
 </tbody>
 </table>
@@ -4989,10 +4965,12 @@ Windows 规定<strong>一个进程内所有 DLL 位数必须一致</strong>，64
 <p><strong>「跑前两层」</strong> = L1 + L2 一起跑（快，不动仪器）；L4 用旁边的「验收测试」按钮单独点；
 L3 要真扫、会换光栅、要灯稳定，在<strong>页面下方的系统测试区</strong>单独跑。</p>
 <blockquote>
-<p><strong>测试页怎么排</strong>（2026-10-24 收口）：按<strong>操作代价</strong>分三段 ——
-① 快速测试（单元 / 集成 / 验收，秒级）→ ② 测试结果（紧跟动作，点完就能看到）
-→ ③ 系统测试（先选参考线组、看当前档位，再点「执行快检」或「进光预检」）。
-「系统测试」只有一个执行入口，不再在顶部重复放一个按钮。</p>
+<p><strong>测试页怎么排</strong>（2026-11-02 收口）：按<strong>操作代价</strong>分两段 ——
+① 快速测试（单元 / 集成 / 验收，秒级）→ ② 系统测试（先选参考线组、看当前档位，
+再点「执行快检」或「进光预检」）。「系统测试」只有一个执行入口，不再在顶部重复放一个按钮。</p>
+<p><strong>结果看哪里</strong>：全部写右侧「日志」——逐项明细默认折叠在 <strong>dev</strong> 级，勾选「dev」可看；
+有异常时自动展开，汇总行直接可见。需要存档时用日志工具条的「导出」（含被隐藏的级别）。
+页面上只保留「上次：…」一行和阶段列的状态灯（测试 全通过 / N 项异常），不再重复排一份报告。</p>
 </blockquote>
 <p><strong>L4 验收测试核对哪 8 项</strong>（判据全部来自程序里已有的实现，不是另外编一套）：</p>
 <ol>
@@ -5008,9 +4986,9 @@ L3 要真扫、会换光栅、要灯稳定，在<strong>页面下方的系统测
 <p>结论只有两种写法：<strong>"可以开工（N 项全部通过）"</strong> 或 <strong>"先改这 N 项再开工：…"</strong>
 （拿不到依据的项判"无法核对"，结论会写"结论不完整"—— 不猜、也不放行）。</p>
 <blockquote>
-<p>报告区还有一条<strong>层进度</strong>（<code>L1 ✅ / L2 ⚠ / L3 — / L4 —</code>）与按<strong>维度</strong>的四格明细
-（控制 / 数据 / 光路 / 校准）。两个轴正交：层回答"测到哪一层了"，
-维度回答"哪一类有问题"。"—"表示这一层还没跑过，不是通过。</p>
+<p>页面不再显示层进度与四维明细；日志里每条结果都带名称、实测值与判定
+（✅ 通过 / ← 异常 / ← 未判定），汇总行按<strong>单元测试 / 集成测试</strong>分层写出，
+并点名"未判定"的项 —— "没测到"不会被写成"通过"。</p>
 </blockquote>
 <h3 id="selftestbat">四、SELFTEST.bat（改程序后 / 换机器后必跑）</h3>
 <p>双击 <strong><code>SELFTEST.bat</code></strong>（发布包内）就行 —— 它把下面 <strong>6 项</strong>串起来跑，全绿才算没问题。
@@ -5207,7 +5185,7 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <strong>不能据此下寿命结论</strong>。默认关闭（300 点约 3 MB，比汇总 CSV 大两个量级）。</p>
 </blockquote>
 <h3 id="_53">六、换机器 / 重装前：先把配置导出来</h3>
-<p><strong>「统一管理」页 →「服务与配置」→「导出配置…」</strong></p>
+<p><strong>「维护与说明」→「维护」→「导出配置…」</strong></p>
 <p>它把三份<strong>实测产出的本地状态</strong>打包成<strong>一个 JSON 文件</strong>：</p>
 <table>
 <thead>
@@ -5219,7 +5197,7 @@ py32\python.exe -u tools\check_dist_drift.py    # ⑥ 包完整性：文件有�
 <tbody>
 <tr>
 <td><code>光学条件.json</code></td>
-<td>出口手动狭缝的螺旋刻度、摆镜/滤光片位置等（SDK 读不到的项）</td>
+<td>出口手动狭缝的螺旋刻度、触发/增压方式等（SDK 读不到的项；摆镜位置由 SDK 实时读回，不入此文件）</td>
 </tr>
 <tr>
 <td><code>暗本底基线.json</code></td>
@@ -5253,7 +5231,7 @@ NI-488.2 / FTDI 驱动 / 64 位 Python 是系统级的，<strong>不用卸</stro
 </code></pre>
 <blockquote>
 <p>⚠️ 出图要 numpy，<strong>采集用的 32 位 Python 没有 numpy</strong>，得用另一个解释器
-（隔离环境：<code>C:/Users/15418/.workbuddy/binaries/python/envs/default/Scripts/python.exe</code>）。
+（跑 <code>python tools\find_plot_python.py</code> 自动找，或设 <code>PLOT_PYTHON</code> 指向任一装了 numpy/matplotlib 的解释器）。
 这是有意的：采集环境保持最小，不装多余东西。</p>
 </blockquote>
 </div>

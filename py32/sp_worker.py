@@ -210,6 +210,10 @@ PROBE_DECAY_RATIO = 2.0         # 探针前半均值 / 后半均值 超过它 �
 SETTLE_MIN_S = 0.25         # 小步进的下限
 SETTLE_MAX_S = 0.90         # 大行程/首次定位的上限（= 原固定值）
 SETTLE_PER_NM_S = 0.002     # 每移动 1 nm 增加 2 ms
+# ★ 2026-11-09：分段扫描**段首**的 settle 下限。段间是大跳步（相邻段可能
+#   隔几十~几百 nm），线性位移模型会把振铃时间估短 ⇒ 第一点可能没到位。
+#   段首至少等这么久（与"首次定位"同口径）；c['settle']>0 显式强制时不覆盖。
+SEG_START_SETTLE_S = SETTLE_MAX_S
 
 
 def settle_for(move_nm):
@@ -6250,6 +6254,8 @@ class Worker:
         #   · 每段可带独立 nrec（弱峰多累加），不带的用全局 nrec；
         #   · BWTH 仍全局一次设定（SR430 窗口一次扫描内必须固定）。
         'segs': '',
+        # ★ 2026-11-09：段首先采一条**丢弃**（吸收大跳步瞬态；默认关以保速度）。
+        'seg_warmup': 0,
     }
 
     def _switch_grating(self, target, seq0, term0, stage=''):
@@ -7101,6 +7107,11 @@ class Worker:
         bg_peak = 0.0            # 峰点处用的基线值（逐波长扣减时不是常数）
         t_start = time.time()
         peak_nm, peak_cps = None, 0.0
+        # ★ 2026-11-09：逐段统计（续扫跳过的段也保留，ok/fail 为 0）。
+        seg_stats = [{'i': _i + 1, 'start': _s['start'], 'stop': _s['stop'],
+                      'step': _s['step'], 'nrec': _s['nrec'], 'n': _s['n'],
+                      'ok': 0, 'fail': 0, 'peak_nm': None, 'peak_cps': 0.0}
+                     for _i, _s in enumerate(segs)]
         try:
             with open(csv_path, 'a' if not is_new else 'w', encoding='utf-8') as f:
                 if is_new:
@@ -7186,6 +7197,10 @@ class Worker:
                     if not is_ov and round(w, 4) in done:
                         skip_pts += 1
                         continue
+                    # ★ 2026-11-09：本点是否是"某段的第一个实际采集点"。
+                    #   基于 marked_seg（只在真正采集时更新）⇒ 续扫跳过的点不会
+                    #   把段首稳定/丢弃点提前消耗掉。
+                    is_seg_start = bool(segs and t['seg'] != marked_seg)
                     # ★ 2026-10-10 段切换：目标光栅与当前不同 → 先切（56~62 s）再设波长。
                     #   放在暂停闸门**之后**：暂停期间不该动仪器（切光栅是大动作）。
                     #   切完必须重新设波长 —— 换片后单色仪的波长-驱动关系变了。
@@ -7196,10 +7211,29 @@ class Worker:
                                                     stage='（扫描中，请勿操作仪器）'):
                             break
                         cur_g = want_g
+                        # ★ 2026-11-09：换片后波长-驱动关系变了 ⇒ 旧的"上次设的
+                        #   波长"不能拿来算位移（会低估 settle）。清掉，让换片后
+                        #   第一次设波长按"大行程"给足 SETTLE_MAX_S。
+                        self._prev_set_wl = None
                     # ★ 2026-11-07：分段扫描的段头（'#' 开头 ⇒ 8 列结构不变）。
                     #   段头在**该段第一个实际采集点**前写一次；续扫跳过的点不算。
                     if segs and t['seg'] != marked_seg:
                         _sx = segs[t['seg'] - 1]
+                        # ★ 2026-11-09：段间衔接留痕（上段末 → 本段首、跳步、空隙、
+                        #   段首 settle 下限）。下游按它就知道空隙在哪、首点等多久。
+                        if t['seg'] > 1:
+                            _prev = segs[t['seg'] - 2]
+                            _jump = abs(_sx['start'] - _prev['stop'])
+                            _gap = _sx['start'] - _prev['stop']
+                            f.write('# [段间] %.4f nm（上段末）→ %.4f nm（本段首）：'
+                                    '跳步 %.4f nm，空隙 %.4f nm 未测；段首 settle ≥ %.1f s\n'
+                                    % (_prev['stop'], _sx['start'], _jump, _gap,
+                                       SEG_START_SETTLE_S))
+                            emit({'t': 'log',
+                                  'msg': '   段间衔接：%.4f → %.4f nm（跳步 %.2f nm，'
+                                         '空隙 %.2f nm 未测；段首 settle ≥ %.1f s）'
+                                         % (_prev['stop'], _sx['start'], _jump,
+                                            _gap, SEG_START_SETTLE_S)})
                         f.write('# [段 %d/%d] %.4f → %.4f nm，步长 %.4f nm，'
                                 '每点 %d 条，%d 点（段间空隙未测量）\n'
                                 % (t['seg'], n_seg, _sx['start'], _sx['stop'],
@@ -7228,8 +7262,22 @@ class Worker:
                         emit({'t': 'log', 'msg': '  %.3f nm 设波长失败(rc=%s)，跳过'
                               % (w, self._rc_text(rc))})
                         fail_pts += 1
+                        if segs:
+                            seg_stats[t['seg'] - 1]['fail'] += 1
                         continue
-                    time.sleep(self._settle_wait(c))
+                    # ★ 2026-11-09：段首点用 settle 下限（大跳步后振铃按线性模型
+                    #   会估短）；c['settle']>0 显式强制时尊重用户值。
+                    _settle_s = self._settle_wait(c)
+                    if is_seg_start and float(c.get('settle') or 0) <= 0:
+                        _settle_s = max(_settle_s, SEG_START_SETTLE_S)
+                    time.sleep(_settle_s)
+                    # ★ 2026-11-09：可选段首丢弃点（seg_warmup=1），吸收跳步瞬态。
+                    if is_seg_start and int(c.get('seg_warmup') or 0):
+                        _disc = self.read_records(1, term0)
+                        if _disc is not None:
+                            emit({'t': 'log',
+                                  'msg': '   段首丢弃 1 条（%.4f nm，%d counts）'
+                                         % (w, sum(_disc[0]))})
                     t_b = time.time()
 
                     # ★ 2026-11-07：每段可带独立 nrec（弱峰多累加）；单段时就是全局值。
@@ -7248,6 +7296,8 @@ class Worker:
                                          '（已采 %d 点保留）' % (w, ok_pts)})
                             break
                         fail_pts += 1
+                        if segs:
+                            seg_stats[t['seg'] - 1]['fail'] += 1
                         consec_fail += 1
                         emit({'t': 'log', 'msg': '  %.3f nm 读数失败，跳过（连续第 %d 次）'
                                                  % (w, consec_fail)})
@@ -7329,6 +7379,12 @@ class Worker:
                     ok_pts += 1
                     if cps - bg_here > peak_cps:
                         peak_cps, peak_nm, bg_peak = cps - bg_here, w, bg_here
+                    if segs:
+                        _st = seg_stats[t['seg'] - 1]
+                        _st['ok'] += 1
+                        if cps - bg_here > _st['peak_cps']:
+                            _st['peak_cps'] = cps - bg_here
+                            _st['peak_nm'] = w
 
                     done_seq += 1
                     # ★ 逐点发 tick 心跳：客户端有"静默 3 秒即认为命令结束"的判据，
@@ -7473,6 +7529,8 @@ class Worker:
                 'points_total': n_tasks, 'hv_manual': self._hv_manual_eff(),
                 # ★ 2026-11-07：分段扫描（segs=0/空 = 单段，字段仍给便于统一读取）
                 'segs': len(segs), 'seg_defs': (_segs_key(segs) if segs else ''),
+                # ★ 2026-11-09：逐段统计（起止/点数/成功失败/段内峰位）
+                'seg_stats': seg_stats,
                 # ★ 2026-10-23（fun）：生效高压 + 增压方式也进凭证 ——
                 #   摘要要写清"这个 HV 是在线读的还是人工登记的"，不能只靠
                 #   hv_manual=0 猜（Remote 下它恒为 0）。
@@ -7509,6 +7567,8 @@ class Worker:
               'points_total': n_tasks,
               # ★ 2026-11-07：分段扫描段数 + 规范化段定义（GUI 摘要/续扫核对用）
               'segs': len(segs), 'seg_defs': (_segs_key(segs) if segs else ''),
+              # ★ 2026-11-09：逐段统计（GUI 摘要/段视图/峰表用）
+              'seg_stats': seg_stats,
               # ★ 2026-10-10：回传本次登记的实际高压（0 = 未登记/Remote 模式）
               'hv_manual': self._hv_manual_eff(),
               # ★ 2026-10-23：生效高压 + 来源 —— 摘要据此写「在线读回 / 人工登记」

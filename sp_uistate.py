@@ -64,6 +64,9 @@
 """
 from sp_style import (C_OK, C_WARN, C_BAD, C_SUB, C_TEXT, C_TEXT2, C_IDLE,
                       C_MUTED, sem_fg, marked)
+# ★ 2026-11-10：界面说明文字的**唯一来源**（分层 + 生命周期，见交接书§2）。
+#   本模块只引用 ID，不写字面量 —— 否则同一条文案会在这里和 sp_gui 各存一份。
+import sp_uitext as T
 
 try:                                    # noqa: SIM105  导入失败时降级（见 _wp_state）
     import sp_optics
@@ -323,6 +326,19 @@ def _label_of(table, key, fallback):
     return fallback
 
 
+def _ts_short(ts, fallback=u'—'):
+    """登记时间 → `MM-DD HH:MM`（状态行只放得下这个长度）。
+
+    输入是 光学条件.json 的 `updated`，形如 `2026-11-09 14:20:31`。
+    认不出来就原样返回（或给 fallback），**绝不编一个时间** ——
+    没有时间的登记值会被当成实测值（见交接书 §7.4）。
+    """
+    s = (ts or u'').strip()
+    if len(s) >= 16 and s[4:5] == '-' and s[10:11] == ' ':
+        return s[5:16]
+    return s or fallback
+
+
 def _wp_state(v):
     """高压工作点判据（Remote 用）→ (状态, 文本)。
 
@@ -396,17 +412,17 @@ def _workmode_line(st):
 def _mode_note_text(st):
     """「工作模式」页的选择后果说明 —— 只留**别处没有**的那条。
 
-    ★ 2026-10-23（UI/UX S7）去重：增压那条与「连接与高压」页的
-      `lbl_hv_mode` 是同一事实两种说法（都是"Local 下程序读不到高压 ⇒
-      数据头 HV 不可信"），且 `lbl_hv_mode` 说得更全 ⇒ 本页不再复述。
+    ★ 2026-10-23（UI/UX S7）去重：原先「连接与高压」页还有一条
+      `lbl_hv_mode` 说同一件事（Local 下程序读不到高压 ⇒ 数据头 HV 不可信）。
+      rc4 起 `lbl_hv_mode` 已删除：那条事实的唯一出口是连接页的 L2 状态行
+      （`hv.state.local_*`），本页只说**时间轴**这条后果。
     ★ 2026-11-09：连"见连接页"的交叉引用也去掉 —— 阶段①就在上一页，
       页面导航本身已经说明了去哪看。
+    ★ 2026-11-10：文案改引用 `sp_uitext`（L2，≤40 字）。
     """
-    _tn = (u'模式 B 无物理零点 ⇒ 时间轴只能比较相对时间，不能据此下寿命结论'
-           if st.trig_mode == 'B' else
-           u'⚠ 模式 A（外部 TTL 边沿）已进采集路径，但「尚未上机验证」—— '
-           u'首次上机前请人工核对触发沿与电平')
-    return u'· %s' % _tn
+    if st.trig_mode == 'B':
+        return u'· %s' % T.short('mode.note.B')
+    return u'· %s' % T.short('mode.note.A')
 
 
 # ==================== 渲染表 ====================
@@ -440,28 +456,17 @@ def render_hv_mode_region(st):
         out['lbl_aux2'] = (u'%s V → %s' % (st.aux2 or u'—', _hv_txt),
                            None, None)
 
-    # ---- ② lbl_hv_warn：高压工作点提醒（★ 自检全绿但高压没开最容易被漏）----
-    out['lbl_hv_warn'] = _render_hv_warn(st)
+    # ---- ② lbl_hv_state：本分区**唯一**的 L2 状态（工作点 / Local 登记值）----
+    #   ★ 2026-11-10：原 `lbl_hv_warn` 改名 —— 它装的不只是"警告"，而是本区
+    #     唯一的动态事实（`_state` 后缀是 L2 容器的命名口径，守卫按它统计）。
+    #     同时删掉 `lbl_hv_mode`：那条"增压方式后果"与这里说的是同一事实，
+    #     一个分区两条同义长句正是 fun 说的"臃肿"。
+    out['lbl_hv_state'] = _render_hv_warn(st)
 
     # ---- ③ lbl_hv_manual：登记值回显 + "文本框改了但没确认"的提醒 ----
     out['lbl_hv_manual'] = _render_hv_manual(st)
 
-    # ---- ④ lbl_hv_mode：增压方式的后果一句话 ----
-    if local:
-        _v = st.hv_disk
-        out['lbl_hv_mode'] = (
-            u'⚠ 增压方式 = Local（手动）：程序设不动也读不到高压；'
-            + (u'「尚未登记」实际高压 → 数据头里的 HV 不可信，任务启动时会再问一次。'
-               if _v is None else
-               (u'已登记实际高压 0 V（未加高压，写进数据头、参与基线核对）。'
-                if not _v else
-                u'已登记实际高压 %.0f V（写进数据头、参与基线核对）。' % _v)),
-            C_WARN, None)
-    else:
-        out['lbl_hv_mode'] = (u'增压方式 = Remote（程序控压）：高压经 AUX2 设定，'
-                              u'可读回核对。', sem_fg('note'), None)
-
-    # ---- ⑤ lbl_mode_reg / ⑥ lbl_mode_note ----
+    # ---- ④ lbl_mode_reg / ⑤ lbl_mode_note ----
     out['lbl_mode_reg'] = (marked('reg', _mode_reg_text(st)), None, None)
     out['lbl_mode_note'] = (_mode_note_text(st), None, None)
 
@@ -676,18 +681,20 @@ def _render_hv_warn(st):
             # 登记值在工作点 ⇒ 只是"人工来源"的说明，不必用告警色；
             # 不在工作点才需要醒目（与测试高压项的 ok/异常同口径）
             _st, _ = _wp_state(st.hv_disk)
-            return (u'%sLocal（面板手动）：高压以登记值 %.0f V 为准 —— '
-                    u'程序读不到实测；面板拧过请先到「工作模式」页改。'
-                    % (u'★ ' if _st != 'ok' else u'', st.hv_disk),
+            # ★ 2026-11-10（说明文字分层 P0）：这条原来是"事实 + 定义 + 操作指引"
+            #   揉在一起的一句话（见交接_UI说明文字系统整改）。现在只留**事实**：
+            #   登记值 + 「非实测」+ 登记时间。定义与指引去 tooltip / 说明页。
+            _txt = T.short('hv.state.local_registered', v=st.hv_disk,
+                           ts=_ts_short(st.reg_ts))
+            return ((u'★ ' + _txt) if _st != 'ok' else _txt,
                     C_WARN if _st != 'ok' else C_SUB, None)
-        return (u'★ Local（面板手动）：尚未登记实际高压 → 数据头里的 HV 不可信。'
-                u'请到「工作模式」页填面板读数后点「确认默认值」。', C_BAD, None)
+        return (T.short('hv.state.local_unregistered'), C_BAD, None)
 
     if st.hv_meas is None:
         # ★ 还没读过 ⇒ 不置评。"没数据"不等于"高压是 0 V"，别把未读当成未开。
         # ★ 2026-10-23：但不留空行 —— 空标签会在"PMT 高压"区留一条看不见的
         #   空白，看着像排版坏了。给一句中性事实，同时保持"未读取 ≠ 未开"。
-        return (u'高压状态 —（未读取）', C_SUB, None)
+        return (T.short('hv.state.unread'), C_SUB, None)
     try:
         v = float(st.hv_meas)
     except (TypeError, ValueError):
@@ -695,9 +702,7 @@ def _render_hv_warn(st):
 
     _st, _txt = _wp_state(v)
     if _st == 'off':
-        return (u'★ 高压未开（0 V）—— PMT 无增益，现在测到的全是暗噪声。'
-                u'扫描前请：电源拨 Remote → AUX2 设 7.24（→ −1000 V）→ 等 ≥1.2 秒',
-                C_BAD, None)
+        return (T.short('hv.state.off'), C_BAD, None)
     if _st == 'ok':
         return (_txt, C_OK if u'✅' in _txt else C_SUB, None)
     return (u'⚠ ' + _txt, C_BAD, None)
@@ -709,9 +714,11 @@ def _render_hv_manual(st):
     ★ 文本框里的值与盘上不一致时必须说"未确认"：否则界面上框里是 −950、
       回显却写"当前登记值 −1000 V"，自相矛盾 —— 而真正写进数据头的是盘上那个值，
       看回显的人会被误导。
+    ★ 2026-11-10：文案改为引用 `sp_uitext`（唯一来源），本函数只负责**选哪一条**
+      + 填值 + 定色，不再自己拼句子。
     """
     if not st.local:
-        return (marked('reg', u'Remote 模式：高压由程序设定并读回，无需手动登记'),
+        return (marked('reg', T.short('hv.manual.remote')),
                 sem_fg('reg'), None)
     v = st.hv_disk
     _ok, fv, err = hv_field_check(st.hv_field_raw)
@@ -719,16 +726,14 @@ def _render_hv_manual(st):
         # 空 ⇒ 引导去填；非数字 / 超限 ⇒ 把**原因直接写在回显行**上，
         #   不用等点按钮才在日志里看到（以前是瞬时写一句、下一帧就被刷掉）。
         if u'空的' in err:
-            return (marked('reg', u'未登记：请填面板实际高压（例 -1000）'
-                                  u'后点「确认默认值」'), C_BAD, None)
-        return (marked('reg', u'⚠ %s —— 改了再点「确认默认值」' % err), C_BAD, None)
+            return (marked('reg', T.short('hv.manual.empty')), C_BAD, None)
+        return (marked('reg', T.short('hv.manual.invalid', err=err)), C_BAD, None)
     if v and abs(fv - float(v)) < 1e-6:
-        return (marked('reg', u'当前登记值 %.0f V（已落盘，会写进数据头）' % float(v)),
+        return (marked('reg', T.short('hv.manual.ok', v=float(v))),
                 sem_fg('reg'), None)
     return (marked('reg',
-                   u'⚠ 文本框 %.0f V 尚未确认 —— 点「确认默认值」才写盘；'
-                   u'现在数据头用的仍是 %s'
-                   % (fv, (u'%.0f V' % v) if v else u'（无）')), C_WARN, None)
+                   T.short('hv.manual.pending', f=fv,
+                           v=(u'%.0f V' % v) if v else u'（无）')), C_WARN, None)
 
 
 # ==================== P4 渲染表：连接/仪器状态灯 ====================
@@ -789,7 +794,9 @@ def render_instr_switch(st):
         return {}
     if not st.link_on:
         return {'chk_instr': (u'仪器连接', C_IDLE, None),
-                'lbl_instr_state': (u'服务未连接 —— 打开开关会先拉起服务',
+                # ★ 2026-11-10：状态行只报事实（12 字内）；"打开开关会先拉起服务"
+                #   属操作指引，已在开关的 tooltip（conn.close.help）里。
+                'lbl_instr_state': (u'服务未连接 · 开则拉起服务',
                                     C_BAD, None),
                 'lbl_instr_hv_note': (u'', C_BAD, None),
                 'var_instr_on': False}
@@ -825,11 +832,11 @@ def render_instr_switch(st):
             txt += u'（' + u'；'.join(_whys) + u'）'
     note = u''
     if not st.sr430_on and not st.sham_on and st.disconnected:
+        # ★ 2026-11-10：安全提示也进注册表 —— 它是"L2 一句话"，不是随手写的日志文案。
         if st.hv_at_disconnect is None:
-            note = u'★ 已断开；断开前高压未知 —— 请人工确认面板高压表'
+            note = T.short('conn.hv_disconnect.unknown')
         elif abs(st.hv_at_disconnect) > 20:
-            note = (u'★ 已断开；断开前高压 %.0f V，未归零 —— '
-                    u'请人工确认面板并按需归零' % st.hv_at_disconnect)
+            note = T.short('conn.hv_disconnect.notzero', v=st.hv_at_disconnect)
     return {'chk_instr': (u'仪器连接', C_TEXT, None),
             'lbl_instr_state': (txt, fg, None),
             'lbl_instr_hv_note': (note, C_BAD, None),
@@ -1140,7 +1147,7 @@ def _stage_export(st):
 
 
 def _stage_maintain(st):
-    """说明与维护：常驻可进入，没有"就绪"概念 —— 显示 —，不装灯。"""
+    """维护与说明：常驻可进入，没有"就绪"概念 —— 显示 —，不装灯。"""
     return ('none', u'常驻：与采集流程分开')
 
 

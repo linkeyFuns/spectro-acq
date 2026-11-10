@@ -570,7 +570,7 @@ ANCHOR_FILES = sorted({f for _c, f, _w in ANCHORS})
 #   ⇒ 纯文档、记忆、版本文件全部豁免；留下的是代码 / 配置 / 数据 / 手册成品，
 #     也就是"程序和仪器真正会动"的那一类。
 _ROOT_SKIP_DIRS = {'.git', '__pycache__', u'日志', 'docs', '.workbuddy',
-                   '.qoder-credits'}   # 后者是 Qoder 会话元数据，运行期一直在变
+                   '.qoder-credits'}   # 后两者是会话/工具元数据目录，运行期一直在变
 _ROOT_SKIP_FILES = ('.spectro_lock.json', '.spectro_gui_lock.json',
                     '.spectro_session.json',     # ★ P3：daemon 会话凭据（外部进程写/删）
                     'gui_heartbeat.txt')
@@ -4407,10 +4407,10 @@ def main():
 
             # 界面侧：sp_gui 在 32 位里 import 不了（没有 tkinter）⇒ 只能查源码文本
             _g34 = src('sp_gui.py')
-            check('34j 导航按**现场阶段**排序（仪器模块 → 工作模式 → 采集任务 → 说明与维护）',
+            check('34j 导航按**现场阶段**排序（仪器模块 → 工作模式 → 采集任务 → 维护与说明）',
                   'STAGES = (' in _g34
                   and all(n in _g34 for n in (u'仪器模块', u'工作模式', u'采集任务',
-                                              u'说明与维护', u'光路监测'))
+                                              u'维护与说明', u'光路监测'))
                   and '_switch_stage' in _g34 and 'STAGE_RAIL_W' in _g34
                   and 'tab_mon' in _g34)
             check('34k 有「工作模式」页；Local 或 SR430 不在时高压按钮置灰'
@@ -9507,6 +9507,95 @@ def main():
             shutil.rmtree(_d77, ignore_errors=True)
 
     case_77()
+
+    # ---------- 用例 78：分段衔接与逐段统计（★ 2026-11-09） ----------
+    # 钉死：①段间衔接注释（跳步/空隙/settle 下限）；②段首 settle 至少
+    #      SEG_START_SETTLE_S；③scan_done 带逐段统计且峰位落在段内；
+    #      ④换片后清 _prev_set_wl（源码锚点）；⑤seg_warmup 段首丢弃留日志。
+    def case_78():
+        print()
+        print('[78] 分段扫描：段间衔接 + 逐段统计')
+        _emit78 = sp_worker.emit
+        _d78 = tempfile.mkdtemp(prefix='segs78_')
+        _old78 = (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
+                  sp_optics.BASE, sp_optics.FILE)
+        sp_worker.BASE = _d78
+        sp_worker.SNAP_DIR = _d78
+        sp_log.BASE = _d78
+        sp_optics.BASE = _d78
+        sp_optics.FILE = os.path.join(_d78, u'光学条件.json')
+        with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _f78:
+            _f78.write(u'{"exit_slit_manual": "10", "trig_mode": "B", '
+                       u'"hv_mode": "remote", "updated": "2026-11-09 00:00", '
+                       u'"note": ""}')
+
+        def _run78(cfg):
+            fk = FakeInstrument()
+            wk = make_worker(fk, _d78)
+            evs = []
+            sp_worker.emit = evs.append
+            _orig_sleep = sp_worker.time.sleep
+            _slept = []
+
+            def _rec(s):
+                _slept.append(float(s))
+                _orig_sleep(0.0)
+            sp_worker.time.sleep = _rec
+            before = snap(_d78)
+            try:
+                wk.do_scan(cfg)
+            finally:
+                sp_worker.time.sleep = _orig_sleep
+                sp_worker.emit = _emit78
+            txt = ''
+            for x in new_data_csvs(_d78, before, 'spectrum'):
+                with io.open(os.path.join(_d78, x), encoding='utf-8') as f:
+                    txt = f.read()
+                break
+            return fk, txt, evs, _slept
+
+        try:
+            _fk78, tx78, ev78, sl78 = _run78({
+                'segs': '336.6:337.6:0.1;495.9:496.9:0.1', 'nrec': 1,
+                'bg_sub': 'none'})
+            check('78a 段间衔接注释（上段末→本段首/跳步/空隙/settle 下限）',
+                  '# [段间]' in tx78 and '空隙' in tx78 and 'settle' in tx78,
+                  repr([ln for ln in tx78.splitlines() if '段间' in ln][:1]))
+            check('78b 段首 settle ≥ %.1f s（大跳步后不会按线性模型估短）'
+                  % sp_worker.SEG_START_SETTLE_S,
+                  bool(sl78)
+                  and max(sl78) >= sp_worker.SEG_START_SETTLE_S - 1e-9,
+                  'max=%.3f' % (max(sl78) if sl78 else -1))
+            _done78 = [e for e in ev78 if e.get('t') == 'scan_done']
+            _done78 = _done78[0] if _done78 else {}
+            _ss78 = _done78.get('seg_stats') or []
+            check('78c scan_done 带逐段统计（2 段，成功点合计 22）',
+                  len(_ss78) == 2 and sum(x.get('ok', 0) for x in _ss78) == 22,
+                  repr([(x.get('i'), x.get('ok'), x.get('peak_nm'))
+                        for x in _ss78]))
+            check('78d 逐段峰位落在各自窗口内',
+                  all(x.get('ok') and x.get('peak_nm') is not None
+                      and x['start'] - 1e-6 <= x['peak_nm'] <= x['stop'] + 1e-6
+                      for x in _ss78),
+                  repr([(x.get('start'), x.get('stop'), x.get('peak_nm'))
+                        for x in _ss78]))
+            _src78 = _insp.getsource(sp_worker.Worker.do_scan)
+            check('78e 换片成功后清 _prev_set_wl（等价于源码锚点）',
+                  'cur_g = want_g' in _src78 and '_prev_set_wl = None' in _src78)
+            _fk78f, _tx78f, ev78f, _sl78f = _run78({
+                'segs': '336.6:337.6:0.1;495.9:496.9:0.1', 'nrec': 1,
+                'bg_sub': 'none', 'seg_warmup': 1})
+            _n78f = sum(1 for e in ev78f if u'段首丢弃' in e.get('msg', ''))
+            check('78f seg_warmup=1 → 每段首丢弃 1 条并留日志', _n78f == 2,
+                  repr([e.get('msg', '')[:40] for e in ev78f
+                        if u'段首丢弃' in e.get('msg', '')][:3]))
+        finally:
+            (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
+             sp_optics.BASE, sp_optics.FILE) = _old78
+            sp_worker.emit = _emit78
+            shutil.rmtree(_d78, ignore_errors=True)
+
+    case_78()
 
     # ================================================================
     if FAILS:
