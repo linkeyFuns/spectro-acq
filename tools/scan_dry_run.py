@@ -5798,15 +5798,17 @@ def main():
 
     # ③ 文案生成：一整行 + 一行一项
     _d47 = sp_optics.describe_optics()
+    # ★ 量程文案从常量生成，不写死数字：写死过一次（2000 → 1414 时用例先挂）
+    _wl47 = u'波长 %g~%g nm' % (sp_optics.WL_MIN, sp_optics.WL_MAX)
     check('47c describe_optics() 含五项、连续位号压成 1~6',
-          all(t in _d47 for t in (u'波长 0~2000 nm', u'入缝 10~2500 µm',
+          all(t in _d47 for t in (_wl47, u'入缝 10~2500 µm',
                                   u'光栅 1 / 2 位', u'滤光片 1~6 位',
                                   u'出口摆镜 0 / 1 位')),
           _d47)
     _L47 = sp_optics.describe_optics_lines()
     check('47d describe_optics_lines() 一项一行且带 · 前缀',
           len(_L47) == 5 and all(l.startswith(u'· ') for l in _L47)
-          and u'· 波长 0~2000 nm' in _L47, str(_L47))
+          and (u'· ' + _wl47) in _L47, str(_L47))
     check('47e optics_limits_text 单项 = describe_optics(kind)',
           sp_optics.optics_limits_text('slit') == sp_optics.describe_optics('slit')
           == u'入缝 10~2500 µm', sp_optics.optics_limits_text('slit'))
@@ -10042,6 +10044,28 @@ def main():
           any(e.get('t') == 'log' and u'尝试成功' in (e.get('msg') or '')
               for e in _ev84b),
           repr([(e.get('t'), (e.get('msg') or '')[:30]) for e in _ev84b]))
+
+    # ================================================================
+    print('[85] 波长上限按光栅机械限收紧（rc8）')
+    #  2000 是 SDK 报的「侧出口软限」（GetCCDLimits(port=1)），但光栅转不到：
+    #  真机 GetWavelengthLimits = 0–1414.3(G1) / 0–1414.5(G2)。原来的后果是
+    #  界面放过 1415–2000，直到 SDK 返回 20267 才失败 —— "界面允许、仪器做不到"。
+    check('85a WL_MAX 落在光栅机械限内（1413 ~ 1414.5）',
+          1413.0 <= sp_optics.WL_MAX <= 1414.5,
+          'WL_MAX=%r' % sp_optics.WL_MAX)
+    _ok85a, _v85a, _why85a = sp_optics.validate_optics('wl', '1500')
+    check('85b 1500 nm 被校验器拒绝（不再放行到仪器）',
+          _ok85a is False and u'1414' in (_why85a or ''),
+          repr((_ok85a, _why85a)))
+    _ok85b = sp_optics.validate_optics('wl', '1414')[0]
+    check('85c 1414 nm 仍合法（不是一刀切拦掉边界）', _ok85b is True, repr(_ok85b))
+    _sw85 = src('py32/sp_worker.py')
+    check('85d 后端校验统一引用 sp_optics.WL_MAX（没有第二份硬编码上限）',
+          _sw85.count('sp_optics.WL_MAX') >= 3
+          and 'WL_MAX = 2000' not in src('sp_optics.py'),
+          'refs=%d' % _sw85.count('sp_optics.WL_MAX'))
+    check('85e 连接时会把「机械限 vs 程序上限」不一致报出来（换光栅/换机器时有用）',
+          u'光栅机械限' in _sw85 and u'WL_MAX' in _sw85)
 
     # ================================================================
     if FAILS:

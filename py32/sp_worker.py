@@ -1856,6 +1856,24 @@ class Worker:
         elif _fw.get('count') and int(_fw['count']) != MONO_EXPECT_FILTERS:
             caps['issues'].append(u'滤光片轮 %d 位（本机标准 %d 位）'
                                   % (int(_fw['count']), MONO_EXPECT_FILTERS))
+        # ★ 2026-11-10：波长机械限 vs 程序常量（sp_optics.WL_MAX）。
+        #   常量决定"界面允许输到哪"：
+        #     · 小于机械限 ⇒ 拦掉合法波长（用户明明能扫到，程序不让输）
+        #     · 大于机械限 ⇒ 输入放过了、到仪器才被拒（20267），就是我们要消掉的假象
+        #   两者任一方向超过 1 nm 就说一句，不阻断连接。
+        _wl_maxs = [g.get('wl_max') for g in (caps.get('gratings') or [])
+                    if g.get('wl_max')]
+        if _wl_maxs:
+            _real = max(_wl_maxs)
+            if _real > sp_optics.WL_MAX + 1.0:
+                caps['issues'].append(
+                    u'光栅机械限 %.1f nm > 程序上限 %.1f nm → 程序会拦掉合法波长，'
+                    u'请核对 sp_optics.WL_MAX' % (_real, sp_optics.WL_MAX))
+            elif _real < sp_optics.WL_MAX - 1.0:
+                caps['issues'].append(
+                    u'程序上限 %.1f nm > 光栅机械限 %.1f nm → '
+                    u'超出的输入会到仪器才被拒，请核对 sp_optics.WL_MAX'
+                    % (sp_optics.WL_MAX, _real))
         if caps.get('shutter'):
             caps['notes'].append(u'快门在位（本程序未使用）')
         if caps.get('accessory'):
