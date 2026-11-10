@@ -16,6 +16,7 @@ import atexit
 import datetime
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -9659,6 +9660,115 @@ def main():
                   repr(_pr79c))
         finally:
             shutil.rmtree(_tmp79, ignore_errors=True)
+
+    # ================================================================
+    print('[80] 真实谱回归：判峰精度 / 线宽判据 / 标定 / 尖峰（数据来自工控机）')
+    #  为什么要有这一组：前面 79 组全是桩数据，判峰阈值只在"理想峰"上验过。
+    #  这里用 2017 年在那台工控机上跑出来的真实谱（老 LabVIEW 程序产出，GBK 头 +
+    #  制表符两列），看算法在真实噪声/真实峰形下还成不成立。
+    #  ⚠ 口径限制（必须写清）：这些文件的**绝对计数口径未知**（老程序没写"这是 cps
+    #    还是 1024 bin 之和"），条件也不同（不同年份/缝宽/未知高压）。所以只验证
+    #    **相对量与算法行为**（峰位、线宽判据、标定插值、尖峰识别），
+    #    **不验证**绝对 cps、SNR、检出与否 —— 那需要同条件重测。
+    _td80 = os.path.join(BASE, 'tools', 'testdata')
+
+    def _load_real80(name):
+        """GBK 头 + 制表符两列 → (wls, cps)；头行解析不了就跳过。"""
+        w, c = [], []
+        for _ln in io.open(os.path.join(_td80, name), encoding='gbk',
+                           errors='replace'):
+            _p = _ln.replace('\t', ' ').split()
+            if len(_p) < 2:
+                continue
+            try:
+                _x, _y = float(_p[0]), float(_p[1])
+            except ValueError:
+                continue
+            w.append(_x)
+            c.append(_y)
+        return w, c
+
+    def _win80(w, c, lo, hi):
+        _i = [k for k, x in enumerate(w) if lo <= x <= hi]
+        return [w[k] for k in _i], [c[k] for k in _i]
+
+    _hg80 = os.path.join(_td80, 'hg_2nm_100rec.txt')
+    if not os.path.isfile(_hg80):
+        print('   — 跳过：tools/testdata 缺失（发布包不带样例数据，属正常）')
+    else:
+        _w80, _c80 = _load_real80('hg_2nm_100rec.txt')
+        check('80a 真实 Hg 谱可解析：176 点 / 250–600 nm / 步距 2 nm',
+              len(_w80) == 176 and abs(_w80[0] - 250) < 1e-9
+              and abs(_w80[-1] - 600) < 1e-9
+              and abs((_w80[1] - _w80[0]) - 2.0) < 1e-9,
+              '%d 点，%.1f–%.1f' % (len(_w80), _w80[0], _w80[-1]))
+
+        # 80b 峰位：2 nm 步长上做三点抛物线插值，能否把 546.07/435.83 找回来。
+        #    判据取半步长（1 nm）的更严版本 0.3 nm —— 实测偏差 0.05~0.06 nm。
+        _sw80, _sc80 = _win80(_w80, _c80, 530, 560)
+        _pk80, _net80, _ok80 = sp_peaks.find_peak(_sw80, _sc80)
+        check('80b 546.07 nm 线：插值峰位偏差 ≤ 0.3 nm（步长 2 nm 下）',
+              _ok80 and abs(_pk80 - 546.07) <= 0.3,
+              '%.3f（偏差 %+.3f）' % (_pk80, _pk80 - 546.07))
+        _sw80b, _sc80b = _win80(_w80, _c80, 425, 445)
+        _pk80b = sp_peaks.find_peak(_sw80b, _sc80b)[0]
+        check('80b 435.83 nm 线：插值峰位偏差 ≤ 0.3 nm',
+              abs(_pk80b - 435.83) <= 0.3,
+              '%.3f（偏差 %+.3f）' % (_pk80b, _pk80b - 435.83))
+
+        # 80c 线宽判据：2 nm 步长采 0.3 nm 的线 ⇒ FWHM 必然≈步长，必须被判"过宽"。
+        #    这不是"算法不准"，而是**步长不够**的如实结论 —— 判据要能把这件事说出来，
+        #    否则用户会以为"线就是这么宽"。
+        _m80 = sp_peaks.line_metrics(_sw80, _sc80, nominal=546.07,
+                                     window_s=1024 * 1.28e-6, step=2.0)
+        check('80c 粗步长（2 nm）下 FWHM≈步长，且判据明确报"过宽"',
+              _m80['fwhm_nm'] is not None
+              and abs(_m80['fwhm_nm'] - 2.0) <= 0.2
+              and any(u'过宽' in x for x in _m80['issues']),
+              'FWHM %.3f；issues=%s' % (_m80['fwhm_nm'], _m80['issues'][:1]))
+
+        # 80d 标定：用**实测**峰位算 Δ，喂给标定表，验证 apply_snap 的换算方向。
+        #    Δ = 实测 − 标称（本仓约定，见 wl_cal.apply 的示例：apply(500)→499.99）。
+        _d546 = _pk80 - 546.07
+        _d436 = _pk80b - 435.83
+        _snap80 = {'enabled': True,
+                   'grating1': [[436.0, _d436], [546.0, _d546]],
+                   'grating2': [[600.0, 0.0]]}
+        _set80, _dl80, _g80 = wl_cal.apply_snap(_snap80, 546.0)
+        check('80d 标定：Δ取自实测峰位，设定值 = 标称 − Δ（段号 1）',
+              abs(_set80 - (546.0 - _d546)) < 1e-9
+              and abs(_dl80 - _d546) < 1e-9 and _g80 == 1,
+              '设定 %.4f，Δ %+.4f，段 %d' % (_set80, _dl80, _g80))
+        _set80b, _dl80b, _ = wl_cal.apply_snap(_snap80, 700.0)
+        check('80d 标定：范围外**钳到端点不外推**（700 nm 用 600 nm 的 Δ）',
+              abs(_dl80b - 0.0) < 1e-9,
+              'Δ %.4f' % _dl80b)
+        check('80d 标定：>575 nm 自动归到光栅 2',
+              wl_cal.apply_snap(_snap80, 580.0)[2] == 2)
+
+        # 80e ★ 反证：为什么 `_isolated_spikes` 必须有步长守卫。
+        #    直接对 2 nm 步长的真实谱跑尖峰检测 —— 436/546 两条**真线**都会被判成
+        #    "孤立尖峰"（因为窄线在 2 nm 栅格上只占 1 个点，±2 邻域全在半高以下）。
+        #    当前实现靠 CURVE_SPIKE_MAX_STEP_NM 把粗步长挡在外面，这条用例把这个
+        #    "为什么"钉住，防止有人把守卫当冗余删掉。
+        _sp80 = sp_curve._isolated_spikes(_c80)
+        _hit80 = [i for i in _sp80 if _w80[i] in (436.0, 546.0)]
+        check('80e 反证：粗步长下真峰会落入"孤立尖峰"判据（所以守卫必需）',
+              len(_hit80) == 2 and sp_curve.CURVE_SPIKE_MAX_STEP_NM <= 0.11,
+              '命中 %s；守卫 %.2f nm'
+              % ([_w80[i] for i in _hit80], sp_curve.CURVE_SPIKE_MAX_STEP_NM))
+
+        # 80f 窄步长（0.1 nm）合成：真线（FWHM 0.3 nm，占 3~4 点）不该被误判，
+        #    单点尖峰必须被识别。这是 80e 的另一面 —— 守卫放开后判据要站得住。
+        _w80f = [400.0 + 0.1 * k for k in range(200)]
+        _c80f = []
+        for _x in _w80f:
+            _g = 1000.0 * math.exp(-((_x - 410.0) ** 2) / (2 * 0.1275 ** 2))
+            _c80f.append(500.0 + _g)
+        _c80f[120] += 40000.0                     # 单点尖峰（412 nm）
+        _sp80f = sp_curve._isolated_spikes(_c80f)
+        check('80f 0.1 nm 栅格：单点尖峰被识别，真实窄线不被误判',
+              _sp80f == {120}, '尖峰下标 %s' % sorted(_sp80f))
 
     # ================================================================
     if FAILS:
