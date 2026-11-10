@@ -1,10 +1,30 @@
-1.23.0-rc8
+1.23.0-rc9
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.23.0-rc9（2026-11-10 · 数据自描述 P0-A：溯源五件 + meta.json）
+  · 数据头新增 5 个字段（只增不改，`_parse_cond_text` 按名取值不受影响）：
+      ver=          VERSION 首行
+      serial=       连接时读到的仪器序列号
+      wlcal_sha=    波长标定表内容指纹（前 8 位）
+      baseline_sha= 扫描基线 / 固定基线两份指纹（`/` 分隔，缺的写 `-`）
+      operator=     系统用户名（不是"谁做的实验"，人工登记留到需要时）
+  · 扫描时同目录写 `<stem>.meta.json`（schema `spectro-meta/1`）：
+    software / instrument / config / operator / conditions / params。
+    与 CSV 头**同源**（_meta_dict → _cond_now），避免"两个出口两个数"。
+  · 为什么：2026-11-10 一天里 qy 错位、Rate Error 判读、波长上限、错误码分类
+    都变过，数据长得一模一样 —— 没有这几个字段就分不清当时的口径。
+  · `sp_paths` 新增 `version_text()`（进程内缓存）与 `file_sha1()`（只判"是不是
+    同一份"，8 位、不防篡改）；`is_derived()` 认 `.meta.json`（否则按
+    `spectrum_*` 扫主数据会把它算成一份数据）。
+  · 修（顺带）：只连单色仪（未连 SR430）时 `_meta_line` 写 BWTH 会炸在
+    `self.g.ibwrt` 上 —— 现在没连就写 `BWTH=?`（未知≠0）。
+  · 干跑 86a–i（82 组全过）。真机核对：ver=1.23.0-rc8 / serial=SR-2357 /
+    wlcal_sha=240df34c / baseline_sha=40d20253/7afe3512 / operator=15418，
+    meta.json 843 字节可 json.load。
 1.23.0-rc8（2026-11-10 · 波长上限按光栅机械限收紧）
   · `sp_optics.WL_MAX` 2000 → **1414**：2000 是 SDK 报的「侧出口软限」
     （GetCCDLimits(port=1)），但光栅根本转不到——真机 GetWavelengthLimits =

@@ -10068,6 +10068,62 @@ def main():
           u'光栅机械限' in _sw85 and u'WL_MAX' in _sw85)
 
     # ================================================================
+    print('[86] 数据自描述：溯源五件 + meta.json（P0-A）')
+    #  一份 CSV 三个月后拿到手，必须能自证「哪个版本、哪台仪器、哪套标定/基线、
+    #  谁采的」。2026-11-10 一天里 qy 错位、Rate Error 判读、波长上限都变过，
+    #  数据长得一样，没有这几个字段就分不清口径。
+    os.makedirs(tmp, exist_ok=True)      # 前面的用例可能清过这个目录
+    _w86 = make_worker(FakeInstrument(), tmp)
+    _w86.bwth = 14
+    _w86.mono_caps = {'serial': 'SR-2357', 'n_gratings': 2, 'turret': 1}
+    # ★ make_worker 把实例方法打桩成 'TEST %s'（410 行），这里要测真实现
+    #   ⇒ 按类方法调用（其他用例也是这么绕开桩的）。
+    _ml86 = sp_worker.Worker._meta_line(_w86, u'用例86')
+    _miss86 = [k for k in ('ver=', 'serial=', 'wlcal_sha=', 'baseline_sha=',
+                           'operator=') if k not in _ml86]
+    check('86a 数据头含溯源五件（ver/serial/wlcal_sha/baseline_sha/operator）',
+          not _miss86, repr(_miss86))
+    check('86b ver= 与 VERSION 首行一致（不写死版本号）',
+          ('ver=%s' % sp_paths.version_text()) in _ml86,
+          sp_paths.version_text())
+    check('86c serial= 取自能力快照（不是编的）', 'serial=SR-2357' in _ml86, _ml86[:80])
+    _c86 = sp_worker._parse_cond_text(_ml86)
+    check('86d 新增字段不影响旧解析（按名取值，bwth 仍能抠到）',
+          _c86.get('bwth') == '14', repr(_c86))
+
+    _csv86 = os.path.join(tmp, 'spectrum_300-400_20261110224500.csv')
+    io.open(_csv86, 'w', encoding='utf-8').write('wavelength_nm,cps\n')
+    _p86 = sp_worker.Worker._write_meta_json(
+        _w86, _csv86, u'用例86', {'start': 300.0, 'step': 0.5})
+    _ok86 = bool(_p86) and os.path.isfile(_p86)
+    _d86 = json.load(io.open(_p86, encoding='utf-8')) if _ok86 else {}
+    check('86e meta.json 落在数据同目录、同 stem',
+          _ok86 and os.path.basename(_p86) == 'spectrum_300-400_20261110224500.meta.json',
+          str(_p86))
+    check('86f meta.json 可 json.load，键与头同源（schema/software/config/conditions）',
+          _d86.get('schema') == 'spectro-meta/1'
+          and _d86.get('software', {}).get('version') == sp_paths.version_text()
+          and 'wlcal_sha' in _d86.get('config', {})
+          and isinstance(_d86.get('conditions'), dict)
+          and _d86.get('params', {}).get('start') == 300.0,
+          repr(sorted(_d86.keys())))
+    check('86g meta.json 指明对应哪个数据文件（data_file）',
+          _d86.get('data_file') == os.path.basename(_csv86),
+          repr(_d86.get('data_file')))
+
+    _a86 = os.path.join(tmp, '_sha_a.txt')
+    _b86 = os.path.join(tmp, '_sha_b.txt')
+    io.open(_a86, 'w', encoding='utf-8').write('v1')
+    io.open(_b86, 'w', encoding='utf-8').write('v2')
+    _s86 = sp_paths.file_sha1(_a86)
+    check('86h 文件指纹：同内容相同、换内容必变（判断"基线/标定换没换"）',
+          bool(_s86) and _s86 == sp_paths.file_sha1(_a86)
+          and _s86 != sp_paths.file_sha1(_b86),
+          '%r vs %r' % (_s86, sp_paths.file_sha1(_b86)))
+    check('86i 指纹位数固定 8（日志里放得下、够区分）',
+          len(_s86) == 8, repr(_s86))
+
+    # ================================================================
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)

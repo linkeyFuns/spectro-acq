@@ -30,6 +30,7 @@ DLL 目录的三级回退
 按顺序取第一个**真实存在**的目录，所以开发环境的行为完全不变。
 """
 import hashlib
+import io
 import os
 
 # 本文件在 <根目录>/py32/ 下
@@ -67,6 +68,55 @@ LOG_PATH = os.path.join(BASE, '操作日志.md')
 #  "修了一处漏了两处"在同一个仓库里发生了第二次。
 #  现在所有写数据文件的地方都用这两个函数。
 # ============================================================
+# ============================================================
+#  溯源：软件版本 + 文件指纹（★ 2026-11-10，数据自描述 P0-A）
+#
+#  为什么需要：一份 CSV 三个月后拿到手，若不知道「哪个版本采的、用的是哪份
+#  标定表与基线」，就判断不了当时的口径 —— 2026-11-10 一天里 qy 错位修复、
+#  Rate Error 判读、波长上限、错误码分类都变过，数据长得都一样。
+#  这几个值就是"事后能自证"的最小集合。
+# ============================================================
+_VERSION_CACHE = {}
+
+
+def version_text():
+    """软件版本 = `VERSION` 首行。读不到返回 `'?'`（**不编一个**）。
+
+    ★ 缓存：VERSION 在进程生命周期内不会变，每点都读文件没必要
+      （扫描 301 点就是 301 次多余 IO）。
+    """
+    if 'v' in _VERSION_CACHE:
+        return _VERSION_CACHE['v']
+    v = '?'
+    try:
+        with io.open(os.path.join(BASE, 'VERSION'), encoding='utf-8') as f:
+            line = f.readline().strip()
+        if line:
+            v = line
+    except (OSError, IOError):
+        pass
+    _VERSION_CACHE['v'] = v
+    return v
+
+
+def file_sha1(path, n=8):
+    """文件内容 SHA1 的前 n 位；读不到返回 `''`。
+
+    只用于判断"是不是同一份"（标定表 / 基线有没有换过），**不是防篡改**：
+    8 位十六进制 ≈ 4.3e9 种，对这里的用途碰撞概率足够低。
+    """
+    if not path or not os.path.isfile(path):
+        return ''
+    h = hashlib.sha1()
+    try:
+        with open(path, 'rb') as f:
+            for chunk in iter(lambda: f.read(65536), b''):
+                h.update(chunk)
+    except (OSError, IOError):
+        return ''
+    return h.hexdigest()[:n]
+
+
 def stamp():
     """文件名时间戳，14 位定长（`%Y%m%d%H%M%S`）。
 
@@ -498,6 +548,11 @@ def is_derived(path):
     找"主数据"的地方都要先过这个函数（替掉各写一行的硬编码排除）。
     """
     base = os.path.basename(str(path))
+    # ★ 2026-11-10：`<stem>.meta.json` 是自描述派生件（P0-A），
+    #   按"主数据 = spectrum_*.csv"扫目录时不能把它算进去。
+    #   不塞进 DERIVED_SUFFIXES —— 那张表会拼进文件名解析正则（`.` 是通配符）。
+    if base.endswith('.meta.json'):
+        return True
     stem, ext = os.path.splitext(base)
     return any(stem.endswith(p) for p in DERIVED_SUFFIXES)
 

@@ -5404,7 +5404,12 @@ class Worker:
                                  u'⇒ 未写 HV 值(未知≠0 V)；上列HV不可信')
         except Exception:
             pass
-        parts.append('BWTH=%s bins=%d window=%.3fs' % (self.qy('BWTH?') or '?', NBINS, self.rec_window))
+        # ★ 2026-11-10：只连单色仪（`connect mono`）时 SR430 的 GPIB 没开，
+        #   `self.qy()` 会直接炸在 `self.g.ibwrt` 上。写头不该因此崩 ——
+        #   没有 BWTH 就写 `?`（"未知"必须看得出是未知）。
+        _bw_now = (self.qy('BWTH?') if self.gpib_ok else None) or '?'
+        parts.append('BWTH=%s bins=%d window=%.3fs'
+                     % (_bw_now, NBINS, self.rec_window))
         # ★ rc61：鉴别器/触发设置也是测量条件（与 COND_FIELDS 成对维护）
         _dc = self._disc_cond()
         if _dc:
@@ -5418,7 +5423,108 @@ class Worker:
             parts.append('wlcal=%s' % (_wlc.get('updated', '?') or '?').replace(' ', 'T'))
         except Exception:
             pass
+        # ---- 溯源四件套（★ 2026-11-10，数据自描述 P0-A）----
+        #  一份 CSV 三个月后拿到手，必须能自证"哪个版本、哪台仪器、哪套标定/基线、
+        #  谁采的"。2026-11-10 一天里 qy 错位、Rate Error 判读、波长上限、错误码
+        #  分类都变过 —— 数据长得一模一样，没有这几个字段就分不清口径。
+        #  ★ 只增不改：字段名固定、无空格（`_parse_cond_text` 按名取值，
+        #    加字段不影响旧逻辑；分隔符仍是两空格）。
+        #  ★ 哈希取前 8 位，只判"是不是同一份"，不是防篡改。
+        try:
+            parts.append('ver=%s' % sp_paths.version_text())
+        except Exception:                        # noqa: BLE001
+            pass
+        try:
+            _sn = ((self.mono_caps or {}).get('serial') or '')
+            parts.append('serial=%s' % (_sn or '?'))
+        except Exception:                        # noqa: BLE001
+            pass
+        try:
+            parts.append('wlcal_sha=%s'
+                         % (sp_paths.file_sha1(wl_cal.WLCAL_FILE) or '?'))
+        except Exception:                        # noqa: BLE001
+            pass
+        try:
+            # 两份基线都要：mode=scan 用 CSV，mode=fixed 用 JSON（见 bg_at）
+            parts.append('baseline_sha=%s/%s'
+                         % (sp_paths.file_sha1(
+                                os.path.join(BASE, '暗本底扫描基线.csv')) or '-',
+                            sp_paths.file_sha1(
+                                os.path.join(BASE, '暗本底基线.json')) or '-'))
+        except Exception:                        # noqa: BLE001
+            pass
+        try:
+            parts.append('operator=%s'
+                         % (os.environ.get('USERNAME')
+                            or os.environ.get('USER') or '?'))
+        except Exception:                        # noqa: BLE001
+            pass
         return '  '.join(parts)
+
+    #: meta.json 的 schema 版本。字段只增不改；改名必须升这个号。
+    META_SCHEMA = 'spectro-meta/1'
+
+    def _meta_dict(self, title, params=None):
+        """与 `_meta_line` **同源**的结构化快照（给 `<stem>.meta.json` 用）。
+
+        ★ 为什么两个出口必须同源：CSV 头是"给人看"，meta.json 是"给程序读"，
+          两者描述的是同一批事实。各算一遍的下场是"两个数字不一样，事后不知道
+          该信谁" —— 本仓在高压口径上踩过（`_hv_snapshot` 唯一出口）。
+        ★ 只写不读：现有读数据的代码仍以 CSV 头为权威；meta.json 是给外部工具
+          和长期归档用的（换台电脑、丢了说明书也能读懂这份数据怎么来的）。
+        """
+        _caps = self.mono_caps or {}
+        try:
+            _wlc_upd = (wl_cal.load().get('updated') or '') or None
+        except Exception:                        # noqa: BLE001
+            _wlc_upd = None
+        d = {
+            'schema': self.META_SCHEMA,
+            'written_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'title': title,
+            'data_file': None,                   # 由调用方填
+            'software': {
+                'version': sp_paths.version_text(),
+                'read_mode': SCAN_READ_MODE,
+                'bwth': self.bwth,
+                'nbins': NBINS,
+                'rec_window_s': round(float(self.rec_window), 6),
+            },
+            'instrument': {
+                'serial': _caps.get('serial') or None,
+                'n_gratings': _caps.get('n_gratings'),
+                'turret': _caps.get('turret'),
+            },
+            'config': {
+                'wlcal_sha': sp_paths.file_sha1(wl_cal.WLCAL_FILE) or None,
+                'wlcal_updated': _wlc_upd,
+                'baseline_sha': {
+                    'scan': sp_paths.file_sha1(
+                        os.path.join(BASE, '暗本底扫描基线.csv')) or None,
+                    'fixed': sp_paths.file_sha1(
+                        os.path.join(BASE, '暗本底基线.json')) or None,
+                },
+            },
+            'operator': (os.environ.get('USERNAME')
+                         or os.environ.get('USER') or None),
+            'conditions': self._cond_now(),
+            'params': params or {},
+        }
+        return d
+
+    def _write_meta_json(self, data_path, title, params=None):
+        """同目录写 `<stem>.meta.json`；失败只记日志，**不影响数据本身**。"""
+        p = os.path.splitext(data_path)[0] + '.meta.json'
+        try:
+            d = self._meta_dict(title, params)
+            d['data_file'] = os.path.basename(data_path)
+            sp_optics.atomic_write_text(
+                p, json.dumps(d, ensure_ascii=False, indent=1))
+            return p
+        except Exception as e:                   # noqa: BLE001
+            emit({'t': 'log',
+                  'msg': u'meta.json 写入失败（不影响 CSV 本身）：%r' % (e,)})
+            return None
 
     # ============================================================
     #  测量条件快照 与 基线条件比对（2026-10-08 fun 要求）
@@ -7499,6 +7605,14 @@ class Worker:
                             'N 越小它越大，是测量固有的分辨能力，不是"误差估计"\n')
                     f.write('wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,peak_bin_idx,'
                             'nrec,elapsed_s,cps_sigma\n')
+                    # ★ 2026-11-10（P0-A）：同目录写 `<stem>.meta.json`。
+                    #   与上面的 CSV 头同源（_meta_dict → _cond_now），
+                    #   是"给程序读"的那一份；CSV 头仍是给人看的权威。
+                    self._write_meta_json(csv_path, u'波长扫描（光谱）', {
+                        'start': start, 'stop': stop, 'step': step,
+                        'nrec': nrec, 'grating_req': _gr_req,
+                        'gr_switch': gr_sw, 'bg_mode': bg_mode,
+                        'segs': segs or []})
                 f.flush()
                 # ★ 2026-10-29：新连接后的第一条扫描先预热（见 _scan_warmup）
                 if self._warmup_pending:
