@@ -2097,12 +2097,30 @@ class Worker:
                   'msg': base + u'；模式 A 未登记触发频率（trig_hz=0），'
                                  u'无法判断是否超限，请确认外部频率低于此值'})
 
-    def _note_rate_error(self, raw, where=u'采集'):
-        """ERRS? 里出现 bit6（Rate Error）→ 计数并**每任务只报一次**。"""
+    def _note_rate_error(self, raw, where=u'采集', quiet=False):
+        """ERRS? 里出现 bit6（Rate Error）→ 计数并**每任务只报一次**。
+
+        quiet=True：只写 log，不报 issue —— 给自动选档探针用。
+        为什么探针要静音：探针本来就是"连读几条、剔除异常、判稳"，
+        它自己连读时踩到的 Rate Error 不构成链路故障（丢的那条不进判稳），
+        报成 issue 会让人以为仪器有问题（现场 2026-11-10 误报过 4 次）。
+        ★ 真机实测（同日）：连读 20 条复现 4 次（≈20%），而每条读数耗时
+          1.6 s ≫ Tbusy 0.336 s ⇒ **不是"条间没留间隔"**（先加过 0.3 s 间隔，
+          复测仍在，已撤掉）。真因未定：嫌疑是收尾 `AUX1 −5 → 0` 的上升沿
+          落在累加期（TRSL=1 应为下降沿，与预期不符）或 DAC 回零过冲。
+          未定之前**不要**把它报成"触发过快"去误导排查方向。
+        ★ quiet 不消耗 `_rate_err_warned` 这个"每任务一次"的名额 ——
+          探针静音之后，真正的采集阶段第一次出现仍然要报出来。
+        """
         bits, _unexp = decode_errs(raw)
         if u'Rate Error(触发过快)' not in bits:
             return False
         self._rate_err_pts = getattr(self, '_rate_err_pts', 0) + 1
+        if quiet:
+            emit({'t': 'log',
+                  'msg': (u'%s：ERRS? bit6 = Rate Error（探针连读阶段，属预期）'
+                          u'→ 本条读数按判稳规则处理，不报 issue') % where})
+            return True
         if not getattr(self, '_rate_err_warned', False):
             self._rate_err_warned = True
             _fmax = max_trigger_hz(getattr(self, 'bwth', DEFAULT_BWTH))
@@ -2204,7 +2222,7 @@ class Worker:
         er = self.qy('ERRS?', timeout=10)
         return vals, er
 
-    def read_once(self, extra_wait=0.0, a_timeout_issue=True):
+    def read_once(self, extra_wait=0.0, a_timeout_issue=True, rate_quiet=False):
         """采一次（1024 bins），返回 `(cps, 总计数)`；失败返回 None。
 
         `extra_wait`：在判据上**多给**多少秒（默认 0，即老行为不变）。
@@ -2213,6 +2231,9 @@ class Worker:
         `a_timeout_issue`：模式 A 等不到外部触发时要不要发 issue。
         链路自检传 False —— 那一次"没等到"要判**未判定**（可能只是没人触发），
         不能当成采集失败（那是"正确的失败"，两回事）。
+
+        `rate_quiet`：ERRS? bit6（Rate Error）只写 log 不报 issue —— 选档探针用。
+        见 `_note_rate_error` 的说明。
         """
         # ★ 2026-10-20：采集时序按**触发方式**分支（原来只有模式 B 一条路，
         #   登记成 A 也照走自触发 —— 数据头写"触发=A"而数据是 B 时序采的）。
@@ -2252,7 +2273,7 @@ class Worker:
                 self._acq_tail()
             vals, _er = self._acq_readback()
         if _er is not None:
-            self._note_rate_error(_er, u'单次读数')
+            self._note_rate_error(_er, u'单次读数', quiet=rate_quiet)
         if not vals or len(vals) != NBINS:
             return None
         # ★ 模式 A：等待超时 = 外部触发根本没来 ⇒ **必须判失败**。
@@ -8176,7 +8197,9 @@ class Worker:
             if seq0 is not None and self.stop_requested(seq0, term0):
                 break
             try:
-                r = self.read_once()
+                # rate_quiet：探针连读阶段踩到的 Rate Error 属**预期/待定**，
+                # 不报 issue（真因见 `_note_rate_error` 的说明）。
+                r = self.read_once(rate_quiet=True)
             except Exception as _e:              # noqa: BLE001
                 failed += 1
                 _fail_run += 1

@@ -1960,12 +1960,15 @@ def main():
                 cnt = [0]
                 _ro = wq.read_once
 
-                def ro():
+                def ro(*a, **kw):
+                    # ★ 2026-11-10：打桩必须跟真方法同签名 —— `_probe_bwth` 现在
+                    #   会传 rate_quiet=True，写死零参数的桩会 TypeError，
+                    #   被探针的 except 吃掉后表现为"读 0 次"。
                     cnt[0] += 1
                     if cnt[0] == press_at:
                         wq.abort_seq += 1
                         wq.abort_at = time.time()
-                    return _ro()
+                    return _ro(*a, **kw)
                 wq.read_once = ro
                 wq.do_scan({'start': 400, 'stop': 410, 'step': 1, 'nrec': 1,
                             'bg_sub': bg_sub, 'bwth': bwth, 'tag': tag})
@@ -9769,6 +9772,49 @@ def main():
         _sp80f = sp_curve._isolated_spikes(_c80f)
         check('80f 0.1 nm 栅格：单点尖峰被识别，真实窄线不被误判',
               _sp80f == {120}, '尖峰下标 %s' % sorted(_sp80f))
+
+    # ================================================================
+    print('[81] 选档探针：Rate Error 静音（2026-11-10 现场误报）')
+    #  现场证据：2026-11-10 工控机日志里，一次扫描开头的选档探针连读 5 条，
+    #  触发 2 次 ERRS? bit6，日志却写着"模式 B 每点只发一条触发，不受外部频率限制"。
+    #  真机复测（同日，本机 SR-2357）：连读 20 条复现 4 次（≈20%），而每条读数
+    #  耗时 1.6 s ≫ Tbusy 0.336 s ⇒ **不是节奏问题**。先试过"条间加 0.3 s 间隔"，
+    #  复测仍在，已撤掉 —— 因此这里只钉"探针阶段不误报"，不钉间隔。
+    _src81 = src('py32/sp_worker.py')
+    check('81a read_once 有 rate_quiet 并透传（而不是在探针里另写一套上报）',
+          'rate_quiet=False' in _src81 and 'quiet=rate_quiet' in _src81)
+    check('81b 探针调用确实传了 rate_quiet=True',
+          'self.read_once(rate_quiet=True)' in _src81)
+    check('81c 没有留"无证据的间隔"（0.3 s 那版已撤，PROBE_ACC_GUARD_S 不应复活）',
+          'PROBE_ACC_GUARD_S' not in _src81)
+
+    _w81 = make_worker(FakeInstrument(), tmp)
+    _w81.bwth = 14
+    _w81._rate_err_pts = 0
+    _w81._rate_err_warned = False
+    _ev81 = []
+    _old81 = sp_worker.emit
+    sp_worker.emit = _ev81.append
+    try:
+        _w81._note_rate_error('64', u'选档探针', quiet=True)
+        _eb = list(_ev81)
+        _warned_before = _w81._rate_err_warned
+        _w81._note_rate_error('64', u'采集')
+        _ea = list(_ev81)
+    finally:
+        sp_worker.emit = _old81
+    check('81d quiet 模式只记 log、不报 issue（探针自己踩的不算故障）',
+          not any(e.get('t') == 'issue' for e in _eb)
+          and any(e.get('t') == 'log' and u'Rate Error' in (e.get('msg') or '')
+                  for e in _eb),
+          repr(_eb[-1:]))
+    check('81e quiet 不消耗"每任务一次"名额 → 真采集阶段仍然报得出来',
+          _warned_before is False
+          and any(e.get('t') == 'issue' and u'Rate Error' in (e.get('msg') or '')
+                  for e in _ea),
+          'warned(before)=%r' % _warned_before)
+    check('81f 计数器仍累加（quiet 的读数也计入 _rate_err_pts）',
+          _w81._rate_err_pts == 2, '%d' % _w81._rate_err_pts)
 
     # ================================================================
     if FAILS:
