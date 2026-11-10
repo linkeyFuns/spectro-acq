@@ -60,6 +60,33 @@ FILES = [
 ]
 
 
+def _auto_crlf_docs():
+    """自动发现 `docs/contract/` 下**本来就是 CRLF** 的 md。
+
+    ★ 2026-11-10 补：上面是硬编码清单，漏了 docs/contract ——
+      `仪器软硬件规格总表.md` 被脚本按 LF 重写，整文件 536 行"假改动"，
+      而 check_eol 一声不吭（它根本没看这个文件）。
+      这里只收 HEAD 里是**纯 CRLF** 的，不碰本来就是 LF 的文档，
+      所以输出不会变长，也不用维护第二份名单。
+    """
+    try:
+        r = subprocess.run(['git', 'ls-files', 'docs/contract/*.md'],
+                           capture_output=True)
+        names = r.stdout.decode('utf-8', 'replace').splitlines()
+    except Exception:                            # noqa: BLE001
+        return []
+    out = []
+    for n in names:
+        hb = head_bytes(n)
+        if not hb:
+            continue
+        crlf, lf, _cr, _cc = stats(hb)
+        if crlf > 0 and lf == 0:
+            out.append(n)
+    return out
+
+
+
 def stats(b):
     """→ (CRLF 个数, 纯 LF 个数, 落单 CR 个数, \\r\\r\\n 双 CR 个数)"""
     crlf = b.count(b'\r\n')
@@ -80,6 +107,10 @@ def _want_crlf(p):
     c, l, _cr, _cc = stats(hb)
     return c > l
 
+
+
+# ★ 2026-11-10：把「HEAD 里本来就是 CRLF」的契约文档一并纳入检查
+FILES = FILES + _auto_crlf_docs()
 
 def _fix(p, want_crlf):
     """把文件行尾改回 HEAD 的风格（二进制 replace，不碰其余字节）。
