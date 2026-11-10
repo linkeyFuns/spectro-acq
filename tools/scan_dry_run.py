@@ -156,6 +156,9 @@ class FakeInstrument:
         self.grating = 1
         # ★ 2026-11-10（P0-C）：每片光栅的响应增益，默认全 1.0（不影响旧用例）
         self.grating_gain = {1: 1.0, 2: 1.0}
+        # ★ 2026-11-10（用例 88）：置 True 模拟"高压没开 / 光路被挡"——
+        #   记录采到了，但一个计数都没有。
+        self.zero_counts = False
         self.aux1 = 0.0
         self.aux2 = 7.24           # → 高压 ≈ -1000 V（过前置检查）
         self.scan_count = 0
@@ -284,6 +287,11 @@ class FakeInstrument:
         #   内存里是**几条记录之和**，所以 cps 的分母必须跟着条数走。
         #   桩不模拟这个累加，"采 3 条的 cps" 会被算成 1/3，
         #   分母对不对就测不出来了。
+        if getattr(self, 'zero_counts', False):
+            # ★ 用例 88：无光/无高压 —— 记录采到了，但一个数都没有。
+            #   注意这**不是**"读数失败"：真机现场就是这样，SCAN? 正常增长、
+            #   total_counts=0，所以只能靠"全零"这个特征识别。
+            return [0] * self.nbins
         if mult is None:
             mult = self.accum_n
         peak_wl = 546.07
@@ -10195,6 +10203,52 @@ def main():
     check('87g 不跨分界时 seam=None（缺省不写 0，避免被读成"比值等于 0"）',
           bool(_sd87b) and _sd87b[-1].get('seam') is None,
           repr(_sd87b[-1].get('seam') if _sd87b else 'no scan_done'))
+
+    # ================================================================
+    print('[88] 整谱无计数必须报红（装机验证 2026-11-10 现场发现）')
+    #  现场：高压未开、无光，扫 3 点全是 total=0，而 scan_done 报 fail=0、
+    #  全程零提示。原因：判空缓冲要一个"期望计数地板"，无光时选档探针读到的
+    #  也是 0 ⇒ 地板不存在 ⇒ 不判 ⇒ 0 被当成真实读数写盘。
+    #  这在物理上是"确实没计到数"，但在使用上极易被读成"测到 0 cps"。
+    os.makedirs(tmp, exist_ok=True)
+    _f88 = FakeInstrument()
+    _f88.flipper2 = 1
+    _f88.zero_counts = True
+    _ev88 = []
+    _old88 = sp_worker.emit
+    sp_worker.emit = _ev88.append
+    try:
+        _w88 = make_worker(_f88, tmp)
+        _w88.do_scan({'start': 600, 'stop': 604, 'step': 2, 'nrec': 1,
+                      'bwth': 14, 'bg_sub': 'none', 'tag': 'zero88'})
+    finally:
+        sp_worker.emit = _old88
+    _sd88 = [e for e in _ev88 if e.get('t') == 'scan_done']
+    _iss88 = [e for e in _ev88 if e.get('t') == 'issue'
+              and u'整谱无计数' in (e.get('msg') or '')]
+    check('88a 全零扫描报红（不能静默当成"测到 0"）',
+          bool(_sd88) and len(_iss88) == 1 and _sd88[-1].get('fail') == 0,
+          'issues=%d' % len(_iss88))
+    check('88b scan_done 带 zero_pts，且等于成功点数',
+          bool(_sd88) and _sd88[-1].get('zero_pts') == _sd88[-1].get('points') > 0,
+          repr((_sd88[-1].get('zero_pts'), _sd88[-1].get('points'))))
+    _txt88 = io.open(_sd88[-1]['file'], encoding='utf-8').read() if _sd88 else ''
+    check('88c 文件里留了 zero_counts 与警示行（事后打开文件也看得见）',
+          u'# zero_counts=' in _txt88 and u'整谱无计数' in _txt88,
+          _txt88[-120:].replace('\n', ' | '))
+    check('88d 数值没被改动（0 就是 0，只加标注不造假）',
+          u',0.0,0.0,0,' in _txt88, '数据行应为 0')
+
+    _ev88b = []
+    sp_worker.emit = _ev88b.append
+    try:
+        _w88b = make_worker(FakeInstrument(), tmp)
+        _w88b.do_scan({'start': 600, 'stop': 604, 'step': 2, 'nrec': 1,
+                       'bwth': 14, 'bg_sub': 'none', 'tag': 'nonzero88'})
+    finally:
+        sp_worker.emit = _old88
+    check('88e 正常扫描不报（避免把"低计数"误报成"无信号"）',
+          not any(u'整谱无计数' in (e.get('msg') or '') for e in _ev88b))
 
     # ================================================================
     if FAILS:
