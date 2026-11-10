@@ -109,7 +109,8 @@ CONST_MAP = (
     ('SHAMROCK_FILTERMAX', 'FILTER_MAX', '滤光片位上限'),
 )
 
-_EXCLUDE_USED = {'Shamrock', 'ShamrockCIF', 'ShamrockOK'}   # 模块名/常量名，不是函数
+_EXCLUDE_USED = {'Shamrock', 'ShamrockCIF', 'ShamrockOK',
+                 'ShamrockSDK', 'ShamrockCif'}   # 模块名/常量名/文件名，不是函数
 
 
 def _split_args(s):

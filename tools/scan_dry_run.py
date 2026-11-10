@@ -9955,6 +9955,95 @@ def main():
           repr([e.get('t') for e in _ev_a]))
 
     # ================================================================
+    print('[84] Shamrock 返回码分类与差异化处置（rc7）')
+    #  原先只有"成功/失败"二分：日志里写 `SDK 返回 20267（Invalid parameter）`，
+    #  拿到这句话不知道该改波长还是该查线。分类后：参数类说清"哪个参数、什么
+    #  意思"且**不重试**；通信类重试 2 次；未初始化提示重连而不重试。
+    _cls84 = [(20202, 'ok'), (20201, 'comm'), (20266, 'param'), (20270, 'param'),
+              (20275, 'notinit'), (20292, 'unavail'), (19999, 'unknown'),
+              (None, 'none')]
+    _bad84 = [(v, sp_worker.sham_rc_class(v), w) for v, w in _cls84
+              if sp_worker.sham_rc_class(v) != w]
+    check('84a 六类返回码分类正确（ok/comm/param/notinit/unavail/unknown）',
+          not _bad84, repr(_bad84))
+    _h84a = sp_worker.sham_rc_hint('ShamrockSetWavelength', 20267)
+    _h84b = sp_worker.sham_rc_hint('ShamrockSetFilter', 20267)
+    _h84c = sp_worker.sham_rc_hint('NoSuchFunction', 20268)
+    check('84b 参数类错误说清"哪个参数、什么意思"（同一个 20267 按函数不同）',
+          u'波长' in _h84a and u'滤光片' in _h84b and _h84c == u'第 3 个参数非法',
+          repr((_h84a, _h84b, _h84c)))
+
+    class _Cif84(object):
+        """按剧本返回 rc 的假 cif；记录被调用了几次。"""
+
+        def __init__(self, seq):
+            self.seq = list(seq)
+            self.calls = 0
+
+        def ShamrockSetWavelength(self, *a):
+            self.calls += 1
+            return self.seq.pop(0) if self.seq else 0xFFFFFFFF
+
+    def _mk84(seq):
+        _w = sp_worker.Worker.__new__(sp_worker.Worker)
+        _w.cif = _Cif84(seq)
+        _w._sdk_desc_cache = {}
+        _w._sham_rc_seen = {}
+        return _w
+
+    _w84 = _mk84([20201, 20202])
+    _rc84c = _w84.set('ShamrockSetWavelength', 0, 1.0)
+    check('84c 通信失败自动重试（第 2 次成功 → 返回 20202，共调 2 次）',
+          _rc84c == 20202 and _w84.cif.calls == 2,
+          'rc=%r calls=%d' % (_rc84c, _w84.cif.calls))
+
+    _w84b = _mk84([20201, 20201, 20201])
+    _rc84d = _w84b.set('ShamrockSetWavelength', 0, 1.0)
+    check('84d 通信连失败 3 次就停（不无限重试）',
+          _rc84d == 20201 and _w84b.cif.calls == 3,
+          'rc=%r calls=%d' % (_rc84d, _w84b.cif.calls))
+
+    _w84c = _mk84([20267])
+    _rc84e = _w84c.set('ShamrockSetWavelength', 0, 1.0)
+    check('84e 参数类**不重试**（重试一百次也一样）',
+          _rc84e == 20267 and _w84c.cif.calls == 1,
+          'rc=%r calls=%d' % (_rc84e, _w84c.cif.calls))
+
+    _w84d = _mk84([20275])
+    _rc84f = _w84d.set('ShamrockSetWavelength', 0, 1.0)
+    check('84f 未初始化不重试（重试没意义，应提示重连）',
+          _rc84f == 20275 and _w84d.cif.calls == 1,
+          'rc=%r calls=%d' % (_rc84f, _w84d.cif.calls))
+
+    _w84e = _mk84([20267, 20267, 20267])
+    _ev84 = []
+    _old84 = sp_worker.emit
+    sp_worker.emit = _ev84.append
+    try:
+        for _ in range(3):
+            _w84e.set('ShamrockSetWavelength', 0, 1.0)
+    finally:
+        sp_worker.emit = _old84
+    _iss84 = [e for e in _ev84 if e.get('t') == 'issue']
+    check('84g 参数类报 issue 且说清含义；同类 3 次只报 1 条（限频）',
+          len(_iss84) == 1 and u'波长' in (_iss84[0].get('msg') or ''),
+          'issues=%d' % len(_iss84))
+
+    # 重试成功也要留痕（偶发通信错误是掉线前兆）
+    _w84f = _mk84([20201, 20202])
+    _ev84b = []
+    _old84b = sp_worker.emit
+    sp_worker.emit = _ev84b.append
+    try:
+        _w84f.set('ShamrockSetWavelength', 0, 1.0)
+    finally:
+        sp_worker.emit = _old84b
+    check('84h 通信失败后重试成功 → 仍记一条 log（可追溯，不静默）',
+          any(e.get('t') == 'log' and u'尝试成功' in (e.get('msg') or '')
+              for e in _ev84b),
+          repr([(e.get('t'), (e.get('msg') or '')[:30]) for e in _ev84b]))
+
+    # ================================================================
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)

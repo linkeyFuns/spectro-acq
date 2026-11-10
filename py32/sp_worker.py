@@ -119,6 +119,74 @@ T_BIN = 1.3107e-3
 NBINS = 1024
 REC_WINDOW = NBINS * T_BIN
 SHAMROCK_OK = 20202
+
+# ============================================================
+# Shamrock 返回码分类（rc7 · 2026-11-10）
+#   依据：原厂 ShamrockSDK.chm 每个函数页的 Return 段 + ShamrockCIF.h。
+#   ★ 关键事实：同一个 20266(P1INVALID) 在不同函数上含义**完全不同** ——
+#     它不是"第 1 个参数非法"这么笼统，而是"该函数第 1 个参数非法"，
+#     具体指什么要看函数。所以"含义"必须按 (函数, 参数序号) 查表。
+#   处置三分法（原先是"成功/失败"二分，日志里分不清该改参数还是该查线）：
+#     comm     ↔ 通信失败：重试 2 次；仍失败交给上层判掉线
+#     param    ↔ 参数非法：**立即失败、绝不重试**（重试一百次也一样），
+#                 并把"哪个参数、什么意思"直接写进日志
+#     notinit  ↔ 未初始化：重试无意义，提示重新连接
+# ============================================================
+SHAM_COMM = 20201         # COMMUNICATION_ERROR
+SHAM_NOTINIT = 20275      # NOT_INITIALIZED
+SHAM_UNAVAIL = 20292      # NOT_AVAILABLE（本机没装这个部件）
+SHAM_PARAM = (20266, 20267, 20268, 20269, 20270)   # P1..P5INVALID
+
+
+def sham_rc_class(rc):
+    """返回码 → 'ok' / 'comm' / 'param' / 'notinit' / 'unavail' / 'unknown' / 'none'。"""
+    if rc is None:
+        return 'none'
+    try:
+        rc = int(rc)
+    except (TypeError, ValueError):
+        return 'unknown'
+    if rc == SHAMROCK_OK:
+        return 'ok'
+    if rc == SHAM_COMM:
+        return 'comm'
+    if rc == SHAM_NOTINIT:
+        return 'notinit'
+    if rc == SHAM_UNAVAIL:
+        return 'unavail'
+    if rc in SHAM_PARAM:
+        return 'param'
+    return 'unknown'
+
+
+#: 参数类错误的**具体**含义：(函数名 → {参数序号: 人话})。
+#: 只收"界面可能发出、硬件会拒绝"的那几项；查不到就退化成"第 N 个参数非法"。
+SHAM_ARG_MEANING = {
+    'ShamrockSetWavelength': {2: u'波长超出该光栅的范围（机械限 0–1414 nm）'},
+    'ShamrockGetWavelengthLimits': {2: u'光栅号不在 1–2'},
+    'ShamrockSetGrating': {2: u'光栅号不在 1–2'},
+    'ShamrockGetGratingInfo': {2: u'光栅号不在 1–2'},
+    'ShamrockGetGratingOffset': {2: u'光栅号不在 1–2'},
+    'ShamrockSetFilter': {2: u'滤光片位不在 1–6'},
+    'ShamrockGetFilterInfo': {2: u'滤光片位不在 1–6'},
+    'ShamrockSetAutoSlitWidth': {2: u'狭缝号不在 1–4（本机只有 1 号电动）',
+                                 3: u'缝宽超出 10–2500 µm'},
+    'ShamrockGetAutoSlitWidth': {2: u'狭缝号不在 1–4'},
+    'ShamrockSetFlipperMirror': {2: u'摆镜口不在 1–3（出口是 2）',
+                                 3: u'位置值非法'},
+    'ShamrockGetFlipperMirror': {2: u'摆镜口不在 1–3（出口是 2）'},
+    'ShamrockGetCCDLimits': {1: u'设备号非法', 2: u'端口不在 0/1（0 直通 / 1 侧出）'},
+    'ShamrockGetFunctionReturnDescription': {3: u'缓冲区长度非法'},
+}
+
+
+def sham_rc_hint(name, rc):
+    """参数类错误 → "哪个参数、什么意思"；非参数类返回空串。"""
+    if sham_rc_class(rc) != 'param':
+        return ''
+    _i = int(rc) - 20265                       # 20266 → 1
+    _m = SHAM_ARG_MEANING.get(name) or {}
+    return _m.get(_i, u'第 %d 个参数非法' % _i)
 # ★ rc52：本机标准配置（SR-500i / SR-2357）。连接时只读探测并与它对照；
 #   不符只告警，不改变任何设置，也不阻断连接。
 MONO_EXPECT_SERIAL = 'SR-2357'
@@ -633,6 +701,10 @@ class Worker:
         #   失败/未读 = None；内容见 probe_mono_caps()。
         self.mono_caps = None
         self._sdk_desc_cache = {}
+        # ★ rc7（2026-11-10）：Shamrock 返回码的**分类计数**，用于限频与诊断。
+        #   键 = (函数名, 返回码)，值 = 出现次数。上限 64 项：参数/光栅号乱填时
+        #   可能有很多组合，但不能无限长（长任务是几百点、每点都调 set）。
+        self._sham_rc_seen = {}
         self._hv_at_disconnect = None
         self._ever_disconnected = False   # 是否发生过"断开/掉线"（区分启动即 OFF）
         self._hv_last = None              # 最后一次读到的有效高压（掉线时留证）
@@ -1916,14 +1988,97 @@ class Worker:
             out.append((u'快门', u'未装（按采集时序控制）', True))
         return out
 
+    def _sham_rc_note(self, name, rc, extra=''):
+        """按返回码分类记一条**可执行**的日志（同一种错误限频）。
+
+        ★ 为什么要分类：原先只有"成功/失败"二分，日志里只写
+          `SDK 返回 20267（Invalid parameter）` —— 拿到这句话不知道该改波长
+          还是该查线。分类之后：参数类能说清"哪个参数、什么意思"，通信类
+          说清"已重试几次"，未初始化说清"重试没意义、去重连"。
+        ★ 限频：同一 (函数, 返回码) 只在第 1 次、第 20 次、以及每 100 次各报一条。
+          长任务里每点都调 set，不限频会瞬间刷爆右栏（qy 那次踩过同样的坑）。
+        """
+        cls = sham_rc_class(rc)
+        if cls == 'ok':
+            return
+        if cls == 'none':
+            emit({'t': 'log', 'msg': u'%s：SDK 调用异常 %s' % (name, extra or u'无返回')})
+            return
+        _key = (name, rc)
+        if _key not in self._sham_rc_seen and len(self._sham_rc_seen) >= 64:
+            return                       # 键表已满：不再记录也不再报（防刷屏）
+        _n = self._sham_rc_seen.get(_key, 0) + 1
+        self._sham_rc_seen[_key] = _n
+        if _n not in (1, 20) and _n % 100:
+            return
+
+        _hint = sham_rc_hint(name, rc) or extra
+        _desc = self._sdk_desc(rc)
+        _rc_txt = (u'%s（%s）' % (rc, _desc)) if _desc else str(rc)
+        _tail = (u'（同类已出现 %d 次）' % _n) if _n > 1 else ''
+
+        if cls == 'param':
+            # 参数类 = "界面允许、仪器做不到"，属于**必须让人看见**的配置错误，
+            # 而且绝不重试（重试一百次结果一样）。
+            emit({'t': 'issue',
+                  'msg': (u'★ 单色仪拒绝了 %s：%s [rc=%s]%s\n'
+                          u'   参数类错误不会重试 —— 请检查这一项的取值范围。'
+                          % (name, _hint or u'参数非法', _rc_txt, _tail))})
+        elif cls == 'notinit':
+            emit({'t': 'issue',
+                  'msg': (u'★ 单色仪未初始化（%s 返回 %s）%s\n'
+                          u'   单条命令重试无意义 —— 请「断开 → 连接」重建会话。'
+                          % (name, _rc_txt, _tail))})
+        elif cls == 'comm':
+            emit({'t': 'log',
+                  'msg': (u'%s 通信失败（rc=%s），已重试 2 次仍失败%s '
+                          u'→ 若接连出现，检查 USB/驱动后重连。'
+                          % (name, _rc_txt, _tail))})
+        elif cls == 'unavail':
+            emit({'t': 'log',
+                  'msg': (u'%s：本机没有这个部件（rc=%s）%s'
+                          % (name, _rc_txt, _tail))})
+        else:
+            emit({'t': 'log',
+                  'msg': (u'%s 返回未分类错误 %s%s'
+                          % (name, _rc_txt, _tail))})
+
     def set(self, name, *args):
+        """调用 Shamrock 的 Set*/Get*，**按返回码分类处置**（rc7 · 2026-11-10）。
+
+        · 通信失败（20201）→ 重试 2 次（间隔 0.2 s）；仍失败就把 rc 交给上层。
+        · 参数非法（20266–20270）→ **立即返回、不重试**，并记一条说清
+          "哪个参数、什么意思"的 issue。
+        · 未初始化（20275）→ 不重试（重试没意义），提示重连。
+        · 本机无此部件（20292）→ 不重试，记 log。
+
+        返回值语义不变（成功 = 20202，异常/无此函数 = None），所以调用点
+        原有的 `rc != SHAMROCK_OK` 判据不需要改。
+        """
         fn = getattr(self.cif, name, None)
         if fn is None:
             return None
-        try:
-            return fn(*args) & 0xFFFFFFFF
-        except Exception:
-            return None
+        rc = None
+        _had_comm = 0
+        for _try in range(3):                    # 1 次原调 + 最多 2 次重试
+            try:
+                rc = fn(*args) & 0xFFFFFFFF
+            except Exception as e:               # noqa: BLE001
+                # Python 层异常（参数类型/句柄失效）不是"仪器拒绝"，重试也一样
+                self._sham_rc_note(name, None, u'调用异常 %r' % (e,))
+                return None
+            if sham_rc_class(rc) == 'comm':
+                _had_comm += 1
+                if _try < 2:
+                    time.sleep(0.2)
+                    continue
+            break
+        if _had_comm and sham_rc_class(rc) == 'ok':
+            # 偶发通信错误是掉线前兆：重试成功也要留痕（否则重连后查不到线索）
+            emit({'t': 'log', 'msg': u'%s：通信失败后第 %d 次尝试成功'
+                                     % (name, _had_comm + 1)})
+        self._sham_rc_note(name, rc)
+        return rc
 
     # ---------- 计数 ----------
     def _read_bina(self):
