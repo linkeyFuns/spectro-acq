@@ -759,6 +759,19 @@ class Worker:
         self.last_timing = (0.0, 0.0, 0.0)
         # ★ BINB? 的读诊断：(EOS关闭成功?, EOS原值, 折返次数, 耗时, 收到字节数)
         self.last_binb_stat = None
+        # ★★ 2026-11-10：GPIB 通道"脏"标记（防「问 A 答 B」整体错位一条）
+        #   现场实测（本机接 SR-2357）：连续查询时
+        #       问 AUX1? 得 14   ← 那是 BWTH 的值
+        #       问 DCSL? 得 −0.2 ← 那是 TRLV 的值
+        #   根因是 `qy()` 读超时后**没有排空设备侧迟到的应答**，于是下一条查询
+        #   把它读走、再下一条读再上一条……整体滞后一条。
+        #   最要命的是**读数全部合法**：14 是合法 BWTH，−0.2 是合法触发电平，
+        #   任何只做"有没有值"的检查都发现不了。
+        #   处置：写/读失败 ⇒ `_gpib_soiled()`（立刻排空 + 置 dirty），
+        #        下次查询**写之前**再排空一次（迟到应答可能隔一会儿才吐出来）。
+        self._gpib_dirty = False
+        self._gpib_stale = 0        # 累计"不干净事务"次数（诊断用，连接成功时归零）
+        self.last_gpib_stale = None  # 最近一次不干净的原因（诊断命令可读）
 
     # ---------- GPIB ----------
     def drain_gpib(self, maxn=40):
@@ -766,18 +779,30 @@ class Worker:
 
         为什么需要（2026-09-23 现场实测）：被中断的事务会留下没被读走的响应，
         之后所有查询都会错位——症状是问 `AUX2?` 却返回 `*IDN?` 的字符串。
+
+        ★ 2026-11-10 修两处（都是"看起来在排空、其实没排到"的假象）：
+          ① **每次 `ibrd` 前清 buffer**。以前靠 `if not b.value: break` 判读完，
+             但 `ibrd` 失败时**不会写 buffer** ⇒ 读到的是上一次的内容，于是
+             一直判"还有数据"，空转满 `maxn` 次（40 × 100 ms ≈ 4 s）。
+          ② 判停改用**返回值**：`ibsta` 的 ERR 位、或 `ibcntl` 字节数为 0，都算读完。
+             不再依赖 buffer 里残留的旧字节。
         """
         g, ud = self.g, self.ud
         if g is None:
             return 0
         b = ctypes.create_string_buffer(4096)      # ★ 提出循环：一次就够（2026-10-20）
+        _cntl = getattr(g, 'ThreadIbcntl', None)
         try:
             g.ibtmo.argtypes = [ctypes.c_int, ctypes.c_int]
             g.ibtmo(ud, 8)                 # 100 ms
             n = 0
             while n < maxn:
-                g.ibrd(ud, b, 4095)
-                if not b.value:
+                b.value = b''              # ★ 先清：ibrd 失败时不复用上一次的内容
+                r = g.ibrd(ud, b, 4095)
+                if r & 0x8000:             # ERR（超时 / 无数据）
+                    break
+                got = _cntl() if _cntl is not None else len(b.value)
+                if not got:                # 真读完了（不是"buffer 恰好为空"）
                     break
                 n += 1
             return n
@@ -844,8 +869,11 @@ class Worker:
         self.gpib_ok = bool(idn and idn.strip())
         if self.gpib_ok:
             self.sr430_err = None
+            self._gpib_stale = 0          # ★ 连接干净 ⇒ 脏计数归零（诊断口径）
+            self.last_gpib_stale = None
             with self.io_lock:
                 self.drain_gpib()          # 收尾：清掉可能残留的尾巴
+                self._gpib_dirty = False
         else:
             self.sr430_err = 'no_response'
             emit({'t': 'log', 'msg': 'GPIB 已打开但 SR430 无响应（*IDN? 空）→ 可试拔插 GPIB-USB-HS'})
@@ -858,23 +886,73 @@ class Worker:
         with self.io_lock:
             return not (self.g.ibwrt(self.ud, c.encode(), len(c)) & 0x8000)
 
+    def _gpib_iberr(self):
+        """最近一次 GPIB 操作的错误码（NI-488.2 的 iberr）。6 = EABO（超时/操作中止）。"""
+        try:
+            return int(self.g.ThreadIberr())
+        except Exception:                            # noqa: BLE001
+            return -1
+
+    def _gpib_soiled(self, why):
+        """一次查询没干净收尾 → 排空 + 标记通道待清。
+
+        ★ 为什么"排空"和"标记"两件事都要做：
+          · 排空只能清掉**已经到达**的迟到应答；
+          · 读超时往往正是"设备还没准备好"——它可能过一会儿才吐，那一刻的应答
+            会落进下一条查询。所以必须让下一条在**写之前**再排一次。
+        ★ 为什么不逐条报 issue：设备不在时探活每秒失败一次，会刷爆右栏，
+          真正的问题反而被埋掉。这里只计数 + 首条/每 20 条打一条 log。
+        """
+        self._gpib_stale = getattr(self, '_gpib_stale', 0) + 1
+        self.last_gpib_stale = why
+        try:
+            self.drain_gpib()
+        except Exception:                            # noqa: BLE001
+            pass
+        self._gpib_dirty = True
+        if self._gpib_stale == 1 or self._gpib_stale % 20 == 0:
+            emit({'t': 'log',
+                  'msg': (u'GPIB 事务未干净收尾（%s）→ 已排空并标记通道待清，'
+                          u'下一条查询会「先清再写」（累计 %d 次）'
+                          % (why, self._gpib_stale))})
+
     def qy(self, c, timeout=None):
+        """查询：写一条，读一条。
+
+        ★★ 2026-11-10 修「问 A 答 B」——查询与应答**整体错位一条**：
+          原实现读超时后直接 `return None`，设备侧那条迟到的应答留在队列里，
+          下一条查询就把它读走，此后每条都滞后一条。真机实测的症状：
+              问 AUX1? 得 14（BWTH 的值）、问 DCSL? 得 −0.2（TRLV 的值）
+          而这些值**全都合法**，只判"有没有值"的路径发现不了。
+          处置：写失败 / 读失败 ⇒ `_gpib_soiled()`；下一轮进入时若通道仍是脏的，
+          **写之前**先排空一次（迟到应答可能隔一会儿才吐）。
+        """
         with self.io_lock:
+            if getattr(self, '_gpib_dirty', False):
+                # 上一次没干净收尾 ⇒ 先清再写，否则这条就是在读别人的答案
+                self.drain_gpib()
+                self._gpib_dirty = False
             if timeout is not None:
                 self.g.ibtmo.argtypes = [ctypes.c_int, ctypes.c_int]
                 self.g.ibtmo(self.ud, timeout)
-            if not self.wr(c):
+            try:
+                if not self.wr(c):
+                    self._gpib_soiled(u'写失败：%s' % c)
+                    return None
+                b = ctypes.create_string_buffer(4096)
+                r = self.g.ibrd(self.ud, b, 4095)
+                if r & 0x8000:
+                    _err = self._gpib_iberr()
+                    self._gpib_soiled(u'读失败：%s（iberr=%s%s）'
+                                      % (c, _err, u'，超时/EABO' if _err == 6 else u''))
+                    return None
+                s = b.value.decode('latin1').strip()
+                return ','.join(s.split(',')[-2:]) if c.startswith('*IDN') else s
+            finally:
+                # ★ 超时档恢复**必须**在 finally 里：中途任何异常都不能把 100 ms
+                #   或 1 s 的档留给后续命令（2026-10-20 踩过的坑，见 drain_gpib）。
                 if timeout is not None:
                     self.g.ibtmo(self.ud, 11)
-                return None
-            b = ctypes.create_string_buffer(4096)
-            r = self.g.ibrd(self.ud, b, 4095)
-            if timeout is not None:
-                self.g.ibtmo(self.ud, 11)
-            if r & 0x8000:
-                return None
-            s = b.value.decode('latin1').strip()
-            return ','.join(s.split(',')[-2:]) if c.startswith('*IDN') else s
 
     def fv(self, c):
         with self.io_lock:
@@ -1937,6 +2015,11 @@ class Worker:
             # ★ 失败要付出约 10 s 的代价（超时），所以不能每点都重试：
             #   连续失败 2 次就永久切回 ASCII，并把原因摊在日志里。
             self._binb_fails += 1
+            # ★ 2026-11-10：二进制读失败 ⇒ 设备侧往往还有**没读完的字节**。
+            #   不排干净就直接回退 ASCII，第一次查询会读到二进制残渣
+            #   （轻则解析失败，重则变成一个荒唐但"合法"的 cps），
+            #   或者干脆答非所问（同 qy 的「问 A 答 B」）。先排空再回退。
+            self._gpib_soiled(u'BINB? 读数失败/长度不符')
             if self._binb_fails >= 2:
                 # ★★ 2026-10-20：只降级**本任务**。原来是
                 #   `SCAN_READ_MODE = 'bina'`（进程级永久）—— 一次 GPIB 抖动

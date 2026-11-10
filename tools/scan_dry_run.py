@@ -9817,6 +9817,84 @@ def main():
           _w81._rate_err_pts == 2, '%d' % _w81._rate_err_pts)
 
     # ================================================================
+    print('[82] GPIB 通道卫生：读超时不让后续查询「问 A 答 B」')
+    #  真机证据（2026-11-10，本机 SR-2357）：写用正常档、读用 10 µs 档制造真超时后，
+    #  旧实现问 BWTH? 得到 '1'（那是 SCAN? 的答案，整体滞后一条）；新实现得到 '14'。
+    #  最要命的是错位后的值**全都合法**，只判"有没有值"的路径发现不了。
+    class _Fake82(object):
+        """按脚本回话的假 GPIB。plan 每项：'ERR'（读超时）或 bytes（正常应答）。"""
+
+        def __init__(self, plan, write_fail=False):
+            self.plan = list(plan)
+            self.seq = []
+            self.write_fail = write_fail
+            self.argtypes = None
+            self.ibtmo = _FakeFn(self._ibtmo)
+            self.ibrd = _FakeFn(self._ibrd)
+            self.ibwrt = _FakeFn(self._ibwrt)
+
+        def _ibtmo(self, ud, t):
+            return 0
+
+        def _ibwrt(self, ud, s, n):
+            self.seq.append(('W', s))
+            return 0x8000 if self.write_fail else 0
+
+        def _ibrd(self, ud, buf, n):
+            buf.value = b''
+            step = self.plan.pop(0) if self.plan else b''
+            if step == 'ERR':
+                self.seq.append(('R', 'ERR'))
+                return 0x8000
+            buf.value = step
+            self.seq.append(('R', step))
+            return 0
+
+    def _mk82(fake):
+        _w = sp_worker.Worker.__new__(sp_worker.Worker)
+        _w.io_lock = threading.RLock()
+        _w.ud = 1
+        _w.g = fake
+        _w._gpib_dirty = False
+        _w._gpib_stale = 0
+        _w.last_gpib_stale = None
+        return _w
+
+    # 剧本：SCAN? 读超时 → 排空时读出迟到的 '1' → 空 → BWTH? 前再排一次 → 读到 '14'
+    _f82 = _Fake82(['ERR', b'1', b'', b'', b'14'])
+    _w82 = _mk82(_f82)
+    _r1 = _w82.qy('SCAN?', timeout=10)
+    _stale82 = _w82._gpib_stale
+    _dirty82 = _w82._gpib_dirty
+    _r2 = _w82.qy('BWTH?')
+    check('82a 读超时仍返回 None（行为不变，调用方判据不动）', _r1 is None, repr(_r1))
+    check('82b 超时后立刻标记通道脏并计数',
+          _stale82 == 1 and _dirty82 is True, 'stale=%r dirty=%r' % (_stale82, _dirty82))
+    check('82c 下一条查询读到自己的答案（14），不再是上一条的（1）',
+          _r2 == '14', repr(_r2))
+    _i_w = _f82.seq.index(('W', b'BWTH?'))       # ibwrt 传的是 bytes
+    check('82d 迟到的应答在**写之前**就被排掉了（而不是写后被同一条读走）',
+          any(e == ('R', b'1') for e in _f82.seq[:_i_w])
+          and not any(e == ('R', b'1') for e in _f82.seq[_i_w:]),
+          repr(_f82.seq))
+    check('82e 查询成功后不再残留脏标记', _w82._gpib_dirty is False)
+
+    # drain 遇 ERR 立即停：以前靠 b.value 判空，ibrd 失败不改 buffer ⇒ 空转 40 次
+    _f82b = _Fake82(['ERR'] * 50)
+    _w82b = _mk82(_f82b)
+    _n82 = _w82b.drain_gpib(maxn=40)
+    check('82f 排空遇读错误立即停（不再空转 40 × 100 ms）',
+          _n82 == 0 and len(_f82b.seq) == 1, 'n=%d 读次数=%d' % (_n82, len(_f82b.seq)))
+
+    # 写失败同样会留下"设备端可能有残留"的状态
+    _f82c = _Fake82([], write_fail=True)
+    _w82c = _mk82(_f82c)
+    _w82c.qy('BWTH?')
+    check('82g 写失败也标记通道脏（不能假设"没发出去就没事"）',
+          _w82c._gpib_dirty is True and _w82c._gpib_stale == 1,
+          'dirty=%r stale=%d' % (_w82c._gpib_dirty, _w82c._gpib_stale))
+
+    # ================================================================
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
