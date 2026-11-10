@@ -70,7 +70,10 @@ def _auto_crlf_docs():
       所以输出不会变长，也不用维护第二份名单。
     """
     try:
-        r = subprocess.run(['git', 'ls-files', 'docs/contract/*.md'],
+        # ★ core.quotepath=false：默认会把中文路径输出成 "docs/contract/\346\211\213..."，
+        #   带引号+八进制转义 ⇒ 后面 git show HEAD:<path> 一个都找不到（静默返回空）。
+        r = subprocess.run(['git', '-c', 'core.quotepath=false',
+                            'ls-files', 'docs/contract/*.md'],
                            capture_output=True)
         names = r.stdout.decode('utf-8', 'replace').splitlines()
     except Exception:                            # noqa: BLE001
