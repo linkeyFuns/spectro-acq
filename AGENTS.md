@@ -75,6 +75,9 @@ C:\Users\15418\AppData\Local\Programs\Python\Python313\python.exe tools\check_gu
 :: 32 位后端（不连仪器也能跑）
 py32\python.exe tools\scan_dry_run.py
 py32\python.exe tools\check_dist_drift.py
+
+:: 改过任何 Shamrock* 调用 / argtypes 时（拿官方头文件对账 ctypes 签名）
+py32\python.exe tools\check_shamrock_api.py
 ```
 
 改 `sp_worker.py` 后**必须重启常驻服务**才生效；没有真机时，至少跑

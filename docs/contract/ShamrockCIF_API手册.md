@@ -1,9 +1,14 @@
 # Andor Shamrock C API 中文手册
 
-> 来源：`LAB/500光谱仪库函数/ShamrockCIF.h`（工程自带）
+> 来源：`docs/reference/ShamrockCIF.h`（2026-11-10 随仓库归档；与 `E:\LAB\500光谱仪库函数\ShamrockCIF.h`
+> 及 Andor SOLIS 安装目录 `Drivers\Shamrock64\` 下的同名文件**逐字节一致**，SHA1 `4bc9ef20…`，8247 B）
 > 对应 DLL：`ShamrockCIF.dll`（C 接口层）→ `atshamrock.dll`（实际驱动，卓立汉光定制版）
 > 版本线索：DLL 编译于 2014-07-16，32 位
 > 用途：光谱仪（Andor Shamrock SR-500i-B1-R）控制的完整接口说明，供重构与自检功能开发使用
+>
+> **自动核对**：`py32\python.exe tools\check_shamrock_api.py`
+> —— 拿头文件对账我们的 ctypes 声明（函数名 / 参数个数 / 关键常量），干跑用例 79 会跑它。
+> 改 `sp_worker.py` 里任何 `Shamrock*` 调用或 `argtypes` 后先跑这个，再谈上机。
 
 ---
 

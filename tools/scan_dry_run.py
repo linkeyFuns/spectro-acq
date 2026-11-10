@@ -9598,6 +9598,69 @@ def main():
     case_78()
 
     # ================================================================
+    print('[79] Shamrock 接口与官方头文件一致（静态核对，2026-11-10）')
+    #  为什么单列一组：ctypes 手写签名不校验参数，拼错函数名只会"静默跳过"，
+    #  参数个数不对则是写坏内存（表现为某天某个功能突然 AV）。这两种错都不会
+    #  在界面上报错，所以必须拿原厂头文件对账。
+    #  ★ 头文件来自工控机 Andor SOLIS 安装目录（只读拷贝），随仓库放在
+    #    docs/reference/；发布包不带它 ⇒ 缺文件时**跳过**而不是失败。
+    _hdr79 = os.path.join(BASE, 'docs', 'reference', 'ShamrockCIF.h')
+    _tool79 = os.path.join(BASE, 'tools', 'check_shamrock_api.py')
+    if not (os.path.isfile(_hdr79) and os.path.isfile(_tool79)):
+        print('   — 跳过：docs/reference/ShamrockCIF.h 不存在'
+              '（发布包里属正常，开发树应该有）')
+    else:
+        import importlib.util
+        _spec79 = importlib.util.spec_from_file_location(
+            'check_shamrock_api_79', _tool79)
+        _api79 = importlib.util.module_from_spec(_spec79)
+        _spec79.loader.exec_module(_api79)
+
+        _lines79 = []
+
+        def _sink79(s=''):
+            _lines79.append(s)
+
+        _rc79, _probs79 = _api79.run_audit(_hdr79, None, out=_sink79)
+        check('79a 函数名 / 参数个数 / 关键常量 与官方头文件一致',
+              _rc79 == 0, u'；'.join(_probs79))
+        check('79b 常量对照没有空转（6 项都比到值）',
+              all(h in _api79.parse_header(_hdr79)[1]
+                  for h, _o, _d in _api79.CONST_MAP))
+        _fn79, _df79 = _api79.parse_header(_hdr79)
+        _us79, _at79, _sg79 = _api79.parse_worker(_api79.WORKER)
+        check('79c 头文件解析出足够多的函数（防解析失效导致假通过）',
+              len(_fn79) >= 60 and len(_df79) >= 20,
+              u'函数 %d / 常量 %d' % (len(_fn79), len(_df79)))
+        check('79d 代码侧解析到我们真正在用的函数（≥25 个）',
+              len(_us79) >= 25, u'%d 个' % len(_us79))
+        check('79e 每个写死 argtypes 的函数都在头文件里',
+              not [n for n in _at79 if n not in _fn79],
+              repr([n for n in _at79 if n not in _fn79]))
+
+        # 79f/79g 守卫不是摆设：拿一份**故意改坏**的副本跑，必须报错。
+        #   只测"通过"的守卫等于没测 —— 解析逻辑失效时它也会打绿。
+        _tmp79 = tempfile.mkdtemp(prefix='sham79_')
+        try:
+            _w79 = os.path.join(_tmp79, 'sp_worker_fake.py')
+            _s79 = io.open(_api79.WORKER, encoding='utf-8').read()
+            _s79 = _s79.replace(
+                "'ShamrockGetSerialNumber': [ctypes.c_int, ctypes.c_char_p]",
+                "'ShamrockGetSerialNumber': [ctypes.c_int]", 1)
+            _s79 += "\n_x79 = 'ShamrockBogusCall'\n"
+            io.open(_w79, 'w', encoding='utf-8', newline='').write(_s79)
+            _rc79b, _pr79b = _api79.run_audit(_hdr79, _w79,
+                                              out=lambda s='': None)
+            check('79f 故意改坏副本（少一个参数 + 编一个函数名）→ 必须报 2 类问题',
+                  _rc79b == 1 and len(_pr79b) >= 2, repr(_pr79b))
+            _rc79c, _pr79c = _api79.run_audit(
+                os.path.join(_tmp79, 'nope.h'), _w79, out=lambda s='': None)
+            check('79g 头文件缺失 → 退出码 2（不假装通过）', _rc79c == 2,
+                  repr(_pr79c))
+        finally:
+            shutil.rmtree(_tmp79, ignore_errors=True)
+
+    # ================================================================
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
