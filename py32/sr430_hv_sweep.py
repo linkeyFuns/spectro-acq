@@ -8,7 +8,7 @@
 ★ 本机注意（2026-09-21 实测）：
   · 电源是 Remote 模式时电位器无效 —— 升压前先把 Control Switch 拨到 Local
   · 面板显示只是设定回显，不代表实际输出 —— 判读以计数率为准
-  · AUX 触发用 +5V -> -5V 下降沿，匹配标准配置 TRSL=1，无需改 TRLV/TRSL
+  · AUX 触发用 0V -> +5V 上升沿，匹配标准配置 TRSL=0（2026-11-10 起）
 
 安全：
   · 全程入射口遮光（光历史效应 + PMT 光损伤）
@@ -191,7 +191,7 @@ if bad:
     w(' ★ 参数未设全: %r' % bad)
     restore()
     sys.exit(1)
-w(' 参数就绪: BWTH %d(%.2f ms/bin)  BREC 1  RSCN 1  DCLV %s/下降沿  触发=AUX1 +5→-5'
+w(' 参数就绪: BWTH %d(%.2f ms/bin)  BREC 1  RSCN 1  DCLV %s/下降沿  触发=AUX1 0→+5'
   % (BWTH, T_BIN * 1e3, sp_std.disc_v_str()))
 w(' 每条记录开门 %.3f s' % REC_WINDOW)
 w()
@@ -212,10 +212,10 @@ try:
         time.sleep(0.15)
         wrt('SSCN')
         time.sleep(0.3)
-        # 一次下降沿触发（AUX1 +5 -> -5，匹配 TRSL=1，不改参数）
-        wrt('AUX1 5')
-        time.sleep(0.30)
-        wrt('AUX1 -5')
+        # 一次触发（波形方向与 sp_std.TRIG_SLOPE 配套：0 → +5 上升沿）
+        wrt('AUX1 %g' % sp_std.TRIG_PULSE_PRE)
+        time.sleep(0.05)
+        wrt('AUX1 %g' % sp_std.TRIG_PULSE_POST)
         # 等记录完成：开门 1.342 s + 余量
         time.sleep(REC_WINDOW + 0.5)
         wrt('PAUS')

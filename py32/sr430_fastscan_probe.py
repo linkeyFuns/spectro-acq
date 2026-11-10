@@ -79,7 +79,11 @@ def rd_raw(total, stop_on_newline=False):
 
 
 def arm_and_trigger():
-    """一次采集：CLRS -> SSCN -> AUX1 +5(开门) -> AUX1 -5(关门=触发沿)。"""
+    """一次采集：CLRS -> SSCN -> AUX1 +5 -> −5（下降沿触发）。
+
+    ★ 波形是 +5 -> −5（下降沿），要求设备 TRSL=1；且必须**跨越** TRLV(−0.2 V)
+      才有边沿 —— 只从 0 跳到 +5 是穿不过阈值的（2026-11-10 实测：20/20 次没触发）。
+    """
     wr('CLRS'); time.sleep(0.15)
     wr('SSCN'); time.sleep(0.30)
     wr('AUX1 5'); time.sleep(0.30)

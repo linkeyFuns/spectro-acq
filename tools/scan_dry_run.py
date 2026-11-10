@@ -42,6 +42,7 @@ import sp_peaks   # noqa: E402  谱线指标（用例 57 NaN 网关）
 import wl_cal     # noqa: E402  波长标定表（用例 57 NaN 网关）
 import sp_curve   # noqa: E402  曲线几何/抽稀（用例 58）
 import sp_proto   # noqa: E402  通道常量（用例 72c）
+import sp_std     # noqa: E402  标准配置单源（用例 83 触发波形/沿配套）
 
 FAILS = []
 
@@ -8735,6 +8736,9 @@ def main():
 
     _w74 = make_worker(FakeInstrument(), tmp)
     _w74.bwth = 14
+    # ★ 2026-11-10：模式 B 的 bit6 已判定为良性（只 log，见用例 83d），
+    #   这条用例测的是「模式 A 下报一次 issue」的口径 ⇒ 必须显式设成 A。
+    _w74.trig_mode = 'A'
     _w74._rate_err_pts = 0
     _w74._rate_err_warned = False
     _ev = []
@@ -8748,7 +8752,7 @@ def main():
         sp_worker.emit = _old
     _rate_issues = [e for e in _ev
                     if e.get('t') == 'issue' and u'Rate Error' in (e.get('msg') or '')]
-    check('74i ERRS? bit6 → 报 Rate Error；同一任务只报一次',
+    check('74i 模式 A：ERRS? bit6 → 报 Rate Error；同一任务只报一次',
           len(_rate_issues) == 1 and _w74._rate_err_pts == 2,
           'issues=%d pts=%s' % (len(_rate_issues), _w74._rate_err_pts))
 
@@ -9790,6 +9794,9 @@ def main():
 
     _w81 = make_worker(FakeInstrument(), tmp)
     _w81.bwth = 14
+    # ★ 2026-11-10：模式 B 的 bit6 只 log（用例 83d）。这组测的是
+    #   「quiet 不占名额、真采集阶段仍报得出来」⇒ 用模式 A 的口径验证。
+    _w81.trig_mode = 'A'
     _w81._rate_err_pts = 0
     _w81._rate_err_warned = False
     _ev81 = []
@@ -9893,6 +9900,59 @@ def main():
     check('82g 写失败也标记通道脏（不能假设"没发出去就没事"）',
           _w82c._gpib_dirty is True and _w82c._gpib_stale == 1,
           'dirty=%r stale=%d' % (_w82c._gpib_dirty, _w82c._gpib_stale))
+
+    # ================================================================
+    print('[83] 触发波形与触发沿的配套（2026-11-10 真机定案）')
+    #  两条独立的失效方式，都必须钉住：
+    #   ① 波形**不跨越**触发电平 ⇒ 一个沿都不产生。实测 0→+5（都在 −0.2 V 之上）
+    #      20/20 次 SCAN?=0，而 ERRS bit6 也是 0 —— 只盯 bit6 会误判成"很干净"。
+    #   ② 波形方向与 TRSL 相反 ⇒ 同样永远触发不了（09-21 踩过）。
+    check('83a 波形跨越触发电平（PRE > TRLV > POST）',
+          sp_std.TRIG_PULSE_PRE > sp_std.TRIG_LEVEL_V > sp_std.TRIG_PULSE_POST,
+          '%g / %g / %g' % (sp_std.TRIG_PULSE_PRE, sp_std.TRIG_LEVEL_V,
+                            sp_std.TRIG_PULSE_POST))
+    check('83b 波形方向与 TRSL 配套（1=下降沿⇒PRE>POST；0=上升沿⇒PRE<POST）',
+          (sp_std.TRIG_SLOPE == 1) ==
+          (sp_std.TRIG_PULSE_PRE > sp_std.TRIG_PULSE_POST),
+          'TRSL=%r PRE=%g POST=%g' % (sp_std.TRIG_SLOPE, sp_std.TRIG_PULSE_PRE,
+                                      sp_std.TRIG_PULSE_POST))
+    _f83 = _Fake82([])
+    _w83 = _mk82(_f83)
+    sp_worker.Worker._acq_pulse(_w83)
+    _cmds83 = [s for (k, s) in _f83.seq if k == 'W']
+    check('83c _acq_pulse 按 PRE→POST 两条命令发（不是复用旧的 ±5 常量）',
+          _cmds83 == [('AUX1 %g' % sp_std.TRIG_PULSE_PRE).encode(),
+                      ('AUX1 %g' % sp_std.TRIG_PULSE_POST).encode()],
+          repr(_cmds83))
+
+    # 模式 B 的 bit6 属良性：只记 log、只提示一次、绝不报 issue
+    _ev83 = []
+    _old83 = sp_worker.emit
+    sp_worker.emit = _ev83.append
+    try:
+        _w83.trig_mode = 'B'
+        _w83._rate_err_warned = False
+        _w83._rate_err_benign = False
+        _w83._rate_err_pts = 0
+        _w83.bwth = 14
+        _w83._note_rate_error('64', u'单次读数')
+        _w83._note_rate_error('64', u'单次读数')
+        _w83._note_rate_error('64', u'单次读数')
+        _ev_b = list(_ev83)
+        del _ev83[:]
+        _w83.trig_mode = 'A'
+        _w83._rate_err_warned = False
+        _w83._note_rate_error('64', u'采集')
+        _ev_a = list(_ev83)
+    finally:
+        sp_worker.emit = _old83
+    check('83d 模式 B：三次 bit6 → 0 条 issue、只有 1 条 log（不刷屏）',
+          not any(e.get('t') == 'issue' for e in _ev_b)
+          and sum(1 for e in _ev_b if e.get('t') == 'log') == 1,
+          repr([(e.get('t'), (e.get('msg') or '')[:24]) for e in _ev_b]))
+    check('83e 模式 A：同样条件下仍报 issue（外部频率真的可能过高）',
+          any(e.get('t') == 'issue' for e in _ev_a),
+          repr([e.get('t') for e in _ev_a]))
 
     # ================================================================
     if FAILS:

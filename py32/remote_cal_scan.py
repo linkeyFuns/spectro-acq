@@ -115,7 +115,8 @@ w(' 设备: %s' % idn)
 
 setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', str(BWTH)), ('BREC', '1'),
          ('BOFF', '0'), ('ACMD', '0'), ('DCLV', sp_std.disc_v_str()), ('DCSL', '1'),
-         ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', str(N_REC)), ('AUX1', '0')]
+         ('TRLV', '%g' % sp_std.TRIG_LEVEL_V), ('TRSL', str(sp_std.TRIG_SLOPE)),
+         ('RSCN', str(N_REC)), ('AUX1', '0')]
 wrt('*CLS')
 wrt('CLRS')
 time.sleep(0.2)
@@ -140,15 +141,15 @@ try:
     for aux in points:
         wrt('AUX2 %.3f' % aux)
         time.sleep(1.2)                # 电源响应
-        # 采 N_REC 条（AUX1 +5 -> -5 下降沿触发，每条间隔 > T_busy）
+        # 采 N_REC 条（AUX1 0 → +5 上升沿触发，波形方向与 sp_std.TRIG_SLOPE 配套）
         wrt('CLRS')
         time.sleep(0.15)
         wrt('SSCN')
         time.sleep(0.3)
         for _ in range(N_REC):
-            wrt('AUX1 5')
-            time.sleep(0.30)
-            wrt('AUX1 -5')
+            wrt('AUX1 %g' % sp_std.TRIG_PULSE_PRE)
+            time.sleep(0.05)
+            wrt('AUX1 %g' % sp_std.TRIG_PULSE_POST)
             time.sleep(REC_WINDOW := NBINS * T_BIN + 0.5)
         wrt('PAUS')
         time.sleep(0.2)

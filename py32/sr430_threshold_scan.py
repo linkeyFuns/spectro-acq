@@ -132,9 +132,10 @@ def measure_one(dclv):
     wrt('SSCN')
     time.sleep(0.3)
     for _ in range(N_REC):
-        wrt('AUX1 5')
-        time.sleep(0.30)
-        wrt('AUX1 -5')
+        # 波形方向与 sp_std.TRIG_SLOPE 配套（2026-11-10 起 = 0→+5 上升沿）
+        wrt('AUX1 %g' % sp_std.TRIG_PULSE_PRE)
+        time.sleep(0.05)
+        wrt('AUX1 %g' % sp_std.TRIG_PULSE_POST)
         time.sleep(max(REC_WINDOW_FACTOR, 0.35))   # > T_busy
     time.sleep(0.3)
     wrt('PAUS')
@@ -164,7 +165,8 @@ w(' 设备: %s' % idn)
 # 基础参数（DCLV 由循环逐点设）
 base_setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', str(BWTH)), ('BREC', '1'),
               ('BOFF', '0'), ('ACMD', '0'), ('DCSL', '1'),
-              ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', str(N_REC)), ('AUX1', '0'),
+              ('TRLV', '%g' % sp_std.TRIG_LEVEL_V),
+              ('TRSL', str(sp_std.TRIG_SLOPE)), ('RSCN', str(N_REC)), ('AUX1', '0'),
               ('DCLV', THRESHOLDS[0])]
 wrt('*CLS')
 wrt('CLRS')

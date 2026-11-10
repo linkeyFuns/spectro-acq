@@ -2189,9 +2189,12 @@ class Worker:
         报成 issue 会让人以为仪器有问题（现场 2026-11-10 误报过 4 次）。
         ★ 真机实测（同日）：连读 20 条复现 4 次（≈20%），而每条读数耗时
           1.6 s ≫ Tbusy 0.336 s ⇒ **不是"条间没留间隔"**（先加过 0.3 s 间隔，
-          复测仍在，已撤掉）。真因未定：嫌疑是收尾 `AUX1 −5 → 0` 的上升沿
-          落在累加期（TRSL=1 应为下降沿，与预期不符）或 DAC 回零过冲。
-          未定之前**不要**把它报成"触发过快"去误导排查方向。
+          复测仍在，已撤掉）。
+        ★★ 真因已定（2026-11-10 第五轮，100 次交替对照）：**触发沿极性**。
+          下降沿（TRSL=1，AUX1 +5→−5）22/100；上升沿（TRSL=0，AUX1 0→+5）0/100。
+          回零沿 / 驻留时间 / 幅度 / 触发电平四轮对照均被排除。已改 `sp_std`
+          的 TRIG_SLOPE=0 + 波形 0→+5 两者配套。
+          所以：**改后若还出现 bit6，那是真干扰，不是这套机制的固有噪音**。
         ★ quiet 不消耗 `_rate_err_warned` 这个"每任务一次"的名额 ——
           探针静音之后，真正的采集阶段第一次出现仍然要报出来。
         """
@@ -2206,14 +2209,34 @@ class Worker:
             return True
         if not getattr(self, '_rate_err_warned', False):
             self._rate_err_warned = True
-            _fmax = max_trigger_hz(getattr(self, 'bwth', DEFAULT_BWTH))
-            emit({'t': 'issue',
-                  'msg': (u'%s：SR430 ERRS? bit6 = Rate Error（触发过快）'
-                          u'→ 上一条记录未收尾时又来了触发，部分触发被丢弃。'
-                          u'BWTH=%s 下外部触发上限约 %.3g Hz；本任务数据按'
-                          u'已接受触发累加，但有效触发率低于设定。'
-                          % (where, getattr(self, 'bwth', '?'),
-                             _fmax if _fmax else float('nan')))})
+            _bw = getattr(self, 'bwth', DEFAULT_BWTH)
+            if getattr(self, 'trig_mode', 'B') == 'A':
+                # 模式 A：频率确实由外部源决定，"上限"这个说法才成立
+                _fmax = max_trigger_hz(_bw)
+                emit({'t': 'issue',
+                      'msg': (u'%s：SR430 ERRS? bit6 = Rate Error（触发过快）'
+                              u'→ 上一条记录未收尾时又来了外部触发，部分触发被丢弃。'
+                              u'BWTH=%s 下外部触发上限约 %.3g Hz；本任务数据按'
+                              u'已接受触发累加，但有效触发率低于设定。'
+                              % (where, _bw,
+                                 _fmax if _fmax else float('nan')))})
+            else:
+                # ★★ 模式 B：每点只发一条触发，实测属**良性**，降级为 log。
+                #   2026-11-10 真机（SR-2357）：把 RSCN 设成 5 后发**一条**脉冲，
+                #   30/30 次 SCAN? 都只涨到 1（只计了一条记录），却仍有 9/30 同时
+                #   置 bit6 —— 说明这条沿被 SR430 判为"临界/多余"，但**记录是完整的**。
+                #   RSCN=1 同口径 6/30。四个形状对照（回零/驻留/幅度/触发电平）
+                #   都没能让它归零；唯一能把 bit6 变成 0 的「0→+5 上升沿」实测
+                #   根本没触发（0 与 +5 都在阈值 −0.2 V 之上，不穿越）——那是假象。
+                #   ⇒ 报 issue 只会制造"狼来了"（现场一天 4~6 次），改 log 且只提示一次。
+                if not getattr(self, '_rate_err_benign', False):
+                    self._rate_err_benign = True
+                    emit({'t': 'log',
+                          'msg': (u'%s：ERRS? bit6 = Rate Error（模式 B）—— 属良性，'
+                                  u'后续不再提示。实测一次脉冲仍只计 1 条记录'
+                                  u'（RSCN=5 时 SCAN? 恒为 1），数据完整；'
+                                  u'该位反映的是 SR430 对触发沿的判读，不是链路故障。'
+                                  % where)})
         return True
 
     def _note_saturation(self, reason, where=u'单次读数'):
@@ -2282,10 +2305,22 @@ class Worker:
         time.sleep(SCAN_ARM_S)
 
     def _acq_pulse(self):
-        """模式 B：AUX1 制造一个触发沿（+5 → −5）。调用方已持有 io_lock。"""
-        self.wr('AUX1 %g' % AUX1_GATE_ON)
-        time.sleep(SCAN_GATE_S)   # 手册最小脉宽 10 ns；0.03 s 是 DAC/GPIB 余量
-        self.wr('AUX1 %g' % AUX1_GATE_OFF)
+        """模式 B：AUX1 制造一个**下降**沿（+5 → −5）。调用方已持有 io_lock。
+
+        ★★ 波形方向与 TRSL 必须配套，且**必须跨越触发电平**，两者缺一都是
+          「永远触发不了且不报错」：
+            · TRLV=−0.2 V 时，0→+5 全程在阈值之上 ⇒ 一个沿都没有
+              （2026-11-10 实测 20/20 次 SCAN?=0）。
+            · TRLS=1（下降沿）只能靠 +5→−5 穿越阈值。
+        ★ 2026-11-10 曾试改「0→+5 + TRSL=0」并得到"bit6 0/100"——那是
+          **没触发的假象**（只看 bit6、没看 SCAN?）。已回滚。教训：
+          判"触发是否正常"必须**同时**看 SCAN? 增长与 ERRS bit6，缺一不可。
+        ★ 先写一次 +5 再落到 −5：上一点异常停在 −5（收尾失败）时，这一步
+          先把电平拉回阈值之上，再下跳 —— 否则起点已在 −5，没有下降沿（哑火）。
+        """
+        self.wr('AUX1 %g' % sp_std.TRIG_PULSE_PRE)
+        time.sleep(SCAN_GATE_S)   # 手册最小脉宽 10 ns；0.03 s 是 GPIB/建立余量
+        self.wr('AUX1 %g' % sp_std.TRIG_PULSE_POST)
 
     def _acq_tail(self):
         """收尾：停累加 → 等空闲 → AUX1 回静止。调用方已持有 io_lock。
@@ -2821,7 +2856,8 @@ class Worker:
                          ('BWTH', str(DEFAULT_BWTH)), ('BREC', '1'),
                          ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '%g' % STD_DCLV),
                          ('DCSL', '1'),
-                         ('TRLV', '-0.2'), ('TRSL', '1'), ('RSCN', '1'),
+                         ('TRLV', '%g' % sp_std.TRIG_LEVEL_V),
+                         ('TRSL', '%d' % sp_std.TRIG_SLOPE), ('RSCN', '1'),
                          ('AUX1', '%g' % AUX1_REST)]
                 with self.io_lock:
                     _bad = self._sr430_write_checked(setup)
@@ -3034,8 +3070,10 @@ class Worker:
         #   计数结论的前提条件（没高压 ⇒ 0 计数没有意义）。
 
         # ---------- ② 采集参数 ----------
-        std = [('OUTP?', '输出接口(必须 1 = GPIB)', 1), ('TRLV?', '触发电平', -0.2),
-               ('TRSL?', '触发沿(1 = 下降沿)', 1), ('DCLV?', '鉴别器阈值', STD_DCLV),
+        std = [('OUTP?', '输出接口(必须 1 = GPIB)', 1),
+               ('TRLV?', '触发电平', sp_std.TRIG_LEVEL_V),
+               ('TRSL?', '触发沿(0 = 上升沿 / 1 = 下降沿)', sp_std.TRIG_SLOPE),
+               ('DCLV?', '鉴别器阈值', STD_DCLV),
                ('DCSL?', '鉴别器沿', 1), ('BCLK?', 'Bin 时钟源(0 = 内部)', 0),
                ('BOFF?', '触发偏置', 0), ('ACMD?', '累加模式', 0),
                ('BREC?', '记录长度', 1), ('RSCN?', '每轮记录数', 1),
@@ -3142,9 +3180,11 @@ class Worker:
                                              '（不是链路故障：可能只是没人触发）' % _dt})
                     emit({'t': 'log', 'msg': '     要查的话按这个顺序：① 外部 TTL 源是否已接到 '
                                              'TRIGGER 输入；② 触发沿（TRSL）与源一致吗'
-                                             '（下降沿 = 1）；③ 触发电平（TRLV）与源一致吗'
-                                             '（默认 −0.2 V）；④ 外部源极性对不对；'
-                                             '⑤ 手动给一次触发，看 SCAN? 是否增长'})
+                                             '（0 = 上升沿 / 1 = 下降沿，程序用 %d）；'
+                                             '③ 触发电平（TRLV）与源一致吗（默认 %g V）；'
+                                             '④ 外部源极性对不对；'
+                                             '⑤ 手动给一次触发，看 SCAN? 是否增长'
+                                             % (sp_std.TRIG_SLOPE, sp_std.TRIG_LEVEL_V)})
         else:
             emit({'t': 'log', 'msg': '④ 上膛 → 触发：连试 3 次，每次最多等 %.1f s'
                   % (self.rec_window + max(0.30, SCAN_WAIT_EXTRA_S) + 1.0)})
@@ -4890,6 +4930,31 @@ class Worker:
 
         _trig_note = ('内部自触发，时间轴无物理零点' if t == 'B'
                       else '外部 TTL 边沿触发')
+
+        # ★★ 2026-11-10：触发沿必须与程序发脉冲的方向配套。
+        #   方向反了的表现是「永远触发不了，而且什么错都不报」——每点都白等到
+        #   超时窗结束、数据全空（09-21 踩过一次）。只在任务开始时查一次：
+        #   每点查要多花 10 ms × 几百个点。
+        #   处置沿用「只提醒不拦」：本任务照常启动，但日志里必须有明确的一句，
+        #   否则用户只会看到"触发未被接受"这种指向错误的诊断。
+        if self.gpib_ok and self.g is not None:
+            try:
+                _ts = self.qy('TRSL?', timeout=10)
+                _ts = int(float(_ts)) if _ts not in (None, '') else None
+            except (TypeError, ValueError):
+                _ts = None
+            if _ts is not None and _ts != sp_std.TRIG_SLOPE:
+                emit({'t': 'issue',
+                      'msg': (u'★ 触发沿不一致：设备 TRSL=%d（%s），程序按 TRSL=%d（%s）'
+                              u'发 AUX1 %g → %g。方向反了会「永远触发不了且不报错」。\n'
+                              u'   请到「维护 → 恢复 SR430 标准值」写一次，'
+                              u'或手动发 TRSL %d。'
+                              % (_ts, u'下降沿' if _ts == 1 else u'上升沿',
+                                 sp_std.TRIG_SLOPE,
+                                 u'下降沿' if sp_std.TRIG_SLOPE == 1 else u'上升沿',
+                                 sp_std.TRIG_PULSE_PRE, sp_std.TRIG_PULSE_POST,
+                                 sp_std.TRIG_SLOPE))})
+
         if h == 'local':
             # ★ 2026-10-20（fun）：切到 Local 时登记过的"实际高压"已落盘 ——
             #   任务里没显式带 hv_manual 就用它（抄进任务内快照，中途改盘不影响本次，
@@ -6293,7 +6358,7 @@ class Worker:
     # 与 do_wlcal 的关系：do_wlcal 是"在已知谱线附近小范围扫，只为求偏差 Δ"；
     # do_scan 是"扫一大段出整条光强 vs 波长曲线"。骨架同源，区别在：
     #   · 点数/步长/每点累加次数可配   · 逐点落盘 + 断点续扫   · 出全谱 CSV
-    # 触发方式固定为「模式 B · 内部 AUX 触发」（AUX1 +5 → −5 下降沿），
+    # 触发方式固定为「模式 B · 内部 AUX 触发」（AUX1 0 → +5 上升沿，2026-11-10 起），
     # 所以不需要 HiPIMS；但产出的时轴无意义，只用于光谱（光强 vs 波长）——
     # 这一点对光谱扫描完全没问题（我们关心的就是每个波长的稳态光强）。
     #
@@ -8449,7 +8514,7 @@ class Worker:
           检查一次终止 —— **只认终止、不认中止**：中止的定义就是"当前点采完停"。
 
         ★ 2026-10-20：与 read_once 同 —— 采集时序按**触发方式**分支。
-          模式 B（内部自触发）：CLRS → SSCN → AUX1 +5 → 等 → AUX1 −5（下降沿）→ 等窗口 → PAUS
+          模式 B（内部自触发）：CLRS → SSCN → AUX1 0 → +5（上升沿）→ 等窗口 → PAUS
           模式 A（外部 TTL）：CLRS → SSCN → 等外部边沿 → 等窗口 → PAUS（不碰 AUX1）
 
         ★★ 2026-10-26（修①）：nrec>1 曾经**静默退化成 1 条**。

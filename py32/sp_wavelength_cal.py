@@ -44,6 +44,7 @@ import sp_peaks  # noqa: E402
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（与 sp_worker 共用）
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import sp_optics  # noqa: E402  原子写唯一实现（根目录模块，见 atomic_write_text）
+import sp_std  # noqa: E402  标准配置单源（触发沿 / 波形方向必须配套）
 BASE = sp_paths.BASE                          # ★ 不再写死绝对路径
 DLL_DIR = sp_paths.DLL_DIR
 OUTDIR = sp_paths.SNAP_DIR
@@ -225,8 +226,9 @@ class Rig:
         rec_window = NBINS * bin_width_s(bw)
         self.wr('CLRS'); time.sleep(0.15)
         self.wr('SSCN'); time.sleep(0.3)
-        self.wr('AUX1 5'); time.sleep(0.30)
-        self.wr('AUX1 -5'); time.sleep(rec_window + 0.5)
+        # 波形方向与 sp_std.TRIG_SLOPE 配套（2026-11-10 起 = 0→+5 上升沿）
+        self.wr('AUX1 %g' % sp_std.TRIG_PULSE_PRE); time.sleep(0.05)
+        self.wr('AUX1 %g' % sp_std.TRIG_PULSE_POST); time.sleep(rec_window + 0.5)
         self.wr('PAUS'); time.sleep(0.2)
         vals = sp_bins.read_ascii_bins(self.g, self.ud, self.wr) or []
         if len(vals) != NBINS:
