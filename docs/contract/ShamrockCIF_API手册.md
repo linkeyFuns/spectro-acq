@@ -27,15 +27,61 @@
 
 ## 二、错误码
 
-| 值 | 名称 | 含义 |
-|---|---|---|
-| 20201 | `SHAMROCK_COMMUNICATION_ERROR` | 与光谱仪通信失败（线缆/驱动/USB） |
-| **20202** | `SHAMROCK_SUCCESS` | **成功** |
-| 20266–20270 | `SHAMROCK_P1INVALID` … `P5INVALID` | 第 1~5 个参数无效 |
-| 20275 | `SHAMROCK_NOT_INITIALIZED` | 未初始化就调用 |
-| 20292 | `SHAMROCK_NOT_AVAILABLE` | 该功能在本机不可用（硬件没装） |
+> 判据来源：`ShamrockSDK.chm` → `Error_Codes.htm` + 各函数页的 Return 段（2026-11-10 从工控机
+> 的 SOLIS 安装目录取出并拆包核对）；常量名以 `docs/reference/ShamrockCIF.h` 为准。
 
-> `ShamrockGetFunctionReturnDescription(error, description, maxlen)` 可把错误码转成可读描述 —— **自检功能应该用它生成中文提示**。
+### 2.1 全局码表（9 个，来自 header；CHM 版本只列了前 8 个）
+
+| 值 | 名称 | 含义 | 发生时的正确处置 |
+|---|---|---|---|
+| 20201 | `SHAMROCK_COMMUNICATION_ERROR` | 与单色仪通信失败（USB/驱动/被占用） | **可重试**；连续 2~3 次仍失败 ⇒ 重开设备（Close + Initialize）并报 issue |
+| **20202** | `SHAMROCK_SUCCESS` | **成功**（不是 0！） | — |
+| 20266 | `SHAMROCK_P1INVALID` | 第 1 个参数无效（几乎总是 `device`） | **不可重试**：程序 bug 或设备号错 |
+| 20267 | `SHAMROCK_P2INVALID` | 第 2 个参数无效 —— **具体含义随函数而变**，见 2.2 | **不可重试**：拒绝并提示范围 |
+| 20268 | `SHAMROCK_P3INVALID` | 第 3 个参数无效（缓冲区长度等） | 不可重试 |
+| 20269 | `SHAMROCK_P4INVALID` | 第 4 个参数无效 | 不可重试 |
+| 20270 | `SHAMROCK_P5INVALID` | 第 5 个参数无效 | 不可重试 |
+| 20275 | `SHAMROCK_NOT_INITIALIZED` | 未 Initialize 就调用（或 Initialize 失败后仍调用） | 走"重连"路径，**不要**继续重试单条命令 |
+| 20292 | `SHAMROCK_NOT_AVAILABLE` | 该功能本机不可用（部件没装） | 视为"能力缺失"，不是故障 —— 进能力快照，不报错 |
+
+### 2.2 `P2INVALID` 的逐函数语义（**这是分类的关键**）
+
+同一句 "参数无效"，在第 2 个参数上是波长、光栅、滤光片还是端口，处置完全不同：
+
+| 函数 | 第 2 个参数 | 无效时的意思 |
+|---|---|---|
+| `ShamrockSetWavelength` | `wavelength` (float) | Invalid wavelength（超出该光栅的波长范围） |
+| `ShamrockSetGrating` / `ShamrockGetGratingInfo` / `ShamrockGetWavelengthLimits` / `ShamrockGetGratingOffset` | `grating` (int) | Invalid grating（本机只有 1~2 片） |
+| `ShamrockSetFilter` / `ShamrockGetFilterInfo` | `filter` (int) | Invalid filter（1~6 位） |
+| `ShamrockGetCCDLimits` | `port` (int) | Invalid port（0 直通 / 1 侧出） |
+| `ShamrockGetFunctionReturnDescription` | `MaxDescStrLen` (int) | Invalid MaxDescStrLen（缓冲区长度不合法） |
+
+> 只返回 `SUCCESS` 的函数：`ShamrockClose`（关机不可能失败）。
+> 只可能返回 `P1INVALID`（= Invalid device）的函数：`ShamrockGetGrating`、`ShamrockGetNumberGratings`、
+> `ShamrockGetSerialNumber`、`ShamrockEepromGetOpticalParams`、`ShamrockGetWavelength`、
+> `ShamrockWavelengthIsPresent`、`ShamrockGetFilter`、`ShamrockFilterIsPresent`、
+> `ShamrockShutterIsPresent`、`ShamrockAccessoryIsPresent`、`ShamrockGetDetectorOffset`。
+>
+> ⚠ **文档缺口**：`ShamrockSetAutoSlitWidth`、`GetAutoSlitWidth`、`AutoSlitIsPresent`、
+> `SetFlipperMirror`、`GetFlipperMirror`、`FlipperMirrorIsPresent`、`GetTurret` 在 CHM 里
+> **没有 Return 段**（页面存在但缺该节）；`GetDetectorOffsetPort2` 连页面都没有（只在头文件里）。
+> 这几个的失败语义只能靠实测，**不要**按 2.2 推理。
+
+### 2.3 与代码的对应（现状 vs 应有）
+
+`py32/sp_worker.py` 目前把返回值统一过 `ShamrockGetFunctionReturnDescription()` 转成人读文本写日志，
+但调用方仍按"成功/失败"二分处理 —— 即 **`COMMUNICATION_ERROR` 与 `P2INVALID` 走同一条恢复路径**。
+按本节分类后可分成三类：
+
+| 类别 | 码 | 处置 |
+|---|---|---|
+| 通信类 | 20201 | 重试 2~3 次；仍失败 ⇒ Close+Initialize，并报 `issue` |
+| 参数类 | 20266–20270 | 立即拒绝，把 2.2 的具体含义带进日志（如"Invalid wavelength"） |
+| 未初始化类 | 20275 | 走重连，不重试单条命令 |
+
+⚠ 现状**尚未**实现该分类；改它属于后端行为变更，需单独一轮 + 上机验证。
+
+> `ShamrockGetFunctionReturnDescription(error, description, maxlen)` 可把错误码转成可读描述 —— 我们已经在用（`_rc_text()`）。
 
 ---
 
