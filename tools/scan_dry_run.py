@@ -3797,6 +3797,25 @@ def main():
                       and _pc29.get('grating') == '1' and _pc29.get('bwth') is not None,
                       _ml29)
 
+                # ★ N1（2026-11-11 S2）：触发方式 / 增压方式必须写读成对。
+                #   此前 _parse_cond_text 不解析这两项 ⇒ cond 永远缺
+                #   trig_mode/hv_mode ⇒ cond_diff 单侧缺值 continue ⇒
+                #   切成模式 A 后拿 B 档基线扣减零警告（静默错配）。
+                #   编号续在 29s 之后（29g~29s 已占用）；位置放这里是为了复用
+                #   try 内的 _pc29 / _now29 / w29 三个变量。
+                check('29t ★ 触发方式/增压方式写读成对（N1：读写不对称会让 A/B 基线静默错配）',
+                      _pc29.get('trig_mode') == _now29.get('trig_mode')
+                      and _pc29.get('hv_mode') == _now29.get('hv_mode'),
+                      'parsed=' + str(_pc29) + ' now=' + str(_now29))
+                _other29 = 'A' if _now29.get('trig_mode') == 'B' else 'B'
+                _d29trig = w29.cond_diff(dict(_now29, trig_mode=_other29))
+                check('29u ★ 基线触发方式与当前不同 → cond_diff 必须报差异（不得静默放过）',
+                      any(u'触发方式' in x[0] for x in _d29trig), str(_d29trig))
+                _hm29 = 'remote' if _now29.get('hv_mode') == 'local' else 'local'
+                _d29hv = w29.cond_diff(dict(_now29, hv_mode=_hm29))
+                check('29v 增压方式与当前不同 → cond_diff 必须报差异',
+                      any(u'增压方式' in x[0] for x in _d29hv), str(_d29hv))
+
                 check('29g 条件完全一致 → 无差异（不能把正常情况误报成差异）',
                       w29.cond_diff(dict(_now29)) == [], str(w29.cond_diff(dict(_now29))))
 

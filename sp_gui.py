@@ -6151,9 +6151,10 @@ class App:
 
         # ---- 触发方式 ----
         f1 = self._section(box, '触发方式（决定时间轴能不能用）')
-        for _i, (key, label) in enumerate(
-                (('B', '模式 B · 内部自触发（AUX1）'),
-                 ('A', '模式 A · 外部 TTL 边沿触发'))):
+        # ★ 2026-11-11（S2）：标签不再硬编码，统一取 sp_optics.TRIG_MODES
+        #   （模式名称唯一来源；此前 GUI 写「边沿触发」、模式表写「触发」，
+        #    两处不一致，改文案时容易漏改一处）。
+        for _i, (key, label) in enumerate(sp_optics.TRIG_MODES):
             _rb = tk.Radiobutton(f1, text=label, variable=self.var_trig, value=key,
                                  bg=C_BG, font=F_BTN, anchor='w',
                                  command=self._sync_hv_mode)

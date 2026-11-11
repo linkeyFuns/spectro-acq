@@ -99,6 +99,13 @@ def _parse_cond_text(text):
         ('dcsl',      r'DCSL=(\d)'),
         ('trlv',      r'TRLV=(-?[\d.]+)'),
         ('trsl',      r'TRSL=(\d)'),
+        # ★ N1（2026-11-11 S2）：触发方式 / 增压方式也必须读回来。
+        #   写方 _meta_line():5395 写「触发=B(人工登记) 增压=local(人工登记)」，
+        #   COND_FIELDS:67-68 与 _cond_now():5609-5610 也都有这两项；
+        #   读方此前不解析 ⇒ cond 里永远缺 trig_mode/hv_mode，
+        #   cond_diff():5642 对单侧缺值直接 continue ⇒ A/B 基线混用零警告。
+        ('trig_mode', r'触发=([AB])'),
+        ('hv_mode',   r'增压=(remote|local)'),
         # 波长标定配置版本（2026-10-19 加）：值形如 '2026-10-19 22:45'（去空格后）
         ('wl_cal',    r'wlcal=([0-9T:.\-]+)'),
     )
@@ -2342,6 +2349,7 @@ class Worker:
             if trig_hz > fmax:
                 _eff = fmax
                 emit({'t': 'issue',
+                      'code': 'trig_rate_over_limit', 'severity': 'err',
                       'msg': base + (u'；登记的 %.6g Hz 超过上限 → 超出的触发会被'
                                      u'静默丢弃，实际累加条数会少于 nrec。'
                                      u'按上限估算每点 %d 条至少 %.2f s。'
@@ -2368,9 +2376,13 @@ class Worker:
           复测仍在，已撤掉）。
         ★★ 真因已定（2026-11-10 第五轮，100 次交替对照）：**触发沿极性**。
           下降沿（TRSL=1，AUX1 +5→−5）22/100；上升沿（TRSL=0，AUX1 0→+5）0/100。
-          回零沿 / 驻留时间 / 幅度 / 触发电平四轮对照均被排除。已改 `sp_std`
-          的 TRIG_SLOPE=0 + 波形 0→+5 两者配套。
-          所以：**改后若还出现 bit6，那是真干扰，不是这套机制的固有噪音**。
+          回零沿 / 驻留时间 / 幅度 / 触发电平四轮对照均被排除。
+        ★ 但上升沿在 TRLV=−0.2 V 下根本不产生边沿（0→+5 全程在阈值之上，
+          见 sp_std.py:25-33），本机因此**维持下降沿**：TRIG_SLOPE=1（TRSL=1）
+          + 波形 +5→−5（TRIG_PULSE_PRE/POST），见 sp_std.py:34/37-38。
+          所以 bit6 约 20% 是这套配置下的已知现象，不是配置被改坏。
+        ★ 2026-11-11 校正：这里原写「已改 TRIG_SLOPE=0 + 波形 0→+5」是当时的
+          中间结论，与最终代码不符，曾误导模式 A 的 TRSL 判据修复。
         ★ quiet 不消耗 `_rate_err_warned` 这个"每任务一次"的名额 ——
           探针静音之后，真正的采集阶段第一次出现仍然要报出来。
         """
@@ -2390,6 +2402,7 @@ class Worker:
                 # 模式 A：频率确实由外部源决定，"上限"这个说法才成立
                 _fmax = max_trigger_hz(_bw)
                 emit({'t': 'issue',
+                      'code': 'rate_error_ext_trig', 'severity': 'err',
                       'msg': (u'%s：SR430 ERRS? bit6 = Rate Error（触发过快）'
                               u'→ 上一条记录未收尾时又来了外部触发，部分触发被丢弃。'
                               u'BWTH=%s 下外部触发上限约 %.3g Hz；本任务数据按'
@@ -2577,6 +2590,7 @@ class Worker:
         if not self.last_wait:
             if _tg == 'A' and a_timeout_issue:
                 emit({'t': 'issue',
+                      'code': 'trig_timeout', 'severity': 'err',
                       'msg': u'模式 A（外部 TTL）：%.1f s 内没等到触发边沿 → 本点判失败。'
                              u'请检查外部触发线是否接好、TRSL/TRLV 设置是否正确；'
                              u'若实际没接外部触发源，请把触发方式改回模式 B。'
@@ -3467,7 +3481,10 @@ class Worker:
         elif _is_a:
             # ★ 2026-10-23：模式 A 下没等到外部触发 ⇒ 计数无从谈起，
             #   判**未判定**（不是异常、也不是"通过"）。
-            emit({'t': 'log', 'msg': '⑤ 本次未判定 —— 没等到外部触发，本就没有计数可读'})
+            # ★ 2026-11-11（S2/U3）：未判定 ≠ 链路正常，文案必须说明白，
+            #   否则会被读成"链路已经验通"（与正式采集判失败的口径混淆）。
+            emit({'t': 'log', 'msg': '⑤ 本次未判定 —— 没等到外部触发，本就没有计数可读；'
+                                     '未判定 ≠ 链路正常'})
 
         # ---- 结论：三态（True 通过 / False 异常 / None 未判定）----
         # ★ 2026-10-23：模式 A 等不到外部触发 = **未判定**（多半只是没人触发），
@@ -3478,7 +3495,7 @@ class Worker:
             _why = u'触发未被接受' if not trig_ok else u'有异常'
         elif _is_a and not trig_ok:
             _ok = None
-            _why = u'未判定：外部触发未到达（程序不能自发触发 —— 请给一次外部触发后重跑）'
+            _why = u'未判定：外部触发未到达（程序不能自发触发 —— 请给一次外部触发后重跑；未判定不代表链路正常）'
         elif hv_ok is None:
             _ok = True
             _why = u'链路通；高压未知（计数无法判定）'
@@ -5103,7 +5120,7 @@ class Worker:
                              u'   程序只能按 触发=%s / 增压=%s 处理，但那是「替你选的」，'
                              u'不是你登记的 —— 模式错了判据就全错（Local 下拿 AUX2 当高压、'
                              u'B 下把时间轴当真零点）。\n'
-                             u'   请到「采集模式」页重新确认，或用 mode:trig=B,hv=local 显式设置。'
+                             u'   请到「工作模式」页重新确认，或用 mode:trig=B,hv=local 显式设置。'
                              % (m, t, h)})
             emit({'t': 'issue', 'msg': u'采集模式未确认 → %s不启动' % what})
             return False
@@ -5111,13 +5128,25 @@ class Worker:
         _trig_note = ('内部自触发，时间轴无物理零点' if t == 'B'
                       else '外部 TTL 边沿触发')
 
-        # ★★ 2026-11-10：触发沿必须与程序发脉冲的方向配套。
+        # ★★ 2026-11-10：触发沿必须与程序发脉冲的方向配套（**仅模式 B**）。
         #   方向反了的表现是「永远触发不了，而且什么错都不报」——每点都白等到
         #   超时窗结束、数据全空（09-21 踩过一次）。只在任务开始时查一次：
         #   每点查要多花 10 ms × 几百个点。
-        #   处置沿用「只提醒不拦」：本任务照常启动，但日志里必须有明确的一句，
-        #   否则用户只会看到"触发未被接受"这种指向错误的诊断。
-        if self.gpib_ok and self.g is not None:
+        # ★★ 2026-11-11（S2/U1）：模式 A 下程序**不发 AUX1**，TRSL 该取什么
+        #   由外部 TTL 源的极性决定（正脉冲 TRSL=0 / 负脉冲 TRSL=1），
+        #   而外部源极性程序读不到 ⇒ 不能拿 sp_std.TRIG_SLOPE（B 档波形方向）
+        #   去比设备值，比了会把人指向「恢复 SR430 标准值」这个错误方向。
+        #   A 档改为只提醒不拦：发一条带 code 的人工核对提示。
+        if t == 'A':
+            emit({'t': 'issue',
+                  'code': 'ext_trig_polarity_unconfirmed', 'severity': 'warn',
+                  'msg': u'模式 A（外部 TTL）：程序读不到外部触发源的极性，'
+                         u'无法自动核对设备 TRSL/TRLV，请人工确认。'
+                         u'正脉冲（TTL 5 V）用 TRSL=0 且 TRLV 设 +1~+2 V；'
+                         u'负脉冲用 TRSL=1 且 TRLV 设 -0.2 V；'
+                         u'脉冲须跨越触发电平才有边沿。'
+                         u'设错会让时间零点整体偏移且不报错。'})
+        elif self.gpib_ok and self.g is not None:
             try:
                 _ts = self.qy('TRSL?', timeout=10)
                 _ts = int(float(_ts)) if _ts not in (None, '') else None
@@ -5125,6 +5154,7 @@ class Worker:
                 _ts = None
             if _ts is not None and _ts != sp_std.TRIG_SLOPE:
                 emit({'t': 'issue',
+                      'code': 'trig_slope_mismatch', 'severity': 'err',
                       'msg': (u'★ 触发沿不一致：设备 TRSL=%d（%s），程序按 TRSL=%d（%s）'
                               u'发 AUX1 %g → %g。方向反了会「永远触发不了且不报错」。\n'
                               u'   请到「维护 → 恢复 SR430 标准值」写一次，'
@@ -6841,8 +6871,9 @@ class Worker:
         except (TypeError, ValueError):
             trig_hz = 0.0
         if not math.isfinite(trig_hz) or trig_hz < 0 or trig_hz > 1e6:
-            emit({'t': 'issue', 'msg': '触发频率 trig_hz=%r 不合法（应为 0 或 0~1e6 Hz）'
-                                       ' → 本次按未登记处理' % (c.get('trig_hz'),)})
+            emit({'t': 'issue', 'code': 'trig_hz_invalid', 'severity': 'err',
+                  'msg': '触发频率 trig_hz=%r 不合法（应为 0 或 0~1e6 Hz）'
+                         ' → 本次按未登记处理' % (c.get('trig_hz'),)})
             trig_hz = 0.0
         if trig_hz <= 0:
             # 未在命令里给 → 用「工作模式」页登记的值（两边同源，避免各填一份）
@@ -8307,8 +8338,9 @@ class Worker:
         except (TypeError, ValueError):
             trig_hz = 0.0
         if not math.isfinite(trig_hz) or trig_hz < 0 or trig_hz > 1e6:
-            emit({'t': 'issue', 'msg': '触发频率 trig_hz=%r 不合法（应为 0 或 0~1e6 Hz）'
-                                       ' → 本次按未登记处理' % (c.get('trig_hz'),)})
+            emit({'t': 'issue', 'code': 'trig_hz_invalid', 'severity': 'err',
+                  'msg': '触发频率 trig_hz=%r 不合法（应为 0 或 0~1e6 Hz）'
+                         ' → 本次按未登记处理' % (c.get('trig_hz'),)})
             trig_hz = 0.0
         if trig_hz <= 0:
             # 未在命令里给 → 用「工作模式」页登记的值（两边同源，避免各填一份）
