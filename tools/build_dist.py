@@ -71,6 +71,7 @@ TOOLS_PY = [
     'check_curve_text.py',      # 曲线刻度/文字几何回归（直接 import 真实 sp_gui）
     'check_pct_format.py',      # 裸 % 静态检查（★ 2026-10-23 真机静默故障的根因）
     'audit_silent_except.py',   # 把所有 except: pass 列出来（不给结论，供人判断）
+    'deploy_check.py',          # 装机后自检：版本号/关键文件/现场数据（不碰仪器）
 ]
 
 # ---- 开发残留黑名单：绝不打进发布包 ----
