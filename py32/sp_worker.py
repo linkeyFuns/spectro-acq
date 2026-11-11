@@ -4224,6 +4224,10 @@ class Worker:
             self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
             emit({'t': 'log', 'msg': '狭缝 → %.1f µm（读回）%s'
                                      % (sw.value, self._sham_ok_note(rc))})
+            if rc != SHAMROCK_OK or abs(sw.value - vals['slit']) > 0.5:
+                emit({'t': 'issue', 'msg': '入口狭缝未到位（目标 %.1f µm，读回 %.1f µm）→ '
+                                           '检查狭缝电机/USB 后再试'
+                          % (vals['slit'], sw.value)})
         if 'grating' in vals:
             rc = self.set('ShamrockSetGrating', 0, int(vals['grating']))
             time.sleep(0.3)
