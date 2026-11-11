@@ -5297,6 +5297,30 @@ def main():
     check('41e atomic_write_text 不留 .tmp',
           not os.path.exists(os.path.join(tmp, u'.atomic41.txt.tmp')))
 
+    # --- 41e2 原子写重试：os.replace 被短暂占用（杀软/索引）不该直接失败 ---
+    #   ★ 2026-11-11 真机 N2：`mode:trig=A` 当场报 PermissionError(13)，
+    #     模式没写进去但只出一条橙字警告，很容易被当成已切档。
+    _rp41 = os.path.join(tmp, u'retry41.txt')
+    _orig41 = os.replace
+    _cnt41 = {'n': 0}
+
+    def _fake41(_s, _d):
+        _cnt41['n'] += 1
+        if _cnt41['n'] < 3:
+            raise PermissionError(13, u'拒绝访问。')
+        return _orig41(_s, _d)
+
+    os.replace = _fake41
+    try:
+        sp_optics.atomic_write_text(_rp41, u'重试成功')
+    finally:
+        os.replace = _orig41
+    with io.open(_rp41, encoding='utf-8') as _f41:
+        _rt41 = _f41.read()
+    check('41e2 原子写遇 PermissionError 会重试到成功（N2：Windows 争用是瞬时的）',
+          _rt41 == u'重试成功' and _cnt41['n'] == 3,
+          'calls=%d content=%r' % (_cnt41['n'], _rt41))
+
     # --- 41f 时间戳：秒级 + 撞名不覆盖 ---
     _st41 = _sp41.stamp()
     check('41f stamp 精确到秒（%Y%m%d%H%M%S，14 位定长无分隔）',

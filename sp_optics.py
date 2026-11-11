@@ -421,7 +421,7 @@ def load():
     return d
 
 
-def atomic_write_text(path, text, encoding='utf-8'):
+def atomic_write_text(path, text, encoding='utf-8', retries=3, retry_delay=0.05):
     """原子写文本：先写同目录临时文件，再 `os.replace` 覆盖。**唯一实现**。
 
     ★ 为什么需要（2026-10-20 审查结论）
@@ -442,7 +442,21 @@ def atomic_write_text(path, text, encoding='utf-8'):
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        # ★★ 2026-11-11 真机（模式 A 首轮上线验证，N2）：Windows 上 `os.replace`
+        #   会被外部进程**短暂**占用而抛 PermissionError(13, '拒绝访问') ——
+        #   杀软实时扫描 / 搜索索引 / 另一个进程正持有目标文件句柄。
+        #   现场表现极具误导性：`mode:trig=A` 只出一条橙字警告，采集闸门
+        #   随后才拦，人很容易以为已经切档了（当天两次踩到）。
+        #   ⇒ 有界重试：默认 3 次 × 50 ms，只重试 PermissionError，
+        #     其余异常照旧立刻抛；总代价 ≤0.1 s，不会长阻塞。
+        for _i in range(max(1, int(retries))):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if _i + 1 >= max(1, int(retries)):
+                    raise
+                time.sleep(retry_delay)
     except Exception:
         try:
             os.remove(tmp)
