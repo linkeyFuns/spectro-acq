@@ -10309,6 +10309,148 @@ def main():
           _q89.get('n_low') == 0 and _q89.get('n_spike') == 0, repr(_q89))
 
     # ================================================================
+    # [90] 外部触发模块专项（2026-11-11，S2 之后）
+    #   目的：把模式 A 的软件链路单独验一遍，覆盖 S2 修的 4 处不一致与
+    #   N1-B 的基线读写口径。全部离线、桩仪器：不连真机、不碰真实数据。
+    #   ★ 注意：本组跑在 _undo_sandbox() 之后，sp_worker.BASE 已还原，
+    #     所以 90j 必须自己把 BASE 指到独立 tmp，测完立刻还原。
+    # ================================================================
+    print()
+    print('[90] 外部触发模块专项（S2 回归：A 档采集 / 超时 / 闸门 / 基线口径）')
+    os.makedirs(tmp, exist_ok=True)
+    _emit90_real = sp_worker.emit
+    _src90w = src('py32/sp_worker.py')
+
+    def _readA90(no_trig):
+        """跑一次**真** read_once：no_trig=True 模拟外部边沿一直没来。"""
+        f = FakeInstrument()
+        w = make_worker(f, tmp)
+        w.trig_mode = 'A'
+        w.mode_locked = True
+        # make_worker 把 read_once 打桩了，这里恢复真实现才能验 A 档分支
+        w.read_once = sp_worker.Worker.read_once.__get__(w)
+        if no_trig:
+            w._wait_records = lambda n, **kw: None
+        ev = []
+        sp_worker.emit = ev.append
+        try:
+            r = w.read_once()
+        finally:
+            sp_worker.emit = _emit90_real
+        return r, f, ev
+
+    _r90, _f90, _ev90 = _readA90(False)
+    check('90a ★ A 档触发到达 → 真 read_once 能采到点（返回 cps/计数，不是 None）',
+          isinstance(_r90, tuple) and len(_r90) == 2 and _r90[1] > 0, str(_r90))
+    _aux90 = [c for c in _f90.wr_log if c.startswith('AUX1')]
+    check('90b ★ A 档全程不下发 AUX1 ±5 V 门控（会与外部 TTL 抢 TRIGGER 线）',
+          bool(_aux90) and all(c.split()[-1] in ('0', '0.0') for c in _aux90)
+          and _f90.aux1 == 0.0, repr(_aux90[:6]))
+    check('90c A 档触发到达时不报 trig_timeout',
+          not any(e.get('code') == 'trig_timeout' for e in _ev90), str(_ev90[:2]))
+
+    _r90n, _f90n, _ev90n = _readA90(True)
+    _iss90n = [e for e in _ev90n if e.get('t') == 'issue']
+    check('90d ★ A 档等不到外部触发 → 判失败返回 None（绝不出 1024 个 0 的假 cps）',
+          _r90n is None, str(_r90n))
+    check('90e ★ A 档超时 issue 带 code=trig_timeout / severity=err（事件协议约定）',
+          any(e.get('code') == 'trig_timeout' and e.get('severity') == 'err'
+              for e in _iss90n), str(_iss90n[:2]))
+
+    def _gate90(trig, trsl):
+        """跑一次 _task_mode_begin，控制设备回读的 TRSL 值。"""
+        f = FakeInstrument()
+        w = make_worker(f, tmp)
+        w.g = object()          # B 档分支要求 self.g 非 None
+        w.gpib_ok = True
+        _qy90 = w.qy
+
+        def _qy90b(c, timeout=None):
+            if c == 'TRSL?':
+                return '%g' % trsl
+            return _qy90(c, timeout=timeout)
+        w.qy = _qy90b
+        _old_ams90 = sp_optics.acq_mode_strict
+        sp_optics.acq_mode_strict = lambda: (trig, 'remote', [])
+        ev = []
+        sp_worker.emit = ev.append
+        try:
+            w._task_mode_begin(u'测试90')
+        finally:
+            sp_optics.acq_mode_strict = _old_ams90
+            sp_worker.emit = _emit90_real
+        return ev
+
+    _evA90 = _gate90('A', 0.0)
+    check('90f ★ U1：A 档发 ext_trig_polarity_unconfirmed(warn)，不套用 B 档的 TRSL 比对',
+          any(e.get('code') == 'ext_trig_polarity_unconfirmed'
+              and e.get('severity') == 'warn' for e in _evA90)
+          and not any(e.get('code') == 'trig_slope_mismatch' for e in _evA90),
+          str([e.get('code') for e in _evA90]))
+    _evB90 = _gate90('B', 0.0)
+    check('90g ★ U1 对照：B 档设备 TRSL≠标准值时发 trig_slope_mismatch(err)，A 档提示不串味',
+          any(e.get('code') == 'trig_slope_mismatch' and e.get('severity') == 'err'
+              for e in _evB90)
+          and not any(e.get('code') == 'ext_trig_polarity_unconfirmed' for e in _evB90),
+          str([e.get('code') for e in _evB90]))
+
+    _codes90 = ('trig_rate_over_limit', 'rate_error_ext_trig',
+                'trig_timeout', 'trig_hz_invalid')
+    check('90h ★ U2：4 类 A 档告警 code 全在源码里（新告警必须带 code / severity）',
+          all(("'%s'" % c) in _src90w for c in _codes90)
+          and _src90w.count("'severity': 'err'") >= 4,
+          str([c for c in _codes90 if ("'%s'" % c) not in _src90w]))
+
+    _src90c = inspect.getsource(sp_worker.Worker.do_chain_check)
+    check('90i ★ U3：自检「未判定」文案明示不等于链路正常（正式采集仍判失败）',
+          u'未判定 ≠ 链路正常' in _src90c and u'未判定不代表链路正常' in _src90c,
+          'do_chain_check 源码锚点缺失')
+
+    _d90 = tempfile.mkdtemp(prefix='exttrig90_')
+    _base90_real = sp_worker.BASE
+    try:
+        _hdr90 = (u'# 暗本底扫描基线（逐波长）  2026-11-04 16:46:23  HV=-1000V  '
+                  u'grating=1 filter=1 flipper2=1 slit=10.0um  出口缝刻度=10  '
+                  u'触发=B(人工登记) 增压=local(人工登记)  '
+                  u'时间轴=模式 B 无物理零点  BWTH=14 bins=1024 window=0.336s  '
+                  u'DCLV=-0.0100 DCSL=1 TRLV=-0.200 TRSL=1  wlcal=2026-10-30\n'
+                  u'# ts=2026-11-04 16:46:23  n=3  mean=487.5\n'
+                  u'# hv=-1000\n'
+                  u'wavelength_nm,cps\n200.0,468.1\n201.0,470.0\n202.0,469.0\n')
+        with io.open(os.path.join(_d90, u'暗本底扫描基线.csv'), 'w',
+                     encoding='utf-8') as _fo90:
+            _fo90.write(_hdr90)
+        sp_worker.BASE = _d90
+        _w90 = make_worker(FakeInstrument(), tmp)
+        _b90 = _w90.load_baseline('scan')
+        _cond90 = (_b90 or {}).get('cond') or {}
+        check('90j ★ N1-B：真实格式的 B 档扫描基线能读出 trig_mode/hv_mode（旧版这里恒缺）',
+              _cond90.get('trig_mode') == 'B' and _cond90.get('hv_mode') == 'local',
+              str(_cond90))
+        _w90.mode_locked = True
+        _w90.trig_mode = 'A'
+        _w90.hv_mode = 'remote'
+        _ev90k = []
+        sp_worker.emit = _ev90k.append
+        try:
+            _w90.check_baseline_cond('scan', _b90)
+        finally:
+            sp_worker.emit = _emit90_real
+        _msg90k = u' '.join(e.get('msg') or u'' for e in _ev90k if e.get('t') == 'issue')
+        check('90k ★ N1-B：切到 A 档后拿 B 档基线扣减 → 必须点名触发方式不同（不再静默）',
+              u'触发方式' in _msg90k and u'增压方式' in _msg90k, _msg90k[:240])
+    finally:
+        sp_worker.BASE = _base90_real
+        sp_worker.emit = _emit90_real
+        shutil.rmtree(_d90, ignore_errors=True)
+
+    _vp90 = io.open(os.path.join(_real_base, u'明日验证计划_20261030.md'),
+                    encoding='utf-8').read()
+    check('90l 验证计划订正未回潮：TRSL=0（正 TTL 上升沿）+ 数据头「人工登记」口径',
+          u'TRSL=0' in _vp90 and u'触发=A(人工登记)' in _vp90
+          and u'TRSL=1（外部 TTL 上升沿）' not in _vp90, '')
+
+    # ================================================================
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
