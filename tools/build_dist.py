@@ -1271,6 +1271,16 @@ def main(argv=None):
         shutil.copy2(src, os.path.join(DIST, name))
         print('  + %s' % name)
 
+    # ★ 2026-11-11：VERSION 必须进包。`sp_paths.version_text()` 读的是**根目录
+    #   的 `VERSION`**（首行），而这里原来只写了 `runtime64/VERSION.txt`（解释器
+    #   版本说明，两回事）。开发机上有 VERSION 所以本地一切正常，**只有装到现场
+    #   才会显示 `ver=?`、数据头 `ver=?`** —— 正是"本地测不到、部署才暴露"那一类。
+    _vsrc = os.path.join(BASE, 'VERSION')
+    if not os.path.isfile(_vsrc):
+        raise SystemExit('[FAIL] 缺 VERSION（数据头与界面版本号都要读它）：%s' % _vsrc)
+    shutil.copy2(_vsrc, os.path.join(DIST, 'VERSION'))
+    print('  + VERSION  (%s)' % _read_version())
+
     # ---------- 2) 32 位侧 ----------
     d32 = os.path.join(DIST, 'py32')
     os.makedirs(d32)
@@ -1383,6 +1393,16 @@ def main(argv=None):
 
     # ---------- 8b) 构建凭据（版本号 / git 提交 / 源码 SHA256 清单）----------
     ver, short, n_src = write_build_info()
+
+    # ---------- 8c) 反向守卫：包内 VERSION 必须存在且首行等于构建版本 ----------
+    _vdst = os.path.join(DIST, 'VERSION')
+    if not os.path.isfile(_vdst):
+        raise SystemExit('[FAIL] 包里缺 VERSION —— 现场会显示 ver=?')
+    with io.open(_vdst, encoding='utf-8') as f:
+        _vline = f.readline().strip()
+    if _vline != ver:
+        raise SystemExit('[FAIL] 包内 VERSION 首行 %r ≠ 构建版本 %r' % (_vline, ver))
+    print('  ✓ VERSION 校验通过：%s' % _vline)
 
     # ---------- 9) 体积 ----------
     total = 0
