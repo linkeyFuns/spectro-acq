@@ -902,6 +902,46 @@ def main():
     for k in range(20):
         app._curve_add(600.0 + k, 1000.0 + k * 50)
 
+    # 5c-3 对比上次（rc13 · P0-D）：只画参照，不参与判峰/峰表/导出
+    import tempfile as _tf
+    _cd = _tf.mkdtemp(prefix='gui_cmp_')
+    _cur = os.path.join(_cd, 'spectrum_current.csv')
+    _old = os.path.join(_cd, 'spectrum_older.csv')
+    with open(_cur, 'w', encoding='utf-8') as _f:
+        _f.write('wavelength_nm,cps,cps_bg_sub,total_counts\n'
+                 '600.0000,1000.0,900.0,300\n')
+    with open(_old, 'w', encoding='utf-8') as _f:
+        _f.write('# 旧扫描\nwavelength_nm,cps,cps_bg_sub,total_counts\n')
+        for _k in range(20):
+            _f.write('%.4f,%.1f,%.1f,%d\n' % (600 + _k, 800 + _k, 750 + _k, 250))
+    app.scan_state.file = _cur
+    app._curve_redraw('scan')     # ★ 先画一帧再取基准：_curve_add 有限频，不重画
+    _n0 = len(app.curve_canvas.find_all())
+    _p0 = len(app.scan_state.pts)
+    app.var_cmp.set(True)
+    app._cmp_toggle()
+    _n1 = len(app.curve_canvas.find_all())
+    chk(len(app._cmp.get('pts') or []) == 20,
+        '对比上次读到 20 点（%d）' % len(app._cmp.get('pts') or []))
+    chk(_n1 > _n0, '参照线让画布元素增加（%d → %d）' % (_n0, _n1))
+    chk(len(app.scan_state.pts) == _p0,
+        '参照线不改本次数据（仍 %d 点）' % len(app.scan_state.pts))
+    app.var_cmp.set(False)
+    app._cmp_toggle()
+    chk(len(app.curve_canvas.find_all()) == _n0,
+        '关掉后元素数复原（%d）' % len(app.curve_canvas.find_all()))
+    chk(not app._cmp.get('pts'), '关掉后参照数据清空')
+    # 坏文件（只有表头、不够 2 点）→ 提示 + 自动取消，不崩
+    _bad = os.path.join(_cd, 'spectrum_bad.csv')
+    with open(_bad, 'w', encoding='utf-8') as _f:
+        _f.write('wavelength_nm,cps,cps_bg_sub\n')
+    os.remove(_old)
+    app.scan_state.file = _cur
+    app.var_cmp.set(True)
+    app._cmp_toggle()
+    chk(not app.var_cmp.get() and not app._cmp.get('pts'),
+        '坏文件：自动取消勾选、不崩')
+
     class _Ev:
         x, y = 300, 150
     try:

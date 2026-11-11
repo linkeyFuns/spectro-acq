@@ -765,6 +765,10 @@ class App:
         self.log_lines = []
         # ---- 扫描与曲线状态（R4）：曲线数据收进 CurveState（见 sp_curve）----
         self.scan_state = sp_curve.CurveState()        # 波长扫描曲线状态（点/范围/文件/元信息）
+        # ★ 2026-11-11（P0-D）：曲线"对比上次"的参照线。
+        #   ★ 只是**画**：不参与判峰/峰表/导出/落盘 —— 参照线与实测值必须分清，
+        #     否则"同一事实一个出口"就破了（参照值会被误当成本次数据）。
+        self._cmp = {'pts': [], 'label': '', 'path': ''}
         self.scan_state.range = (600.0, 700.0)         # 曲线 x 轴范围（= 本次扫描起止）
         self.scan_active = False        # 扫描进行中（决定按钮态与能否再启动）
         self.scan_paused = False        # ★ 2026-10-07 扫描已暂停（可"继续"，不同于"中止"）
@@ -1912,6 +1916,14 @@ class App:
             #   不可见；选某段即把横轴收到该段（复用框选放大的 st.view），
             #   「跟随当前段」在扫描中自动跟到正在扫的那段。
             if src == 'scan':
+                # ★ 2026-11-11（P0-D）：「对比上次」——把同目录上一份扫描画成
+                #   细灰虚线垫底。默认关闭；只画不改，关掉即可复原。
+                self.var_cmp = tk.BooleanVar(value=False)
+                tk.Checkbutton(_fr, text=u'对比上次',
+                               variable=self.var_cmp, command=self._cmp_toggle,
+                               bg=C_BG, fg=C_TEXT, activebackground=C_BG,
+                               selectcolor=C_CARD, font=F_BTN).pack(
+                    side='right', padx=(6, 0))
                 self.var_segfollow = tk.BooleanVar(value=False)
                 tk.Checkbutton(_fr, text=u'跟随',
                                variable=self.var_segfollow, bg=C_BG,
@@ -4362,6 +4374,22 @@ class App:
         #   并且首/末刻度做边界收缩，避免数字压到轴框外被"框遮住"。
         cv.create_text((L['x0'] + L['x1']) / 2, L['y1'] + CURVE_TITLE_DY, anchor='n',
                        fill=C_SUB, font=F_CAPTION, text=L['xlabel'])
+        # ★ 2026-11-11（P0-D）：对比曲线（细灰虚线）垫在数据线**下面**。
+        #   ★ 只画：不参与判峰/峰表/导出；关掉后整幅重画，画布元素数自然复原。
+        _cmp = getattr(self, '_cmp', None) or {}
+        if src == 'scan' and _cmp.get('pts'):
+            try:
+                for _part in sp_curve.split_at(_cmp['pts'], []):
+                    _flat = sp_curve.flat_polyline(
+                        sp_curve.decimate_minmax(_part), L)
+                    if len(_flat) >= 4:
+                        cv.create_line(*_flat, fill=C_SUB, width=1, dash=(3, 3))
+                if _cmp.get('label'):
+                    cv.create_text(L['x0'] + 6, L['y0'] + 6, anchor='nw',
+                                   fill=C_SUB, font=F_CAPTION,
+                                   text=u'参照 ' + _cmp['label'])
+            except Exception:                    # noqa: BLE001  参照线画坏不影响主图
+                pass
         # 折线 + 数据点
         if pts:
             # ★ 2026-10-24（P2）：绘制抽稀（保峰），屏幕与 SVG 共用同一份。
@@ -4414,6 +4442,87 @@ class App:
             #   不再画在图内左上角 —— 那里会和顶部亮峰标签打架。
         S['st'].rendered = len(pts)
         self._curve_info(src, L)
+
+    # ---------- 曲线「对比上次」（rc13 · P0-D）----------
+    def _cmp_pick(self, cur_path):
+        """挑一份"上次"的扫描文件：同目录、非派生、非当前文件、按 mtime 最新。
+
+        ★ 为什么不弹文件对话框：这个功能的语义就是"和上一次比"，自动取即可。
+        """
+        import glob as _glob
+        d = os.path.dirname(cur_path) if cur_path else sp_paths.SNAP_DIR
+        if not os.path.isdir(d):
+            d = sp_paths.SNAP_DIR
+        cands = []
+        for p in _glob.glob(os.path.join(d, 'spectrum_*.csv')):
+            if sp_paths.is_derived(p):
+                continue
+            try:
+                if cur_path and os.path.abspath(p) == os.path.abspath(cur_path):
+                    continue
+                cands.append((os.path.getmtime(p), p))
+            except OSError:
+                continue
+        if not cands:
+            return ''
+        cands.sort()
+        return cands[-1][1]
+
+    def _cmp_read(self, path):
+        """读一份扫描 CSV → [(波长, 值), ...]（x 递增）。
+
+        值取 `cps_bg_sub`（扣过本底的）；若整列都是 0 而 `cps` 有值，就用 `cps`
+        —— 有些老文件没扣本底，直接画 0 会是一条假基线。
+        """
+        rows = []
+        with open(path, encoding='utf-8', errors='replace') as f:
+            for ln in f:
+                if not ln or ln.startswith('#'):
+                    continue
+                p = ln.rstrip('\r\n').split(',')
+                if len(p) < 3:
+                    continue
+                try:
+                    rows.append((float(p[0]), float(p[2]), float(p[1])))
+                except (TypeError, ValueError):
+                    continue          # 表头行 / 坏行
+        if not rows:
+            return []
+        if all(abs(r[1]) < 1e-12 for r in rows):
+            rows = [(r[0], r[2], r[2]) for r in rows]
+        rows.sort(key=lambda r: r[0])
+        return [(r[0], r[1]) for r in rows]
+
+    def _cmp_toggle(self):
+        """勾选 / 取消「对比上次」。★ 只影响画布，不碰任何数据与计算结果。"""
+        if not self.var_cmp.get():
+            self._cmp = {'pts': [], 'label': '', 'path': ''}
+            self._curve_redraw('scan')
+            return
+        cur = getattr(self.scan_state, 'file', None)
+        path = self._cmp_pick(cur)
+        if not path:
+            self.var_cmp.set(False)
+            self.var_scan_state.set(u'对比上次：同目录没有别的扫描文件')
+            return
+        try:
+            pts = self._cmp_read(path)
+        except Exception as e:                   # noqa: BLE001
+            self.var_cmp.set(False)
+            self.var_scan_state.set(u'对比上次：读取失败（%s）' % (e,))
+            return
+        if len(pts) < 2:
+            self.var_cmp.set(False)
+            self.var_scan_state.set(u'对比上次：%s 没有可用数据点'
+                                    % os.path.basename(path))
+            return
+        self._cmp = {'pts': pts,
+                     'label': '%s（%s）' % (
+                         os.path.basename(path),
+                         time.strftime('%m-%d %H:%M',
+                                       time.localtime(os.path.getmtime(path)))),
+                     'path': path}
+        self._curve_redraw('scan')
 
     def _curve_info(self, src='scan', L=None):
         """曲线下方那行：最近点 / 峰值 / 进度（+ 纵轴口径说明）。
