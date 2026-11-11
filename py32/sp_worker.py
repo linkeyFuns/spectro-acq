@@ -33,6 +33,9 @@ import sp_optics  # noqa: E402  人工登记项（SDK 读不到的，如出口�
 import wl_cal  # noqa: E402  波长标定修正表（Hg-Ar 五点实测；设 W → 设 W−Δ）
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（三个程序共用，见该文件头注释）
 import sp_peaks  # noqa: E402  谱线峰值指标的唯一实现（纯函数，见该文件头注释）
+# ★ 2026-11-11（P0-B）：孤立尖峰判据只有 sp_curve 一处实现 —— QC 只借用它的
+#   下标集合，不在这里另写一份判据。
+import sp_curve  # noqa: E402  曲线几何 / 抽稀 / 孤立尖峰判据
 import sp_std  # noqa: E402  标准测量配置（DCLV/TRLV/缝宽…）的唯一来源
 import sp_stats  # noqa: E402  时序统计（均值/CV/漂移/斜率）的唯一实现
 import sp_log  # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
@@ -7560,6 +7563,9 @@ class Worker:
         #   跨分界那个台阶到底是真结构还是效率差，事后说不清。
         _last_pt = None              # 上一个成功点（w/g/cps/bg/total）
         seam = None                  # 本次扫描的接缝结果（最多一个分界）
+        # ★ 2026-11-11（P0-B）：成功点序列，供扫描结束后算逐点质量标记。
+        #   只在**结束时**算（孤立尖峰要全曲线才能判），所以不占逐点写盘路径。
+        qc_pts = []                  # [(波长, cps, total_counts), ...]
         sat_pts = []                 # 2026-10-28：饱和点（波长, cps, 原因），尾行留痕
         partial_pts = 0              # 2026-11-05：本点实采条数 < nrec 的点数
         got_set = set()              # 实际每点采到的记录条数（rc69：留痕用）
@@ -7841,6 +7847,7 @@ class Worker:
                     f.flush()                      # ★ 逐点落盘 → 断了也不丢
                     if total <= 0:
                         zero_pts += 1
+                    qc_pts.append((w, cps, total))
                     # ★ 2026-11-10（P0-C）：接缝比值 —— 只**记录**，不改任何数值。
                     #   触发条件：本点是分界重叠点（用新光栅重测分界前最后一点），
                     #   且上一个成功点正是**同波长、另一片光栅**。
@@ -7963,6 +7970,37 @@ class Worker:
                                       u'   0 值已按实际读数落盘（确实一个数都没计到），'
                                       u'但请先确认信号链再用。'
                                       % (ok_pts, self.bwth, self.rec_window))})
+                # ★ 2026-11-11（P0-B）：逐点质量标记。
+                #   ★ 只标记、不参与任何计算：cps / 峰表 / 曲线 / 出图一律不看它。
+                #   ★ 为什么**不加第 10 列**：9 列结构是续扫（_EXPECT_HDR 逐字比对）
+                #     与全部读方的约定，加列会让旧文件续扫/旧脚本错位。标记写成
+                #     一行汇总（按波长查），效果一样而不破结构。
+                #   ★ 为什么在结束时算：孤立尖峰要"整条曲线 + 中位数 + 邻域支撑"
+                #     才判得出来（sp_curve._isolated_spikes），逐点写时还不知道后面。
+                _qc = None
+                if qc_pts:
+                    try:
+                        _cps_l = [x[1] for x in qc_pts]
+                        _tot_l = [x[2] for x in qc_pts]
+                        _spk = sp_curve._isolated_spikes(_cps_l)
+                        _fl, _qs = sp_peaks.qc_summary(_cps_l, _tot_l, _spk)
+                        _nz = [(qc_pts[_i][0], _ff)
+                               for _i, _ff in enumerate(_fl) if _ff]
+                        _qc = {'n_low': _qs['n_low'], 'n_spike': _qs['n_spike'],
+                               'items': [{'wl': round(_w, 4), 'flags': _ff}
+                                         for _w, _ff in _nz]}
+                        if _nz:
+                            f.write('# qc=low=%d,spike=%d  '
+                                    '位1=低计数(total<%g) 位2=孤立尖峰；'
+                                    '明细=波长:标志\n'
+                                    % (_qs['n_low'], _qs['n_spike'],
+                                       sp_peaks.QC_LOW_COUNTS))
+                            f.write('# qc_flags=%s\n'
+                                    % ','.join('%.4f:%d' % (_w, _ff)
+                                               for _w, _ff in _nz))
+                    except Exception as _e:      # noqa: BLE001
+                        emit({'t': 'log',
+                              'msg': u'逐点 QC 标记计算失败（不影响数据）：%r' % (_e,)})
                 # ★ rc69：请求条数 vs **实际**条数 —— nrec 静默退化时，
                 #   光看头部 nrec=8 会以为真的累加了 8 条；尾行把事实钉死。
                 #   续扫一个点都没补时 got_set 为空，不写这一行（免得出现 nrec_got=0）。
@@ -8115,6 +8153,9 @@ class Worker:
               # ★ 2026-11-10：读数为 0 counts 的成功点数（==points 时就是整谱全零，
               #   已单独报红；GUI 摘要可据此提示"这份数据没有信号"）。
               'zero_pts': zero_pts,
+              # ★ 2026-11-11（P0-B）：逐点质量标记（只标记，不参与计算）。
+              #   None = 没有成功点；items 只含非零项，按波长查。
+              'qc': _qc,
               # ★ 2026-10-10：回传本次登记的实际高压（0 = 未登记/Remote 模式）
               'hv_manual': self._hv_manual_eff(),
               # ★ 2026-10-23：生效高压 + 来源 —— 摘要据此写「在线读回 / 人工登记」

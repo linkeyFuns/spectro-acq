@@ -10251,6 +10251,45 @@ def main():
           not any(u'整谱无计数' in (e.get('msg') or '') for e in _ev88b))
 
     # ================================================================
+    print('[89] 逐点 QC 标记（P0-B）')
+    #  只标记、不参与计算：判峰/峰表/曲线一律不看它（下面 89d 直接钉住"输入没被改"）。
+    _cps89 = [1000.0] * 20
+    _cps89[10] = 50000.0                     # 单点突起 50 倍 = 典型宇宙线
+    _tot89 = [int(c * 0.336) for c in _cps89]
+    _tot89[3] = 50                           # N=50 → 相对误差 14%
+    _spk89 = sp_curve._isolated_spikes(_cps89)
+    _fl89, _qs89 = sp_peaks.qc_summary(_cps89, _tot89, _spk89)
+    check('89a 低计数点（N=50）标位 1',
+          bool(_fl89[3] & sp_peaks.QC_FLAG_LOW), repr(_fl89[3]))
+    check('89b 孤立尖峰（1 点突起 50 倍）标位 2',
+          bool(_fl89[10] & sp_peaks.QC_FLAG_SPIKE), repr(sorted(_spk89)))
+    check('89c 正常点不标（flags=0）',
+          _fl89[0] == 0 and _fl89[5] == 0, repr(_fl89[:6]))
+    check('89d 只读不改：输入列表原封不动（QC 绝不改数据）',
+          _cps89[10] == 50000.0 and _tot89[3] == 50,
+          '%r / %r' % (_cps89[10], _tot89[3]))
+    check('89e 汇总正确（1 低计数 + 1 尖峰）',
+          _qs89.get('n_low') == 1 and _qs89.get('n_spike') == 1, repr(_qs89))
+
+    os.makedirs(tmp, exist_ok=True)
+    _ev89 = []
+    _old89 = sp_worker.emit
+    sp_worker.emit = _ev89.append
+    try:
+        _w89 = make_worker(FakeInstrument(), tmp)
+        _w89.do_scan({'start': 600, 'stop': 640, 'step': 4, 'nrec': 1,
+                      'bwth': 14, 'bg_sub': 'none', 'tag': 'qc89'})
+    finally:
+        sp_worker.emit = _old89
+    _sd89 = [e for e in _ev89 if e.get('t') == 'scan_done']
+    _q89 = (_sd89[-1].get('qc') if _sd89 else None) or {}
+    check('89f do_scan 回传 qc 汇总（n_low / n_spike / items）',
+          isinstance(_q89, dict) and 'n_low' in _q89
+          and 'n_spike' in _q89 and 'items' in _q89, repr(_q89))
+    check('89g 桩的正常扫描不误标（阈值 100 counts 没伤到正常点）',
+          _q89.get('n_low') == 0 and _q89.get('n_spike') == 0, repr(_q89))
+
+    # ================================================================
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)

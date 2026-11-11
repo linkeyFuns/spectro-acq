@@ -526,3 +526,51 @@ def overall(lines):
         return u'线都在，但有 %d 项不达标（见下表）' % len(allissues), allissues
     return (u'光路正常：%d 条目标谱线全部检出，峰位、宽度、信噪比均达标'
             % len(got)), []
+
+
+# ============================================================
+#  逐点质量标记（★ 2026-11-11 P0-B）
+#
+#  只**标记**，不参与任何计算：判峰、峰表、曲线、出图一律不看它。
+#  为什么需要：低计数点的 cps 相对误差是 1/√N（N=100 时 10%），
+#  孤立尖峰多半是宇宙线/电磁干扰 —— 光看数值分不出来，标记之后
+#  后处理可以"跳过但不删"。
+#
+#  ★ 为什么尖峰判据不写在这里：它已经在 `sp_curve._isolated_spikes`
+#    里实现（判据是"远高于中位数 + ±2 邻域无支撑"）。本函数只接受
+#    它给出的下标集合，避免同一判据出现第二份。
+# ============================================================
+QC_LOW_COUNTS = 100.0        # total_counts 低于它 → 位 1
+QC_FLAG_LOW = 1              # 低计数（统计不可信）
+QC_FLAG_SPIKE = 2            # 孤立尖峰（疑似宇宙线/干扰）
+
+
+def qc_flags(cps_list, totals, spike_idx=()):
+    """逐点质量标记 → `[flags, ...]`（与输入等长；0 = 正常）。
+
+    位 1 (1)：低计数 —— `total < QC_LOW_COUNTS`。N=100 时相对误差 10%，
+              峰位/峰高都会被抖动带偏，标记出来供后处理取舍。
+    位 2 (2)：孤立尖峰 —— 下标在 `spike_idx` 里（由 sp_curve 判）。
+
+    ★ 不改输入、不参与判峰；调用方只把它写进汇总行与 scan_done。
+    """
+    out = []
+    _spk = set(spike_idx or ())
+    for i, (_c, _n) in enumerate(zip(cps_list, totals)):
+        f = 0
+        try:
+            if float(_n) < QC_LOW_COUNTS:
+                f |= QC_FLAG_LOW
+        except (TypeError, ValueError):
+            f |= QC_FLAG_LOW
+        if i in _spk:
+            f |= QC_FLAG_SPIKE
+        out.append(f)
+    return out
+
+
+def qc_summary(cps_list, totals, spike_idx=()):
+    """`qc_flags` 的聚合：返回 (flags 列表, {'n_low':…, 'n_spike':…})。"""
+    fl = qc_flags(cps_list, totals, spike_idx)
+    return fl, {'n_low': sum(1 for f in fl if f & QC_FLAG_LOW),
+                'n_spike': sum(1 for f in fl if f & QC_FLAG_SPIKE)}
