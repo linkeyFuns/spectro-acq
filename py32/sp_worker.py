@@ -854,6 +854,11 @@ class Worker:
         self._gpib_dirty = False
         self._gpib_stale = 0        # 累计"不干净事务"次数（诊断用，连接成功时归零）
         self.last_gpib_stale = None  # 最近一次不干净的原因（诊断命令可读）
+        # ★ 2026-11-12：**连续**失败计数（成功查询即清零）—— 用于触发设备清除。
+        #   与 _gpib_stale（累计诊断值）区分：只有"连着失败"才说明设备卡住了，
+        #   偶尔一次超时不该打断采集去做 ibclr。
+        self._gpib_stale_run = 0
+        self._in_devclr = False     # 正在做 ibclr 恢复（防止 _gpib_soiled 递归升级）
 
     # ---------- GPIB ----------
     def drain_gpib(self, maxn=40):
@@ -880,11 +885,15 @@ class Worker:
             n = 0
             while n < maxn:
                 b.value = b''              # ★ 先清：ibrd 失败时不复用上一次的内容
-                r = g.ibrd(ud, b, 4095)
-                if r & 0x8000:             # ERR（超时 / 无数据）
-                    break
+                # ★★ 2026-11-12：不要先判 ibsta 错误位就退出。
+                #   与 sp_bins 的已知结论一致：`ibrd` 报超时时缓冲里往往
+                #   已经有数据了，先判错误位等于把到手的数据丢掉。
+                #   改为**先取字节数**：真有数据就继续排；字节数为 0 才算排空。
+                #   （迟到应答若此刻还没到，由「下一条查询前再排」+ 连续失败
+                #     升级 ibclr 兜底，不在这里靠空转猜。）
+                g.ibrd(ud, b, 4095)
                 got = _cntl() if _cntl is not None else len(b.value)
-                if not got:                # 真读完了（不是"buffer 恰好为空"）
+                if not got:
                     break
                 n += 1
             return n
@@ -986,6 +995,7 @@ class Worker:
           真正的问题反而被埋掉。这里只计数 + 首条/每 20 条打一条 log。
         """
         self._gpib_stale = getattr(self, '_gpib_stale', 0) + 1
+        self._gpib_stale_run = getattr(self, '_gpib_stale_run', 0) + 1
         self.last_gpib_stale = why
         try:
             self.drain_gpib()
@@ -995,8 +1005,72 @@ class Worker:
         if self._gpib_stale == 1 or self._gpib_stale % 20 == 0:
             emit({'t': 'log',
                   'msg': (u'GPIB 事务未干净收尾（%s）→ 已排空并标记通道待清，'
-                          u'下一条查询会「先清再写」（累计 %d 次）'
-                          % (why, self._gpib_stale))})
+                          u'下一条查询会「先清再写」（累计 %d 次，连续 %d 次）'
+                          % (why, self._gpib_stale, self._gpib_stale_run))})
+        # ★★ 2026-11-12：连续失败说明设备可能卡在「说话者」状态 —— 排空
+        #   清不掉它已经挂起的输出，必须设备清除(ibclr)复位接口；否则会一路
+        #   失败到被 keepalive 误判「已掉线」（现场硬件正常，就是这条）。
+        if (self._gpib_stale_run >= 3 and getattr(self, 'gpib_ok', False)
+                and not getattr(self, '_in_devclr', False)):
+            self._device_clear(u'连续 %d 次 GPIB 事务未收尾' % self._gpib_stale_run)
+
+    def _device_clear(self, why):
+        """设备清除（`ibclr`）：把 SR430 从卡住的「说话者/监听者」状态复位。
+
+        ★ 2026-11-12 现场：硬件正常，但 GPIB 事务连续失败（写失败/读超时）。
+          软件原来只做「排空 + 先清再写」，排不掉设备已挂起的输出 ⇒ 一直失败，
+          最后被 keepalive 判成「SR430 已掉线」（误判）。
+          `ibclr` 会终止设备挂起的输出、清输入/输出缓冲，是这种情况的标准恢复；
+          以前只在 `open_gpib`（手动重连）里用过，采集途中没有兜底。
+
+        ★ 设备清除可能把采集参数打回默认 ⇒ 清完核对并写回 BWTH，避免用错
+          窗口算 cps（正是 `BWTH 设置失败` 想拦的那类错误）。
+        ★ `_in_devclr` 防止恢复过程中的失败再次触发升级（递归）。
+        """
+        if getattr(self, '_in_devclr', False):
+            return False
+        g, ud = self.g, self.ud
+        if g is None:
+            return False
+        self._in_devclr = True
+        try:
+            with self.io_lock:
+                try:
+                    g.ibclr(ud)
+                except Exception:                    # noqa: BLE001
+                    return False
+                time.sleep(0.25)
+                self.drain_gpib()
+                self._gpib_dirty = False
+            self._gpib_stale_run = 0
+            emit({'t': 'log',
+                  'msg': u'GPIB 事务连续失败（%s）→ 已发设备清除(ibclr)复位接口'
+                         % why})
+            try:
+                self._rewrite_bwth_after_clear()
+            except Exception:                        # noqa: BLE001
+                pass
+            return True
+        finally:
+            self._in_devclr = False
+
+    def _rewrite_bwth_after_clear(self):
+        """设备清除后核对 BWTH：被打回默认就按当前任务档位写回并回读。"""
+        want = int(getattr(self, 'bwth', DEFAULT_BWTH))
+        got = self.fv('BWTH?')
+        try:
+            ok = (got is not None and int(got) == want)
+        except (TypeError, ValueError):
+            ok = False
+        if ok:
+            return
+        self.wr('CLRS')
+        time.sleep(0.15)
+        self.wr('BWTH %d' % want)
+        time.sleep(0.15)
+        got2 = self.fv('BWTH?')
+        emit({'t': 'log',
+              'msg': u'设备清除后写回 BWTH=%d → 回读 %s' % (want, got2)})
 
     def qy(self, c, timeout=None):
         """查询：写一条，读一条。
@@ -1029,6 +1103,7 @@ class Worker:
                                       % (c, _err, u'，超时/EABO' if _err == 6 else u''))
                     return None
                 s = b.value.decode('latin1').strip()
+                self._gpib_stale_run = 0      # ★ 成功即证明链路已恢复
                 return ','.join(s.split(',')[-2:]) if c.startswith('*IDN') else s
             finally:
                 # ★ 超时档恢复**必须**在 finally 里：中途任何异常都不能把 100 ms
@@ -1494,21 +1569,38 @@ class Worker:
                     if not (idn and idn.strip()):
                         fail_g += 1
                         if fail_g >= 2:
-                            emit({'t': 'issue', 'msg': 'SR430 探活连续 %d 次无响应 → '
-                                                       '已判为「已掉线」（顶部状态已置'
-                                                       '"未连接"）。请检查 SR430 电源与 GPIB 线，'
-                                                       '再打开「仪器连接」开关。' % fail_g})
-                            # ★ P2 安全：掉线前最后一次高压留证（界面红字提醒）
-                            self._hv_at_disconnect = getattr(self, '_hv_last', None)
-                            self._ever_disconnected = True
-                            self.gpib_ok = False
-                            self.sr430_err = 'lost'
+                            # ★ 2026-11-12：判掉线前先设备清除复位一次。
+                            #   现场硬件正常却连续「无响应」，多半是设备/接口卡在
+                            #   挂起的说话者状态；直接判掉线会误报。
+                            _rescued = False
                             try:
-                                with self.io_lock:
-                                    self.send_status()
+                                if self._device_clear(u'探活连续 %d 次无响应' % fail_g):
+                                    with self.io_lock:
+                                        self.drain_gpib()
+                                        _idn2 = self.qy('*IDN?', timeout=10)
+                                    _rescued = bool(_idn2 and _idn2.strip())
                             except Exception:        # noqa: BLE001
-                                pass
-                            fail_g = 0
+                                _rescued = False
+                            if _rescued:
+                                fail_g = 0
+                                emit({'t': 'log',
+                                      'msg': 'SR430 探活无响应 → 设备清除(ibclr)后恢复在线'})
+                            else:
+                                emit({'t': 'issue', 'msg': 'SR430 探活连续 %d 次无响应 → '
+                                                           '已判为「已掉线」（顶部状态已置'
+                                                           '"未连接"）。请检查 SR430 电源与 GPIB 线，'
+                                                           '再打开「仪器连接」开关。' % fail_g})
+                                # ★ P2 安全：掉线前最后一次高压留证（界面红字提醒）
+                                self._hv_at_disconnect = getattr(self, '_hv_last', None)
+                                self._ever_disconnected = True
+                                self.gpib_ok = False
+                                self.sr430_err = 'lost'
+                                try:
+                                    with self.io_lock:
+                                        self.send_status()
+                                except Exception:        # noqa: BLE001
+                                    pass
+                                fail_g = 0
                     else:
                         fail_g = 0
 
@@ -2793,7 +2885,16 @@ class Worker:
             with self.io_lock:
                 self.drain_gpib()
                 idn = self.qy('*IDN?', timeout=10)
-            return bool(idn and idn.strip())
+            if idn and idn.strip():
+                return True
+            # ★ 2026-11-12：一次无响应不一定是掉线 —— 可能是设备卡在「说话者」
+            #   状态。先设备清除复位再问一次，仍不通才判离线（消除误判）。
+            if self._device_clear(u'探活 *IDN? 无响应'):
+                with self.io_lock:
+                    self.drain_gpib()
+                    idn = self.qy('*IDN?', timeout=10)
+                return bool(idn and idn.strip())
+            return False
         except Exception:                     # noqa: BLE001
             return False
 
