@@ -1582,17 +1582,28 @@ def main():
         '★ 波长扫描页不再放指向测试页的交叉引用：%s'
         % [t for t in _all_texts(app.tab_scan) if '预检' in t])
 
-    # ⑬b ★ 2026-10-23 P5：手动导出入口只在「导出数据」阶段
+    # ⑬b ★ 2026-10-23 P5 / 2026-11-12：导出页 = 勾选内容 + 两种保存形式
     _exp_btns = _all_texts(app.tab_export)
-    chk(any('导出全套' in t for t in _exp_btns)
+    chk(any('保存到默认目录' in t for t in _exp_btns)
+        and any('导出到指定目录' in t for t in _exp_btns)
         and any('补导出缺件' in t for t in _exp_btns)
-        and any('另存数据 (CSV)' in t for t in _exp_btns),
-        '★ 导出页有全套 / 单件 / 补导出入口：%s'
-        % [t for t in _exp_btns if '导出' in t or '另存' in t])
+        and any('曲线图 (SVG)' in t for t in _exp_btns)
+        and any('摘要 (TXT)' in t for t in _exp_btns)
+        and any('数据副本 (CSV)' in t for t in _exp_btns),
+        '★ 导出页有 勾选内容 / 默认目录 / 指定目录 / 补导出入口：%s'
+        % [t for t in _exp_btns if ('导出' in t or '保存' in t)])
+    # 勾选即保存：默认三项全勾；取消一项后该件不再写
+    chk(app._export_kinds(silent=True) == {'svg', 'txt', 'csv'},
+        '★ 导出默认三项全勾：%r' % (app._export_kinds(silent=True),))
+    app.var_exp_txt.set(False)
+    chk(app._export_kinds(silent=True) == {'svg', 'csv'},
+        '★ 取消「摘要」后不再保存该件：%r'
+        % (app._export_kinds(silent=True),))
+    app.var_exp_txt.set(True)
     for _nm, _tab in ((u'波长扫描', app.tab_scan), (u'时间扫描', app.tab_tscan),
                       (u'光路监测', app.tab_mon)):
         _tx = _all_texts(_tab)
-        chk(not any(t in ('导出全套', '另存数据 (CSV)', '导出摘要 (TXT)')
+        chk(not any(('保存到默认目录' in t) or ('导出到指定目录' in t)
                     for t in _tx),
             '★ P5：「%s」页已无手动导出按钮（收拢到导出页）' % _nm)
 

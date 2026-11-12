@@ -5525,15 +5525,19 @@ class App:
     # ---------- 导出全套（★ 2026-10-22，方案 6.1）----------
     _BUNDLE_WHAT = {'scan': u'扫描', 'tscan': u'时间扫描', 'mon': u'监测'}
 
-    def do_export_bundle(self, src='scan', silent=False):
-        """一键导出 B 层三件：`<stem>_曲线.svg` + `<stem>_摘要.txt` + `<stem>_excel.csv`。
+    def do_export_bundle(self, src='scan', silent=False, target_dir=None,
+                         kinds=None):
+        """按勾选内容写导出件：`<stem>_曲线.svg` + `<stem>_摘要.txt` + `<stem>_excel.csv`。
+
+        kinds=None → 三件全写（保持旧调用方语义）；否则只写集合内的件。
+        target_dir=None → 落在主数据同目录；给定 → 落到该目录（同名同 stem）。
 
         ★ 与「另存为」的本质区别：**不弹对话框、不挑目录** —— 三件直接落在
           主数据同目录，与主 CSV 同 stem 天然聚成一套。
         ★ stem 直接取 daemon 落盘路径（ctx['file'] 去扩展名）—— GUI 不重新
           拼名，从机制上保证"GUI 导出的件与 daemon 落盘的件同名同 stem"；
           mon 源没有主文件，用后端回报的 _mon_csv 取同 stem。
-        ★ 失败语义：三件各自 try；任一失败只记 issue 日志并说明哪几件成功，
+        ★ 失败语义：各件各自 try；任一失败只记 issue 日志并说明哪几件成功，
           **已写出的保留**（数据无价，重点一次即可补，unique_path 不会覆盖），
           不回滚、不连环弹错误框。
         ★ silent=True 供「完成后自动导出」用：不弹消息框、不抢焦点，任何失败
@@ -5544,6 +5548,11 @@ class App:
                       'err')
             return
         ctx = self._export_ctx(src)
+        kinds = ({'svg', 'txt', 'csv'} if kinds is None else set(kinds))
+        if not kinds:
+            self._log('保存：没有勾选任何内容，未写文件',
+                      'info' if silent else 'warn')
+            return
         # ---- ① 定位主数据 stem 与输出目录 ----
         if src == 'mon':
             if not ctx['rows']:
@@ -5570,6 +5579,9 @@ class App:
             stem = os.path.splitext(f)[0]
             outdir = os.path.dirname(f)
         outdir = outdir or CSV_DIR
+        if target_dir:
+            outdir = target_dir
+            stem = os.path.join(outdir, os.path.basename(stem))
         if not os.path.isdir(outdir):
             try:
                 os.makedirs(outdir, exist_ok=True)
@@ -5577,26 +5589,31 @@ class App:
                 self._log('导出全套：建输出目录失败 %r' % (e,), 'err')
                 return
         # ---- ② 三件各自独立写（unique_path 防撞，绝不覆盖已有数据）----
-        ok, bad, skipped = self._bundle_write3(stem, src, ctx)
+        ok, bad, skipped = self._bundle_write3(stem, src, ctx, kinds)
         # ---- ③ 回执（silent 时只写日志，不抢焦点）----
         if bad:
-            self._log('导出全套：%d 件成功（%s）；%s 失败 —— 已写出的保留，'
-                      '重点一次「导出全套」即可补（不会覆盖已有件）'
+            self._log('保存：%d 件成功（%s）；%s 失败 —— 已写出的保留，'
+                      '重点一次保存即可补（不会覆盖已有件）'
                       % (len(ok), '、'.join(ok) or u'无',
                          '；'.join('%s: %s' % b for b in bad)), 'issue')
             if not silent:
                 self._export_flash(src, u'导出不全（见日志）')
             return
         # ★ rc67：内容没变的那几件不算"又存了一遍" —— 明确说出来，
-        #   免得人以为目录里应该多出三件。
+        #   免得人以为目录里应该多出几件。
         _skip_txt = (u'；%d 件已存在且内容相同，未重复保存（%s）'
                      % (len(skipped), '、'.join(skipped))) if skipped else ''
-        self._log('导出全套：%d 件新写（%s）%s（与主数据同目录同 stem）'
-                  % (len(ok), '、'.join(ok) or u'无', _skip_txt),
+        _dest = (u'已导出到 %s' % outdir) if target_dir else u'与主数据同目录同 stem'
+        self._log('保存：%d 件新写（%s）%s（%s）'
+                  % (len(ok), '、'.join(ok) or u'无', _skip_txt, _dest),
                   'ok' if ok else 'info')
         if not silent:
-            self._export_flash(src, u'已导出全套（%d 件）' % len(ok) if ok
-                               else u'三件都已在，无新增')
+            if ok:
+                _msg = ((u'已导出到指定目录（%d 件）' if target_dir
+                         else u'已保存到默认目录（%d 件）') % len(ok))
+            else:
+                _msg = u'所选件都已在，无新增'
+            self._export_flash(src, _msg)
 
     #: 派生件里的"生成时间"行 —— 比内容时要把它归一化掉（见 _derived_same）
     _GEN_TIME_RE = re.compile(u'生成时间：[^\\r\\n]*')
@@ -5651,9 +5668,10 @@ class App:
                 fh.write(data)
         return ('new' if path == target else 'new2'), path
 
-    def _bundle_write3(self, stem, src, ctx):
-        """写 B 层三件（曲线 SVG / 摘要 TXT / Excel 副本 CSV）。
+    def _bundle_write3(self, stem, src, ctx, kinds=None):
+        """写导出件（曲线 SVG / 摘要 TXT / Excel 副本 CSV），只写 kinds 内的件。
 
+        kinds=None → 三件全写（保持旧调用方语义）；否则只写集合内的件。
         从 do_export_bundle 抽出（★ 2026-10-22 P3）：批量补导出要逐套复用
         同一套写入逻辑 —— "哪件缺补哪件、已有不碰、unique_path 防撞"的
         语义必须只有一份实现。
@@ -5664,56 +5682,60 @@ class App:
         ctx = _export_ctx(src) 的返回值（pts / file / meta / rows）。
         返回 (ok_names, bad_list, skipped_names)；bad_list 元素为 (件名, 错误 repr)。
         """
+        kinds = ({'svg', 'txt', 'csv'} if kinds is None else set(kinds))
         ok, bad, skipped = [], [], []
         # 曲线 SVG（与屏幕上同一份几何，走 _curve_plot_svg）
-        try:
-            if not ctx['pts']:
-                raise ValueError(u'曲线上没有点')
-            _st, p = self._write_derived(stem + u'_曲线.svg',
-                                         self._curve_plot_svg(src=src))
-            (skipped if _st == 'skip' else ok).append(os.path.basename(p))
-        except Exception as e:                     # noqa: BLE001
-            bad.append((u'曲线图', repr(e)))
+        if 'svg' in kinds:
+            try:
+                if not ctx['pts']:
+                    raise ValueError(u'曲线上没有点')
+                _st, p = self._write_derived(stem + u'_曲线.svg',
+                                             self._curve_plot_svg(src=src))
+                (skipped if _st == 'skip' else ok).append(os.path.basename(p))
+            except Exception as e:                     # noqa: BLE001
+                bad.append((u'曲线图', repr(e)))
         # 摘要 TXT（与手动「导出摘要」同一套文字）
-        try:
-            if src == 'mon':
-                body = self._mon_summary_text(ctx['rows'])
-            elif src == 'tscan':
-                if not ctx['meta']:
-                    raise ValueError(u'没有摘要元信息（没跑完）')
-                body = self._tscan_summary_text(ctx['meta'])
-            else:
-                if not ctx['meta']:
-                    raise ValueError(u'没有摘要元信息（没跑完）')
-                body = self._summary_text(ctx['meta'])
-            _st, p = self._write_derived(stem + u'_摘要.txt', body)
-            (skipped if _st == 'skip' else ok).append(os.path.basename(p))
-        except Exception as e:                     # noqa: BLE001
-            bad.append((u'摘要', repr(e)))
+        if 'txt' in kinds:
+            try:
+                if src == 'mon':
+                    body = self._mon_summary_text(ctx['rows'])
+                elif src == 'tscan':
+                    if not ctx['meta']:
+                        raise ValueError(u'没有摘要元信息（没跑完）')
+                    body = self._tscan_summary_text(ctx['meta'])
+                else:
+                    if not ctx['meta']:
+                        raise ValueError(u'没有摘要元信息（没跑完）')
+                    body = self._summary_text(ctx['meta'])
+                _st, p = self._write_derived(stem + u'_摘要.txt', body)
+                (skipped if _st == 'skip' else ok).append(os.path.basename(p))
+            except Exception as e:                     # noqa: BLE001
+                bad.append((u'摘要', repr(e)))
         # Excel 副本 CSV（补 BOM，双击不乱码；列名/表头与主文件一致）
-        try:
-            if src == 'mon':
-                _lines = ['elapsed_s,cps,total_counts,peak_bin_counts']
-                for _el, _cps, _tot, _pb in ctx['rows']:
-                    _lines.append('%.1f,%d,%d,%d' % (_el, _cps, _tot, _pb))
-                data = ('\n'.join(_lines) + '\n').encode('utf-8')
-            else:
-                # ★ 2026-10-24（P1）：路径收口 + 大小上限。
-                #   以前整份 read() 进内存 —— 指向一个几 GB 的文件就能把界面拖死。
-                if not _is_within(ctx['file'], CSV_DIR):
-                    raise ValueError(u'主文件不在数据目录内')
-                _sz = os.path.getsize(ctx['file'])
-                if _sz > 200 * 1024 * 1024:
-                    raise ValueError(u'主文件 %.0f MB，超过 200 MB 上限'
-                                     u'（拒绝整份读入内存）' % (_sz / 1048576.0))
-                with open(ctx['file'], 'rb') as fh:
-                    data = fh.read()
-            if not data.startswith(b'\xef\xbb\xbf'):
-                data = b'\xef\xbb\xbf' + data
-            _st, p = self._write_derived(stem + u'_excel.csv', data)
-            (skipped if _st == 'skip' else ok).append(os.path.basename(p))
-        except Exception as e:                     # noqa: BLE001
-            bad.append((u'Excel 副本', repr(e)))
+        if 'csv' in kinds:
+            try:
+                if src == 'mon':
+                    _lines = ['elapsed_s,cps,total_counts,peak_bin_counts']
+                    for _el, _cps, _tot, _pb in ctx['rows']:
+                        _lines.append('%.1f,%d,%d,%d' % (_el, _cps, _tot, _pb))
+                    data = ('\n'.join(_lines) + '\n').encode('utf-8')
+                else:
+                    # ★ 2026-10-24（P1）：路径收口 + 大小上限。
+                    #   以前整份 read() 进内存 —— 指向一个几 GB 的文件就能把界面拖死。
+                    if not _is_within(ctx['file'], CSV_DIR):
+                        raise ValueError(u'主文件不在数据目录内')
+                    _sz = os.path.getsize(ctx['file'])
+                    if _sz > 200 * 1024 * 1024:
+                        raise ValueError(u'主文件 %.0f MB，超过 200 MB 上限'
+                                         u'（拒绝整份读入内存）' % (_sz / 1048576.0))
+                    with open(ctx['file'], 'rb') as fh:
+                        data = fh.read()
+                if not data.startswith(b'\xef\xbb\xbf'):
+                    data = b'\xef\xbb\xbf' + data
+                _st, p = self._write_derived(stem + u'_excel.csv', data)
+                (skipped if _st == 'skip' else ok).append(os.path.basename(p))
+            except Exception as e:                     # noqa: BLE001
+                bad.append((u'Excel 副本', repr(e)))
         return ok, bad, skipped
 
     # ---------- 批量补导出（★ 2026-10-22 P3）----------
@@ -7119,7 +7141,7 @@ class App:
 
     # ---------- 阶段 · 导出数据（★ 2026-10-23 P5 收拢三页导出入口）----------
     def _build_tab_export(self):
-        """导出页：选数据类型 → 导出全套 / 单件另存 → 回执。
+        """导出页：选数据类型 → 勾选保存内容 → 保存到默认目录 / 导出到指定目录。
 
         ★ 为什么要收拢：扫描 / 时间扫描 / 光路监测三页原来各有一整套导出
           按钮（各 130+ px），重复且把页面顶高（678 下曲线被挤没）。
@@ -7154,22 +7176,28 @@ class App:
         self.lbl_export_hub.pack(anchor='w', padx=SEC_PAD_X, pady=(0, SEC_PAD_Y))
         self._tip(self.lbl_export_hub, 'export.hub.help')
 
-        # ---- 导出动作 ----
-        f_act = self._section(box, '导出')
+        # ---- 保存内容（勾选才保存；没勾选的不写）----
+        f_kind = self._section(box, '保存内容')
+        r_k = self._row(f_kind, pady=(6, SEC_PAD_Y))
+        self.var_exp_svg = tk.BooleanVar(value=True)
+        self.var_exp_txt = tk.BooleanVar(value=True)
+        self.var_exp_csv = tk.BooleanVar(value=True)
+        for text, var in ((u'曲线图 (SVG)', self.var_exp_svg),
+                          (u'摘要 (TXT)', self.var_exp_txt),
+                          (u'数据副本 (CSV)', self.var_exp_csv)):
+            tk.Checkbutton(r_k, text=text, variable=var, bg=C_BG, fg=C_TEXT,
+                           activebackground=C_BG, selectcolor=C_CARD,
+                           font=F_BTN).pack(side='left', padx=(0, 14))
+
+        # ---- 保存 / 导出（两种形式）----
+        f_act = self._section(box, '保存 / 导出')
         r_a = self._row(f_act, pady=(6, 3))
-        self.btn_export_all = self._btn(r_a, u'导出全套（三件）',
+        self.btn_export_all = self._btn(r_a, u'保存到默认目录',
                                         self.do_export_bundle_sel,
-                                        primary=True, width=24)
-        # ★ 2026-11-10（下沉第二批）：原段底「导出全套 = 曲线 + 摘要 + Excel…」
-        #   挂到主键上（它解释的正是这三件是什么、落到哪）。
+                                        primary=True, width=20)
         self._tip(self.btn_export_all, 'export.fullset.help')
-        for text, cb in ((u'曲线图 (SVG)',
-                          lambda: self.do_export_svg(self._export_src())),
-                         (u'另存数据 (CSV)',
-                          lambda: self.do_export_csv(self._export_src())),
-                         (u'导出摘要 (TXT)',
-                          lambda: self.do_export_summary(self._export_src()))):
-            self._btn(r_a, text, cb)
+        self._btn(r_a, u'导出到指定目录…',
+                  lambda: self.do_export_bundle_sel(target_dir='ask'))
         r_b = self._row(f_act, pady=(0, 2))
         self._btn(r_b, u'补导出缺件', self.do_backfill_exports)
         self._btn(r_b, u'打开输出目录', self.do_open_outdir)
@@ -7201,9 +7229,38 @@ class App:
         """类型单选变化 → 刷新回执照（只做显示，不动后端/不读文件）。"""
         self._render_export_region()
 
-    def do_export_bundle_sel(self):
-        """导出页的「导出全套」：按当前选中的类型走现有 do_export_bundle。"""
-        self.do_export_bundle(self._export_src())
+    def _export_kinds(self, silent=False):
+        """当前勾选的保存内容 → {'svg','txt','csv'}；空集 = 什么都没勾。
+
+        ★ 只有**手动**保存才弹框提醒；silent（自动导出）不打断采集流程。
+        """
+        kinds = set()
+        for var, key in ((getattr(self, 'var_exp_svg', None), 'svg'),
+                         (getattr(self, 'var_exp_txt', None), 'txt'),
+                         (getattr(self, 'var_exp_csv', None), 'csv')):
+            try:
+                if var is not None and var.get():
+                    kinds.add(key)
+            except Exception:                    # noqa: BLE001
+                pass
+        if not kinds and not silent:
+            messagebox.showinfo(u'未勾选保存内容',
+                                u'至少勾选一项（曲线图 / 摘要 / 数据副本）再保存。')
+        return kinds
+
+    def do_export_bundle_sel(self, target_dir=None):
+        """导出页：按勾选内容保存；target_dir='ask' 时先选一个本地目录。"""
+        kinds = self._export_kinds()
+        if not kinds:
+            return
+        d = None
+        if target_dir == 'ask':
+            d = filedialog.askdirectory(
+                title=u'选择导出目录',
+                initialdir=CSV_DIR if os.path.isdir(CSV_DIR) else BASE)
+            if not d:
+                return
+        self.do_export_bundle(self._export_src(), kinds=kinds, target_dir=d)
 
     # ---------- 右栏：日志 ----------
     def _build_log(self, parent):
@@ -9050,7 +9107,8 @@ class App:
         try:
             if (self.var_auto_export.get() and not ev.get('aborted')
                     and not ev.get('terminated')):
-                self.do_export_bundle('scan', silent=True)
+                self.do_export_bundle('scan', silent=True,
+                                      kinds=self._export_kinds(silent=True))
         except Exception as e:                     # noqa: BLE001
             self._log(u'⚠ 自动导出异常（不影响本次扫描结果）：%r' % (e,), 'warn')
 

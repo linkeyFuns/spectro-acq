@@ -235,13 +235,13 @@ TEXT = {
 
     'export.hub.help': dict(
         tier='L3', kind='note', life='durable', page='export',
-        help=u'跑完任务后即可导出：曲线 SVG + 摘要 TXT + Excel 副本 CSV，'
-             u'落在主数据同目录、同 stem，不弹对话框。'),
+        help=u'跑完任务后即可导出：先勾选要保存的内容，再选「保存到默认目录」'
+             u'或「导出到指定目录」。未勾选的件不写。'),
 
     'export.fullset.help': dict(
         tier='L3', kind='note', life='durable', page='export',
-        help=u'导出全套 = 曲线 SVG + 摘要 TXT + Excel 副本 CSV 三件，'
-             u'落在主数据同目录、同 stem，不弹对话框；单件导出用各自按钮。'),
+        help=u'保存到默认目录 = 勾选的曲线 SVG / 摘要 TXT / 数据副本 CSV，'
+             u'落在主数据同目录、同 stem；「导出到指定目录」可另存到你选的文件夹。'),
 
     # ==================== SR430 配置（sr430）====================
     'sr430.write.help': dict(
