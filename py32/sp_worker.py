@@ -789,7 +789,7 @@ class Worker:
         self.pause_req = False
         # ★ 终止序号（2026-10-07）：与 abort_seq 两套独立计数器。
         #   abort    = 中止：当前点采完即停，数据保留、可续扫（"温和"）
-        #   terminate= 终止：立即停，当前点作废，不落盘（"强硬"）
+        #   terminate= 终止：立即停，本次数据作废、不保留落盘（文件删除，"强硬"）
         #   分开的理由：中止是"这次先到这儿"，终止是"这次不算数"——
         #   数据处理口径不同，混用一个标志会让界面说不清发生了什么。
         self.terminate_seq = 0
@@ -1363,7 +1363,7 @@ class Worker:
 
         ★ 与 aborted() 的区别（fun 2026-10-07 要求区分）：
           中止 abort    —— 当前点采完就停，已经采到的点全部保留落盘，可续扫
-          终止 terminate —— 立即停，**当前点作废不落盘**，本次数据整体作废
+          终止 terminate —— 立即停，**本次数据作废、不保留落盘**（文件删除）
         两套序号互不干扰，所以"先中止再终止"或反过来都能正确判定优先级。
         """
         return self.terminate_seq != term0
@@ -1398,7 +1398,7 @@ class Worker:
         while self.pause_req:
             if term0 is not None and self.terminated(term0):
                 emit({'t': 'log', 'msg': '暂停期间收到「终止」 → 立即结束本次任务'
-                                         '（当前点作废，已采完的点保留）'})
+                                         '（本次数据作废，不保留落盘）'})
                 return True
             if self.aborted(seq0):
                 emit({'t': 'log', 'msg': '暂停期间收到中止 → 退出扫描'})
@@ -3793,8 +3793,19 @@ class Worker:
             self.task_name = ''
         # ★ rc68：阈值扫描的落盘名也走命名规范（参数段可解析），
         #   没跑完的照 scan/tscan 的口径在戳前标状态段 —— 数据保留、原因可见。
+        # ★ 2026-11-12（fun 定口径）：**终止 = 数据作废，不保留落盘** ——
+        #   与 scan/tscan 同一规则：终止分支直接删文件（不再标 `_terminated`）。
         _state = _discscan_state(terminated, aborted, len(rows), fail_pts, n_pts)
-        if _state and os.path.exists(_path):
+        if terminated and os.path.exists(_path):
+            _gone_d = _discard_data_files(_path)
+            emit({'t': 'issue',
+                  'msg': '已终止：本次阈值扫描数据「作废、不保留落盘」—— '
+                         '已删除 %d 个文件，已采的 %d 个阈值点一并作废。\n'
+                         '   想留下已采点请用「中止」。' % (len(_gone_d), len(rows))})
+            log_to_file('鉴别器阈值扫描被终止：%d 点作废，已删除 %d 个文件'
+                        % (len(rows), len(_gone_d)))
+            _path = None
+        elif _state and os.path.exists(_path):
             _was = os.path.basename(_path)
             _path, _ = _rename_with_state(_path, None, _state)
             if os.path.basename(_path) != _was:
@@ -3804,6 +3815,8 @@ class Worker:
               'start': start, 'stop': stop, 'step': step, 'nrec': nrec,
               'original': _orig, 'aborted': aborted, 'terminated': terminated,
               'state': _state,
+              'discarded': _path is None,
+              'discarded_points': (0 if _path else len(rows)),
               'ok': bool(rows) and not terminated})
     def do_hv(self, volts, ramp_v_s=0.0):
         if not self.gpib_ok:
@@ -7316,6 +7329,9 @@ class Worker:
             #   各段步长不同，写任一个都会误导）。
             segs=(len(segs) if segs else None))
         done = {}
+        # 每波长已落盘行数（续扫时由文件统计；新建扫描为空）—— 见下方重叠点判据
+        done_cnt = {}
+        _run_no = 1                  # 本次是这份文件的第几轮（续扫时递增）
         if c['resume'] and c.get('resume_from'):
             rp = os.path.abspath(os.path.expanduser(str(c['resume_from'])))
             snap_abs = os.path.abspath(SNAP_DIR)
@@ -7382,6 +7398,21 @@ class Worker:
                                  % ((hdr_line or '（没有表头）'), _EXPECT_HDR)})
                     return
                 done = dict(rows_txt)
+                # ★ 2026-11-11（P0）：每波长**已落盘行数**。
+                #   为什么需要：分界重叠点与上一段末点同波长，靠 `is_ov` 标记
+                #   绕过"已完成"判定（见主循环）。于是**每次续扫都会把重叠点
+                #   再测一遍、在同一文件里追加第三行同波长数据** —— 续扫三次
+                #   就三行，`_bins.csv` 同步多行，下游按波长取点全部错位。
+                #   现在用行数做判据：该波长已有 2 行（正常点 + 重叠点）就不再重测。
+                done_cnt = {}
+                for _w, _line in rows_txt:
+                    done_cnt[_w] = done_cnt.get(_w, 0) + 1
+                # ★ 2026-11-11（P1）：本次是第几次跑这份文件。续扫是"追加"，
+                #   每次都会再写一套 # ok= / # peak_nm= 尾行 —— 文件里于是有
+                #   多套"最终结论"，读的人不知道信哪一段。给每段打 run 号，
+                #   并约定：**最后一段 # run_begin 之后的那套尾行**才是本次结果。
+                _run_no = sum(1 for _l in hdr_txt
+                              if _l.startswith('# run_begin')) + 1
 
                 # ★ 2026-10-08 ②：表头参数校验。把续扫文件里的测量条件与本次
                 #   要跑的条件比一遍 —— **步长不一致必须拒绝**（波长栅格都不同，
@@ -7610,6 +7641,7 @@ class Worker:
         qc_pts = []                  # [(波长, cps, total_counts), ...]
         sat_pts = []                 # 2026-10-28：饱和点（波长, cps, 原因），尾行留痕
         partial_pts = 0              # 2026-11-05：本点实采条数 < nrec 的点数
+        paused_s = 0.0               # 2026-11-11：暂停累计秒数（尾行留痕）
         got_set = set()              # 实际每点采到的记录条数（rc69：留痕用）
         bg_peak = 0.0            # 峰点处用的基线值（逐波长扣减时不是常数）
         t_start = time.time()
@@ -7681,6 +7713,12 @@ class Worker:
                         'gr_switch': gr_sw, 'bg_mode': bg_mode,
                         'segs': segs or []})
                 f.flush()
+                # ★ 2026-11-11（P1）：每轮数据的起点标记。续扫是追加写，没有它
+                #   就分不清"哪一段尾行属于哪一轮"（文件里会有多套 # ok=）。
+                #   约定：取**最后一条** # run_begin 之后的尾行作为本次结果。
+                f.write('# run_begin run=%d ts=%s mode=%s skipped=%d\n'
+                        % (_run_no, time.strftime('%Y-%m-%d %H:%M:%S'),
+                           ('resume' if _run_no > 1 else 'new'), len(done)))
                 # ★ 2026-10-29：新连接后的第一条扫描先预热（见 _scan_warmup）
                 if self._warmup_pending:
                     self._warmup_pending = False
@@ -7697,7 +7735,7 @@ class Worker:
                     w, want_g, is_ov = t['w'], t['g'], t['ov']
                     if self.terminated(term0):
                         emit({'t': 'log', 'msg': '收到「终止」请求 → 立即停止，'
-                                                 '当前点作废（第 %d/%d 点未采集）'
+                                                 '本次数据作废（第 %d/%d 点未采集）'
                                                  % (idx + 1, n_tasks)})
                         break
                     if self.aborted(seq0):
@@ -7710,14 +7748,25 @@ class Worker:
                     self._pause_pos = '%d/%d  %.2f nm' % (idx + 1, n_tasks, w)
                     # ★ 2026-10-08：必须把 term0 一起交进去 —— 否则"暂停中点终止"
                     #   会被闸门吞掉（见 wait_if_paused 的注释）。
+                    # ★ 2026-11-11（P1）：暂停时长单独累计 —— 见文件尾 # paused_s=。
+                    _tp0 = time.time()
                     if self.wait_if_paused(seq0, term0):
                         break
+                    paused_s += time.time() - _tp0
                     # ★ 2026-10-08：与续扫读文件时同一口径 —— 都用 round(w,4) 当键，
                     #   否则 start+i*step 的浮点误差（如 400.10000000000002）
                     #   会让"已完成"的点判不出来，重测一遍、同一波长写两行。
                     # ★ 2026-10-10：**重叠点不参与"已完成"判定** —— 它与上一段末端
                     #   同波长，若也去查 done 会被误判为"已采过"而整段丢失。
-                    if not is_ov and round(w, 4) in done:
+                    # ★ 2026-11-11（P0）：但重叠点**不能无条件重测** —— 那会让每次
+                    #   续扫都在同一文件里追加一行同波长数据。判据改成"该波长已有
+                    #   几行"：<2 才补测（正常点 + 重叠点 = 2 行即齐），见 done_cnt。
+                    _wk = round(w, 4)
+                    if is_ov:
+                        if done_cnt.get(_wk, 0) >= 2:
+                            skip_pts += 1
+                            continue
+                    elif _wk in done:
                         skip_pts += 1
                         continue
                     # ★ 2026-11-09：本点是否是"某段的第一个实际采集点"。
@@ -7815,8 +7864,9 @@ class Worker:
                         #   不把当前点计入 fail（否则尾行会写 fail=1 误导）。
                         if self.terminated(term0):
                             emit({'t': 'log',
-                                  'msg': '收到「终止」请求 → %.3f nm 当前点作废不落盘'
-                                         '（已采 %d 点保留）' % (w, ok_pts)})
+                                  'msg': '收到「终止」请求 → %.3f nm 当前点作废，'
+                                         '本次数据整体作废（已采 %d 点也一并作废）'
+                                         % (w, ok_pts)})
                             break
                         fail_pts += 1
                         if segs:
@@ -7997,9 +8047,17 @@ class Worker:
                 _ab = bool(self.aborted(seq0)) or self._pre_task_abort
                 _tm = bool(self.terminated(term0))
                 f.write('# ok=%d fail=%d skip=%d total_elapsed_s=%.1f '
-                        'aborted=%d terminated=%d\n'
+                        'aborted=%d terminated=%d run=%d\n'
                         % (ok_pts, fail_pts, skip_pts, time.time() - t_start,
-                           int(_ab), int(_tm)))
+                           int(_ab), int(_tm), _run_no))
+                # ★ 2026-11-11（P1）：暂停时长单独写一行。
+                #   口径：`total_elapsed_s` 是**墙钟**（含暂停），`paused_s` 是其中
+                #   被暂停占掉的部分 ⇒ 净采集时长 = 前者 − 后者。
+                #   时间扫描的 elapsed_s 是**时间轴**（不含暂停，见 do_tscan）——
+                #   两者本就不是同一个量，分别写清才不会被人拿去对比。
+                if paused_s > 0:
+                    f.write('# paused_s=%.1f（其中暂停占时；total_elapsed_s 为墙钟，'
+                            '净采集时长 = total_elapsed_s − paused_s）\n' % paused_s)
                 # ★ 2026-11-10：逐点 0 计数的点数留痕（部分为 0 也写，供 B 的 QC 用）。
                 #   整谱全零时额外报红 —— 见下面。
                 if zero_pts:
@@ -8076,11 +8134,29 @@ class Worker:
                 bins_f.close()
 
         el = time.time() - t_start
+        # ★★ 2026-11-12（fun 定口径）：**终止 = 数据作废，不保留落盘**。
+        #   与"中止"的根本分工：中止 = 中途停下但数据有用（可续扫）；
+        #   终止 = 这次测的不是要的东西（参数错/光路被碰/样品变了），留着只会误导。
+        #   ⇒ 把这一轮写出来的主数据/全bin/元数据全删掉，只留一条日志说明。
+        #   边界：若终止到达时**所有点都已落盘**（竞态），数据其实是完整的，
+        #   保留并按正常完成处理 —— 不能因为晚了几毫秒就把一份好数据删了。
+        _tm_end = bool(self.terminated(term0))
+        _drop_tm = _tm_end and ok_pts < n_tasks
+        if _drop_tm:
+            _gone_tm = _discard_data_files(csv_path, bins_path)
+            emit({'t': 'issue',
+                  'msg': '已终止：本次数据「作废、不保留落盘」—— 已删除 %d 个文件'
+                         '（主数据/全bin/元数据），已采的 %d 点一并作废。\n'
+                         '   若你其实想留下已采到的点，请用「中止」（不是「终止」）。'
+                         % (len(_gone_tm), ok_pts)})
+            log_to_file('波长扫描被终止：%d 点作废，已删除 %d 个文件'
+                        % (ok_pts, len(_gone_tm)))
+            csv_path, bins_path = None, None
         # ★ rc67：中途没扫完 / 有点失败 → 文件名里直接标原因（数据照样保留）。
         #   放在这里改名：文件都关了、done.json 与 scan_done 还没写 ⇒
         #   后面所有引用都用新名字，界面上看到的就是带原因的那个。
         _state = _scan_state(self, seq0, term0, ok_pts, skip_pts, fail_pts, n_tasks)
-        if os.path.exists(csv_path):
+        if csv_path and os.path.exists(csv_path):
             _new = (sp_paths.with_state(csv_path, _state) if _state
                     else sp_paths.clean_state(csv_path))
             if _new != csv_path:
@@ -8100,7 +8176,8 @@ class Worker:
                                     ('，部分点 %d（nrec 少采）' % partial_pts)
                                     if partial_pts else '',
                                     el / 60.0)})
-        emit({'t': 'log', 'msg': '数据：%s' % csv_path})
+        if csv_path:
+            emit({'t': 'log', 'msg': '数据：%s' % csv_path})
         if bins_path:
             emit({'t': 'log', 'msg': '全 bin（3D 矩阵，含时间轴表头）：%s' % bins_path})
         emit({'t': 'log', 'msg': '═' * 58})
@@ -8137,6 +8214,7 @@ class Worker:
         #   对这份数据仍可执行（_export_ctx 的 fallback 读它重建）。
         try:
             _write_done_json(csv_path, {
+                'kind': 'spectrum',
                 'file': csv_path, 'points': ok_pts, 'fail': fail_pts,
                 'skip': skip_pts, 'elapsed_s': el,
                 # ★ 2026-10-23：步长 / nrec / BWTH / 波段**写进完成凭证**。
@@ -8165,11 +8243,17 @@ class Worker:
                 'hv_eff': _hv_eff, 'hv_mode': self.hv_mode,
                 'trig_mode': self.trig_mode,
                 'bg_mode': bg_mode, 'note': _note,
-                'stamp': os.path.splitext(os.path.basename(csv_path))[0],
+                'stamp': (os.path.splitext(os.path.basename(csv_path))[0]
+                          if csv_path else ''),
             })
         except Exception as _e:                     # noqa: BLE001
             emit({'t': 'log', 'msg': u'⚠ 完成凭证写入失败（不影响数据）：%r' % (_e,)})
-        emit({'t': 'scan_done', 'file': csv_path, 'points': ok_pts,
+        emit({'t': 'scan_done', 'file': csv_path,
+              # ★ 2026-11-12：终止 = 作废不落盘。此时不能报"成功 N 点"
+              #   （那 N 点已经删了），points 归零、改用 discarded_points 说明作废了多少。
+              'points': (0 if _drop_tm else ok_pts),
+              'discarded': bool(_drop_tm),
+              'discarded_points': (ok_pts if _drop_tm else 0),
               'fail': fail_pts, 'skip': skip_pts, 'elapsed_s': el,
               # ★ 2026-10-23：与完成凭证同步带上本次实际采集参数（同上面注释）。
               #   GUI 的 scan_state.meta = dict(ev) ⇒ 摘要/曲线脚注直接就有值，
@@ -8214,12 +8298,13 @@ class Worker:
               #   「时间轴有没有物理零点」，不能写死模式 B。
               'trig_mode': self.trig_mode,
               'bins_file': bins_path})
-        log_to_file('波长扫描 %.1f→%.1f nm 步长 %.3f%s：成功 %d 点，峰位 %s，用时 %.1f 分钟'
+        log_to_file('波长扫描 %.1f→%.1f nm 步长 %.3f%s：成功 %d 点，峰位 %s，用时 %.1f 分钟%s'
                     % (start, stop, step,
                        ('（分段 %d 段）' % len(segs)) if segs else '',
                        ok_pts,
                        ('%.2f nm @ %.0f cps' % (peak_nm, peak_cps)) if peak_nm else '无',
-                       el / 60.0))
+                       el / 60.0,
+                       '（终止·数据作废未保留）' if _drop_tm else ''))
 
     # ---------- 单波长时间扫描（稳定性 / 漂移） ----------
     # 与 do_scan 的分工：do_scan 是"扫波长、出光谱"；do_tscan 是"波长不动、看光强随时间怎么变"。
@@ -8274,7 +8359,8 @@ class Worker:
         """单波长时间扫描：波长固定，记录计数率随时间的变化。
 
         停止条件：点数 n / 时长 dur 先到先停。
-        中止：收到 cancel 后当前点采完即停；有效点 ≥3 仍落盘，<3 直接丢弃文件。
+        中止：当前点采完即停，已采点全部落盘（可续扫）。
+        终止：立即停，本次数据作废、不保留落盘（已采点一并作废、文件删除）。
 
         ★ seq0 在这里拍（2026-10-07）：与 do_scan 同一个坑 ——
           原来拍在"自动选档探针 + 采暗本底"之后，那两段里按中止会被静默吞掉。
@@ -8554,6 +8640,9 @@ class Worker:
         #   与 do_scan 的口径不一致（fun 要求两者必须能区分）。
         aborted = False
         terminated = False
+        # ★ 2026-11-11（P1）：暂停累计秒数。时间轴（elapsed_s/el）**不含**暂停
+        #   （暂停不该在趋势里造成一段假平台），尾行把暂停时长单独写出来。
+        paused_s = 0.0
         try:
             with open(csv_path, 'w', encoding='utf-8') as f:
                 f.write('# %s\n' % self._meta_line('单波长时间扫描'))
@@ -8573,6 +8662,12 @@ class Worker:
                 f.write('time_iso,elapsed_s,index,wl_nm,cps,cps_net,total_counts,'
                         'peak_bin_counts,nrec\n')
                 f.flush()
+                # ★ 2026-11-11（P1）：补机器可读元数据（与波长扫描同口径）。
+                #   以前只有 do_scan 写 meta.json，时间扫描的产物只能靠 CSV 注释头
+                #   给人看，外部工具读条件要自己解析中文注释。
+                self._write_meta_json(csv_path, u'单波长时间扫描', {
+                    'wl': wl_act, 'n': n_want, 'dur': dur_want, 'nrec': nrec,
+                    'interval': interval, 'bg': bg})
 
                 idx = 0
                 while True:
@@ -8606,7 +8701,9 @@ class Worker:
                             else:
                                 aborted = True
                             break
-                        t_start += time.time() - el_wall
+                        _pw = time.time() - el_wall
+                        paused_s += _pw
+                        t_start += _pw
 
                     # ★ rc75：与波长扫描同一套本点重试（默认 2 次）——
                     #   偶发触发丢失不再直接算一个缺失样本。
@@ -8700,23 +8797,55 @@ class Worker:
                 f.write('# ok=%d fail=%d total_elapsed_s=%.1f aborted=%d terminated=%d\n'
                         % (len(rows), fail_pts, time.time() - t_start,
                            int(aborted), int(terminated)))
+                if paused_s > 0:
+                    f.write('# paused_s=%.1f（elapsed_s 是时间轴、不含暂停；'
+                            '实际墙钟 ≈ elapsed_s + paused_s）\n' % paused_s)
         finally:
             self.task_name = ''
 
         el = time.time() - t_start
 
-        # ---- 少于 3 点：**正常跑完**却没有分析价值 → 丢弃（避免留一堆垃圾 CSV）----
+        # ★★ 2026-11-12（fun 定口径）：**终止 = 数据作废，不保留落盘**（同 do_scan）。
+        #   边界同 do_scan：终止到达时若已采满目标点数，数据其实是完整的 → 保留。
+        _drop_tm = bool(terminated) and (n_want <= 0 or len(rows) < n_want)
+        if _drop_tm:
+            _gone_tm = _discard_data_files(csv_path)
+            emit({'t': 'issue',
+                  'msg': '已终止：本次数据「作废、不保留落盘」—— 已删除 %d 个文件，'
+                         '已采的 %d 点一并作废。\n'
+                         '   若你其实想留下已采到的点，请用「中止」（不是「终止」）。'
+                         % (len(_gone_tm), len(rows))})
+            log_to_file('时间扫描被终止：%d 点作废，已删除 %d 个文件'
+                        % (len(rows), len(_gone_tm)))
+            emit({'t': 'tscan_done', 'file': None, 'points': 0,
+                  'discarded_points': len(rows), 'discarded': True,
+                  'elapsed_s': el, 'wl_nm': wl_act, 'bg': bg,
+                  'aborted': False, 'terminated': True,
+                  'mean': None, 'cv': None, 'slope': None, 'drift_pct': None,
+                  'first': None, 'last': None,
+                  'hv_manual': self._hv_manual_eff(),
+                  'hv_eff': _hv_eff, 'hv_mode': self.hv_mode,
+                  'trig_mode': self.trig_mode})
+            return
+        # ---- 一个点都没采到：**才**丢弃文件 ----
         # ★ rc67：中止/终止留下的数据不丢（fun：中途没扫完的也要保存并标注原因）。
-        #   那种情况文件会带 _aborted / _terminated 状态段，人一眼就知道点不够
-        #   是因为被砍了，不是因为"扫了个空"。
-        if len(rows) < 3 and not (aborted or terminated):
+        # ★ 2026-11-11（P0）：原来门槛是"<3 点"—— 于是用户明确让你采 2 点，
+        #   跑完却把文件删了（还只在日志里说"数据不足"）。3 点是**分析价值**
+        #   的门槛，不是**落盘**的门槛：数据归数据，能不能下结论由使用的人判。
+        #   现在只有"一个点都没有"才删（那种文件确实没有内容）；1~2 点保留，
+        #   文件名标 `_incomplete`，尾行与事件里如实写点数。
+        if not rows and not (aborted or terminated):
             try:
                 os.remove(csv_path)
             except OSError:
                 pass
+            # ★ 2026-11-11：CSV 删了就别留 meta.json 孤儿（它会指向不存在的文件）
+            try:
+                os.remove(os.path.splitext(csv_path)[0] + '.meta.json')
+            except OSError:
+                pass
             emit({'t': 'log', 'msg': '═' * 58})
-            emit({'t': 'log', 'msg': '时间扫描结束：有效点 %d 个（<3），数据不足已丢弃文件'
-                                     % len(rows)})
+            emit({'t': 'log', 'msg': '时间扫描结束：一个点都没采到 → 未生成数据文件'})
             emit({'t': 'log', 'msg': '═' * 58})
             emit({'t': 'tscan_done', 'file': None, 'points': len(rows), 'fail': fail_pts,
                   'partial': partial_pts,
@@ -8726,15 +8855,17 @@ class Worker:
                   'drift_pct': None, 'first': None, 'last': None,
                   'hv_manual': self._hv_manual_eff(),
                   'hv_eff': _hv_eff, 'hv_mode': self.hv_mode})
-            emit({'t': 'issue', 'msg': '有效点不足 3 个，未生成数据文件'
+            emit({'t': 'issue', 'msg': '一个点都没采到，未生成数据文件'
                                        + ('（已终止）' if terminated
                                           else ('（已中止）' if aborted else ''))})
             return
 
         # ★ rc67：被中止/终止（或有点失败）→ 文件名标原因，数据照留。
+        # ★ 2026-11-11：正常跑完但只有 1~2 点 → 标 incomplete（以前是直接删文件）。
         _state = ('terminated' if terminated
                   else ('aborted' if aborted
-                        else ('fail%d' % fail_pts if fail_pts > 0 else '')))
+                        else ('incomplete' if len(rows) < 3
+                              else ('fail%d' % fail_pts if fail_pts > 0 else ''))))
         if _state and os.path.exists(csv_path):
             csv_path, _ = _rename_with_state(csv_path, None, _state)
             emit({'t': 'log', 'msg': '这份数据不完整（%s）→ 文件名已标注：%s'
@@ -8749,10 +8880,32 @@ class Worker:
         first, last = _st.first, _st.last
         drift_cps, drift_pct, slope = _st.drift_cps, _st.drift_pct, _st.slope
 
+        # ★ 2026-11-11（P1）：补完成凭证 `<stem>_done.json`（与波长扫描同口径）。
+        #   `kind` 字段是**必须的**：GUI 的 `_load_latest_done()` 扫全目录
+        #   `*_done.json`，没有 kind 就会把时间扫描的凭证当成"可导出的光谱"。
+        #   写一次纯文件 I/O，失败只记日志（凭证是附加件）。
+        try:
+            _write_done_json(csv_path, {
+                'kind': 'timescan', 'file': csv_path,
+                'points': nn, 'fail': fail_pts, 'partial': partial_pts,
+                'elapsed_s': el, 'paused_s': paused_s,
+                'wl': wl_act, 'n': n_want, 'dur': dur_want, 'nrec': nrec,
+                'interval': interval, 'bg': bg, 'bwth': self.bwth,
+                'aborted': bool(aborted), 'terminated': bool(terminated),
+                'mean': mean, 'std': std, 'cv': cv,
+                'min': _st.min, 'max': _st.max,
+                'first': first, 'last': last,
+                'drift_cps': drift_cps, 'drift_pct': drift_pct, 'slope': slope,
+                'trig_mode': self.trig_mode,
+                'hv_manual': self._hv_manual_eff(), 'hv_mode': self.hv_mode})
+        except Exception as _e:                     # noqa: BLE001
+            emit({'t': 'log',
+                  'msg': '时间扫描完成凭证写入失败（数据本身不受影响）：%r' % (_e,)})
+
         emit({'t': 'log', 'msg': '═' * 58})
         emit({'t': 'log', 'msg': '时间扫描结束：有效 %d 点，失败 %d，用时 %.1f 分钟%s'
                                  % (nn, fail_pts, el / 60.0,
-                                    '（已终止 · 当前点作废）' if terminated
+                                    '（已终止 · 数据作废）' if terminated
                                     else ('（已中止 · 数据保留）' if aborted else ''))})
         emit({'t': 'log', 'msg': '均值 %.0f cps（CV %.2f%%）；首 %.0f → 末 %.0f cps，'
                                  '漂移 %+.0f cps（%+.2f%%）；斜率 %+.2f cps/s'
@@ -9404,7 +9557,7 @@ def apply_control(w, cmd):
         # 这里**只动 terminate_seq**，不要顺手加 abort_seq（会破坏 19b 用例的判据）。
         w.terminate_seq += 1
         w.abort_at = time.time()
-        emit({'t': 'log', 'msg': '已请求终止（立即停，当前点作废不落盘）'})
+        emit({'t': 'log', 'msg': '已请求终止（立即停，本次数据作废、不保留落盘）'})
         return True
     if cmd == 'pause':
         # 暂停与中止完全独立：pause 不动 abort_seq ⇒ 暂停期间点中止仍立即生效。
@@ -9463,7 +9616,12 @@ def _write_done_json(csv_path, info):
 
     纯文件 I/O、原子写（先 .tmp 再 replace）。失败抛异常由调用方记日志 ——
     凭证是锦上添花，永远不能因为它影响扫描本身。
+
+    ★ 2026-11-12：`csv_path` 为空（终止已把数据作废并删除）直接返回 None ——
+      没有数据就没有"完成凭证"，不能凭空写一个指向不存在文件的 JSON。
     """
+    if not csv_path:
+        return None
     path = os.path.splitext(csv_path)[0] + '_done.json'
     d = dict(info or {})
     d['written_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
@@ -9500,12 +9658,16 @@ def _scan_state(w, seq0, term0, ok_pts, skip_pts, fail_pts, total):
 
     ★ rc67（fun）：中途没扫完的异常数据也要保存，并在文件名上简单标原因。
       只放**一个**状态段（详细原因在 CSV 尾行和日志里）：
-        terminated  用户点「终止」（当前点作废）
+        terminated  用户点「终止」（数据整体作废 —— 新口径下文件会被删，
+                    此状态段只为读旧文件保留）
         aborted     用户点「中止」（当前点采完就停）
         incomplete  其他原因提前停下（如连续读数失败熔断）
         failN       所有点都跑到了，但有 N 个点失败
     """
-    if w.terminated(term0):
+    # ★ 2026-11-12：只有"终止且没跑完"才标 terminated。终止晚到、点已全部落盘时
+    #   数据是完整的（见 do_scan 的 _drop_tm 边界），给它挂个"中止/终止"标记
+    #   会让续扫误判成残缺件、clean_state 还要多绕一圈。
+    if w.terminated(term0) and (ok_pts + skip_pts + fail_pts < total):
         return 'terminated'
     if w.aborted(seq0):
         return 'aborted'
@@ -9527,6 +9689,80 @@ def _discscan_state(terminated, aborted, ok_pts, fail_pts, total):
     if fail_pts > 0:
         return 'fail%d' % fail_pts
     return ''
+
+
+def _move_meta(old_csv, new_csv):
+    """主数据改名时同步搬 `<stem>.meta.json`，并把里面的 data_file 改成新名。
+
+    ★ 2026-11-11（P0）：以前 meta.json 不跟着改名 ⇒ 主数据叫 `_terminated_<戳>.csv`，
+      元数据还叫 `<戳>.meta.json` 且 `data_file` 写着已不存在的旧文件名。
+      按 stem 找元数据的下游（外部工具/导出）一律拿不到，人和程序对不上号。
+
+    失败只记日志：元数据是附加件，永远不能因为它影响已经写好的数据。
+    目标已存在时**不覆盖**（保留先到的那份，另名不行就放弃并说明）。
+    """
+    src = os.path.splitext(old_csv)[0] + '.meta.json'
+    if not os.path.exists(src):
+        return None
+    dst = os.path.splitext(new_csv)[0] + '.meta.json'
+    if os.path.exists(dst):
+        emit({'t': 'issue',
+              'msg': '元数据未随主数据改名：目标已存在（%s）—— 旧元数据保留原名'
+              % os.path.basename(dst)})
+        return None
+    try:
+        d = {}
+        with open(src, 'r', encoding='utf-8') as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            d['data_file'] = os.path.basename(new_csv)
+        sp_optics.atomic_write_text(
+            dst, json.dumps(d, ensure_ascii=False, indent=1))
+        try:
+            os.remove(src)
+        except OSError:
+            pass
+        return dst
+    except (OSError, ValueError) as e:
+        emit({'t': 'issue',
+              'msg': '元数据未随主数据改名（数据本身不受影响）：%r' % (e,)})
+        return None
+
+
+def _discard_data_files(csv_path, bins_path=None):
+    """把本次**作废**的数据文件删掉（主 CSV / 全 bin / meta.json）→ 删掉的路径。
+
+    ★★ 2026-11-12（fun 定口径）：**终止 = 数据作废，不保留落盘**。
+      以前的做法是"保留 + 文件名标 `_terminated`"，live 文件里还留着已采点；
+      fun 明确："终止的意思就是数据作废，不用保留落盘"。
+      ⇒ 终止收尾时把这一轮写出来的文件全部删掉，只留一条日志（操作日志.md）
+        和事件里的计数，做到"留痕不留数据"。
+
+    ⚠️ 只允许在**确定作废**的路径调用（do_scan / do_tscan / do_discscan 的终止分支）。
+       中止（可续扫）与正常完成不得调用。darkscan 本来就是"一个字节都不写"，
+       不需要这个函数。
+
+    删除失败只记日志：数据已经作废，删不掉比误删安全（最坏是留个文件）。
+    """
+    gone = []
+    cands = []
+    if csv_path:
+        cands.append(csv_path)
+        root = os.path.splitext(csv_path)[0]
+        cands.append(root + '_bins.csv')
+        cands.append(root + '.meta.json')
+    if bins_path:
+        cands.append(bins_path)
+    for p in cands:
+        if not p or not os.path.exists(p):
+            continue
+        try:
+            os.remove(p)
+            gone.append(p)
+        except OSError as e:
+            emit({'t': 'issue',
+                  'msg': '作废文件删除失败（数据已作废，但文件还在）：%r' % (e,)})
+    return gone
 
 
 def _rename_with_state(csv_path, bins_path, state):
@@ -9558,6 +9794,11 @@ def _rename_with_state(csv_path, bins_path, state):
     except OSError as e:
         emit({'t': 'issue', 'msg': '文件名标注失败（数据仍按原名保存）：%r' % (e,)})
         return csv_path, bins_path
+    # ★ 2026-11-11（P0）：`<stem>.meta.json` 只在建文件时写一次，主数据改名后
+    #   就变成孤儿 —— 目录里留着 `..._<戳>.meta.json`、主数据已是
+    #   `..._terminated_<戳>.csv`，meta 里的 data_file 字段还指向不存在的旧名。
+    #   2026-11-11 10:24 那份终止扫描就是现成例子（按 stem 找元数据的下游全部落空）。
+    _move_meta(csv_path, new)
     if not bins_path:
         return new, bins_path
     new_bins = new.replace('.csv', '_bins.csv')

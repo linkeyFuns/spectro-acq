@@ -185,6 +185,15 @@ KINDS = ('spectrum', 'timescan', 'monitor', 'darkbase', 'darkscan', 'wlcal',
 DERIVED_SUFFIXES = ('_bins', '_done', '_excel', u'_曲线', u'_摘要', u'_光谱图',
                     u'_报告')
 
+#: 带序号的历史派生件：`<stem>_excel_10.csv`（★ 2026-11-11）
+#: 2026-10-23 之前的导出会在数据目录里吐出一大批 `<stem>_excel_N.csv`（实测 175 个，
+#: 其中 173 个内容逐字节相同）。它们不满足 `stem.endswith('_excel')`，于是被
+#: `is_derived` 判成**主数据**：目录清单里多出上百条假数据，批量补导出还会给
+#: 每个垃圾件再生成一套曲线/摘要/Excel。
+#: 派生件 + 纯数字后缀 ⇒ 一律按派生件处理（备注里真写成 `_excel_2` 的概率极低，
+#: 且 `valid_note` 已限制备注字符集）。
+_DERIVED_NUM_RE = _re.compile(r'_(?:excel|bins|done|光谱图|曲线|摘要)_\d+$')
+
 
 def _num(v):
     """数值 → 文件名段：整数去小数点、小数去尾零、禁 -0。
@@ -554,7 +563,10 @@ def is_derived(path):
     if base.endswith('.meta.json'):
         return True
     stem, ext = os.path.splitext(base)
-    return any(stem.endswith(p) for p in DERIVED_SUFFIXES)
+    if any(stem.endswith(p) for p in DERIVED_SUFFIXES):
+        return True
+    # ★ 2026-11-11：`<stem>_excel_10` 这类**带序号**的历史派生件（见上表注释）
+    return bool(_DERIVED_NUM_RE.search(stem))
 
 
 def describe():

@@ -372,6 +372,28 @@ def main():
     checks2.append((_more0 and _more1 and app.fr_more.winfo_manager() == '',
                     '「更多参数」默认收起且可展开 / 再收起'))
 
+    # ★ 2026-11-12（fun）：备注必须常驻参数区、默认可见 —— 它是每次采集都要填的
+    #   实验条件，旧版藏进「更多参数」折叠框会导致漏填。验证两点：
+    #   ① 备注输入框不在 fr_more 子树里；② 默认状态下已 pack（可见）。
+    def _in_frame(w, frame):
+        while w is not None:
+            if w is frame:
+                return True
+            w = w.master
+        return False
+    _note_entry = None
+    for e in app._scan_inputs:
+        # ★ tk.Entry.cget('textvariable') 返回的是变量名字符串（'PY_VARn'），
+        #   与 StringVar 对象不是同一引用 —— 用 _name 比对。
+        if e.cget('textvariable') == app.var_scan_note._name:
+            _note_entry = e
+            break
+    _note_in_more = _in_frame(_note_entry, app.fr_more) if _note_entry else True
+    _note_packed = (_note_entry is not None
+                    and _note_entry.winfo_manager() == 'pack')
+    checks2.append((_note_entry is not None and not _note_in_more and _note_packed,
+                    '备注在常驻参数区、默认可见（不藏在「更多参数」折叠框）'))
+
     # ★ 2026-11-09 P2：阶段列说明入口能定位；工程备注默认隐藏、可显示
     app._switch_stage(0)
     app._select_page(0)                  # 连接与高压
@@ -1368,6 +1390,17 @@ def main():
                  'bg': 0.0})
     chk(app.var_gr.get() == '1',
         '★ 老事件不带 grating → 不动界面下拉（向后兼容）')
+    # ⑨' ★ 2026-11-12（fun 定口径）：终止 = 数据作废、不保留落盘 ——
+    #    后端删完文件发 file=None + discarded=True，界面必须照实说、且不给导出。
+    app._exp_scan = 'ok'
+    app._handle({'t': 'scan_done', 'file': None, 'points': 0, 'fail': 0,
+                 'skip': 0, 'elapsed_s': 3.0, 'terminated': True,
+                 'aborted': False, 'discarded': True, 'discarded_points': 2,
+                 'peak_nm': None, 'peak_cps': None, 'bg': 0.0})
+    chk(app.scan_state.file is None and app._exp_scan == 'insufficient'
+        and '作废' in app.var_scan_state.get(),
+        '★ 终止 → 界面明确「数据作废、未保留」且不给导出（%s / %s）'
+        % (app.var_scan_state.get(), app._exp_scan))
     # ⑩ 页签名已改
     tabs = [app.nb.tab(i, 'text') for i in range(app.nb.index('end'))]
     chk(any('波长扫描' in t for t in tabs),
@@ -1677,13 +1710,60 @@ def main():
     for kw in ('均值', 'CV', '漂移', '斜率', '模式 B', '数据文件'):
         chk(kw in s_txt, '时间扫描摘要含「%s」' % kw)
 
-    # ⑥ 有效点 <3：后端会丢弃文件，界面必须说"没落盘"
-    app._handle({'t': 'tscan_done', 'file': None, 'points': 2, 'fail': 0,
-                 'elapsed_s': 2.4, 'wl_nm': 656.3, 'bg': 0.0, 'aborted': True,
+    # ⑥ 一个点都没采到：后端**只在这种情况**丢弃文件，界面必须说"没落盘"
+    app._handle({'t': 'tscan_done', 'file': None, 'points': 0, 'fail': 0,
+                 'elapsed_s': 2.4, 'wl_nm': 656.3, 'bg': 0.0, 'aborted': False,
                  'discarded': True, 'mean': None, 'cv': None, 'slope': None,
                  'drift_pct': None, 'first': None, 'last': None})
-    chk(app.tscan_state.file is None and '不足' in app.var_tscan_state.get(),
-        '不足 3 点 → 提示数据未生成：%s' % app.var_tscan_state.get()[:40])
+    chk(app.tscan_state.file is None
+        and '未生成数据文件' in app.var_tscan_state.get(),
+        '0 点 → 提示数据未生成：%s' % app.var_tscan_state.get()[:40])
+    # ⑥' ★ 2026-11-11（P0）：1~2 点不再删文件（3 点只是"分析价值"门槛，
+    #     不是"落盘"门槛）—— 界面按"文件已保留"处理。
+    _ts_file2 = os.path.join(sp_gui.CSV_DIR, 'y.csv')
+    app._handle({'t': 'tscan_done', 'file': _ts_file2, 'points': 2, 'fail': 0,
+                 'elapsed_s': 2.4, 'wl_nm': 656.3, 'bg': 0.0, 'aborted': False,
+                 'discarded': False, 'mean': 1000.0, 'std': 0.0, 'cv': 0.0,
+                 'min': 1000.0, 'max': 1000.0, 'first': 1000.0,
+                 'last': 1000.0, 'drift_cps': 0.0, 'drift_pct': 0.0,
+                 'slope': 0.0})
+    chk(app.tscan_state.file == _ts_file2,
+        '2 点 → 文件保留（不再删文件）')
+
+    # ⑥'' ★ 2026-11-11（P0）：断点续扫入口 —— 从**文件头**还原参数，
+    #   不依赖界面当前参数（续扫的意义就是"按原栅格接着测"）。
+    import tempfile as _tf
+    import shutil as _sh
+    _rd = _tf.mkdtemp(prefix='sp_res_')
+    _rf = os.path.join(_rd, 'spectrum_500-500.2nm_step0.1nm_bwth14_'
+                            '20260101000000_aborted.csv')
+    with open(_rf, 'w', encoding='utf-8') as _fh:
+        _fh.write('# 触发模式=内部AUX1(模式B)  start=500.0000 stop=500.2000 '
+                  'step=0.1000 nrec=1\n')
+        _fh.write('# BWTH=14\n')
+        _fh.write('wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,'
+                  'peak_bin_idx,nrec,elapsed_s,cps_sigma\n')
+        _fh.write('500.0000,10.0,10.0,10,7,501,1,0.1,3.2\n'
+                  '500.1000,11.0,11.0,11,7,501,1,0.1,3.3\n')
+    _old_dir = sp_gui.CSV_DIR
+    sp_gui.CSV_DIR = _rd
+    try:
+        _rok, _rwhy, _rprm = app._resume_probe_one(_rf)
+        chk(_rok and _rprm.get('bwth') == 14 and _rprm.get('n_exp') == 3
+            and _rprm.get('rows') == 2,
+            '续扫探测：可续 / 3 点栅格 / 已有 2 点 / 沿用原 BWTH 14（%s）'
+            % _rwhy)
+        _rprm2, _ = app._resume_find()
+        chk(bool(_rprm2) and _rprm2.get('file') == _rf,
+            '续扫探测：能按数据目录找到这份没跑完的数据')
+        with open(_rf, 'a', encoding='utf-8') as _fh:
+            _fh.write('500.2000,12.0,12.0,12,7,501,1,0.2,3.5\n')
+        _rok2, _rwhy2, _ = app._resume_probe_one(_rf)
+        chk(not _rok2 and '跑完' in _rwhy2,
+            '续扫探测：已经跑完的不再提示续扫（%s）' % _rwhy2)
+    finally:
+        sp_gui.CSV_DIR = _old_dir
+        _sh.rmtree(_rd, ignore_errors=True)
 
     # ⑦ 互斥：时间扫描在跑时，波长扫描不该启动
     cap[:] = []

@@ -1727,7 +1727,7 @@ class App:
         self.var_more = tk.BooleanVar(value=False)
         r_more = self._row(pf, pady=(3, 0))
         self.chk_more = tk.Checkbutton(
-            r_more, text='更多参数（光栅策略 / 备注）', variable=self.var_more,
+            r_more, text='更多参数（光栅策略）', variable=self.var_more,
             command=self._scan_more_toggled, bg=C_BG, fg=C_TEXT,
             activebackground=C_BG, selectcolor=C_CARD, font=F_BTN)
         self.chk_more.pack(side='left', padx=(6, 0))
@@ -1807,17 +1807,21 @@ class App:
                                       font=sem_font('note'), justify='left')
         self.lbl_step_time.pack(anchor='w')
 
-        # ★ rc47：备注回到参数区末尾（启动行要让位给"估算"，那是启动前最该看的一行）。
-        r2n = self._row(self.fr_more, pady=(2, 0))
+        # ★ 2026-11-12（fun）：备注**不再藏进折叠框** —— 它是每次采集都要填的实验
+        #   条件（工况/光源/样品状态…），默认收起会让用户根本看不到、漏填。
+        #   拎到常驻参数区末尾（启动区正上方），与"估算/开始"同一视区，启动前最后一步。
+        #   光栅策略这类真·进阶参数继续留在折叠框（fr_more），减少 clutter。
+        r2n = self._row(pf, pady=(2, 0))
         tk.Label(r2n, text='备注', bg=C_BG, fg=C_TEXT,
                  font=F_BODY).pack(side='left', padx=(6, 2))
         self.var_scan_note = tk.StringVar(value='')
-        _e_note = tk.Entry(r2n, textvariable=self.var_scan_note, width=16,
+        _e_note = tk.Entry(r2n, textvariable=self.var_scan_note, width=20,
                            font=F_BODY)
         _e_note.pack(side='left')
         self._scan_inputs.append(_e_note)
-        tk.Label(r2n, text='可选，进文件名', bg=C_BG, fg=sem_fg('note'),
-                 font=sem_font('note')).pack(side='left', padx=(4, 0))
+        tk.Label(r2n, text='进文件名·建议填实验条件', bg=C_BG,
+                 fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='left', padx=(4, 0))
 
         # ★ 2026-11-10：nrec 那句说明改成输入框 tooltip（交接书 §3 P1 点名的一条），
         #   参数区末尾不再留说明行 —— 曲线多一格高度。
@@ -1832,6 +1836,13 @@ class App:
         self.btn_scan = self._btn(r3, '▶ 开始扫描', self.do_scan_start,
                                   primary=True)
         self._reg_busy_btn(self.btn_scan, gate=self._need_both)      # 开始键：任何任务忙/缺设备就置灰
+        # ★ 2026-11-11（P0）：断点续扫入口。以前中止后的日志一直让用户"用断点
+        #   续扫（把同一个 CSV 作为 resume_from）"，但界面上根本没有这个入口 ——
+        #   后端能力在、GUI 从不发 resume 参数，用户只能整段重扫，目录里多一份
+        #   完整数据。这里补一个入口：点击时自己找"上一份没跑完的主数据"，
+        #   从**它的文件头**还原参数再发一个 resume 命令（不做 120ms 轮询读盘）。
+        self.btn_scan_resume = self._btn(r3, '↻ 续扫', self.do_scan_resume)
+        self._reg_busy_btn(self.btn_scan_resume, gate=self._need_both)
         # ⑤ derived：点数 / 估算耗时 / 等效扫速都是**算出来的**，不是仪器给的
         #   ⇒ 走派生样式 + 「→ 」前缀（颜色会失真，前缀不会）
         self.lbl_scan_est = tk.Label(r3, text='', bg=C_BG, fg=sem_fg('derived'),
@@ -3257,6 +3268,19 @@ class App:
                 self.do_scan_cancel()
             elif who == 'tscan':
                 self.do_tscan_cancel()
+            elif who == 'aux' and self.aux_task == '暗本底扫描基线':
+                # ★ 2026-11-11：暗本底扫描的中止 = 已测到的点照写正式基线
+                #   （覆盖固定名，旧文件有 .bak）—— 与波长扫描"只新增"不同，
+                #   说清楚后果再发。
+                if messagebox.askokcancel(
+                        '中止暗本底扫描',
+                        '中止后：已测到的点「会写成正式基线」'
+                        '（暗本底扫描基线.csv，旧文件自动留 .bak）。\n\n'
+                        '如果你只是想要更短的基线，这没问题；'
+                        '如果这次测的条件不对，请用「终止」（一个字节都不写）。\n\n'
+                        '确认中止吗？'):
+                    self._log('已请求中止暗本底扫描（已测点将写入正式基线）', 'warn')
+                    self.send('cancel')
             else:
                 self._log('当前没有进行中的采集任务，无需中止', 'warn')
         elif action == 'terminate':
@@ -3264,6 +3288,15 @@ class App:
                 self.do_scan_terminate()
             elif who == 'tscan':
                 self.do_tscan_terminate()
+            elif who == 'aux' and self.aux_task == '暗本底扫描基线':
+                # ★ 2026-11-11：暗本底扫描的终止 = **一个字节都不写**（含已测点）
+                if messagebox.askokcancel(
+                        '终止暗本底扫描',
+                        '终止后本次测到的所有点都会作废，'
+                        '「一个字节都不写」（正式基线保持原样）。\n\n'
+                        '确认终止吗？'):
+                    self._log('已请求终止暗本底扫描（本次数据全部作废）', 'issue')
+                    self.send('terminate')
             else:
                 self._log('当前没有任务在跑，无需终止', 'warn')
         else:
@@ -3384,7 +3417,11 @@ class App:
         self._scan_refresh_estimate()
 
     def _scan_more_toggled(self):
-        """显示 / 收起「光栅策略 / 备注」；默认收起，常用参数先看到。"""
+        """显示 / 收起「光栅策略」；默认收起，常用参数先看到。
+
+        ★ 2026-11-12：备注已移到常驻参数区（见 _build_tab_scan 的 r2n），
+        不再进折叠框 —— 它是每次采集都要填的实验条件，默认收起会漏填。
+        """
         try:
             if self.var_more.get():
                 if self.fr_more.winfo_manager() != 'pack':
@@ -3718,18 +3755,205 @@ class App:
                       % gtxt, 'scan')
         self.send('scan:' + args)
 
+    # ---------- 断点续扫（★ 2026-11-11 P0） ----------
+    def _resume_probe_one(self, path):
+        """判断一份主数据能不能续扫 → (可续, 说明, 参数)。
+
+        只读、不改任何文件。判据全部来自**文件自己**（表头 + 行数 + 尾行），
+        不依赖界面当前参数 —— 续扫的意义就是"按原栅格接着测"。
+        """
+        if sp_paths is None:
+            return False, '命名模块没加载上（发布包不完整？）', {}
+        try:
+            if not path or not os.path.exists(path):
+                return False, '文件不存在', {}
+            if not _is_within(path, CSV_DIR):
+                return False, '文件不在数据目录内', {}
+            pn = sp_paths.parse_name(path)
+            if not pn or pn.get('kind') != 'spectrum' or pn.get('part'):
+                return False, '不是本程序的光谱主数据', {}
+            if sp_paths.is_derived(path):
+                return False, '这是派生件（曲线/摘要/Excel 副本），不续扫', {}
+            head = self._csv_head_fields(path)
+            segs_txt = str(head.get('segs') or '').strip()
+            try:
+                start = float(head.get('start'))
+                stop = float(head.get('stop'))
+                step = float(head.get('step'))
+                nrec = max(1, int(float(head.get('nrec') or 1)))
+            except (TypeError, ValueError):
+                return False, '文件头缺 start/stop/step/nrec，无法确定波长栅格', {}
+            if segs_txt:
+                n_exp = 0
+                for _it in segs_txt.split(';'):
+                    a = _it.split(':')
+                    if len(a) != 4:
+                        return False, '文件头的分段定义读不懂', {}
+                    n_exp += int(round((float(a[1]) - float(a[0]))
+                                       / float(a[2]))) + 1
+            else:
+                n_exp = int(round((stop - start) / step)) + 1
+            rows = 0
+            ab = tm = False
+            try:
+                with open(path, 'r', encoding='utf-8-sig') as f:
+                    for line in f:
+                        if line.startswith('#'):
+                            if line.startswith('# ok='):
+                                toks = line.split()
+                                ab = any(t == 'aborted=1' for t in toks)
+                                tm = any(t == 'terminated=1' for t in toks)
+                            continue
+                        if line.startswith('wavelength'):
+                            continue
+                        if line[:1].isdigit():
+                            rows += 1
+            except OSError as e:
+                return False, '文件读不了：%r' % (e,), {}
+            if rows >= n_exp and not ab and not tm:
+                return False, '这份已经跑完（%d/%d 点），无需续扫' % (rows, n_exp), {}
+            gr_sw = 0.0
+            try:
+                gr_sw = float(head.get('gr_switch') or 0.0)
+            except (TypeError, ValueError):
+                gr_sw = 0.0
+            bins = 1 if os.path.exists(os.path.splitext(path)[0] + '_bins.csv') else 0
+            # 原文件的 BWTH：续扫沿用同一档才叫"同条件接上"（否则后端会报
+            # 「BWTH 14 → 9」的条件差异）。读不到就退回界面当前值。
+            try:
+                bwth = int(float(head.get('BWTH')))
+                if not (0 <= bwth <= 19):
+                    bwth = None
+            except (TypeError, ValueError):
+                bwth = None
+            return True, '已有 %d/%d 点' % (rows, n_exp), {
+                'file': path, 'start': start, 'stop': stop, 'step': step,
+                'nrec': nrec, 'segs': segs_txt, 'gr_switch': gr_sw,
+                'rows': rows, 'n_exp': n_exp, 'save_bins': bins,
+                'bwth': bwth}
+        except Exception as e:                     # noqa: BLE001
+            return False, '检查失败：%r' % (e,), {}
+
+    def _resume_find(self):
+        """找一份可续扫的主数据：先看本次会话的最后一份，再按时间倒序扫目录。"""
+        cands = []
+        _f = getattr(self.scan_state, 'file', None)
+        if _f:
+            cands.append(_f)
+        try:
+            ps = [p for p in glob.glob(os.path.join(CSV_DIR, 'spectrum_*.csv'))
+                  if sp_paths is not None and not sp_paths.is_derived(p)]
+            ps.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+            cands.extend(ps)
+        except OSError:
+            pass
+        seen = set()
+        reasons = []
+        for p in cands:
+            if p in seen:
+                continue
+            seen.add(p)
+            ok, why, prm = self._resume_probe_one(p)
+            if ok:
+                return prm, reasons
+            reasons.append('%s：%s' % (os.path.basename(p), why))
+        return None, reasons[:3]
+
+    def do_scan_resume(self):
+        """续扫「上一份」未完成的光谱（★ 2026-11-11 P0）。
+
+        为什么必须有这个入口：中止后界面一直提示"用断点续扫"，但 GUI 从来没
+        发过 resume 参数 —— 后端能力在、界面没有入口，用户只能整段重扫，
+        目录里于是多出一份完整数据。这里从**文件自己的表头**还原参数
+        （后端会逐项比对 step/start/stop/segs，不一致直接拒），保证接在同一
+        个波长栅格上、写进同一个 CSV。
+        """
+        who = self._acquirer()
+        if who != 'idle':
+            self._log('仪器正忙（%s）—— 等任务结束再续扫' % who, 'warn')
+            return
+        prm, reasons = self._resume_find()
+        if not prm:
+            msg = ('没有可续扫的数据（需要 spectrum_*.csv 主数据且没跑完）')
+            self._log(msg + ('：' + '；'.join(reasons) if reasons else ''), 'warn')
+            messagebox.showinfo('断点续扫', msg)
+            return
+        _ok_hv, _hvman = self._ask_hv_manual('本次续扫')
+        if not _ok_hv:
+            return
+        _desc = '已有 %d / %d 点（缺 %d 点）' % (prm['rows'], prm['n_exp'],
+                                                max(0, prm['n_exp'] - prm['rows']))
+        if not messagebox.askokcancel(
+                '断点续扫',
+                '续扫这份数据：\n\n  %s\n  %s\n\n'
+                '将按文件头记录的参数（%g→%g nm / 步长 %g nm）接着测缺的点，'
+                '写进同一个文件：不新建、不覆盖已有点。\n\n'
+                '注意：新采的点按「当前」暗本底设置计算 cps_bg_sub。'
+                % (os.path.basename(prm['file']), _desc,
+                   prm['start'], prm['stop'], prm['step'])):
+            self._log('已取消续扫', 'warn')
+            return
+        try:
+            _bw = int(float(self.var_bwth.get()))
+        except (TypeError, ValueError):
+            _bw = -1
+        if prm.get('bwth') is not None:
+            # 优先沿用**原文件**的采集窗（续扫 = 同条件接上；界面当前值只作兜底）
+            _bw = int(prm['bwth'])
+        # `resume_from` 放**最后**：它是唯一带路径的参数，万一文件名里出现
+        # 分隔符（正常不会有，valid_note 已挡），被切坏的也只是它自己尾巴。
+        _common = ('nrec=%d,bwth=%d,grating=0,gr_switch=%g,'
+                   'hv_manual=%g,bg_sub=%s,save_bins=%d,note=,resume=1,'
+                   'resume_from=%s'
+                   % (prm['nrec'], _bw, prm['gr_switch'], _hvman,
+                      str(self.var_bg.get() or 'none'), prm['save_bins'],
+                      prm['file']))
+        if prm['segs']:
+            # 分段文件：把表头里的段定义**原样**带上 —— 后端按它做精确比对，
+            # 少一个字符就判"分段定义不一致"并拒绝（这是对的：段划分不同，
+            # 两份数据接起来必然错位）。此时 start/stop/step 只作命名代表值。
+            _args = 'segs=%s,%s' % (prm['segs'], _common)
+        else:
+            _args = ('start=%g,stop=%g,step=%g,%s'
+                     % (prm['start'], prm['stop'], prm['step'], _common))
+        self.scan_active = True
+        self.scan_paused = False
+        self._scan_busy(True)
+        self.peak = 0.0
+        self.peak_nm = None
+        try:
+            self._curve_reset(prm['start'], prm['stop'])
+        except Exception:                          # noqa: BLE001
+            pass
+        try:
+            _n_left = max(1, prm['n_exp'] - prm['rows'])
+            _est = self._scan_estimate(_n_left, prm['nrec'], _bw,
+                                       str(self.var_bg.get() or 'none'),
+                                       prm['gr_switch'])
+            self._prog_start('scan', _est)
+        except Exception:                          # noqa: BLE001
+            pass
+        self.var_scan_state.set('续扫中：%s' % os.path.basename(prm['file']))
+        self._exp_scan = 'run'
+        self._exp_flash_scan = ''
+        self._render_export_region()
+        self._log('续扫：%s（%s）' % (os.path.basename(prm['file']), _desc), 'scan')
+        self._log('续扫参数：%s' % _args, 'scan')
+        self.send('scan:' + _args)
+
     def do_scan_cancel(self):
         if not self.scan_active:
             self._log('当前没有扫描在跑', 'warn')
             return
-        self._log('已请求中止扫描（后端在当前点结束后停；数据已落盘，可用断点续扫接上）', 'warn')
+        self._log('已请求中止扫描（后端在当前点结束后停；数据已落盘，'
+                  '停下来后点「↻ 续扫」接着测）', 'warn')
         self.send('cancel')
 
     def do_scan_terminate(self):
         """终止本次扫描（★ 2026-10-07，与「中止」区别）。
 
         中止 = 当前点采完即停，**已采到的点全部保留**，可续扫接着来。
-        终止 = 立即停，**当前点作废不落盘**，这次的数据整体不算数。
+        终止 = 立即停，**本次数据作废、不保留落盘**（已采点一并作废、文件删除）。
         什么时候用终止：参数填错了、光路临时被碰了、样品状态变了
         ——这次测的不代表你想测的东西，留着反而会误导后面对比。
         """
@@ -3740,10 +3964,11 @@ class App:
                 '终止扫描',
                 '与「中止」的区别：\n\n'
                 '  中止 = 当前点采完就停，「已采数据全部保留」，可续扫\n'
-                '  终止 = 立即停，「当前点作废不落盘」，这次数据整体不算数\n\n'
-                '确认终止吗？（本次已采的点仍会保留在文件里）'):
+                '  终止 = 立即停，「本次数据全部作废」—— 已采的点也不保留，\n'
+                '         不生成数据文件\n\n'
+                '确认终止吗？（数据删掉就找不回来了）'):
             return
-        self._log('已请求「终止」扫描（立即停，当前点作废）', 'issue')
+        self._log('已请求「终止」扫描（立即停，本次数据作废、不保留落盘）', 'issue')
         self.send('terminate')
 
     def do_scan_pause(self):
@@ -3994,10 +4219,10 @@ class App:
         if not messagebox.askokcancel(
                 '终止时间扫描',
                 '  中止 = 当前点采完就停，已采数据保留\n'
-                '  终止 = 立即停，当前点作废不落盘\n\n'
-                '确认终止吗？'):
+                '  终止 = 立即停，本次数据全部作废、不保留落盘（文件删除）\n\n'
+                '确认终止吗？（数据删掉就找不回来了）'):
             return
-        self._log('已请求「终止」时间扫描（立即停，当前点作废）', 'issue')
+        self._log('已请求「终止」时间扫描（立即停，本次数据作废、不保留落盘）', 'issue')
         self.send('terminate')
 
     def do_tscan_pause(self):
@@ -4081,7 +4306,8 @@ class App:
         if not self.tscan_active:
             self._log('当前没有时间扫描在跑', 'warn')
             return
-        self._log('已请求中止时间扫描（后端在当前点结束后停；有效点 ≥3 仍会落盘）', 'warn')
+        self._log('已请求中止时间扫描（后端在当前点结束后停；已采点都会保留，'
+                  '点太少时文件名标 _incomplete）', 'warn')
         self.send('cancel')
 
     # ================= 进光稳定性预检 =================
@@ -5051,6 +5277,11 @@ class App:
                 with open(p, 'r', encoding='utf-8') as f:
                     d = json.load(f)
             except (OSError, ValueError):
+                continue
+            # ★ 2026-11-11：凭证有 kind 了（spectrum / timescan）。这里只认光谱 ——
+            #   时间扫描的凭证没有"光谱点数 vs 波长"的可导出上下文，混进来会
+            #   让「可导出」灯误亮、导出时按光谱解析它。
+            if str(d.get('kind') or 'spectrum') != 'spectrum':
                 continue
             fpath = d.get('file') or ''
             if not fpath or not os.path.exists(fpath):
@@ -6602,7 +6833,7 @@ class App:
         row3 = tk.Frame(outer, bg=C_BG)
         row3.pack(fill='x', pady=(2, 0))
         # ★ 2026-10-07（fun）：底部同时给「中止」和「终止」两个入口。
-        #   中止 = 当前点采完即停、数据保留可续扫；终止 = 立即停、当前点作废。
+        #   中止 = 当前点采完即停、数据保留可续扫；终止 = 立即停、本次数据作废（文件删除）。
         #   这两个在任何长任务里都该能按，不只波长扫描页有。
         # ★ 2026-10-22（S2）：这里是**运行中控制的唯一入口**（方案第三章）——
         #   扫描页/时间扫描页的暂停/中止/终止已删除。三个按钮的态与文案由
@@ -6687,10 +6918,16 @@ class App:
              （暂停期间也允许中止/终止 —— 中止优先级高于继续，见 do_scan_pause）
         """
         who = self._acquirer()
+        # ★ 2026-11-11（P1）：逐波长暗本底扫描（aux 里唯一"长任务"）也要能停。
+        #   后端 do_darkscan 本来就判 aborted/terminated，界面却把三键全灰 ⇒
+        #   101 点、几十分钟的基线测到一半想停只能干等。
+        #   只开放中止/终止：暂停需要底部按钮"暂停↔继续"两态，而 darkscan 的
+        #   暂停走的是扫描那套事件，混进来会让两个任务的按钮文案互相踩。
+        _dark = (who == 'aux' and self.aux_task == '暗本底扫描基线')
         if who not in ('scan', 'tscan'):
             return {'btn_task_pause': (u'暂停', False),
-                    'btn_task_cancel': (u'中止（保留数据）', False),
-                    'btn_task_terminate': (u'终止（作废）', False)}
+                    'btn_task_cancel': (u'中止（保留数据）', _dark),
+                    'btn_task_terminate': (u'终止（作废）', _dark)}
         paused = self.scan_paused if who == 'scan' else self.tscan_paused
         return {'btn_task_pause': (u'继续' if paused else u'暂停', True),
                 'btn_task_cancel': (u'中止（保留数据）', True),
@@ -7434,6 +7671,19 @@ class App:
         self.aux_task = None
         self._prog_reset()
         self._apply_busy_ui()
+        # ★ 2026-11-12（fun 定口径）：终止 = 数据作废、不保留落盘 ——
+        #   后端已把文件删掉，这里不能再拿 rows 去算范围、也不能报"数据：?"。
+        if ev.get('terminated'):
+            _dn = ev.get('discarded_points') or len(ev.get('rows') or [])
+            self.var_scan_state.set('鉴别器阈值扫描已终止：数据作废，未保留（%d 点）'
+                                    % _dn)
+            self._log('已终止：阈值扫描数据作废、文件已删除（%d 点未保留）；'
+                      'DCLV 已尝试恢复原值' % _dn, 'issue')
+            messagebox.showinfo(
+                '鉴别器阈值扫描',
+                '已终止：本次数据作废、未保留落盘（%d 个点已删除）。\n\n'
+                'DCLV 已恢复原值。想留下已采点请用「中止」。' % _dn)
+            return
         _rows = ev.get('rows') or []
         _file = ev.get('file') or '?'
         _st = ev.get('state') or ''
@@ -8740,22 +8990,26 @@ class App:
                       % int(ev.get('grating')), 'scan')
         self._prog_reset()
         el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
-        # ★ 2026-10-07：区分"跑完了"与"被中止了"—— 被中止时要说清还能续扫，
-        #   否则用户以为数据完整。
         # ★ 中止 vs 终止（2026-10-07）：文案必须让用户一眼看出数据能不能用
+        # ★ 2026-11-12（fun 定口径）：终止 = 数据作废、不保留落盘 —— 文案写"作废"，
+        #   不能再暗示"已采点还在文件里"。
         if ev.get('terminated'):
-            ab = '（已终止 · 当前点作废）'
+            ab = '（已终止 · 数据作废）'
         elif ev.get('aborted'):
             ab = '（已中止 · 数据保留）'
         else:
             ab = ''
         self._log('═' * 46, 'scan')
-        self._log('扫描完成%s：成功 %s 点，失败 %s，跳过 %s，用时 %s'
-                  % (ab, ev.get('points'), ev.get('fail'), ev.get('skip'), el), 'ok')
+        self._log('扫描结束%s：成功 %s 点，失败 %s，跳过 %s，用时 %s'
+                  % (ab, ev.get('points'), ev.get('fail'), ev.get('skip'), el),
+                  'issue' if ev.get('discarded') else 'ok')
         if ev.get('peak_nm'):
             self._log('峰位 %.2f nm，峰值 %.0f cps（扣暗本底后）'
                       % (ev['peak_nm'], ev.get('peak_cps') or 0), 'ok')
-        self._log('数据：%s' % (ev.get('file') or '?'), 'scan')
+        if ev.get('file'):
+            self._log('数据：%s' % ev['file'], 'scan')
+        elif ev.get('discarded'):
+            self._log('本次数据已作废，未生成文件（不保留落盘）', 'issue')
         # ★ 2026-10-10：双光栅分段扫描要当场说清"这份数据混了两种条件"，
         #   否则后处理的人会把分界处的台阶当成谱线/仪器异常。
         if (ev.get('gr_switch') or 0) > 0:
@@ -8768,17 +9022,22 @@ class App:
                 self._log('光栅策略：按波长自动换（分界 %.1f nm），本波段未跨分界，'
                           '全程只用一片。' % ev['gr_switch'], 'scan')
         if ev.get('terminated'):
-            self._log('已终止：当前采到的那一点作废、未落盘。'
+            _dn = ev.get('discarded_points') or 0
+            self._log('已终止：本次数据作废、不保留落盘（%d 点已删除）。'
                       '如果这次测的不代表你要的工况（参数填错/光路被碰/样品变了），'
-                      '直接重测即可。', 'warn')
+                      '直接重测即可；想保留已采点请用「中止」。' % _dn, 'issue')
         elif ev.get('aborted'):
-            self._log('已中止：文件里只有跑到一半的点。想接着跑就用「断点续扫」'
-                      '（把同一个 CSV 作为 resume_from），不会丢已采到的数据。', 'warn')
+            self._log('已中止：文件里只有跑到一半的点。想接着跑就点「↻ 续扫」'
+                      '（按文件头参数补测缺的点，写进同一个 CSV），不会丢已采到的数据。', 'warn')
         self._log('═' * 46, 'scan')
-        self.var_scan_state.set('扫描%s：%s 点，峰位 %.2f nm，用时 %s'
-                                % ('已中止' if ev.get('aborted') else '完成',
-                                   ev.get('points'), ev.get('peak_nm') or 0, el))
-        self._exp_scan = 'ok'
+        if ev.get('discarded'):
+            self.var_scan_state.set('扫描已终止：数据作废，未保留（用时 %s）' % el)
+            self._exp_scan = 'insufficient'
+        else:
+            self.var_scan_state.set('扫描%s：%s 点，峰位 %.2f nm，用时 %s'
+                                    % ('已中止' if ev.get('aborted') else '完成',
+                                       ev.get('points'), ev.get('peak_nm') or 0, el))
+            self._exp_scan = 'ok'
         self._exp_flash_scan = ''
         self._render_export_region()
         self._curve_redraw('scan')
@@ -8803,22 +9062,29 @@ class App:
         self._prog_reset()
         el = _fmt_dur(ev.get('elapsed_s', 0) or 0)
         # ★ 中止 vs 终止（2026-10-07）：文案必须让用户一眼看出数据能不能用
+        # ★ 2026-11-12（fun 定口径）：终止 = 数据作废、不保留落盘。
         if ev.get('terminated'):
-            ab = '（已终止 · 当前点作废）'
+            ab = '（已终止 · 数据作废）'
         elif ev.get('aborted'):
             ab = '（已中止 · 数据保留）'
         else:
             ab = ''
         self._log('═' * 46, 'scan')
         if ev.get('discarded'):
-            # 后端 <3 点会直接删文件 —— 这里必须说清楚"没落盘"，
-            # 否则用户以为跑完了却找不到 CSV。
             self.tscan_state.file = None
             self._data_avail['tscan'] = False
-            self._log('时间扫描结束%s：有效点 %s 个（<3），数据不足未生成文件'
-                      % (ab, ev.get('points')), 'issue')
-            self.var_tscan_state.set('时间扫描结束%s：有效点不足 3 个，未生成数据文件'
-                                     % ab)
+            if ev.get('terminated'):
+                _dn = ev.get('discarded_points') or 0
+                self._log('时间扫描已终止：数据作废、不保留落盘（%d 点已删除）' % _dn,
+                          'issue')
+                self.var_tscan_state.set('时间扫描已终止：数据作废，未保留')
+            else:
+                # 后端只在**一个点都没采到**时删文件 —— 说清"没落盘"，
+                # 否则用户以为跑完了却找不到 CSV。
+                self._log('时间扫描结束%s：一个点都没采到，未生成数据文件'
+                          % ab, 'issue')
+                self.var_tscan_state.set('时间扫描结束%s：一个点都没采到，未生成数据文件'
+                                         % ab)
             self._exp_tscan = 'insufficient'
             self._exp_flash_tscan = ''
             self._render_export_region()
@@ -8838,6 +9104,16 @@ class App:
                 pass
             self._log('时间扫描完成%s：有效 %s 点，用时 %s'
                       % (ab, ev.get('points'), el), 'ok')
+            # ★ 2026-11-11：1~2 点不再删文件（以前直接丢），但必须说清"点太少、
+            #   不足以做统计结论" —— 数据保留 ≠ 结论可靠。
+            try:
+                _np = int(ev.get('points') or 0)
+            except (TypeError, ValueError):
+                _np = 0
+            if 0 < _np < 3 and not ev.get('aborted') and not ev.get('terminated'):
+                self._log('只有 %d 点（<3）：数据已保留（文件名带 _incomplete），'
+                          '但样本太少，不足以做均值/漂移结论 —— 要下结论请重测'
+                          % _np, 'warn')
             self._log('均值 %.0f cps（CV %.2f%%）；首 %.0f → 末 %.0f cps，'
                       '漂移 %+.0f cps（%+.2f%%）；斜率 %+.3f cps/s'
                       % (ev.get('mean') or 0, ev.get('cv') or 0,

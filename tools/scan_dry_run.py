@@ -14,6 +14,7 @@
 """
 import atexit
 import datetime
+import glob
 import io
 import json
 import math
@@ -1716,15 +1717,21 @@ def main():
             check('15e 事件里 discarded=False、file 指向那份文件',
                   done_e and done_e.get('discarded') is False
                   and bool(done_e.get('file')), str(done_e)[:90])
-            # 15e' 正常跑完但只有 2 点 → 仍按老规矩丢弃（不留垃圾 CSV）
+            # 15e' ★ 2026-11-11（P0）：正常跑完但只有 2 点 → **保留**。
+            #   3 点是"分析价值"的门槛，不是"落盘"的门槛 —— 以前明确让采 2 点，
+            #   跑完却把文件删了（只在日志里说"数据不足"）。现在只有 0 点才删。
             before_e2 = snap(tmp)
             _wk_e2, done_e2, _ = run_tscan({'wl': 'cur', 'n': 2, 'dur': 0,
                                             'tag': 'tse2'})
             tse2 = new_data_csvs(tmp, before_e2, 'timescan')
-            check('15e 正常跑完但 <3 点 → 仍丢弃（老规矩不丢）',
-                  len(tse2) == 0 and bool(done_e2)
-                  and done_e2.get('discarded') is True,
-                  'files=%r %s' % (tse2, str(done_e2)[:60]))
+            check('15e 正常跑完但只有 2 点 → 文件保留（数据不白扔）',
+                  len(tse2) == 1, '实际 %d 个' % len(tse2))
+            check('15e 文件名标 _incomplete（点不够一眼可见）',
+                  bool(tse2) and (sp_paths.parse_name(tse2[0]) or {}).get('state')
+                  == 'incomplete', str(tse2[:2]))
+            check('15e 事件里 discarded=False、file 指向那份文件',
+                  done_e2 and done_e2.get('discarded') is False
+                  and bool(done_e2.get('file')), str(done_e2)[:90])
 
             # 15f 统计口径：给递增数据，验证漂移/首末算对方向
             fk_f = FakeInstrument()
@@ -2240,20 +2247,27 @@ def main():
                         rows = sum(1 for L in f if L.strip()
                                    and not L.startswith('#')
                                    and not L.startswith('wavelength'))
-                return (dn[0] if dn else {}), rows
+                return (dn[0] if dn else {}), rows, cs
 
-            d_ab, rows_ab = run_stop('abort', 'stp_ab')
-            d_tm, rows_tm = run_stop('terminate', 'stp_tm')
+            d_ab, rows_ab, cs_ab = run_stop('abort', 'stp_ab')
+            d_tm, rows_tm, cs_tm = run_stop('terminate', 'stp_tm')
             check('19c 中止：aborted=True、terminated 未置',
                   d_ab.get('aborted') is True and not d_ab.get('terminated'),
                   'aborted=%s terminated=%s' % (d_ab.get('aborted'), d_ab.get('terminated')))
             check('19c 终止：terminated=True（界面据此提示"这次不算数"）',
                   d_tm.get('terminated') is True,
                   'terminated=%s' % d_tm.get('terminated'))
-            check('19c ★ 终止真的少一个点（当前点作废未落盘）',
-                  rows_tm < rows_ab, '中止 %d 行 / 终止 %d 行' % (rows_ab, rows_tm))
-            check('19c 两者都保留了已完成的点（不是全丢）',
-                  rows_ab > 0 and rows_tm > 0, '中止 %d / 终止 %d' % (rows_ab, rows_tm))
+            check('19c ★ 中止保留已采点（文件在、行数 > 0）',
+                  bool(cs_ab) and rows_ab > 0,
+                  '中止 %d 个文件 / %d 行' % (len(cs_ab), rows_ab))
+            # ★ 2026-11-12（fun 定口径）：终止 = 数据作废、不保留落盘
+            check('19c ★ 终止：数据作废、不落盘（没有产生任何数据文件）',
+                  not cs_tm, '实际 %r' % (cs_tm,))
+            check('19c ★ 终止：scan_done 的 file 为空、points=0、discarded=True',
+                  not d_tm.get('file') and (d_tm.get('points') or 0) == 0
+                  and d_tm.get('discarded') is True,
+                  'file=%r points=%r discarded=%r'
+                  % (d_tm.get('file'), d_tm.get('points'), d_tm.get('discarded')))
 
 
             # ---- 19d 高压一致性校验（fun 2026-10-07：不同高压的基线不可相减）----
@@ -3241,16 +3255,20 @@ def main():
                   'skip=%s' % (d23d[0].get('skip') if d23d else '?'))
             src_scan23 = _insp.getsource(sp_worker.Worker.do_scan)
             check('23e 判点与读文件用同一口径（都 round(...,4)）',
-                  'round(w, 4) in done' in src_scan23
-                  and 'round(float(p[0]), 4)' in src_scan23)
+                  '_wk = round(w, 4)' in src_scan23
+                  and 'round(float(p[0]), 4)' in src_scan23
+                  and '_wk in done' in src_scan23)
 
             # ★ 2026-10-24（P0）：续扫只认 spectrum_* 主数据文件 + 表头列一致 + 起止一致
-            def _try_resume23(path, tag, start=500.0, stop=500.2, step=0.1):
+            def _try_resume23(path, tag, start=500.0, stop=500.2, step=0.1,
+                              **kw):
                 ev = []
                 sp_worker.emit = ev.append
-                make_worker(FakeInstrument(), tmp).do_scan(
-                    {'start': start, 'stop': stop, 'step': step, 'nrec': 1,
-                     'bg_sub': 0, 'resume': 1, 'resume_from': path, 'tag': tag})
+                cfg = {'start': start, 'stop': stop, 'step': step, 'nrec': 1,
+                       'bg_sub': 0, 'resume': 1, 'resume_from': path,
+                       'tag': tag}
+                cfg.update(kw)
+                make_worker(FakeInstrument(), tmp).do_scan(cfg)
                 return ev
 
             rp23f = os.path.join(snap_abs23, 'monitor_20260101_000002.csv')
@@ -3297,6 +3315,33 @@ def main():
                       for e in _ev23i))
             check('23i 被拒后目标文件没被追加',
                   io.open(rp23i, encoding='utf-8').read().count('\n') == 4)
+
+            # ★ 2026-11-11（P0）：分界重叠点在**续扫时不能重测**。
+            #   重叠点与上一段末点同波长、靠 is_ov 绕过"已完成"判定 ⇒ 以前每次
+            #   续扫都给它再追加一行（续扫三次就有三行同波长），_bins 同步多行。
+            #   现在按"该波长已有几行"判：正常点 + 重叠点 = 2 行即齐。
+            rp23j = os.path.join(snap_abs23, 'spectrum_20260101_000006_ov.csv')
+            with io.open(rp23j, 'w', encoding='utf-8') as f:
+                f.write(u'# 触发模式=内部AUX1(模式B)  start=500.0000 stop=500.2000 '
+                        u'step=0.1000 nrec=1\n')
+                f.write(u'# gr_switch=500.1000  （光路：分界处用新光栅再测一次）\n')
+                f.write(u'wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,'
+                        u'peak_bin_idx,nrec,elapsed_s,cps_sigma\n')
+                f.write(u'500.0000,10.0,10.0,10,7,501,1,0.1,3.2\n'
+                        u'500.1000,11.0,11.0,11,7,501,1,0.1,3.3\n'
+                        u'500.1000,21.0,21.0,21,7,501,1,0.1,4.6\n')
+            ev23j = _try_resume23(rp23j, 'rs23j', gr_switch=500.1)
+            d23j = [e for e in ev23j if e.get('t') == 'scan_done']
+            check('23j 续扫时重叠点已有 2 行 → 不再重测（skip=3，只补最后一点）',
+                  d23j and d23j[0].get('skip') == 3,
+                  'skip=%s' % (d23j[0].get('skip') if d23j else '?'))
+            _rows23j = [x for x in io.open(rp23j, encoding='utf-8')
+                        if x and x[0].isdigit()]
+            _ov23j = [x for x in _rows23j if x.startswith('500.1000')]
+            check('23j 续扫后同一波长仍是 2 行（不重复追加）',
+                  len(_ov23j) == 2, '实际 %d 行' % len(_ov23j))
+            check('23j 缺的那一点照常补上（总行数 3 → 4）',
+                  len(_rows23j) == 4, '实际 %d 行' % len(_rows23j))
 
             # ---------- 用例 24：read_records 也要同步窗口 ----------
             # 背景：`rec_window` 既是等待判据又是 cps 分母。read_once 已有 _sync_window，
@@ -4151,14 +4196,24 @@ def main():
                   and _dt33[-1].get('aborted') is False,
                   'terminated=%s aborted=%s' % (_dt33[-1].get('terminated') if _dt33 else None,
                                                 _dt33[-1].get('aborted') if _dt33 else None))
-            check('33b★ tscan 终止比中止少一个点（当前点作废不落盘）',
-                  bool(_dt33) and bool(_da33)
-                  and _dt33[-1].get('points') is not None
-                  and _da33[-1].get('points') is not None
-                  and _dt33[-1]['points'] < _da33[-1]['points'],
-                  '终止 %s 点 / 中止 %s 点'
-                  % (_dt33[-1].get('points') if _dt33 else None,
-                     _da33[-1].get('points') if _da33 else None))
+            # ★ 2026-11-12（fun 定口径）：终止 = 数据作废、不保留落盘
+            check('33b★ tscan 终止：无文件、points=0、discarded=True'
+                  '（作废不落盘）',
+                  bool(_dt33) and _dt33[-1].get('file') is None
+                  and (_dt33[-1].get('points') or 0) == 0
+                  and _dt33[-1].get('discarded') is True
+                  and (_dt33[-1].get('discarded_points') or 0) > 0,
+                  'file=%r points=%r discarded=%r dpoints=%r'
+                  % (_dt33[-1].get('file') if _dt33 else None,
+                     _dt33[-1].get('points') if _dt33 else None,
+                     _dt33[-1].get('discarded') if _dt33 else None,
+                     _dt33[-1].get('discarded_points') if _dt33 else None))
+            check('33b tscan 中止仍是"保留已采点"（有 file、点数 > 0）',
+                  bool(_da33) and bool(_da33[-1].get('file'))
+                  and (_da33[-1].get('points') or 0) > 0
+                  and _da33[-1].get('discarded') is not True,
+                  'file=%r points=%r' % (_da33[-1].get('file') if _da33 else None,
+                                         _da33[-1].get('points') if _da33 else None))
             check('33b tscan 中止仍是 aborted=True、terminated=False',
                   bool(_da33) and _da33[-1].get('aborted') is True
                   and _da33[-1].get('terminated') is False)
@@ -7267,13 +7322,17 @@ def main():
               os.path.exists(os.path.splitext(_f67c)[0] + '_done.json'),
               _f67c)
 
-        # 67d 终止 → 标 terminated
+        # 67d 终止 → 数据作废、不保留落盘（★ 2026-11-12 fun 定口径）
         _w67d = _stop_at67(make_worker(FakeInstrument(), tmp), 2, 'term')
         _d67d, _ = _scan67(_w67d, tag='tm67d')
         _f67d = _d67d.get('file') or ''
-        check('67d 终止 → 文件名标 _terminated',
-              (sp_paths.parse_name(os.path.basename(_f67d)) or {}).get('state')
-              == 'terminated', os.path.basename(_f67d))
+        check('67d 终止 → 不保留落盘（file 为空、目录里没有 _terminated 文件）',
+              not _f67d
+              and not glob.glob(os.path.join(tmp, '*_terminated*')),
+              'file=%r' % _f67d)
+        check('67d 终止 → 事件带 discarded=True（界面据此说"数据作废"）',
+              _d67d.get('discarded') is True,
+              'discarded=%r' % (_d67d.get('discarded'),))
 
         # 67e 有点失败但跑完全程 → 标 failN
         # ★ 2026-10-29：现在单点会重试（SCAN_READ_RETRY 次），"失败一次"不再算失败 ——
@@ -7392,13 +7451,16 @@ def main():
               % (os.path.basename(_f68b), _p68b.get('state'),
                  len(_d68b.get('rows') or [])))
 
-        # 68c 终止 → 标 terminated
+        # 68c 终止 → 数据作废、不保留落盘（★ 2026-11-12 fun 定口径）
         _d68c, _ = _disc68(_stop_disc68(make_worker(FakeInstrument(), tmp), 2,
                                         'term'))
         _f68c = _d68c.get('file') or ''
-        check('68c 终止 → 文件名标 _terminated',
-              (sp_paths.parse_name(os.path.basename(_f68c)) or {}).get('state')
-              == 'terminated', os.path.basename(_f68c))
+        check('68c 终止 → file 为空、discarded=True（数据作废不落盘）',
+              not _f68c and _d68c.get('discarded') is True,
+              'file=%r discarded=%r' % (_f68c, _d68c.get('discarded')))
+        check('68c 终止 → 目录里没有 _terminated 文件',
+              not glob.glob(os.path.join(tmp, 'discscan*_terminated*')),
+              '残留 %r' % (glob.glob(os.path.join(tmp, 'discscan*_terminated*'))[:2],))
 
         # 68d 有点失败但跑完全程 → 标 failN
         _w68d = make_worker(FakeInstrument(), tmp)
