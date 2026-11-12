@@ -8,8 +8,8 @@ rem  the light path in order: entrance slit -> exit flipper home
 rem  (port 0, PMT no longer illuminated).  Nothing hardware is
 rem  touched unless the data checks out.
 rem
-rem  Full log : 日志\scan_guard_YYYYMMDD_HHMMSS.log
-rem  Report   : 光谱收尾报告_YYYYMMDD_HHMMSS.md
+rem  Full log : logs\scan_guard_YYYYMMDD_HHMMSS.log
+rem  Report   : report_YYYYMMDD_HHMMSS.md
 rem
 rem  Options  : add "--dry-run" to monitor+verify only (no hardware)
 rem              "--keep-daemon" closes the slit but leaves the
