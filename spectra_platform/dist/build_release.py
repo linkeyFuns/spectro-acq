@@ -35,13 +35,13 @@ INCLUDE_FILES = [
     ('dist/verify_manifest.py', 'verify_manifest.py'),
     ('requirements.lock.txt', 'requirements.lock.txt'),
     ('VERSION', 'VERSION'),
-    ('docs/快速上手_v0.1.md', 'START_HERE.md'),
-    ('docs/分发与回退说明_v0.1.md', '分发与回退说明.md'),
+    ('docs/快速上手.md', 'START_HERE.md'),
+    ('docs/分发与回退说明.md', '分发与回退说明.md'),
 ]
 OPTIONAL_FILES = [('LICENSE', 'LICENSE')]
 BIN_DIR = os.path.join(HERE, 'bin')
 EVIDENCE = ['s1_acceptance_result.json', 's2_result.json',
-            's2b_capability_result.json']
+            's2b_capability_result.json', 'p2_result.json']
 
 
 def sha256(path):

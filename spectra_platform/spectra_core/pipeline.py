@@ -12,6 +12,7 @@ import re
 import time
 
 from .grid import gaps
+from .table_parts import sniff_delimiter, split_row
 from .model import (Axis, Measure, Provenance, Quality, new_object,
                     sha256_file, Diagnostic, SCHEMA_VERSION)
 from .registry import Registry
@@ -60,13 +61,19 @@ def read_context(path, head_lines=40):
     comments = [ln for ln in lines
                 if ln.strip() and prefix and ln.lstrip().startswith(prefix)]
     header, columns = None, []
-    for ln in lines:
-        s = ln.strip()
-        if not s or (prefix and s.startswith(prefix)) or ',' not in s:
-            continue
-        header = s
-        columns = [c.strip() for c in s.split(',')]
-        break
+    # 表头按内容嗅探分隔符再切：仪器导出默认用制表符的并不少见，
+    # 写死逗号会让同一套列名在 TSV 里全部失配、被迫走低保真兜底。
+    delim, n_fields = sniff_delimiter(lines, prefix)
+    if n_fields:
+        for ln in lines:
+            s = ln.strip()
+            if not s or (prefix and s.startswith(prefix)):
+                continue
+            parts = split_row(s, delim)
+            if len(parts) == n_fields:
+                header = s
+                columns = parts
+                break
     name = os.path.basename(path)
     stem, dot, ext = name.rpartition('.')
     return {

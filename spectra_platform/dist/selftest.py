@@ -14,9 +14,11 @@
 """
 import argparse
 import hashlib
+import json
 import math
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -75,6 +77,16 @@ def check(name, ok, detail=''):
     return {'check': name, 'ok': bool(ok), 'detail': detail}
 
 
+def _batch_summary(out_dir):
+    """读批处理结果文件；读不到返回空 dict（判据会失败，不抛异常）。"""
+    path = os.path.join(out_dir, 'batch_result.json')
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f).get('summary') or {}
+    except (OSError, ValueError):
+        return {}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     # 默认写到系统临时目录：跑自检不能把发布包弄脏（否则清单立刻多出文件）
@@ -106,8 +118,11 @@ def main(argv=None):
                       obj.quality.sigma_origin == 'native',
                       obj.quality.sigma_origin))
 
+    run_dir = os.path.join(out, 'run')
+    # 旧产物会让"是否出图"的判据失真（上一轮装了 matplotlib，这一轮没装也会显示有图）
+    shutil.rmtree(run_dir, ignore_errors=True)
     cmd = [sys.executable, '-m', 'spectra_core.cli', 'run', sample,
-           '--out', os.path.join(out, 'run'), '--recipe', 'standard_single']
+           '--out', run_dir, '--recipe', 'standard_single']
     proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
     rows.append(check('cli run exits 0', proc.returncode == 0,
                       (proc.stdout or proc.stderr).strip().splitlines()[-1:][0]
@@ -140,6 +155,35 @@ def main(argv=None):
                       'hits=%d/%d peaks=%d' % (len(hits), len(PEAKS_NM), len(found))))
 
     rows.append(check('raw file unchanged', sha256(sample) == before, 'sha256'))
+
+    # 批处理冒烟：原生 + 外部两列混合目录，跑两次验证分组与断点续跑
+    bin_dir = os.path.join(out, 'batch_in')
+    os.makedirs(bin_dir, exist_ok=True)
+    shutil.copyfile(sample, os.path.join(bin_dir, 'a_native.csv'))
+    with open(os.path.join(bin_dir, 'b_external.csv'), 'w',
+              encoding='utf-8', newline='\n') as f:
+        f.write('wl,intensity\n')
+        for i in range(20):
+            f.write('%.3f,%.3f\n' % (X0 + i * STEP_NM, 100.0 + i))
+    bout = os.path.join(out, 'batch_out')
+    # 自检必须可反复跑：上一轮的批处理状态会让这次全变 skipped
+    shutil.rmtree(bout, ignore_errors=True)
+    cmd = [sys.executable, '-m', 'spectra_core.cli', 'batch', bin_dir,
+           '--out', bout, '--recipe', 'standard_single', '--no-plot']
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    rows.append(check('cli batch exits 0', proc.returncode == 0,
+                      (proc.stdout or proc.stderr).strip().splitlines()[-1:][0]
+                      if (proc.stdout or proc.stderr) else ''))
+    first = _batch_summary(bout)
+    rows.append(check('batch first pass: 2 ok, 0 failed',
+                      first.get('ok') == 2 and first.get('failed') == 0,
+                      'ok=%s failed=%s' % (first.get('ok'), first.get('failed'))))
+    subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    second = _batch_summary(bout)
+    rows.append(check('batch resume skips finished work',
+                      second.get('skipped') == 2 and second.get('ok') == 0,
+                      'skipped=%s ok=%s' % (second.get('skipped'),
+                                            second.get('ok'))))
 
     plot = os.path.exists(stem + '.png')
     print('[INFO] plot %s' % ('produced' if plot

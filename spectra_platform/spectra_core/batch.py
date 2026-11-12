@@ -1,0 +1,305 @@
+# -*- coding: utf-8 -*-
+"""批量调度：把\"一堆文件\"处理成\"一份可交代的账\"。
+
+三条设计约束（都是踩过的坑）：
+
+1. **分组而不是一个失败数**。`ok / skipped / duplicate / unsupported / blocked /
+   failed` 六类分开报。把\"没有解析器\"和\"数值算崩了\"混成一个 `failed` 会让
+   人永远查不到真问题——前者补模板就好，后者是 bug。
+2. **断点续跑的键是内容哈希 + 配方签名**，不是文件名或序号。改名、挪目录、
+   换顺序都不该触发重跑；反之配方参数一改就必须重跑，否则会拿旧产物当新结果。
+3. **单个文件出错绝不中断整批**。批处理的价值就在于\"跑一千个，坏三个，剩下
+   九百九十七个照常出结果\"，并且那三个能被点名。
+"""
+import concurrent.futures
+import hashlib
+import json
+import os
+import shutil
+import threading
+import time
+
+from .model import sha256_file
+from .process import process_one, unique_stem
+
+SCHEMA = 'spectra-batch/1'
+STATE_NAME = '_batch_state.json'
+RESULT_NAME = 'batch_result.json'
+REPORT_NAME = 'batch_report.md'
+ISSUES_NAME = 'batch_issues.csv'
+
+GROUP_ORDER = ['ok', 'skipped', 'duplicate', 'unsupported', 'blocked', 'failed']
+GROUP_LABEL = {
+    'ok': u'已产出',
+    'skipped': u'已存在（断点续跑跳过）',
+    'duplicate': u'重复内容（同哈希，只算一份）',
+    'unsupported': u'仅存档（无解析器）',
+    'blocked': u'被前置检查拦下',
+    'failed': u'真错误',
+}
+#: 只有这两类算\"运行故障\"；其余是数据属性，不该让退出码变成失败
+FATAL = {'failed'}
+
+
+def recipe_signature(recipe, registry):
+    """配方签名 = 配方名/版本 + 每步算子版本与参数。
+
+    用途有二：断点续跑判\"配方有没有变\"，以及同一批结果能否互相比较。
+    """
+    payload = {
+        'recipe': recipe.name, 'version': recipe.version,
+        'steps': [{'op': s['op'], 'version': registry[s['op']].version,
+                   'params': s['params']} for s in recipe.steps],
+    }
+    blob = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(blob.encode('utf-8')).hexdigest()
+
+
+def _atomic_write_json(path, data):
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def _load_state(path):
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        return data.get('items') or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _outputs_intact(outputs):
+    """产物还在、且没被改过（sha256 一致）才算可跳过。"""
+    for item in outputs or []:
+        path = item.get('path') if isinstance(item, dict) else item
+        if not path or not os.path.isfile(path):
+            return False
+        if isinstance(item, dict):
+            if os.path.getsize(path) != item.get('size'):
+                return False
+            if sha256_file(path) != item.get('sha256'):
+                return False
+    return True
+
+
+def _snapshot_outputs(paths):
+    out = []
+    for p in paths:
+        if os.path.isfile(p):
+            out.append({'path': p, 'size': os.path.getsize(p),
+                        'sha256': sha256_file(p)})
+    return out
+
+
+def _write_issues(path, rows):
+    """未产出清单：非 ok 全部列出（含 duplicate），按状态可筛。"""
+    import csv
+    bad = [r for r in rows if r['status'] != 'ok']
+    with open(path, 'w', encoding='utf-8-sig', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(['path', 'status', 'code', 'message', 'object_id'])
+        for r in bad:
+            w.writerow([r['path'], r['status'], r.get('code') or '',
+                        (r.get('message') or '').replace('\n', ' '),
+                        r.get('object_id') or ''])
+    return path
+
+
+def _write_report(path, ctx, rows, summary):
+    by = {k: [r for r in rows if r['status'] == k] for k in GROUP_ORDER}
+    lines = [u'# 批处理报告 · %s' % ctx['recipe'], '']
+    lines += [u'- 输出目录：`%s`' % ctx['out'],
+              u'- 配方签名：`%s`（同签名同输入必然逐值一致）' % ctx['sig'][:16],
+              u'- 并发：%d；断点续跑：%s' % (ctx['workers'],
+                                            u'开' if ctx['resume'] else u'关'),
+              u'- 用时：%.1f s' % summary['elapsed_s'],
+              u'- 输入文件数：%d（去重后 %d 份内容）'
+              % (summary['total'], summary['unique'])]
+    lines += ['', u'## 分组', '', u'| 分组 | 数量 | 含义 |', '| --- | --- | --- |']
+    for k in GROUP_ORDER:
+        lines.append(u'| %s | %d | %s |' % (k, len(by[k]), GROUP_LABEL[k]))
+    lines += ['', u'## 逐条', '',
+              u'| 文件 | 分组 | 保真度 | 说明 |', '| --- | --- | --- | --- |']
+    for r in rows:
+        note = r.get('message') or ''
+        if r['status'] == 'ok':
+            note = u'%d 个产物' % len(r.get('outputs') or [])
+        elif r['status'] == 'duplicate':
+            note = u'与 `%s` 同内容' % (r.get('dup_of') or '')
+        elif r['status'] == 'skipped':
+            note = u'产物已存在且未改动'
+        lines.append(u'| %s | %s | %s | %s |' % (
+            _md(os.path.basename(r['path'])), r['status'],
+            r.get('fidelity') or '-', _md(note)[:120]))
+    if by['failed'] or by['blocked']:
+        lines += ['', u'## 未产出清单（按原因）', '']
+        for k in ('failed', 'blocked', 'unsupported'):
+            for r in by[k]:
+                lines.append(u'- **%s** `%s` — %s%s' % (
+                    k, _md(os.path.basename(r['path'])), _md(r.get('message') or ''),
+                    (u'（%s）' % r['code']) if r.get('code') else ''))
+    lines += ['', u'## 口径说明', '',
+              u'- `unsupported` 与 `blocked` **不是运行故障**：前者缺解析器（可补模板后'
+              u'升级重解析），后者数据本身不支持该结论（能力被禁用或缺前置）。',
+              u'- `duplicate` 按内容哈希判定，与文件名无关。',
+              u'- 除当前目录外，输入文件未被修改。']
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines) + '\n')
+    return path
+
+
+def _md(text):
+    return str(text).replace('|', '\\|')
+
+
+def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
+              resume=True, measure=None):
+    """扫描 → 去重 → 断点续跑判定 → 并发处理 → 汇总落盘。"""
+    from .registry import Registry
+    registry = registry or Registry()
+    recipe = registry.recipe(recipe_name)          # 不存在则 KeyError，由调用方处理
+    os.makedirs(out, exist_ok=True)
+
+    t0 = time.time()
+    sig = recipe_signature(recipe, registry)
+    psig = registry.parser_signature()
+    state_path = os.path.join(out, STATE_NAME)
+    state = _load_state(state_path)
+
+    # 1) 展开输入并算内容哈希（此时还谈不上\"解析\"，只是认字节）
+    files = _ordered_files(paths)
+    entries, seen = [], {}
+    for path in files:
+        try:
+            sha = sha256_file(path)
+        except OSError as e:
+            entries.append({'path': path, 'status': 'failed', 'sha': None,
+                            'code': type(e).__name__, 'message': str(e)})
+            continue
+        if sha in seen:
+            entries.append({'path': path, 'status': 'duplicate', 'sha': sha,
+                            'dup_of': seen[sha],
+                            'message': u'与 %s 内容相同' % os.path.basename(seen[sha])})
+            continue
+        seen[sha] = path
+        entries.append({'path': path, 'status': 'pending', 'sha': sha})
+
+    # 2) 断点续跑：配方签名与解析指纹都没变时跳过
+    #    - ok：产物还在且未被改动
+    #    - unsupported：确实无解析器（补了模板 → psig 变 → 自动重试）
+    todo = []
+    for e in entries:
+        if e['status'] != 'pending':
+            continue
+        done = state.get(e['sha'])
+        reusable = (resume and done and done.get('sig') == sig
+                    and done.get('psig') == psig)
+        if reusable and done.get('status') == 'ok' and _outputs_intact(done.get('outputs')):
+            e.update(status='skipped', fidelity=done.get('fidelity'),
+                     outputs=[o['path'] if isinstance(o, dict) else o
+                              for o in done.get('outputs') or []],
+                     object_id=done.get('object_id'),
+                     recipe_identity=done.get('recipe_identity'))
+            continue
+        if reusable and done.get('status') == 'unsupported':
+            e.update(status='skipped', fidelity='F4',
+                     object_id=done.get('object_id'),
+                     message=done.get('message'))
+            continue
+        todo.append(e)
+
+    # 3) 处理：每个任务独立 Pipeline（ObjectStore 不共享），Registry 只读共享
+    render_lock = threading.Lock() if (plot and workers > 1) else None
+    lock = threading.Lock()
+
+    def work(entry):
+        pipeline = _new_pipeline(registry)
+        stem = unique_stem(entry['path'], entry['sha'], out)
+        res = process_one(entry['path'], recipe, registry, out, stem=stem,
+                          plot=plot, measure=measure, pipeline=pipeline,
+                          render_lock=render_lock)
+        entry.update(res)
+        entry['outputs'] = _snapshot_outputs(res.get('outputs') or [])
+        if entry['status'] in ('ok', 'unsupported'):
+            with lock:
+                state[entry['sha']] = {
+                    'path': entry['path'], 'sig': sig, 'psig': psig,
+                    'status': entry['status'],
+                    'fidelity': entry.get('fidelity'),
+                    'object_id': entry.get('object_id'),
+                    'message': entry.get('message'),
+                    'recipe_identity': entry.get('recipe_identity'),
+                    'outputs': entry['outputs'],
+                }
+                _atomic_write_json(state_path, {'schema': SCHEMA, 'sig': sig,
+                                                'psig': psig, 'items': state})
+        return entry
+
+    if workers <= 1:
+        for e in todo:
+            work(e)
+            print(u'[%s] %s' % (e['status'], os.path.basename(e['path'])))
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(work, e): e for e in todo}
+            for fut in concurrent.futures.as_completed(futures):
+                e = futures[fut]
+                try:
+                    fut.result()
+                except Exception as exc:            # noqa: BLE001
+                    e.update(status='failed', code=type(exc).__name__,
+                             message=str(exc))
+                print(u'[%s] %s' % (e['status'], os.path.basename(e['path'])))
+
+    # 4) 汇总（按输入顺序，不按完成顺序——报告要可复现）
+    rows = [{'path': e['path'], 'status': e['status'], 'code': e.get('code'),
+             'message': e.get('message'), 'fidelity': e.get('fidelity'),
+             'outputs': e.get('outputs') or [], 'object_id': e.get('object_id'),
+             'dup_of': e.get('dup_of'),
+             'recipe_identity': e.get('recipe_identity')} for e in entries]
+    summary = {'total': len(rows), 'unique': len(seen),
+               'recipe': recipe.name, 'sig': sig,
+               'workers': workers, 'elapsed_s': round(time.time() - t0, 2)}
+    for k in GROUP_ORDER:
+        summary[k] = sum(1 for r in rows if r['status'] == k)
+    ctx = {'recipe': recipe.name, 'out': os.path.abspath(out),
+           'sig': sig, 'workers': workers, 'resume': resume}
+
+    files = {'state': state_path,
+             'result': os.path.join(out, RESULT_NAME),
+             'report': os.path.join(out, REPORT_NAME),
+             'issues': os.path.join(out, ISSUES_NAME)}
+    _atomic_write_json(files['result'],
+                       {'schema': SCHEMA, 'summary': summary, 'rows': [
+                           {k: (v if k != 'outputs' else
+                                [os.path.basename(o['path'] if isinstance(o, dict) else o)
+                                 for o in v])
+                            for k, v in r.items()} for r in rows]})
+    _write_report(files['report'], ctx, rows, summary)
+    _write_issues(files['issues'], rows)
+    return {'summary': summary, 'files': files, 'rows': rows}
+
+
+def _ordered_files(paths):
+    """稳定顺序：路径排序。并发下报告与状态文件因此可复现。"""
+    out = []
+    for p in paths:
+        if os.path.isdir(p):
+            for base, dirs, names in os.walk(p):
+                dirs[:] = sorted(d for d in dirs
+                                 if d not in {'__pycache__', '.git'} and not d.startswith('.'))
+                for n in sorted(names):
+                    out.append(os.path.join(base, n))
+        elif os.path.isfile(p):
+            out.append(p)
+    return out
+
+
+def _new_pipeline(registry):
+    from .pipeline import Pipeline
+    return Pipeline(registry=registry)

@@ -10,19 +10,32 @@ import sys
 _PLATFORM = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PLATFORM not in sys.path:
     sys.path.insert(0, _PLATFORM)
-from spectra_core.table_parts import parse_delimited          # noqa: E402
+from spectra_core.table_parts import (looks_numeric_table, parse_delimited,   # noqa: E402
+                                      parse_generic)
+
+
+def _is_fallback(template):
+    return bool((template.get('detect') or {}).get('numeric_fallback'))
 
 
 def detect(ctx, templates):
     cols = set(ctx['columns'])
-    if not cols:
-        return []
-    joined = '\n'.join(ctx['lines'])
     out = []
     for t in templates:
         d = t.get('detect', {})
         if d.get('magic'):
             continue                     # 带魔数的格式由专属适配器负责
+        if _is_fallback(t):
+            # 通用兜底：不认列名，只认\"这是不是一张纯数值表\"。置信度压到最低，
+            # 任何声明了列名的模板都会优先于它。
+            ok, n_fields, _delim = looks_numeric_table(ctx['lines'], ctx['prefix'])
+            if ok:
+                out.append({'template': t,
+                            'confidence': 20,
+                            'evidence': 'numeric table (%d cols)' % n_fields})
+            continue
+        if not cols:
+            continue
         if d.get('comment_prefix') and d['comment_prefix'] != ctx['prefix']:
             continue
         req = d.get('header_contains', [])
@@ -37,6 +50,8 @@ def detect(ctx, templates):
 
 
 def parse(ctx, chosen):
+    if _is_fallback(chosen['template']):
+        return parse_generic(ctx, chosen['template'])
     return parse_delimited(ctx, chosen['template'])
 
 

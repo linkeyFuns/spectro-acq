@@ -84,5 +84,16 @@
   "capabilities": ["bin_axis"],
   "semantic_tags": ["raw_bins"],
   "fidelity_base": "F2"
+ },
+ {
+  "name": "generic_numeric",
+  "version": "1",
+  "priority": 10,
+  "detect": {"numeric_fallback": true},
+  "columns": {},
+  "capabilities": [],
+  "semantic_tags": ["generic_table"],
+  "guessed": true,
+  "fidelity_base": "F2"
  }
 ]

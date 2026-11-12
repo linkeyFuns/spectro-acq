@@ -16,7 +16,8 @@
    "step_calibration",
    "timescan",
    "bin_counts",
-   "native_spectrum"
+   "native_spectrum",
+   "generic_numeric"
   ],
   "probes": [
    "labx_probe",

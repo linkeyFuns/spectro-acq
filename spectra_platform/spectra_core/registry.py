@@ -233,6 +233,24 @@ class Registry:
         raise KeyError(u'没有配方 %s（现有：%s）'
                        % (name, ', '.join(r.name for r in self.recipes) or u'无'))
 
+    def parser_signature(self):
+        """解析侧指纹 = 探测器 / 解析器 / 模板 / 规则 的 id+version。
+
+        用途：批处理判断\"解析能力有没有变\"。补一个模板或升级一个解析器之后，
+        之前 `unsupported` 的文件应当自动重试，而不必让人手动 `--no-resume`；
+        反过来，什么都没变时不该白白重算一遍。
+        """
+        import hashlib
+        payload = {
+            'probes': [[p.get('id'), p.get('version')] for p in self.probes],
+            'parsers': [[p.get('id'), p.get('version')] for p in self.parsers],
+            'templates': [[t.get('name'), t.get('version')]
+                          for t in self.templates],
+            'rules': [[r.get('id'), r.get('version')] for r in self.rules],
+        }
+        blob = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(blob.encode('utf-8')).hexdigest()
+
     def summary(self):
         return {
             'templates': [t['name'] for t in self.templates],

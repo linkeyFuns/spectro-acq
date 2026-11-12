@@ -1,6 +1,6 @@
 {
  "drill": "S4 rollback",
- "when": "2026-11-12 22:53:41",
+ "when": "2026-11-12 23:08:34",
  "input": "新旧Al靶光谱对比1_原始备份_20261112.xlsx",
  "recipe": "standard_single",
  "levels": [
