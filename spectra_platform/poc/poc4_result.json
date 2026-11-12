@@ -1,0 +1,157 @@
+{
+ "status": "ok",
+ "poc": "PoC-4 新增格式零改核心 + F4→F0 升级",
+ "core_fingerprint_before": {
+  "__init__.py": "89f9684eb147d2bdbc80c0c506f79774b611dc1d7eae7f0df0677b3be2288bfd",
+  "cli.py": "8ddde8da3a367b582a0a4b419474f848114270343d7b21369e656d88bfc74928",
+  "model.py": "5a6261758be91a6a9145f269cf9af868c40dc98521fecbb03cdef23b19e1339a",
+  "pipeline.py": "89fe4c5b29faaf4e1c2fbffef1d75fe138c8c71f9b73ce4e66454f6906a779d4",
+  "plotting.py": "bd224b4197f6f253844ef3875edd22d6c676f8ed3f7a70b7f1dcc953ac3f0c84",
+  "registry.py": "94f3e648b0fc634be6209c729b6ea0ee762bc0b5b9f25a329c3f7fa123f7b9ff",
+  "report.py": "6b61439138e99861c73e4a1d6c26ab934107083d44a44fba8cd825c92efb4f16",
+  "store.py": "bc83233ff83814fe06b41780f6c4563fdec2dd330d237d536572d9044213f148",
+  "table_parts.py": "e62832a7835f9ea42dd73bd63ad02216abcb225bee032ba997ac6a5b4a6774a8"
+ },
+ "core_fingerprint_after": {
+  "__init__.py": "89f9684eb147d2bdbc80c0c506f79774b611dc1d7eae7f0df0677b3be2288bfd",
+  "cli.py": "8ddde8da3a367b582a0a4b419474f848114270343d7b21369e656d88bfc74928",
+  "model.py": "5a6261758be91a6a9145f269cf9af868c40dc98521fecbb03cdef23b19e1339a",
+  "pipeline.py": "89fe4c5b29faaf4e1c2fbffef1d75fe138c8c71f9b73ce4e66454f6906a779d4",
+  "plotting.py": "bd224b4197f6f253844ef3875edd22d6c676f8ed3f7a70b7f1dcc953ac3f0c84",
+  "registry.py": "94f3e648b0fc634be6209c729b6ea0ee762bc0b5b9f25a329c3f7fa123f7b9ff",
+  "report.py": "6b61439138e99861c73e4a1d6c26ab934107083d44a44fba8cd825c92efb4f16",
+  "store.py": "bc83233ff83814fe06b41780f6c4563fdec2dd330d237d536572d9044213f148",
+  "table_parts.py": "e62832a7835f9ea42dd73bd63ad02216abcb225bee032ba997ac6a5b4a6774a8"
+ },
+ "registry_before": {
+  "probes": [
+   "meta_json",
+   "xlsx_table",
+   "native_table"
+  ],
+  "templates": [
+   "xlsx_multi_target",
+   "external_table",
+   "discscan",
+   "step_calibration",
+   "timescan",
+   "bin_counts",
+   "native_spectrum"
+  ]
+ },
+ "registry_after": {
+  "probes": [
+   "labx_probe",
+   "meta_json",
+   "xlsx_table",
+   "native_table"
+  ],
+  "templates": [
+   "labx_v1",
+   "xlsx_multi_target",
+   "external_table",
+   "discscan",
+   "step_calibration",
+   "timescan",
+   "bin_counts",
+   "native_spectrum"
+  ]
+ },
+ "stage1": {
+  "fidelity": "F4",
+  "state": "archived_only",
+  "diagnostics": [
+   "NO_PROBE_MATCH",
+   "ARCHIVED_ONLY"
+  ],
+  "id": "obj-f1f4b5630fc6d386",
+  "version": 1
+ },
+ "stage2": {
+  "fidelity": "F0",
+  "version": 2,
+  "id": "obj-f1f4b5630fc6d386-v2",
+  "sigma_origin": "rebuilt",
+  "axis_unit": "nm",
+  "axis_first": 400.0,
+  "relations": [
+   {
+    "type": "upgraded_from",
+    "target": "obj-f1f4b5630fc6d386"
+   }
+  ],
+  "old_state": "archived_only",
+  "old_relations": [
+   {
+    "type": "superseded_by",
+    "target": "obj-f1f4b5630fc6d386-v2"
+   }
+  ],
+  "diagnostics": [
+   "SIGMA_REBUILT"
+  ]
+ },
+ "stage3": {
+  "fidelity": "F0",
+  "sigma_origin": "rebuilt",
+  "axis_unit": "nm",
+  "axis_first": 400.0,
+  "axis_values": [
+   400.0,
+   400.1,
+   400.20000000000005,
+   400.3
+  ],
+  "measure_values": [
+   120.0,
+   150.0,
+   90.0,
+   200.0
+  ],
+  "sigma_values": [
+   18.973665961010276,
+   21.213203435596427,
+   16.431676725154983,
+   22.360679774997894
+  ],
+  "capabilities": [
+   "wavelength_axis",
+   "quantitative_intensity"
+  ]
+ },
+ "checks": {
+  "stage1_f4": true,
+  "stage1_archived": true,
+  "stage1_no_probe_diag": true,
+  "core_unchanged": true,
+  "probe_registered": true,
+  "probe_absent_before": true,
+  "template_registered": true,
+  "stage2_f0": true,
+  "stage2_version_2": true,
+  "stage2_old_retained": true,
+  "stage2_relations": true,
+  "unit_conversion": true,
+  "sigma_rebuilt": true,
+  "sigma_value_ok": true,
+  "direct_f0": true,
+  "hash_identical": true
+ },
+ "all_passed": true,
+ "failed_checks": [],
+ "sample_file": "poc4_labx_sample.dat",
+ "installed_files": [
+  "adapters/labx.py",
+  "templates/labx.json"
+ ],
+ "snapshot": {
+  "digest_before": "6d8c8da8b00ab16ff3702958e28953f1e4726c82393b7926a24208c6b694a7f5",
+  "digest_after": "6d8c8da8b00ab16ff3702958e28953f1e4726c82393b7926a24208c6b694a7f5",
+  "changed_files": []
+ },
+ "limitations": [
+  "虚构格式数据为合成，不触碰任何真实实验文件",
+  "插件安装只写平台目录；核心零改动由 .py 指纹比对证明",
+  "升级演示在内存仓库中完成，未持久化到外部存储"
+ ]
+}

@@ -1,0 +1,38 @@
+{
+ "status": "ok",
+ "poc": "PoC-6 与采集端共存 / 零运行时耦合（只读验证）",
+ "scope_note": "未启动采集端 GUI/daemon、未连仪器、未监听端口、未发采集命令",
+ "platform_sources_scanned": [
+  "poc1_plot.py",
+  "poc2_import_probe.py",
+  "poc3_index_probe.py",
+  "requirements.lock.txt"
+ ],
+ "coupling_hits": [],
+ "zero_runtime_coupling": true,
+ "acq_references_platform": [],
+ "port_47653_47699_listening_before": [],
+ "port_47653_47699_listening_after": [],
+ "port_state_unchanged": true,
+ "representative_task": {
+  "script": "poc1_plot.py",
+  "returncode": 0,
+  "ok": true
+ },
+ "acq_files_checked": 9,
+ "acq_files_changed": [],
+ "acq_files_unchanged": true,
+ "physical_separation_note": "数据处理在现代电脑、采集端在工控机（可物理分离）：47653 是 127.0.0.1 本机回环端口，跨机不可见；端口冲突在架构上不可能，同机共存只是更强的额外保证",
+ "conclusions": [
+  "平台自有代码零网络调用、零采集端 import、零端口硬编码",
+  "采集端代码零引用平台目录（双向无耦合）",
+  "平台任务运行期间采集端关键文件哈希未变",
+  "平台不监听端口，同机共存无端口竞争"
+ ],
+ "limitations": [
+  "未做\"采集端 daemon 与平台同时真跑\"的实测：那需要启动仪器侧进程，超出只读边界",
+  "当前 47653 是否有监听取决于 daemon 是否在跑；本次只记录只读观测值",
+  "未验证采集端 SELFTEST 全绿（需运行采集端自测脚本，属仪器侧动作，未执行）",
+  "静态扫描只覆盖平台自有 .py/.txt，不覆盖 env/ 下第三方库代码"
+ ]
+}

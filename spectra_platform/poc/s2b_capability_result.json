@@ -1,0 +1,205 @@
+{
+ "checks": {
+  "G01_forbids_continuum": true,
+  "G03_forbids_lifetime": true,
+  "G04_forbids_lifetime_by_header": true,
+  "G07_no_false_positive": true,
+  "capability_forbidden_diag": true,
+  "lifetime_gate_blocks": true,
+  "lifetime_gate_names_reason": true,
+  "continuous_gate_blocks": true,
+  "continuous_gate_evidence": true,
+  "missing_capability_blocks": true,
+  "missing_capability_names_field": true,
+  "control_spectrum_allowed": true,
+  "derived_keeps_forbidden": true,
+  "derived_keeps_capabilities": true,
+  "preflight_stops_at_step": true,
+  "preflight_reaches_forbidden_step": true,
+  "recipe_run_fails_before_execute": true,
+  "batch_marks_blocked": true,
+  "batch_records_step_and_code": true,
+  "batch_idempotent_reuse": true,
+  "raw_unchanged": true
+ },
+ "all_passed": true,
+ "annotation": {
+  "G01": {
+   "fidelity": "F0",
+   "capabilities": [
+    "wavelength_axis",
+    "quantitative_intensity",
+    "peak_detection"
+   ],
+   "forbidden": [
+    {
+     "capability": "lifetime_conclusion",
+     "evidence": "不可用于时间分辨",
+     "source": "rule:mode_b_no_time_zero@1"
+    },
+    {
+     "capability": "continuous_spectrum",
+     "evidence": "segment_count=2",
+     "source": "rule:cross_grating_no_continuum@1"
+    },
+    {
+     "capability": "hv_measured_value",
+     "evidence": "Local手动增压",
+     "source": "rule:hv_source_manual@1"
+    }
+   ],
+   "segments": 2,
+   "codes": [
+    "CAPABILITY_FORBIDDEN",
+    "SIGMA_NATIVE"
+   ]
+  },
+  "G03": {
+   "fidelity": "F0",
+   "capabilities": [
+    "time_axis",
+    "drift_analysis"
+   ],
+   "forbidden": [
+    {
+     "capability": "lifetime_conclusion",
+     "evidence": "不可用于寿命或时间分辨",
+     "source": "rule:mode_b_no_time_zero@1"
+    }
+   ],
+   "segments": null,
+   "codes": [
+    "CAPABILITY_FORBIDDEN",
+    "SIGMA_REBUILT"
+   ]
+  },
+  "G04": {
+   "fidelity": "F1",
+   "capabilities": [
+    "threshold_axis"
+   ],
+   "forbidden": [
+    {
+     "capability": "lifetime_conclusion",
+     "evidence": "不可作寿命结论",
+     "source": "rule:mode_b_no_time_zero@1"
+    },
+    {
+     "capability": "hv_measured_value",
+     "evidence": "高压来源=人工登记",
+     "source": "rule:hv_source_manual@1"
+    }
+   ],
+   "segments": null,
+   "codes": [
+    "CAPABILITY_FORBIDDEN",
+    "SIGMA_REBUILT",
+    "STATUS_SEGMENT"
+   ]
+  },
+  "G07": {
+   "fidelity": "F1",
+   "capabilities": [
+    "wavelength_axis"
+   ],
+   "forbidden": [],
+   "segments": null,
+   "codes": [
+    "SIGMA_UNAVAILABLE"
+   ]
+  }
+ },
+ "gates": {
+  "lifetime": {
+   "blocked": true,
+   "code": "FORBIDDEN_BY_LIMITATION",
+   "message": "算子 ref.lifetime_fit 需要能力 lifetime_conclusion，但该对象已禁用：模式 B 内部触发：相邻采样点之间没有物理时间零点，时间轴只能比较相对先后",
+   "detail": {
+    "object": "obj-783de80681bd1f36",
+    "capability": "lifetime_conclusion",
+    "reason": "模式 B 内部触发：相邻采样点之间没有物理时间零点，时间轴只能比较相对先后",
+    "evidence": "不可用于寿命或时间分辨",
+    "source": "rule:mode_b_no_time_zero@1",
+    "suggestion": "只可做秒级以上的漂移/稳定性分析；要寿命或时间分辨结论须改用外部 TTL 触发（模式 A）并记录同步信号"
+   },
+   "code_ok": true
+  },
+  "continuous": {
+   "blocked": true,
+   "code": "FORBIDDEN_BY_LIMITATION",
+   "message": "算子 ref.stitch_integral 需要能力 continuous_spectrum，但该对象已禁用：文件由两种光栅的分段数据组成，分界处存在效率台阶，不是一条连续谱",
+   "detail": {
+    "object": "obj-4b66ef684acf0bf3",
+    "capability": "continuous_spectrum",
+    "reason": "文件由两种光栅的分段数据组成，分界处存在效率台阶，不是一条连续谱",
+    "evidence": "segment_count=2",
+    "source": "rule:cross_grating_no_continuum@1",
+    "suggestion": "按 # [光栅 N] 分段处理，用分界重叠点做段间归一化后再合并；不可跨分界直接积分或比较强度"
+   },
+   "code_ok": true
+  },
+  "missing": {
+   "blocked": true,
+   "code": "MISSING_CAPABILITY",
+   "message": "算子 peaks.identify 需要能力 wavelength_axis，该对象不具备",
+   "detail": {
+    "object": "obj-28f36060b000c836",
+    "missing": [
+     "wavelength_axis"
+    ],
+    "available": [
+     "threshold_axis"
+    ]
+   },
+   "code_ok": true
+  }
+ },
+ "preflight_g01": [
+  {
+   "index": 0,
+   "op": "clean.baseline_median",
+   "version": "1",
+   "ok": true,
+   "code": null,
+   "message": ""
+  },
+  {
+   "index": 1,
+   "op": "peaks.identify",
+   "version": "1",
+   "ok": true,
+   "code": null,
+   "message": ""
+  },
+  {
+   "index": 2,
+   "op": "ref.lifetime_fit",
+   "version": "1",
+   "ok": false,
+   "code": "FORBIDDEN_BY_LIMITATION",
+   "message": "已禁用能力 lifetime_conclusion：模式 B 内部触发：相邻采样点之间没有物理时间零点，时间轴只能比较相对先后",
+   "capability": "lifetime_conclusion",
+   "evidence": "不可用于时间分辨",
+   "suggestion": "只可做秒级以上的漂移/稳定性分析；要寿命或时间分辨结论须改用外部 TTL 触发（模式 A）并记录同步信号"
+  }
+ ],
+ "batch_status": [
+  "ok",
+  "blocked",
+  "blocked"
+ ],
+ "hashes": {
+  "before": {
+   "G01": "fe1ad5f96dfa82a8db692dc246043dd0a55eeb3f881e52374c46f5b441372365",
+   "G03": "0e5b0df1620e6c7fa436e111db1b7823865e1d7cbdb29f4eec2101a1a9d295e6",
+   "G04": "88e21cabf91ea304fad94e8ba54bc18c24ee4d5c65a3f6afb3c786008c358594",
+   "G07": "248d023a679f1088e02c303fed152a85b363d74c962a6230fdead6e329eb4c0e"
+  },
+  "after": {
+   "G01": "fe1ad5f96dfa82a8db692dc246043dd0a55eeb3f881e52374c46f5b441372365",
+   "G03": "0e5b0df1620e6c7fa436e111db1b7823865e1d7cbdb29f4eec2101a1a9d295e6",
+   "G04": "88e21cabf91ea304fad94e8ba54bc18c24ee4d5c65a3f6afb3c786008c358594",
+   "G07": "248d023a679f1088e02c303fed152a85b363d74c962a6230fdead6e329eb4c0e"
+  }
+ }
+}

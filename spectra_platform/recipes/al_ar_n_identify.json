@@ -1,0 +1,15 @@
+{
+ "name": "al_ar_n_identify",
+ "version": "1",
+ "description": "Al/Ar/N2 体系：标准单谱 + 按参考谱线指认（含混叠组重定中心）+ 分子带表头。参考表按 reference_file 解析，不在此处复制数值。",
+ "steps": [
+  {"op": "clean.sigma_from_counts", "params": {}},
+  {"op": "clean.baseline_median", "params": {"half_width_nm": 1.5}},
+  {"op": "peaks.find", "params": {"k_sigma": 3.0, "min_separation_nm": 0.15}},
+  {"op": "peaks.identify", "params": {"reference_file": "reference/lines_ar_al_n_20261112.json",
+                                      "window_nm": 0.20, "group_window_nm": 0.25,
+                                      "k_sigma": 3.0}},
+  {"op": "peaks.band_heads", "params": {"bands_file": "reference/lines_ar_al_n_20261112.json",
+                                        "band_width_nm": 1.2}}
+ ]
+}

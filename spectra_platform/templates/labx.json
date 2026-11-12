@@ -1,0 +1,31 @@
+{
+ "name": "labx_v1",
+ "version": "1",
+ "priority": 200,
+ "detect": {
+  "magic": "LABX-SPEC/1",
+  "comment_prefix": "!",
+  "header_contains": ["lambda_A", "intensity", "counts"]
+ },
+ "columns": {
+  "lambda_A": {
+   "role": "axis",
+   "quantity": "wavelength",
+   "unit": "A",
+   "convert_to": "nm",
+   "factor": 0.1
+  },
+  "intensity": {
+   "role": "measure",
+   "quantity": "count_rate",
+   "unit": "cps"
+  },
+  "counts": {
+   "role": "counts",
+   "of": "intensity"
+  }
+ },
+ "capabilities": ["wavelength_axis", "quantitative_intensity"],
+ "semantic_tags": ["labx_external"],
+ "fidelity_base": "F0"
+}

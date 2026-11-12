@@ -1,0 +1,231 @@
+{
+ "status": "ok",
+ "poc": "S1 acceptance (G01-G09)",
+ "hash": {
+  "digest_before": "6d8c8da8b00ab16ff3702958e28953f1e4726c82393b7926a24208c6b694a7f5",
+  "digest_after": "6d8c8da8b00ab16ff3702958e28953f1e4726c82393b7926a24208c6b694a7f5",
+  "identical": true,
+  "changed_files": []
+ },
+ "registry": {
+  "templates": [
+   "labx_v1",
+   "xlsx_multi_target",
+   "external_table",
+   "discscan",
+   "step_calibration",
+   "timescan",
+   "bin_counts",
+   "native_spectrum"
+  ],
+  "probes": [
+   "labx_probe",
+   "meta_json",
+   "xlsx_table",
+   "native_table"
+  ],
+  "parsers": [
+   "labx_parse",
+   "meta_json_parse",
+   "native_table_parse",
+   "xlsx_table_parse"
+  ],
+  "rules": [
+   "mode_b_no_time_zero",
+   "cross_grating_no_continuum",
+   "hv_source_manual"
+  ],
+  "recipes": [
+   "al_ar_n_identify",
+   "standard_single"
+  ],
+  "adapters": [
+   "labx.py",
+   "meta_json.py",
+   "native_table.py",
+   "xlsx_table.py"
+  ],
+  "errors": []
+ },
+ "store": {
+  "objects": 9,
+  "fidelity": {
+   "F0": 4,
+   "F1": 3,
+   "F2": 2
+  },
+  "audit_events": 9
+ },
+ "samples": [
+  {
+   "id": "G01",
+   "expect_fidelity": "F0",
+   "observed_fidelity": "F0",
+   "match": true,
+   "expect_sigma": "native",
+   "observed_sigma": "native",
+   "sigma_match": true,
+   "axes": [
+    "wavelength_nm"
+   ],
+   "measures": [
+    "cps"
+   ],
+   "diagnostics": [
+    "CAPABILITY_FORBIDDEN",
+    "CAPABILITY_FORBIDDEN",
+    "CAPABILITY_FORBIDDEN",
+    "SIGMA_NATIVE"
+   ]
+  },
+  {
+   "id": "G02",
+   "expect_fidelity": "F0",
+   "observed_fidelity": "F0",
+   "match": true,
+   "expect_sigma": "rebuilt",
+   "observed_sigma": "rebuilt",
+   "sigma_match": true,
+   "axes": [
+    "wavelength_nm"
+   ],
+   "measures": [
+    "cps"
+   ],
+   "diagnostics": [
+    "CAPABILITY_FORBIDDEN",
+    "SIGMA_REBUILT"
+   ]
+  },
+  {
+   "id": "G03",
+   "expect_fidelity": "F0",
+   "observed_fidelity": "F0",
+   "match": true,
+   "expect_sigma": "rebuilt",
+   "observed_sigma": "rebuilt",
+   "sigma_match": true,
+   "axes": [
+    "time_iso"
+   ],
+   "measures": [
+    "cps"
+   ],
+   "diagnostics": [
+    "CAPABILITY_FORBIDDEN",
+    "SIGMA_REBUILT"
+   ]
+  },
+  {
+   "id": "G04",
+   "expect_fidelity": "F1",
+   "observed_fidelity": "F1",
+   "match": true,
+   "expect_sigma": "rebuilt",
+   "observed_sigma": "rebuilt",
+   "sigma_match": true,
+   "axes": [
+    "dclv_v"
+   ],
+   "measures": [
+    "cps"
+   ],
+   "diagnostics": [
+    "CAPABILITY_FORBIDDEN",
+    "CAPABILITY_FORBIDDEN",
+    "STATUS_SEGMENT",
+    "SIGMA_REBUILT"
+   ]
+  },
+  {
+   "id": "G05",
+   "expect_fidelity": "F1",
+   "observed_fidelity": "F1",
+   "match": true,
+   "expect_sigma": "rebuilt",
+   "observed_sigma": "rebuilt",
+   "sigma_match": true,
+   "axes": [
+    "dclv_v"
+   ],
+   "measures": [
+    "cps"
+   ],
+   "diagnostics": [
+    "CAPABILITY_FORBIDDEN",
+    "CAPABILITY_FORBIDDEN",
+    "STATUS_SEGMENT",
+    "SIGMA_REBUILT"
+   ]
+  },
+  {
+   "id": "G06",
+   "expect_fidelity": "F2",
+   "observed_fidelity": "F2",
+   "match": true,
+   "expect_sigma": "none",
+   "observed_sigma": "none",
+   "sigma_match": true,
+   "axes": [
+    "abs_time"
+   ],
+   "measures": [
+    "cps"
+   ],
+   "diagnostics": [
+    "SIGMA_UNAVAILABLE"
+   ]
+  },
+  {
+   "id": "G07",
+   "expect_fidelity": "F1",
+   "observed_fidelity": "F1",
+   "match": true,
+   "expect_sigma": "none",
+   "observed_sigma": "none",
+   "sigma_match": true,
+   "axes": [
+    "wavelength_nm"
+   ],
+   "measures": [
+    "cps"
+   ],
+   "diagnostics": [
+    "SIGMA_UNAVAILABLE"
+   ]
+  },
+  {
+   "id": "G08",
+   "expect_fidelity": "F2",
+   "observed_fidelity": "F2",
+   "match": true,
+   "expect_sigma": "none",
+   "observed_sigma": "none",
+   "sigma_match": true,
+   "axes": [
+    "bin"
+   ],
+   "measures": [
+    "count"
+   ],
+   "diagnostics": [
+    "SIGMA_UNAVAILABLE"
+   ]
+  },
+  {
+   "id": "G09",
+   "expect_fidelity": "F0",
+   "observed_fidelity": "F0",
+   "match": true,
+   "expect_sigma": "none",
+   "observed_sigma": "none",
+   "sigma_match": true,
+   "axes": [],
+   "measures": [],
+   "diagnostics": []
+  }
+ ],
+ "matched": 9,
+ "sigma_matched": 9,
+ "total": 9
+}

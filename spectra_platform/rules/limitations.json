@@ -1,0 +1,49 @@
+[
+ {
+  "id": "mode_b_no_time_zero",
+  "version": "1",
+  "capability": "lifetime_conclusion",
+  "severity": "blocking",
+  "match": {
+   "comment_contains_any": [
+    "不可用于寿命或时间分辨",
+    "不可用于时间分辨",
+    "不可作寿命结论",
+    "无物理时间零点",
+    "点与点之间没有物理时间零点",
+    "时间轴无意义"
+   ]
+  },
+  "reason": "模式 B 内部触发：相邻采样点之间没有物理时间零点，时间轴只能比较相对先后",
+  "suggestion": "只可做秒级以上的漂移/稳定性分析；要寿命或时间分辨结论须改用外部 TTL 触发（模式 A）并记录同步信号"
+ },
+ {
+  "id": "cross_grating_no_continuum",
+  "version": "1",
+  "capability": "continuous_spectrum",
+  "severity": "blocking",
+  "match": {
+   "any_of": [
+    {"segment_count_gte": 2},
+    {"comment_contains_any": ["两种光栅", "跨分界", "不可直接当一条连续谱"]}
+   ]
+  },
+  "reason": "文件由两种光栅的分段数据组成，分界处存在效率台阶，不是一条连续谱",
+  "suggestion": "按 # [光栅 N] 分段处理，用分界重叠点做段间归一化后再合并；不可跨分界直接积分或比较强度"
+ },
+ {
+  "id": "hv_source_manual",
+  "version": "1",
+  "capability": "hv_measured_value",
+  "severity": "maintenance",
+  "match": {
+   "comment_contains_any": [
+    "高压来源=人工登记",
+    "HV=-0V(人工登记",
+    "Local手动增压"
+   ]
+  },
+  "reason": "高压为操作者在 Local 面板手动增压后登记的值，不是程序读回值",
+  "suggestion": "可与同登记方式的数据比较；不得当作程序控压的实测读数，也不得与 Remote 档混算"
+ }
+]

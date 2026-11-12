@@ -1,0 +1,8 @@
+!LABX-SPEC/1
+! synthetic instrument XY-1; wavelength column in Angstrom
+! operator=poc4  mode=remote
+lambda_A,intensity,counts
+4000.0,120.0,40
+4001.0,150.0,50
+4002.0,90.0,30
+4003.0,200.0,80

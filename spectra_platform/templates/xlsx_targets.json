@@ -1,0 +1,21 @@
+{
+ "name": "xlsx_multi_target",
+ "version": "1",
+ "priority": 130,
+ "detect": {
+  "format": "xlsx",
+  "sheet": "Sheet1",
+  "header_row": 0,
+  "header_contains": ["波长"]
+ },
+ "columns": {
+  "波长": {"role": "axis", "quantity": "wavelength", "unit": "nm", "label": "wavelength_nm"},
+  "1": {"role": "measure", "quantity": "counts_raw", "unit": "counts", "label": "target_1"},
+  "2": {"role": "measure", "quantity": "counts_raw", "unit": "counts", "label": "target_2"},
+  "3": {"role": "measure", "quantity": "counts_raw", "unit": "counts", "label": "target_3"}
+ },
+ "capabilities": ["wavelength_axis", "quantitative_intensity", "peak_detection", "multi_target"],
+ "semantic_tags": ["spectrum", "external_table"],
+ "no_context_required": true,
+ "fidelity_base": "F1"
+}

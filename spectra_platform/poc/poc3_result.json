@@ -1,0 +1,105 @@
+{
+ "status": "ok",
+ "poc": "PoC-3 嵌入式索引规模 + 组合检索",
+ "baseline": {
+  "files": 2721,
+  "total_bytes": 97901366,
+  "digest_before": "6d8c8da8b00ab16ff3702958e28953f1e4726c82393b7926a24208c6b694a7f5",
+  "digest_after": "6d8c8da8b00ab16ff3702958e28953f1e4726c82393b7926a24208c6b694a7f5",
+  "identical": true,
+  "changed_files": []
+ },
+ "index": {
+  "db_file": "poc3_index.db",
+  "db_bytes": 1179648,
+  "build_ms": 930.8,
+  "registered_files": 2222,
+  "logical_objects": 2222,
+  "physical_sources": 2721,
+  "duplicate_sources_merged": 499,
+  "derived_files": 1765,
+  "fidelity_distribution": {
+   "F4": 39,
+   "F2": 219,
+   "F1": 220,
+   "F0": 471
+  },
+  "fidelity_distribution_scope": "非派生逻辑对象（排除 is_derived=1 与重复物理文件）",
+  "zero_rejection": true
+ },
+ "rules": [
+  "R1 任何文件都登记；无法解析内容 → F4 仅存档（先存后解、可挂解析器升级），不设\"拒绝\"终点",
+  "R2 派生件规则存于数据库 derived_rules 表，运行时加载正则匹配；命中者 is_derived=1，排除出主数据集合但不删除",
+  "R3 按 sha256 去重：内容相同 → 同一逻辑对象，物理位置写入 sources 表（一个逻辑对象可有多个物理表示）",
+  "R4 保真度（PoC 简化）：规范命名 CSV 且有 cps_sigma → F0；规范命名 CSV 无 σ → F1；其余 CSV/JSON → F2；图/报告/其他 → F4",
+  "R5 kind_label 是开放语义标签，不在 8 类 KINDS 内写 unregistered，不因此降级或拒绝",
+  "R6 状态段（aborted/terminated/incomplete/fail）记入 status 字段，只影响 Quality",
+  "R7 索引/审计/扩展域分表，体现\"逻辑对象与物理表示分离\"与\"扩展命名空间\""
+ ],
+ "derived_rule_count": 3,
+ "queries": [
+  {
+   "label": "Q1 组合条件：主数据谱 CSV + 保真度 + 大小区间 + 排序",
+   "rows": 10,
+   "ms": 1.184,
+   "sample": [
+    "('spectrum_20261021_230802_gui230750.csv', 393685, 'F0', 'spectrum')",
+    "('spectrum_200-1000nm_step0.1nm_grAuto_bwth14_20261022231716_无光纤汞灯.csv', 354779, 'F0', 'spectrum')",
+    "('spectrum_200-1000nm_step0.1nm_grAuto_bwth14_20261022112443.csv', 344870, 'F0', 'spectrum')"
+   ]
+  },
+  {
+   "label": "Q2 重复最多的逻辑对象（按物理表示数）",
+   "rows": 5,
+   "ms": 1.618,
+   "sample": [
+    "('442b6c2c511301059304d117064f178832fd32ee745434782966d7e987127fc7', 174)",
+    "('4293abd159f25cc4ef84851cda179bb1b456de8a738dae0981c8c2aacb102f98', 173)",
+    "('a4a65056f685a3a8ac8b310cdcee35b269e3fb15b7dc626d15042fcdca6b1be4', 40)"
+   ]
+  },
+  {
+   "label": "Q3 保真度分布",
+   "rows": 4,
+   "ms": 0.838,
+   "sample": [
+    "('F0', 471)",
+    "('F1', 457)",
+    "('F2', 720)"
+   ]
+  },
+  {
+   "label": "Q4 派生件 / 主数据 / 状态段计数",
+   "rows": 1,
+   "ms": 0.793,
+   "sample": [
+    "(1273, 949, 229)"
+   ]
+  },
+  {
+   "label": "Q5 扩展域 + 审计联查",
+   "rows": 1,
+   "ms": 1.582,
+   "sample": [
+    "('poc3', '1', 'register')"
+   ]
+  },
+  {
+   "label": "Q6 非规范命名仍可检索",
+   "rows": 1,
+   "ms": 0.435,
+   "sample": [
+    "('unregistered', 99)"
+   ]
+  }
+ ],
+ "g03_decision": "2026-11-12 21:25: F0 (rebuilt sigma does NOT downgrade); see assessment §13.5",
+ "known_simplification": "PoC-3 的分级仍是按文件名/列头浅判，未同步 21:25 的 σ 重建口径；本 PoC 的判据是索引规模/去重/零拒绝，与 σ 口径无关，故不影响结论",
+ "limitations": [
+  "PoC 索引是验证用简化模型，不是 P0 契约的完整实现（无能力标签表、无口径注册表、无质量表）",
+  "保真度规则按文件名/列头浅判，未实现产品级内容探测与语义绑定",
+  "图/报告等资产在 PoC 中落 F4 仅存档；产品实现里应为独立的资产引用 profile",
+  "哈希为同进程前后比对，未覆盖外部并发改写",
+  "仅验证标准库嵌入式索引这一实现，不否定未来换存储后端"
+ ]
+}
