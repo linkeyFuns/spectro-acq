@@ -1058,8 +1058,11 @@ def write_build_info():
     dirty = _git('status', '--porcelain')
     # 只统计「已跟踪文件被改动」——未跟踪 ?? 不进包，和这份快照无关，
     # 把它们算进来会让警告在无关残留上响，变成假警报。
+    # ★ 2026-11-12：`.workbuddy/` 是会话记忆/日志（不进包、常被并行会话追加），
+    #   算进来会让"干净"声明长期变假警报 —— 只统计真正会进包的路径。
     dirty_n = len([x for x in dirty.splitlines()
-                   if x.strip() and not x.startswith('??')]) if dirty else 0
+                   if x.strip() and not x.startswith('??')
+                   and '.workbuddy/' not in x]) if dirty else 0
     now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 
     rt_line = u'（未包含）'
