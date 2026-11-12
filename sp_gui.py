@@ -6719,13 +6719,15 @@ class App:
 
     def _open_dir(self, path, what):
         try:
+            # ★ 2026-11-12：程序自有的目录（日志/数据）不存在时直接建出来再打开。
+            #   以前只说「还不存在」就返回 —— 现场看到的是「找不到日志目录」，
+            #   以为装坏了。目录本来就该由程序保证存在。
             if not os.path.isdir(path):
-                self._log('%s 还不存在（程序会在需要时自动建）：%s' % (what, path),
-                          'warn')
-                return
+                os.makedirs(path, exist_ok=True)
+                self._log('%s 原来不存在，已新建：%s' % (what, path), 'ok')
             os.startfile(path)                       # Windows 专用
         except Exception as e:                        # noqa: BLE001
-            self._log('打不开%s：%s' % (what, e), 'warn')
+            self._log('打不开%s（%s）：%s' % (what, e, path), 'warn')
 
     def _refresh_ver(self):
         ver = '未知'

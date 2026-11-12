@@ -10530,11 +10530,18 @@ def main():
         sp_worker.emit = _emit90_real
         shutil.rmtree(_d90, ignore_errors=True)
 
-    _vp90 = io.open(os.path.join(_real_base, u'明日验证计划_20261030.md'),
-                    encoding='utf-8').read()
-    check('90l 验证计划订正未回潮：TRSL=0（正 TTL 上升沿）+ 数据头「人工登记」口径',
-          u'TRSL=0' in _vp90 and u'触发=A(人工登记)' in _vp90
-          and u'TRSL=1（外部 TTL 上升沿）' not in _vp90, '')
+    # ★ 2026-11-12：这条校的是**队内计划文档**的口径，发布包不带它。
+    #   以前无条件 open —— 包内跑 SELFTEST 直接 FileNotFoundError 崩掉，
+    #   整个自检判 FAIL（工控机 21:52 实测）。缺文件时按 79/80 的惯例跳过。
+    _vp_path90 = os.path.join(_real_base, u'明日验证计划_20261030.md')
+    if not os.path.isfile(_vp_path90):
+        print('   — 跳过：明日验证计划_20261030.md 不存在'
+              '（发布包不带队内计划文档，属正常）')
+    else:
+        _vp90 = io.open(_vp_path90, encoding='utf-8').read()
+        check('90l 验证计划订正未回潮：TRSL=0（正 TTL 上升沿）+ 数据头「人工登记」口径',
+              u'TRSL=0' in _vp90 and u'触发=A(人工登记)' in _vp90
+              and u'TRSL=1（外部 TTL 上升沿）' not in _vp90, '')
 
     # ================================================================
     if FAILS:

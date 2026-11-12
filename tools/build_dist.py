@@ -227,8 +227,10 @@ rem  1) launch silently with pythonw
 rem  2) if no heartbeat file within 6 s, rerun with the console
 rem     python so the traceback stays on screen
 rem  ASCII only.
+rem  chcp 65001 (UTF-8 console): PYTHONIOENCODING is utf-8, so a 437
+rem  console turns every Chinese log line into garbage.
 rem ============================================================
-chcp 437 >nul
+chcp 65001 >nul
 cd /d "%~dp0."
 set "PYTHONUTF8=1"
 set "PYTHONPATH="
@@ -273,8 +275,9 @@ START_GUI_DEBUG_BAT = r"""@echo off
 rem ============================================================
 rem  GUI in DEBUG mode: keeps this console open so every log
 rem  line and traceback is visible.  ASCII only.
+rem  chcp 65001: our tracebacks/log lines are Chinese (UTF-8).
 rem ============================================================
-chcp 437 >nul
+chcp 65001 >nul
 cd /d "%~dp0."
 set "PYTHONUTF8=1"
 set "PYTHONPATH="
@@ -322,8 +325,10 @@ rem  Resident service: keeps the monochromator + SR430 connected
 rem  so the GUI opens "already connected".
 rem  KEEP THIS WINDOW OPEN. Closing it releases the instruments.
 rem  ASCII only.
+rem  chcp 65001: the daemon logs in Chinese (UTF-8); a 437 console
+rem  would show every line as garbage.
 rem ============================================================
-chcp 437 >nul
+chcp 65001 >nul
 cd /d "%~dp0."
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
