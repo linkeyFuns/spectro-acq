@@ -38,11 +38,13 @@ INCLUDE_FILES = [
     ('docs/快速上手.md', 'START_HERE.md'),
     ('docs/分发与回退说明.md', '分发与回退说明.md'),
     ('docs/contract/不确定度语义_v1.md', 'contract/uncertainty-v1.md'),
+    ('CHANGELOG.md', 'CHANGELOG.md'),
 ]
 OPTIONAL_FILES = [('LICENSE', 'LICENSE')]
 BIN_DIR = os.path.join(HERE, 'bin')
 EVIDENCE = ['s1_acceptance_result.json', 's2_result.json',
-            's2b_capability_result.json', 'p2_result.json', 'p3_result.json']
+            's2b_capability_result.json', 'p2_result.json', 'p3_result.json',
+            'p4_result.json']
 
 
 def sha256(path):

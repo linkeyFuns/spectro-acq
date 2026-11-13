@@ -185,6 +185,41 @@ def main(argv=None):
                       'skipped=%s ok=%s' % (second.get('skipped'),
                                             second.get('ok'))))
 
+    # ---- 索引与检索（P4）----
+    idb = os.path.join(out, 'idx', 'selftest.db')
+    shutil.rmtree(os.path.dirname(idb), ignore_errors=True)
+    os.makedirs(os.path.dirname(idb), exist_ok=True)
+    cmd = [sys.executable, '-m', 'spectra_core.cli', 'index', 'build', bin_dir,
+           '--db', idb]
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    try:
+        istat = json.loads(proc.stdout)
+    except ValueError:
+        istat = {}
+    rows.append(check('cli index build exits 0', proc.returncode == 0,
+                      'files=%s objects=%s' % (istat.get('files'), istat.get('objects'))))
+    rows.append(check('index registers both inputs', istat.get('files') == 2,
+                      'files=%s' % istat.get('files')))
+    proc = subprocess.run([sys.executable, '-m', 'spectra_core.cli', 'find',
+                           '--db', idb, '--axis-qty', 'wavelength'],
+                          cwd=ROOT, capture_output=True, text=True)
+    rows.append(check('cli find works on built index',
+                      proc.returncode == 0 and u'命中 2' in (proc.stdout or ''),
+                      (proc.stdout or '').strip().splitlines()[:1]))
+    proc = subprocess.run([sys.executable, '-m', 'spectra_core.cli', 'index',
+                           'check', bin_dir, '--db', idb],
+                          cwd=ROOT, capture_output=True, text=True)
+    try:
+        icheck = json.loads(proc.stdout)
+    except ValueError:
+        icheck = {}
+    rows.append(check('index check reports no drift',
+                      icheck.get('missing') == 0 and icheck.get('changed') == 0
+                      and icheck.get('orphan') == 0,
+                      'missing=%s changed=%s orphan=%s'
+                      % (icheck.get('missing'), icheck.get('changed'),
+                         icheck.get('orphan'))))
+
     plot = os.path.exists(stem + '.png')
     print('[INFO] plot %s' % ('produced' if plot
                               else 'skipped (matplotlib not installed)'))

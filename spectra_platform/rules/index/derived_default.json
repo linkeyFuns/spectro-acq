@@ -1,0 +1,27 @@
+{
+  "name": "default_history_suffixes",
+  "version": "1",
+  "note": "本实验室历史数据的默认派生件规则包。平台核心不含任何文件名假设：换数据集请复制本文件改成自己的规则，或用 --rules 指向空规则包。规则只影响 role 标注（算不算主数据），不影响文件是否登记、是否可检索。",
+  "derived": [
+    {
+      "scope": "name",
+      "regex": "__[0-9a-f]{8}\\.(?:curves|peaks|report|levels|bins)\\.|[._](?:curves|peaks)\\.csv$|\\.report\\.md$",
+      "note": "平台自身的派生产物（文件名带内容哈希段，或 .curves/.peaks/.report 后缀）"
+    },
+    {
+      "scope": "name",
+      "regex": "(?:_excel|_done|_曲线|_摘要|_光谱图|_报告)(?:_[0-9]+)?\\.[A-Za-z0-9]+$",
+      "note": "历史导出件/摘要/图/报告的命名后缀"
+    },
+    {
+      "scope": "name",
+      "regex": "\\.meta\\.json$",
+      "note": "结构化元数据（内容由数据文件派生）"
+    },
+    {
+      "scope": "path",
+      "regex": "重复派生件|_归档_",
+      "note": "归档目录中的重复件"
+    }
+  ]
+}

@@ -7,9 +7,14 @@
     python -m spectra_core.cli batch  <文件或目录...> --out <目录> [--recipe 名]
     python -m spectra_core.cli recipes
     python -m spectra_core.cli summary | rules | operators | capabilities
+    python -m spectra_core.cli index  build <目录...> --db 索引.db [--no-incremental]
+    python -m spectra_core.cli index  stats|check|peaks --db 索引.db
+    python -m spectra_core.cli find   --db 索引.db [条件...] [--files 清单.txt]
 
 `run` 与 `batch` 的区别只有调度方式：两者用同一份单文件实现（process.process_one），
 因此同名覆盖规则、报告字段、出图降级口径完全一致。
+
+用 argparse 与 JSON；`@list.txt` 可作为路径参数（每行一个，相对清单文件所在目录）。
 
 全程只读输入；不连仪器、不监听端口、不写采集目录。
 """
@@ -19,6 +24,7 @@ import os
 import sys
 
 from . import process as process_mod
+from .index import DEFAULT_DB, Index, iter_files
 from .pipeline import Pipeline, RULES
 from .registry import Registry
 
@@ -31,18 +37,7 @@ def _collect(paths, skip_dirs=None):
     这个函数不认识任何\"光谱格式\"——输入是普通文件就是普通文件，能不能解析
     由探测器决定。批处理因此可以放心指向一个混杂目录。
     """
-    skip = _SKIP_DIRS if skip_dirs is None else skip_dirs
-    out = []
-    for p in paths:
-        if os.path.isdir(p):
-            for base, dirs, files in os.walk(p):
-                dirs[:] = sorted(d for d in dirs
-                                 if d not in skip and not d.startswith('.'))
-                for name in sorted(files):
-                    out.append(os.path.join(base, name))
-        elif os.path.isfile(p):
-            out.append(p)
-    return out
+    return iter_files(paths, skip_dirs)
 
 
 def _run(args):
@@ -101,6 +96,118 @@ def _batch(args):
     return 0 if result['summary']['failed'] == 0 else 1
 
 
+def _index(args):
+    """建库 / 统计 / 一致性检查 / 峰位索引。"""
+    idx = Index(args.db)
+    try:
+        if args.action == 'build':
+            stat = idx.build(args.paths, incremental=not args.no_incremental,
+                             rules_path=args.rules,
+                             progress=lambda i, n: print(u'  ... %d/%d' % (i, n))
+                             if args.verbose else None)
+            print(json.dumps(stat, ensure_ascii=False, indent=1))
+            return 0 if stat['errors'] == 0 else 1
+        if args.action == 'stats':
+            print(json.dumps(idx.stats(), ensure_ascii=False, indent=1))
+            return 0
+        if args.action == 'check':
+            res = idx.check(args.roots or None, hash_changed=not args.no_hash)
+            print(json.dumps(res['summary'], ensure_ascii=False, indent=1))
+            for k in ('missing', 'changed', 'orphan'):
+                for item in res[k][:args.show]:
+                    print(u'[%s] %s  %s' % (k, item['path'], item['note']))
+                if len(res[k]) > args.show:
+                    print(u'[%s] 其余 %d 条见 --json' % (k, len(res[k]) - args.show))
+            if args.json:
+                with open(args.json, 'w', encoding='utf-8') as f:
+                    json.dump(res, f, ensure_ascii=False, indent=1)
+            return 0
+        if args.action == 'peaks':
+            aq = None if args.axis_qty in ('all', '*') else args.axis_qty
+            res = idx.build_peaks(recipe=args.recipe, limit=args.limit,
+                                  axis_quantity=aq)
+            print(json.dumps(res, ensure_ascii=False, indent=1))
+            return 0
+    finally:
+        idx.close()
+    return 1
+
+
+def _find(args):
+    """结构化检索；结果可直接写成批处理输入清单。"""
+    from .query import Criteria, build_sql, parse_condition
+
+    conds = []
+    for spec in args.cond or []:
+        try:
+            conds.append(parse_condition(spec))
+        except ValueError as e:
+            print(u'条件解析失败：%s（%s）' % (spec, e))
+            return 2
+    c = Criteria(
+        fidelity=_split(args.fidelity), state=_split(args.state),
+        axis_quantity=args.axis_qty, axis_unit=args.axis_unit,
+        axis_min=args.axis_min, axis_max=args.axis_max,
+        step_max=args.step_max, step_min=args.step_min,
+        n_min=args.n_min, n_max=args.n_max,
+        sigma=_split(args.sigma), capability=_split(args.capability),
+        forbid=args.forbid, diagnostic=args.diag, conditions=conds,
+        peak=args.peak, peak_tol=args.peak_tol, text=args.text,
+        path_prefix=args.path_prefix,
+        size_min=args.size_min, size_max=args.size_max,
+        scope='all' if args.all else ('derived' if args.derived else
+                                      ('unparsed' if args.unparsed else
+                                       ('primary' if args.primary else 'default'))),
+        order=args.order, limit=args.limit)
+
+    idx = Index(args.db)
+    try:
+        rows = idx.search(c)
+    finally:
+        idx.close()
+    if args.files:
+        n = 0
+        with open(args.files, 'w', encoding='utf-8') as f:
+            for r in rows:
+                for p in r['paths']:
+                    f.write(p + '\n')
+                    n += 1
+        print(u'已写出 %d 个路径 → %s（可直接作为 batch 的 @清单）' % (n, args.files))
+    if args.json:
+        with open(args.json, 'w', encoding='utf-8') as f:
+            json.dump({'criteria': _criteria_dict(c), 'sql': build_sql(c)[0],
+                       'count': len(rows), 'rows': rows},
+                      f, ensure_ascii=False, indent=1)
+    if not args.quiet:
+        print(u'命中 %d 个逻辑对象' % len(rows))
+        for r in rows[:args.show]:
+            ax = u'%s %s–%s' % (r['axis_quantity'] or '?', _fmt(r['axis_min']),
+                                _fmt(r['axis_max']))
+            print(u'  %-4s %-14s n=%-6s %s  %s' % (
+                r['fidelity'], ax, r['axis_n'] or '-',
+                (r['sigma_origin'] or '-'), r['paths'][0] if r['paths'] else ''))
+        if len(rows) > args.show:
+            print(u'  ... 其余 %d 条（用 --json 看全量）' % (len(rows) - args.show))
+    return 0
+
+
+def _criteria_dict(c):
+    d = dict(c.__dict__)
+    return d
+
+
+def _split(text):
+    if not text:
+        return []
+    return [x.strip() for x in text.replace('，', ',').split(',') if x.strip()]
+
+
+def _fmt(v):
+    if v is None:
+        return '?'
+    return ('%.4g' % v) if isinstance(v, float) else str(v)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='spectra_core')
     sub = ap.add_subparsers(dest='cmd')
@@ -137,7 +244,72 @@ def main(argv=None):
     cap = sub.add_parser('capabilities', help=u'打印对象的能力与被禁能力（为什么不能做什么）')
     cap.add_argument('paths', nargs='+')
 
+    idx = sub.add_parser('index', help=u'建索引 / 统计 / 一致性检查 / 峰位索引')
+    isub = idx.add_subparsers(dest='action', required=True)
+    ib = isub.add_parser('build', help=u'建库或增量更新（只读输入）')
+    ib.add_argument('paths', nargs='+')
+    ib.add_argument('--db', default=DEFAULT_DB)
+    ib.add_argument('--no-incremental', action='store_true', help=u'全部重解析')
+    ib.add_argument('--rules', default='rules/index/derived_default.json',
+                    help=u'派生件规则包（可替换；给空文件即不做任何标注）')
+    ib.add_argument('--verbose', action='store_true')
+    ist = isub.add_parser('stats', help=u'库里有什么（计数分布）')
+    ist.add_argument('--db', default=DEFAULT_DB)
+    ick = isub.add_parser('check', help=u'对照磁盘：缺失/内容变化/未登记（不修复）')
+    ick.add_argument('roots', nargs='*', help=u'给目录时额外找"磁盘有、索引无"')
+    ick.add_argument('--db', default=DEFAULT_DB)
+    ick.add_argument('--no-hash', action='store_true', help=u'只比大小与时间戳')
+    ick.add_argument('--json', default=None)
+    ick.add_argument('--show', type=int, default=20)
+    ipk = isub.add_parser('peaks', help=u'给主数据建峰位索引（供 --peak 检索）')
+    ipk.add_argument('--db', default=DEFAULT_DB)
+    ipk.add_argument('--recipe', default='standard_single')
+    ipk.add_argument('--axis-qty', default='wavelength',
+                     help=u'在哪个轴上找峰（默认 wavelength；给 all 表示不限）')
+    ipk.add_argument('--limit', type=int, default=None)
+
+    fd = sub.add_parser('find', help=u'结构化检索；结果可写成批处理清单')
+    fd.add_argument('--db', default=DEFAULT_DB)
+    fd.add_argument('--fidelity', default=None, help=u'F0,F1…')
+    fd.add_argument('--state', default=None)
+    fd.add_argument('--axis-qty', default=None, help=u'轴量（如 wavelength）')
+    fd.add_argument('--axis-unit', default=None, help=u'轴单位（如 nm）')
+    fd.add_argument('--min', dest='axis_min', type=float, default=None,
+                    help=u'轴区间下限（与对象区间有重叠即命中）')
+    fd.add_argument('--max', dest='axis_max', type=float, default=None)
+    fd.add_argument('--step-max', type=float, default=None)
+    fd.add_argument('--step-min', type=float, default=None)
+    fd.add_argument('--n-min', type=int, default=None)
+    fd.add_argument('--n-max', type=int, default=None)
+    fd.add_argument('--sigma', default=None, help=u'native,poisson,empirical,none')
+    fd.add_argument('--capability', default=None, help=u'需具备的能力（逗号分隔，全部满足）')
+    fd.add_argument('--forbid', default=None, help=u'该能力被禁用')
+    fd.add_argument('--diag', default=None, help=u'诊断代码')
+    fd.add_argument('--cond', action='append', default=None,
+                    help=u'条件：key=value / key~value / key!=value / key?（可多次）')
+    fd.add_argument('--peak', type=float, default=None, help=u'峰位（需先 index peaks）')
+    fd.add_argument('--peak-tol', type=float, default=0.3)
+    fd.add_argument('--text', default=None, help=u'文件头注释包含的文本')
+    fd.add_argument('--path-prefix', default=None)
+    fd.add_argument('--size-min', type=int, default=None)
+    fd.add_argument('--size-max', type=int, default=None)
+    fd.add_argument('--all', action='store_true', help=u'含派生件与未解析文件')
+    fd.add_argument('--derived', action='store_true', help=u'只看派生件')
+    fd.add_argument('--unparsed', action='store_true', help=u'只看未解析（F4 仅存档）')
+    fd.add_argument('--primary', action='store_true', help=u'只看主数据')
+    fd.add_argument('--order', default='path',
+                    choices=['path', 'axis_min', 'axis_max', 'n', 'size', 'time'])
+    fd.add_argument('--limit', type=int, default=None)
+    fd.add_argument('--show', type=int, default=20)
+    fd.add_argument('--json', default=None)
+    fd.add_argument('--files', default=None, help=u'写出路径清单（供 batch @file 使用）')
+    fd.add_argument('--quiet', action='store_true')
+
     args = ap.parse_args(argv)
+    if args.cmd == 'index':
+        return _index(args)
+    if args.cmd == 'find':
+        return _find(args)
     if args.cmd == 'rules':
         print(json.dumps(RULES, ensure_ascii=False, indent=1))
         return 0

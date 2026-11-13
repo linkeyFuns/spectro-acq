@@ -286,18 +286,13 @@ def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
 
 
 def _ordered_files(paths):
-    """稳定顺序：路径排序。并发下报告与状态文件因此可复现。"""
-    out = []
-    for p in paths:
-        if os.path.isdir(p):
-            for base, dirs, names in os.walk(p):
-                dirs[:] = sorted(d for d in dirs
-                                 if d not in {'__pycache__', '.git'} and not d.startswith('.'))
-                for n in sorted(names):
-                    out.append(os.path.join(base, n))
-        elif os.path.isfile(p):
-            out.append(p)
-    return out
+    """稳定顺序：路径排序。并发下报告与状态文件因此可复现。
+
+    文件枚举与 run/import/index 共用同一实现：`@清单.txt` 在三条入口行为一致，
+    检索结果才能直接当批处理输入用。
+    """
+    from .index import iter_files
+    return iter_files(paths)
 
 
 def _new_pipeline(registry):
