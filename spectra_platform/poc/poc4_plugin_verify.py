@@ -126,9 +126,13 @@ def main():
                if before_files.get(r) != after_files.get(r)]
 
     checks = {
-        'stage1_f4': stage1['fidelity'] == 'F4',
-        'stage1_archived': stage1['state'] == 'archived_only',
-        'stage1_no_probe_diag': 'NO_PROBE_MATCH' in stage1['diagnostics'],
+        # v0.2 起有了通用数值表兜底：陌生格式不再必然 F4，而是 F2（能读、语义靠猜）。
+        # 判据随之改为"不得给 F0，且必须把'这是猜的'说出来"——
+        # 论证从"F4→F0"变成"F2 带推断说明 → F0 语义确定"，比原来更强。
+        'stage1_degraded': stage1['fidelity'] in ('F2', 'F3', 'F4'),
+        'stage1_semantics_flagged': ('SEMANTICS_GUESSED' in stage1['diagnostics']
+                                     or 'NO_PROBE_MATCH' in stage1['diagnostics']),
+        'stage1_not_trusted': stage1['fidelity'] != 'F0',
         'core_unchanged': core_before == core_after,
         'probe_registered': 'labx_probe' in reg_after['probes'],
         'probe_absent_before': 'labx_probe' not in reg_before['probes'],
@@ -141,7 +145,8 @@ def main():
             and any(r['type'] == 'superseded_by' for r in stage2['old_relations'])),
         'unit_conversion': bool(stage3['axis_unit'] == 'nm'
                                 and stage3['axis_first'] == 400.0),
-        'sigma_rebuilt': stage3['sigma_origin'] == 'rebuilt',
+        # 'rebuilt' 是 v0.2 及更早的旧名，等价于 poisson（见 uncertainty.LEGACY_POISSON）
+        'sigma_rebuilt': stage3['sigma_origin'] in ('poisson', 'rebuilt'),
         'sigma_value_ok': bool(stage3['sigma_values']
                                and abs(stage3['sigma_values'][0]
                                        - 120.0 / (40 ** 0.5)) < 1e-6),
@@ -186,4 +191,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    # 必须在 finally 里卸载：这个脚本往 adapters/ 与 templates/ 写示例插件，
+    # 不清理会把示例插件留在产品目录里（会被打进发布包），
+    # 而且下次运行时 stage1 直接命中该插件，"无插件先存档"的判据就失效了。
+    try:
+        main()
+    finally:
+        reset_plugin()

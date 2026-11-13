@@ -237,6 +237,25 @@ COUNTS_HINTS = ('total_counts', 'counts', 'count', '总计数')
 RATE_HINTS = ('cps', 'count_rate', 'rate')
 
 
+def _axis_factor(name, qty, notes):
+    """轴单位的换算系数：列名写了什么单位就按什么单位换算，返回 None 表示不改。
+
+    为什么必须做：`lambda_A` 含 'lambda' 会命中 wavelength，但它的单位是埃(Å)。
+    按 nm 原样读入，4000 Å 会变成 4000 nm——**峰位差 10 倍且不报错**。
+    很多仪器（尤其老型号）默认导出 Å，这不是罕见格式。
+    """
+    low = name.lower()
+    if qty == 'wavelength':
+        if low.endswith('_a') or '(a)' in low or 'angstrom' in low or u'å' in low:
+            notes.append(u'轴 `%s` 按埃(Å)识别，已换算为 nm（×0.1）' % name)
+            return 0.1
+        if (low.endswith('_um') or 'micron' in low or low.endswith('_µm')
+                or u'µm' in low):
+            notes.append(u'轴 `%s` 按微米识别，已换算为 nm（×1000）' % name)
+            return 1000.0
+    return None
+
+
 def _infer_specs(names):
     """按列名推断轴/测量/σ 角色；返回 (specs, axis_quantity, notes)。
 
@@ -251,12 +270,17 @@ def _infer_specs(names):
                     if any(h in low for h in hints)), None)
         if hit:
             axis_name, axis_qty, axis_unit = hit, qty, unit
+            factor = _axis_factor(hit, qty, notes)
+            specs[axis_name] = {'role': 'axis', 'quantity': axis_qty,
+                                'unit': axis_unit}
+            if factor:
+                specs[axis_name]['factor'] = factor
             notes.append(u'轴 `%s` 由列名判定为 %s' % (hit, qty))
             break
     else:
         notes.append(u'轴按列位置取第一列 `%s`（列名无可用单位线索）' % names[0])
-
-    specs[axis_name] = {'role': 'axis', 'quantity': axis_qty, 'unit': axis_unit}
+        specs[axis_name] = {'role': 'axis', 'quantity': axis_qty,
+                            'unit': axis_unit}
 
     measures, sigmas, counts, rates = [], [], [], []
     for n, low in zip(names, lowered):
@@ -376,6 +400,8 @@ def parse_generic(ctx, template, path=None):
         'segments_declared': [],
         'segment_count': 0,
         'row_count': len(next(iter(cols.values()), [])),
+        # notes 同时给顶层：绑定阶段要拿它生成诊断，嵌在 inferred 里没人会去翻
+        'notes': list(notes),
         'inferred': {'delimiter': 'TAB' if delim == '\t' else (delim or 'whitespace'),
                      'header': has_header, 'axis_quantity': axis_qty,
                      'notes': notes},

@@ -5,6 +5,7 @@
 期望值取自《黄金样本集 v1》（含 21:25 定案后的 G02/G03 F0）。
 """
 import json
+import math
 import os
 import sys
 
@@ -21,15 +22,61 @@ from poc2_import_probe import snapshot, digest_of              # noqa: E402
 SNAP = u'现场验证_SR430快照/'
 SAMPLES = [
     ('G01', 'spectrum_200-1000nm_step0.1nm_grAuto_bwth14_20261022112443.csv', 'F0', 'native'),
-    ('G02', 'spectrum_20260923_1932_hwtest.csv', 'F0', 'rebuilt'),
-    ('G03', 'timescan_20261008_132847_ts132836.csv', 'F0', 'rebuilt'),
-    ('G04', 'discscan_dclv-0.006to0.004V_step0.001V_nrec3_aborted_20261029104716.csv', 'F1', 'rebuilt'),
-    ('G05', 'discscan_dclv-0.006to0.004V_step0.001V_nrec3_fail1_20261029104746.csv', 'F1', 'rebuilt'),
+    ('G02', 'spectrum_20260923_1932_hwtest.csv', 'F0', 'poisson'),
+    ('G03', 'timescan_20261008_132847_ts132836.csv', 'F0', 'poisson'),
+    ('G04', 'discscan_dclv-0.006to0.004V_step0.001V_nrec3_aborted_20261029104716.csv', 'F1', 'poisson'),
+    ('G05', 'discscan_dclv-0.006to0.004V_step0.001V_nrec3_fail1_20261029104746.csv', 'F1', 'poisson'),
     ('G06', 'aba_20260923_1013.csv', 'F2', 'none'),
     ('G07', 'baseline_200-1000nm_standard_stitched_20261022.csv', 'F1', 'none'),
     ('G08', 'dark_2A_HVoff_20260921_1434.csv', 'F2', 'none'),
     ('G09', 'spectrum_300-500nm_step1nm_bwth14_20261111102444.meta.json', 'F0', 'none'),
 ]
+
+
+def _raw_cols(path, prefix='#'):
+    """独立读原始表（不经过平台解析器），用于交叉验证 σ 数值。"""
+    with open(path, 'r', encoding='utf-8', errors='replace') as f:
+        lines = f.read().splitlines()
+    data = [ln for ln in lines
+            if ln.strip() and not ln.strip().startswith(prefix)]
+    if not data:
+        return {}
+    header = [c.strip() for c in data[0].split(',')]
+    cols = {h: [] for h in header}
+    for ln in data[1:]:
+        parts = [p.strip() for p in ln.split(',')]
+        if len(parts) != len(header):
+            continue
+        for h, p in zip(header, parts):
+            cols[h].append(p)
+    return cols
+
+
+def _sigma_max_rel_err(obj, cols):
+    """把平台给的 σ 与「cps/√N」独立复算结果逐点比，返回最大相对误差。
+
+    这是交叉验证而不是自证：复算式写在验收脚本里，与被测代码无关。
+    没有 total_counts 列（或 σ 不是 poisson）时返回 None。
+    """
+    for m in obj.measures:
+        if m.sigma_origin != 'poisson' or not m.sigma:
+            continue
+        vals = cols.get('cps') or cols.get(m.name)
+        counts = cols.get('total_counts')
+        if not vals or not counts:
+            continue
+        worst = 0.0
+        for s, v, n in zip(m.sigma, vals, counts):
+            try:
+                fv, fn = float(v), float(n)
+            except (TypeError, ValueError):
+                continue
+            if fn <= 0 or fv == 0:
+                continue
+            expect = fv / math.sqrt(fn)
+            worst = max(worst, abs(s - expect) / abs(expect))
+        return worst
+    return None
 
 
 def main():
@@ -58,6 +105,7 @@ def main():
             'axes': [a.name for a in obj.axes],
             'measures': [m.name for m in obj.measures],
             'diagnostics': [d['code'] for d in obj.diagnostics],
+            'sigma_max_rel_err': _sigma_max_rel_err(obj, _raw_cols(path)),
         })
 
     after = snapshot()
@@ -76,6 +124,10 @@ def main():
         'samples': rows,
         'matched': sum(1 for r in rows if r.get('match')),
         'sigma_matched': sum(1 for r in rows if r.get('sigma_match')),
+        'sigma_numeric_max_rel_err': max(
+            [r['sigma_max_rel_err'] for r in rows
+             if r.get('sigma_max_rel_err') is not None] or [None]) if any(
+            r.get('sigma_max_rel_err') is not None for r in rows) else None,
         'total': len(SAMPLES),
     }
     with open(os.path.join(HERE, 's1_acceptance_result.json'), 'w',

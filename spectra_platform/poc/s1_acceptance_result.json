@@ -9,7 +9,6 @@
  },
  "registry": {
   "templates": [
-   "labx_v1",
    "xlsx_multi_target",
    "external_table",
    "discscan",
@@ -20,13 +19,11 @@
    "generic_numeric"
   ],
   "probes": [
-   "labx_probe",
    "meta_json",
    "xlsx_table",
    "native_table"
   ],
   "parsers": [
-   "labx_parse",
    "meta_json_parse",
    "native_table_parse",
    "xlsx_table_parse"
@@ -41,7 +38,6 @@
    "standard_single"
   ],
   "adapters": [
-   "labx.py",
    "meta_json.py",
    "native_table.py",
    "xlsx_table.py"
@@ -77,15 +73,16 @@
     "CAPABILITY_FORBIDDEN",
     "CAPABILITY_FORBIDDEN",
     "SIGMA_NATIVE"
-   ]
+   ],
+   "sigma_max_rel_err": null
   },
   {
    "id": "G02",
    "expect_fidelity": "F0",
    "observed_fidelity": "F0",
    "match": true,
-   "expect_sigma": "rebuilt",
-   "observed_sigma": "rebuilt",
+   "expect_sigma": "poisson",
+   "observed_sigma": "poisson",
    "sigma_match": true,
    "axes": [
     "wavelength_nm"
@@ -96,15 +93,16 @@
    "diagnostics": [
     "CAPABILITY_FORBIDDEN",
     "SIGMA_REBUILT"
-   ]
+   ],
+   "sigma_max_rel_err": 0.0
   },
   {
    "id": "G03",
    "expect_fidelity": "F0",
    "observed_fidelity": "F0",
    "match": true,
-   "expect_sigma": "rebuilt",
-   "observed_sigma": "rebuilt",
+   "expect_sigma": "poisson",
+   "observed_sigma": "poisson",
    "sigma_match": true,
    "axes": [
     "time_iso"
@@ -115,15 +113,16 @@
    "diagnostics": [
     "CAPABILITY_FORBIDDEN",
     "SIGMA_REBUILT"
-   ]
+   ],
+   "sigma_max_rel_err": 0.0
   },
   {
    "id": "G04",
    "expect_fidelity": "F1",
    "observed_fidelity": "F1",
    "match": true,
-   "expect_sigma": "rebuilt",
-   "observed_sigma": "rebuilt",
+   "expect_sigma": "poisson",
+   "observed_sigma": "poisson",
    "sigma_match": true,
    "axes": [
     "dclv_v"
@@ -136,15 +135,16 @@
     "CAPABILITY_FORBIDDEN",
     "STATUS_SEGMENT",
     "SIGMA_REBUILT"
-   ]
+   ],
+   "sigma_max_rel_err": 0.0
   },
   {
    "id": "G05",
    "expect_fidelity": "F1",
    "observed_fidelity": "F1",
    "match": true,
-   "expect_sigma": "rebuilt",
-   "observed_sigma": "rebuilt",
+   "expect_sigma": "poisson",
+   "observed_sigma": "poisson",
    "sigma_match": true,
    "axes": [
     "dclv_v"
@@ -157,7 +157,8 @@
     "CAPABILITY_FORBIDDEN",
     "STATUS_SEGMENT",
     "SIGMA_REBUILT"
-   ]
+   ],
+   "sigma_max_rel_err": 0.0
   },
   {
    "id": "G06",
@@ -175,7 +176,8 @@
    ],
    "diagnostics": [
     "SIGMA_UNAVAILABLE"
-   ]
+   ],
+   "sigma_max_rel_err": null
   },
   {
    "id": "G07",
@@ -193,7 +195,8 @@
    ],
    "diagnostics": [
     "SIGMA_UNAVAILABLE"
-   ]
+   ],
+   "sigma_max_rel_err": null
   },
   {
    "id": "G08",
@@ -211,7 +214,8 @@
    ],
    "diagnostics": [
     "SIGMA_UNAVAILABLE"
-   ]
+   ],
+   "sigma_max_rel_err": null
   },
   {
    "id": "G09",
@@ -223,10 +227,12 @@
    "sigma_match": true,
    "axes": [],
    "measures": [],
-   "diagnostics": []
+   "diagnostics": [],
+   "sigma_max_rel_err": null
   }
  ],
  "matched": 9,
  "sigma_matched": 9,
+ "sigma_numeric_max_rel_err": 0.0,
  "total": 9
 }

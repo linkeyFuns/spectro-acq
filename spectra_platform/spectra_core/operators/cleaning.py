@@ -12,6 +12,8 @@ import statistics
 
 from ..grid import step_of as _grid_step, segments as _grid_segments
 from ..model import Axis, Measure
+from ..uncertainty import (SEM_EMPIRICAL, SEM_NONE, SEM_POISSON, audit,
+                           count_likeness, empirical_sigma, normalise)
 from .contract import Operator, derive
 
 
@@ -114,10 +116,15 @@ class WavelengthOffset(Operator):
 
 
 class SigmaFromCounts(Operator):
-    """原始计数按泊松给 σ：σ = √N。只对"计数"量成立，不得用于已归一化强度。"""
+    """补齐不确定度：有真计数走泊松，没有计数就取实测噪声（不编造）。
+
+    id 沿用历史名（配方按 id 引用），但**不再等同于"从计数算"**：
+    数据本身没有整数计数时，泊松模型无从谈起，此时用差分 MAD 估实测噪声。
+    两种 σ 的语义不同（见 uncertainty 模块头），靠 `sigma_origin` 区分。
+    """
 
     id = 'clean.sigma_from_counts'
-    version = '1'
+    version = '2'        # v2: 无计数时改走实测噪声；v1 会盲套 sqrt(值)
     requires = ()
     params = {'max_value': None}
 
@@ -125,27 +132,59 @@ class SigmaFromCounts(Operator):
         out = derive(obj, self.id, {'max_value': max_value})
         for ax in obj.axes:
             out.axes.append(Axis(**{**ax.__dict__, 'values': list(ax.values)}))
-        rebuilt = 0
+        kept, pois, emp, failed = [], [], [], []
         for me in obj.measures:
             if me.sigma:
                 # 已有 σ 就不动它：原生 σ 被"重建"覆盖会直接毁掉跨批次可比性
                 out.measures.append(Measure(**{**me.__dict__,
                                                'values': list(me.values),
-                                               'sigma': list(me.sigma)}))
+                                               'sigma': list(me.sigma),
+                                               'sigma_origin': normalise(
+                                                   me.sigma_origin)}))
+                kept.append(me.name)
                 continue
-            sig = [math.sqrt(v) if v is not None and v > 0 else 0.0 for v in me.values]
-            m = Measure(**{**me.__dict__, 'values': list(me.values),
-                           'sigma': sig, 'sigma_origin': 'rebuilt'})
-            out.measures.append(m)
-            rebuilt += 1
-        if rebuilt:
-            out.quality.sigma_origin = 'rebuilt'
-            out.diag('SIGMA_REBUILT_POISSON', 'info', 'sigma', 'sigma=sqrt(N)',
-                     u'σ 由原始计数按泊松重建（不降保真度），跨批次定量前须核对计数口径')
-        else:
+            is_count, frac = count_likeness(me.values)
+            if is_count:
+                sig = [math.sqrt(v) if v is not None and v > 0 else None
+                       for v in me.values]
+                origin = SEM_POISSON
+                pois.append(me.name)
+            else:
+                sig = empirical_sigma(me.values)
+                origin = SEM_EMPIRICAL if sig else SEM_NONE
+                (emp if sig else failed).append(me.name)
+            out.measures.append(Measure(**{**me.__dict__,
+                                           'values': list(me.values),
+                                           'sigma': sig, 'sigma_origin': origin}))
+            out.extensions.setdefault('sigma_audit', {})[me.name] = audit(
+                me.values, sig, origin)
+            if not is_count:
+                out.extensions['sigma_audit'][me.name]['non_integer_frac'] = \
+                    round(frac, 4)
+        if pois:
+            out.quality.sigma_origin = SEM_POISSON
+            out.diag('SIGMA_REBUILT_POISSON', 'info', 'sigma',
+                     'sigma=sqrt(N)', u'%s：值本身是整数计数，按泊松 σ=√N 重建'
+                     % '、'.join(pois))
+        if emp:
+            out.quality.sigma_origin = SEM_EMPIRICAL
+            out.diag('SIGMA_FROM_NOISE', 'maintenance', 'sigma',
+                     'diff-MAD; non-integer %.0f%%'
+                     % (100.0 * out.extensions['sigma_audit'][emp[0]]
+                        ['non_integer_frac']),
+                     u'%s：不是整数计数（已归一化/缩放），泊松模型不成立；'
+                     u'σ 改为数据自身的实测噪声。可用于显著性判断与相对定量，'
+                     u'**不可当作光子统计极限**（不能据此推算光子数/检测限）'
+                     % '、'.join(emp))
+        if failed:
+            out.diag('SIGMA_UNAVAILABLE', 'maintenance', 'sigma',
+                     'too few points', u'%s：点数不足，未生成 σ（不伪造）'
+                     % '、'.join(failed))
+        if kept:
             out.diag('SIGMA_KEPT_EXISTING', 'info', 'sigma', 'unchanged',
-                     u'输入已带 σ（来源 %s），本步不重建，避免覆盖既有不确定度'
-                     % (out.quality.sigma_origin or 'unknown'))
+                     u'%s：输入已带 σ（来源 %s），本步不重建，避免覆盖既有不确定度'
+                     % ('、'.join(kept),
+                        normalise(out.quality.sigma_origin) or 'unknown'))
         return out
 
 

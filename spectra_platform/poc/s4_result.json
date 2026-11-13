@@ -1,6 +1,6 @@
 {
  "drill": "S4 rollback",
- "when": "2026-11-12 23:08:34",
+ "when": "2026-11-13 21:45:58",
  "input": "新旧Al靶光谱对比1_原始备份_20261112.xlsx",
  "recipe": "standard_single",
  "levels": [
@@ -11,19 +11,19 @@
    "files": {
     ".curves.csv": {
      "exists": true,
-     "sha256": "1dc4f2048b428928934ef6bb9bbc43dad75fb245ddf548b075bfc5cc5e17bbf6"
+     "sha256": "24922cc80ed2481b5a96ac1a1c26eea4c533c47f161f531c780034e24305688f"
     },
     ".peaks.csv": {
      "exists": true,
-     "sha256": "062605913bd8e430c5960ed9574c7e8fcd39ba87bac6e7fb4227848f4148fe84"
+     "sha256": "e881c98647fbae982684546c1419d1ced5cd87d7ef6522b5922cb5a1e0ee9feb"
     },
     ".report.md": {
      "exists": true,
-     "sha256": "859ca5e5914d60eafecd300888b5ee5be119f2fecac07b6f2a022ff21ed81ef5"
+     "sha256": "3b5ba1260e0743a98fd336db098450c3bdca398dc76df9d1c431ea4f020bd034"
     },
     ".png": {
      "exists": true,
-     "sha256": "f26669dd45f5aca89dce085623872417db51f7b43f0780a85fc0c8ba4d24887e"
+     "sha256": "1524b3cb5db98794dbd4c6fe85f044f3a41c1e5b4af578ddbd4afffee827f5b9"
     }
    },
    "plot_note": false,
@@ -46,19 +46,19 @@
    "files": {
     ".curves.csv": {
      "exists": true,
-     "sha256": "1dc4f2048b428928934ef6bb9bbc43dad75fb245ddf548b075bfc5cc5e17bbf6"
+     "sha256": "24922cc80ed2481b5a96ac1a1c26eea4c533c47f161f531c780034e24305688f"
     },
     ".peaks.csv": {
      "exists": true,
-     "sha256": "062605913bd8e430c5960ed9574c7e8fcd39ba87bac6e7fb4227848f4148fe84"
+     "sha256": "e881c98647fbae982684546c1419d1ced5cd87d7ef6522b5922cb5a1e0ee9feb"
     },
     ".report.md": {
      "exists": true,
-     "sha256": "859ca5e5914d60eafecd300888b5ee5be119f2fecac07b6f2a022ff21ed81ef5"
+     "sha256": "3b5ba1260e0743a98fd336db098450c3bdca398dc76df9d1c431ea4f020bd034"
     },
     ".png": {
      "exists": true,
-     "sha256": "f26669dd45f5aca89dce085623872417db51f7b43f0780a85fc0c8ba4d24887e"
+     "sha256": "1524b3cb5db98794dbd4c6fe85f044f3a41c1e5b4af578ddbd4afffee827f5b9"
     }
    },
    "plot_note": false,
@@ -78,15 +78,15 @@
    "files": {
     ".curves.csv": {
      "exists": true,
-     "sha256": "1dc4f2048b428928934ef6bb9bbc43dad75fb245ddf548b075bfc5cc5e17bbf6"
+     "sha256": "24922cc80ed2481b5a96ac1a1c26eea4c533c47f161f531c780034e24305688f"
     },
     ".peaks.csv": {
      "exists": true,
-     "sha256": "062605913bd8e430c5960ed9574c7e8fcd39ba87bac6e7fb4227848f4148fe84"
+     "sha256": "e881c98647fbae982684546c1419d1ced5cd87d7ef6522b5922cb5a1e0ee9feb"
     },
     ".report.md": {
      "exists": true,
-     "sha256": "2042cb73f8dd537f4e4ffd98fb4a7aa9b43462d43a23b5d74eead8f49ea098dc"
+     "sha256": "e05946c20e059ae1abdc6c56ed63b632b7eb0179f9252820085d48c4f66b5bda"
     },
     ".png": {
      "exists": false,
@@ -111,15 +111,15 @@
    "files": {
     ".curves.csv": {
      "exists": true,
-     "sha256": "1dc4f2048b428928934ef6bb9bbc43dad75fb245ddf548b075bfc5cc5e17bbf6"
+     "sha256": "24922cc80ed2481b5a96ac1a1c26eea4c533c47f161f531c780034e24305688f"
     },
     ".peaks.csv": {
      "exists": true,
-     "sha256": "062605913bd8e430c5960ed9574c7e8fcd39ba87bac6e7fb4227848f4148fe84"
+     "sha256": "e881c98647fbae982684546c1419d1ced5cd87d7ef6522b5922cb5a1e0ee9feb"
     },
     ".report.md": {
      "exists": true,
-     "sha256": "1a86449b6f29503fc74464e5b8edb18f92e3278da506c4b90f1b905584ca5bd2"
+     "sha256": "8605c1417dbcddf1286145d3f05e7f3f2b13e038e30be0039341e52afb14acb2"
     },
     ".png": {
      "exists": false,
@@ -143,19 +143,19 @@
    "files": {
     ".curves.csv": {
      "exists": true,
-     "sha256": "1dc4f2048b428928934ef6bb9bbc43dad75fb245ddf548b075bfc5cc5e17bbf6"
+     "sha256": "24922cc80ed2481b5a96ac1a1c26eea4c533c47f161f531c780034e24305688f"
     },
     ".peaks.csv": {
      "exists": true,
-     "sha256": "062605913bd8e430c5960ed9574c7e8fcd39ba87bac6e7fb4227848f4148fe84"
+     "sha256": "e881c98647fbae982684546c1419d1ced5cd87d7ef6522b5922cb5a1e0ee9feb"
     },
     ".report.md": {
      "exists": true,
-     "sha256": "859ca5e5914d60eafecd300888b5ee5be119f2fecac07b6f2a022ff21ed81ef5"
+     "sha256": "3b5ba1260e0743a98fd336db098450c3bdca398dc76df9d1c431ea4f020bd034"
     },
     ".png": {
      "exists": true,
-     "sha256": "f26669dd45f5aca89dce085623872417db51f7b43f0780a85fc0c8ba4d24887e"
+     "sha256": "1524b3cb5db98794dbd4c6fe85f044f3a41c1e5b4af578ddbd4afffee827f5b9"
     }
    },
    "plot_note": false,

@@ -2,6 +2,8 @@
 """报告与表格导出：与图同源（都从 DataObject 取数），列出限制与不可用项。"""
 import csv
 
+from .uncertainty import SEM_EMPIRICAL, SEM_POISSON, normalise
+
 
 def comparison_table(obj, base_measure, only_detected=False):
     rows = obj.extensions.get('ratios') or []
@@ -121,6 +123,12 @@ def limitations(obj):
     for d in obj.diagnostics:
         if d['level'] in ('blocking', 'maintenance'):
             out.append(u'%s：%s' % (d['code'], d['message']))
-    if obj.quality.sigma_origin == 'rebuilt':
-        out.append(u'σ 为重建值，不得作为原生不确定度用于跨批次定量')
+    sem = normalise(obj.quality.sigma_origin)
+    if sem == SEM_POISSON:
+        out.append(u'σ 由计数按泊松重建（σ=√N/T）：代表光子统计极限，'
+                   u'可与理论光子数比较；跨批次比较前须确认积分时间一致')
+    elif sem == SEM_EMPIRICAL:
+        out.append(u'σ 为数据自身的实测噪声（该列不是整数计数，泊松模型不成立）：'
+                   u'可用于显著性判断与相对定量，**不可当作光子统计极限**'
+                   u'（不能据此推算光子数或检测限）')
     return out

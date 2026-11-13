@@ -36,7 +36,7 @@
  "recipe": {
   "name": "three_target_compare",
   "version": "1",
-  "identity": "cfd85f5ca7705b385bbe7ac4188d473a834a498664e3c7a52cd2c4d9900380e0",
+  "identity": "e6a69aaf9f0c01514dd5aa20ae871c76d57498828acf1c52cd6d18592faaa96a",
   "steps": [
    "clean.sigma_from_counts",
    "clean.baseline_median",
@@ -268,22 +268,15 @@
   "gains": {
    "target_2": {
     "gain": 2.2219,
-    "n_used": 7,
+    "n_used": 3,
     "spread_rel": 0.226,
     "published": 2.37,
     "rel_diff": -0.0625
-   },
-   "target_3": {
-    "gain": 0.115,
-    "n_used": 3,
-    "spread_rel": 0.1078,
-    "published": 0.108,
-    "rel_diff": 0.0652
    }
   },
   "n_ratios": 122,
-  "ok": 36,
-  "not_applicable": 86,
+  "ok": 6,
+  "not_applicable": 113,
   "species_representative": {
    "target_2": {
     "Al I": {
@@ -301,16 +294,16 @@
    },
    "target_3": {
     "Al I": {
-     "normalized": 1.18,
-     "status": "ok"
+     "normalized": null,
+     "status": "not_normalized"
     },
     "Al II": {
-     "normalized": 1.042,
-     "status": "ok"
+     "normalized": null,
+     "status": "not_normalized"
     },
     "Ar II": {
-     "normalized": 1.0,
-     "status": "ok"
+     "normalized": null,
+     "status": "not_applicable"
     }
    }
   }
@@ -326,13 +319,13 @@
  "figure": {
   "png": "s2_target1_spectrum.png",
   "pdf": "s2_target1_spectrum.pdf",
-  "sigma_origin": "rebuilt"
+  "sigma_origin": "empirical"
  },
  "report": {
   "rows": 122,
   "limitations": [
    "缺测段 450.0–490.0 nm：该段不参与任何比较",
-   "σ 为重建值，不得作为原生不确定度用于跨批次定量"
+   "σ 为数据自身的实测噪声（该列不是整数计数，泊松模型不成立）：可用于显著性判断与相对定量，**不可当作光子统计极限**（不能据此推算光子数或检测限）"
   ],
   "csv": "s2_comparison_target1.csv"
  },

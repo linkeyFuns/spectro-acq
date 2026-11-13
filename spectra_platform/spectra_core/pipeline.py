@@ -16,6 +16,8 @@ from .table_parts import sniff_delimiter, split_row
 from .model import (Axis, Measure, Provenance, Quality, new_object,
                     sha256_file, Diagnostic, SCHEMA_VERSION)
 from .registry import Registry
+from .uncertainty import (SEM_NATIVE, SEM_NONE, SEM_POISSON, audit,
+                          normalise, poisson_sigma)
 from .store import ObjectStore, empty_for
 
 STATUS_RE = re.compile(r'_(?:aborted|terminated|incomplete|fail\d*)(?:-\d+)?_')
@@ -140,14 +142,8 @@ def parse(ctx, chosen, registry):
 
 
 def _rebuild_sigma(values, counts):
-    out = []
-    for v, n in zip(values, counts):
-        try:
-            fv, fn = float(v), float(n)
-            out.append(fv / math.sqrt(fn) if fn > 0 else 0.0)
-        except (TypeError, ValueError):
-            out.append(0.0)
-    return out
+    """σ = x/√N（等价于 √N/T）。唯一实现在 uncertainty.poisson_sigma。"""
+    return poisson_sigma(values, counts)
 
 
 def bind(ctx, chosen, draft, obj, rules=None):
@@ -180,14 +176,27 @@ def bind(ctx, chosen, draft, obj, rules=None):
         vals = cols.get(col, [])
         sigma, origin = None, 'none'
         native_sigma = (sigma_specs[0][0] if sigma_specs else None)
-        # 模板声明了 σ 列不等于文件里真有该列：必须检查数据是否存在
+        # 模板声明了 σ 列不等于文件里真有该列：必须检查数据是否存在。
+        # counts 列同理——漏检会得到 sigma=[] 却标 origin=poisson 的空壳。
+        counts_col = counts_specs[0][0] if counts_specs else None
         if native_sigma is not None and cols.get(native_sigma):
             sigma = cols[native_sigma]
-            origin = 'native'
-        elif counts_specs:
-            ccol = counts_specs[0][0]
-            sigma = _rebuild_sigma(vals, cols.get(ccol, []))
-            origin = 'rebuilt'
+            origin = SEM_NATIVE
+        elif counts_col and len(cols.get(counts_col) or []) == len(vals):
+            # 长度必须逐点对齐：zip 会在短的那边静默截断，留下比数据短的 σ
+            sigma = _rebuild_sigma(vals, cols.get(counts_col, []))
+            origin = SEM_POISSON
+        else:
+            # 只有 cps 但有积分时间，同样能还原泊松 σ：σ = √(x/T)。
+            # 这是"外部来源也能定量"的入口——不必有计数列，只要有 dwell。
+            dwell = spec.get('dwell_s') or template.get('dwell_s')
+            if dwell:
+                try:
+                    sigma = [math.sqrt(v / float(dwell)) if v and v > 0 else 0.0
+                             for v in vals]
+                    origin = SEM_POISSON
+                except (TypeError, ValueError):
+                    sigma, origin = None, SEM_NONE
         obj.measures.append(Measure(
             name=spec.get('label', col), quantity=spec.get('quantity', col),
             unit=spec.get('unit', ''), values=vals,
@@ -222,6 +231,16 @@ def bind(ctx, chosen, draft, obj, rules=None):
         lower('F1')
     if guessed:
         lower('F2')
+        # 推断出来的语义必须让人看得见：F2 的含义就是"能读进来，但轴/单位/σ 是猜的"。
+        # 只降保真度不写说明，用户拿到的就是一个看不出问题的对象。
+        notes = [n for n in (draft.get('notes') or []) if n]
+        if notes:
+            obj.extensions['import_notes'] = list(notes)
+            obj.diag('SEMANTICS_GUESSED', 'maintenance', 'columns',
+                     '; '.join(notes[:3]),
+                     u'列语义由通用规则推断（非模板声明），共 %d 条依据；'
+                     u'轴单位/σ 口径可能不准，定量或出图前须人工核对'
+                     % len(notes))
     no_ctx_ok = bool(draft.get('no_context_required')
                      or template.get('no_context_required'))
     if not ctx['has_context'] and not ctx['has_stamp'] and not no_ctx_ok:
@@ -296,7 +315,7 @@ def validate(ctx, obj):
     if ctx['status']:
         obj.diag('STATUS_SEGMENT', 'info', 'name', ctx['name'],
                  u'残缺状态：可见可检索，默认不进入正式统计')
-    if obj.quality.sigma_origin == 'rebuilt':
+    if normalise(obj.quality.sigma_origin) == SEM_POISSON:
         obj.diag('SIGMA_REBUILT', 'info', 'sigma',
                  'counts/total_counts', u'σ 由计数重建（21:25 定案不降级）；'
                  u'出图/报数须标注，跨批次定量比较前须核对窗长/nrec/BWTH 与标定基线')
@@ -317,10 +336,27 @@ def validate(ctx, obj):
                      ';'.join('%.3f-%.3f' % (a, b) for a, b in holes),
                      u'采样网格断裂 %d 处：该段不插值、不参与比较，出图断开'
                      % len(holes))
-    for m in obj.measures:
-        if m.sigma_origin == 'native':
+    for mi, m in enumerate(obj.measures):
+        origin = normalise(m.sigma_origin)
+        if origin == SEM_NATIVE:
             obj.diag('SIGMA_NATIVE', 'info', 'sigma', m.name,
                      u'原生不确定度列')
+        # 口径审计在**导入阶段**就做：不确定度能不能用，不取决于后面跑哪个算子
+        ax_q = (obj.axes[mi].quantity if mi < len(obj.axes)
+                else (obj.axes[0].quantity if obj.axes else None))
+        rep = audit(m.values, m.sigma, origin=origin, axis_quantity=ax_q)
+        obj.extensions.setdefault('uncertainty', {})[m.name] = rep
+        if rep['verdict'] == 'understated':
+            obj.diag('SIGMA_UNDERSTATED', 'maintenance', 'sigma', m.name,
+                     'ratio=%.2f' % rep['ratio'],
+                     u'“%s”的实测噪声是声明 σ 的 %.1f 倍：按 %.0fσ 判峰会放过假峰。'
+                     u'σ 语义=%s；核对积分时间/计数口径，或改用实测噪声'
+                     % (m.name, rep['ratio'], 3.0, origin))
+        elif rep['verdict'] == 'overstated':
+            obj.diag('SIGMA_OVERSTATED', 'maintenance', 'sigma', m.name,
+                     'ratio=%.2f' % rep['ratio'],
+                     u'“%s”的实测噪声只有声明 σ 的 %.2f 倍：判据偏严，弱线会被漏掉'
+                     % (m.name, rep['ratio']))
 
 
 class Pipeline:

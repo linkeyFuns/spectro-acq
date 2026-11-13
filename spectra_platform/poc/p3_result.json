@@ -1,0 +1,59 @@
+{
+ "poc": "P3 uncertainty semantics",
+ "all_passed": true,
+ "checks": [
+  {
+   "check": "A1 整数计数判为 poisson 且 σ=√N",
+   "ok": true,
+   "detail": "origin=poisson count_like=True max_rel_err=1.96e-16"
+  },
+  {
+   "check": "A2 无计数的浮点列：导入不装 σ，算子给 empirical 且估计准",
+   "ok": true,
+   "detail": "导入=none 算子后=empirical est=10.50 true=11.31 rel=7%"
+  },
+  {
+   "check": "A3 无 σ 且点数不足 → 找峰拒绝",
+   "ok": true,
+   "detail": "refused=True code=NO_UNCERTAINTY"
+  },
+  {
+   "check": "A4 原生 σ 不被重建覆盖",
+   "ok": true,
+   "detail": "origin=native unchanged=True"
+  },
+  {
+   "check": "B1 真实文件 σ 与 cps/√N 逐点一致",
+   "ok": true,
+   "detail": "files=4 max_rel_err=0.00e+00"
+  },
+  {
+   "check": "B2 反解积分时间与文件头一致",
+   "ok": true,
+   "detail": "spectrum_202 T=1.3422s vs 声明1.3422s; spectrum_200 T=0.3356s vs 声明0.3355s"
+  },
+  {
+   "check": "C1 时间轴不误报 σ 偏小",
+   "ok": true,
+   "detail": "verdict=unknown ratio=None"
+  },
+  {
+   "check": "C2 点数不足不报",
+   "ok": true,
+   "detail": "verdict=unknown"
+  },
+  {
+   "check": "D1a 峰表每条都过 3σ 判据",
+   "ok": true,
+   "detail": "peaks=105 违规=0"
+  },
+  {
+   "check": "D1b 噪声峰被滤掉（461 → 更少）",
+   "ok": true,
+   "detail": "peaks=105（改前 461）"
+  }
+ ],
+ "metrics": {
+  "peaks_after": 105
+ }
+}

@@ -3,25 +3,33 @@
  "poc": "PoC-4 新增格式零改核心 + F4→F0 升级",
  "core_fingerprint_before": {
   "__init__.py": "89f9684eb147d2bdbc80c0c506f79774b611dc1d7eae7f0df0677b3be2288bfd",
-  "cli.py": "8ddde8da3a367b582a0a4b419474f848114270343d7b21369e656d88bfc74928",
+  "batch.py": "42c1469ed5d62c793db1662c4f7b3ba3871e227488f105e0f2ac2add6f71f2d7",
+  "cli.py": "d2e756d23e0c31eb174afa2892500354557dafb2679bd24a7884d245ed287350",
+  "grid.py": "eace68a610f90e095285ad313f56f53f42ee8d533c6f7be9fb505c2ea833cb2e",
   "model.py": "5a6261758be91a6a9145f269cf9af868c40dc98521fecbb03cdef23b19e1339a",
-  "pipeline.py": "89fe4c5b29faaf4e1c2fbffef1d75fe138c8c71f9b73ce4e66454f6906a779d4",
-  "plotting.py": "bd224b4197f6f253844ef3875edd22d6c676f8ed3f7a70b7f1dcc953ac3f0c84",
-  "registry.py": "94f3e648b0fc634be6209c729b6ea0ee762bc0b5b9f25a329c3f7fa123f7b9ff",
-  "report.py": "6b61439138e99861c73e4a1d6c26ab934107083d44a44fba8cd825c92efb4f16",
+  "pipeline.py": "c57816907a40a39e718ded62ad0f7856ec9ce17f2922b0c0ab8ecc8442037392",
+  "plotting.py": "e69200feacab701fc4e85b9795c114accb1810ba462d1125af89363589b27162",
+  "process.py": "47dcc60a97c45bed4f2e0aa8bb3f66f87506987f2a4bb948be6eb4196a76dfba",
+  "registry.py": "5649aa08cfd6d65964ad81f68db17fb71959298ae3692c042d8f7ad5659db1e5",
+  "report.py": "6240d520591f0ed09ea94e36b79eac50f586e78ee4bd377cf9d177f023857807",
   "store.py": "bc83233ff83814fe06b41780f6c4563fdec2dd330d237d536572d9044213f148",
-  "table_parts.py": "e62832a7835f9ea42dd73bd63ad02216abcb225bee032ba997ac6a5b4a6774a8"
+  "table_parts.py": "16e23ab9075145608d78ffc87cbbb2f3eee5837a2394ca91c4480633468789ad",
+  "uncertainty.py": "eabb24739bf77c97ebd27c40d52d80bc4bb9fa0f5a55626820609c225d762baf"
  },
  "core_fingerprint_after": {
   "__init__.py": "89f9684eb147d2bdbc80c0c506f79774b611dc1d7eae7f0df0677b3be2288bfd",
-  "cli.py": "8ddde8da3a367b582a0a4b419474f848114270343d7b21369e656d88bfc74928",
+  "batch.py": "42c1469ed5d62c793db1662c4f7b3ba3871e227488f105e0f2ac2add6f71f2d7",
+  "cli.py": "d2e756d23e0c31eb174afa2892500354557dafb2679bd24a7884d245ed287350",
+  "grid.py": "eace68a610f90e095285ad313f56f53f42ee8d533c6f7be9fb505c2ea833cb2e",
   "model.py": "5a6261758be91a6a9145f269cf9af868c40dc98521fecbb03cdef23b19e1339a",
-  "pipeline.py": "89fe4c5b29faaf4e1c2fbffef1d75fe138c8c71f9b73ce4e66454f6906a779d4",
-  "plotting.py": "bd224b4197f6f253844ef3875edd22d6c676f8ed3f7a70b7f1dcc953ac3f0c84",
-  "registry.py": "94f3e648b0fc634be6209c729b6ea0ee762bc0b5b9f25a329c3f7fa123f7b9ff",
-  "report.py": "6b61439138e99861c73e4a1d6c26ab934107083d44a44fba8cd825c92efb4f16",
+  "pipeline.py": "c57816907a40a39e718ded62ad0f7856ec9ce17f2922b0c0ab8ecc8442037392",
+  "plotting.py": "e69200feacab701fc4e85b9795c114accb1810ba462d1125af89363589b27162",
+  "process.py": "47dcc60a97c45bed4f2e0aa8bb3f66f87506987f2a4bb948be6eb4196a76dfba",
+  "registry.py": "5649aa08cfd6d65964ad81f68db17fb71959298ae3692c042d8f7ad5659db1e5",
+  "report.py": "6240d520591f0ed09ea94e36b79eac50f586e78ee4bd377cf9d177f023857807",
   "store.py": "bc83233ff83814fe06b41780f6c4563fdec2dd330d237d536572d9044213f148",
-  "table_parts.py": "e62832a7835f9ea42dd73bd63ad02216abcb225bee032ba997ac6a5b4a6774a8"
+  "table_parts.py": "16e23ab9075145608d78ffc87cbbb2f3eee5837a2394ca91c4480633468789ad",
+  "uncertainty.py": "eabb24739bf77c97ebd27c40d52d80bc4bb9fa0f5a55626820609c225d762baf"
  },
  "registry_before": {
   "probes": [
@@ -36,7 +44,8 @@
    "step_calibration",
    "timescan",
    "bin_counts",
-   "native_spectrum"
+   "native_spectrum",
+   "generic_numeric"
   ]
  },
  "registry_after": {
@@ -54,15 +63,16 @@
    "step_calibration",
    "timescan",
    "bin_counts",
-   "native_spectrum"
+   "native_spectrum",
+   "generic_numeric"
   ]
  },
  "stage1": {
-  "fidelity": "F4",
-  "state": "archived_only",
+  "fidelity": "F2",
+  "state": "complete",
   "diagnostics": [
-   "NO_PROBE_MATCH",
-   "ARCHIVED_ONLY"
+   "SEMANTICS_GUESSED",
+   "SIGMA_REBUILT"
   ],
   "id": "obj-f1f4b5630fc6d386",
   "version": 1
@@ -71,7 +81,7 @@
   "fidelity": "F0",
   "version": 2,
   "id": "obj-f1f4b5630fc6d386-v2",
-  "sigma_origin": "rebuilt",
+  "sigma_origin": "poisson",
   "axis_unit": "nm",
   "axis_first": 400.0,
   "relations": [
@@ -93,7 +103,7 @@
  },
  "stage3": {
   "fidelity": "F0",
-  "sigma_origin": "rebuilt",
+  "sigma_origin": "poisson",
   "axis_unit": "nm",
   "axis_first": 400.0,
   "axis_values": [
@@ -120,9 +130,9 @@
   ]
  },
  "checks": {
-  "stage1_f4": true,
-  "stage1_archived": true,
-  "stage1_no_probe_diag": true,
+  "stage1_degraded": true,
+  "stage1_semantics_flagged": true,
+  "stage1_not_trusted": true,
   "core_unchanged": true,
   "probe_registered": true,
   "probe_absent_before": true,

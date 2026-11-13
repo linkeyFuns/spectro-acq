@@ -13,6 +13,8 @@ import statistics
 
 from ..grid import step_of
 from ..model import Axis, Measure
+from ..uncertainty import (SEM_EMPIRICAL, SEM_NONE, audit, empirical_sigma,
+                           noise_at, normalise)
 from .contract import Operator, OperatorError, derive
 
 SIGMA_K = 3.0
@@ -21,14 +23,8 @@ NOISE_RATIO_WARN = 1.5      # 实测噪声 ≥1.5×声明 σ 即点名：再采�
 
 
 def local_sigma(values, i, n_half):
-    """局部噪声：邻域内一阶差分的 MAD 估计（对峰不敏感）。"""
-    lo, hi = max(1, i - n_half), min(len(values) - 1, i + n_half)
-    diffs = [values[j + 1] - values[j] for j in range(lo, hi)]
-    if len(diffs) < 3:
-        return 0.0
-    med = statistics.median(diffs)
-    mad = statistics.median([abs(d - med) for d in diffs])
-    return 1.4826 * mad / math.sqrt(2.0)
+    """局部噪声（唯一实现在 uncertainty.noise_at，此处只保留历史名）。"""
+    return noise_at(values, i, n_half)
 
 
 def _axis_step(ax):
@@ -61,19 +57,23 @@ class FindPeaks(Operator):
         peaks = []
         for mi, me in enumerate(obj.measures):
             y = me.values
+            # σ 整列估计一次即可；逐点重复算同一个移动窗口纯属浪费
+            sig_col = me.sigma or empirical_sigma(y)
+            if me.sigma:
+                origin = normalise(me.sigma_origin)
+            else:
+                origin = SEM_EMPIRICAL if sig_col else SEM_NONE
+            if not sig_col:
+                raise OperatorError(
+                    'NO_UNCERTAINTY',
+                    u'“%s”没有不确定度且点数不足以估计噪声：无法判断峰是否显著，'
+                    u'拒绝出峰表（生成假的 σ 会把噪声写成峰）' % me.name)
             for i in range(1, len(y) - 1):
                 if not (y[i] >= y[i - 1] and y[i] >= y[i + 1]):
                     continue
                 if y[i] <= 0:
                     continue
-                sig = me.sigma[i] if me.sigma else local_sigma(y, i, n_half)
-                # σ 的来源按 Measure 的登记值走：有 σ 不等于"原生 σ"。
-                # 重建的 σ 一律标 rebuilt，不得冒充原生不确定度（铁律：不画假误差带）。
-                if me.sigma:
-                    origin = me.sigma_origin if me.sigma_origin not in ('', 'none') \
-                        else 'native'
-                else:
-                    origin = 'residual_mad'
+                sig = sig_col[i] if sig_col[i] else local_sigma(y, i, n_half)
                 if sig and y[i] < k_sigma * sig:
                     continue
                 # 局部极大去肩：极近的次峰被强峰吞掉
@@ -100,37 +100,19 @@ class FindPeaks(Operator):
         out.diag('PEAKS_FOUND', 'info', 'peaks', 'n=%d' % len(merged),
                  u'峰值表已生成（判据 %.1fσ，峰位不确定度=半步长 %.3f nm）'
                  % (k_sigma, step / 2.0))
-        # σ 与实测噪声先对一次账：声明的 σ 偏小会把噪声当成峰，且不报错。
-        for me in obj.measures:
-            ratio = _noise_ratio(me, n_half)
-            if ratio is None:
+        # σ 与实测噪声对一次账，只**记录**不报警：
+        # 报警的唯一出口是导入阶段的 validate()（SIGMA_UNDERSTATED/OVERSTATED），
+        # 这里再报一次会让同一问题在报告里出现两条、还带两个不同的 code。
+        # 时间轴上相邻点是源的演化而非重复采样，audit 会判 source_variation。
+        for mi, me in enumerate(obj.measures):
+            ax_q = (obj.axes[mi].quantity if mi < len(obj.axes)
+                    else obj.axes[0].quantity)
+            rep = audit(me.values, me.sigma, origin=me.sigma_origin,
+                        window=n_half * 2, axis_quantity=ax_q)
+            if rep.get('ratio') is None:
                 continue
-            out.extensions.setdefault('noise_check', {})[me.name] = round(ratio, 3)
-            if ratio >= NOISE_RATIO_WARN:
-                out.diag('NOISE_EXCEEDS_SIGMA', 'maintenance', me.name,
-                         'ratio=%.2f' % ratio,
-                         u'“%s”的实测噪声是声明 σ 的 %.1f 倍：%.1fσ 判据会放过假峰。'
-                         u'先核对计数口径（counts 还是 cps）或提高 k_sigma，'
-                         u'不要直接采信峰值表' % (me.name, ratio, k_sigma))
+            out.extensions.setdefault('noise_check', {})[me.name] = rep['ratio']
         return out
-
-
-def _noise_ratio(me, n_half):
-    """实测噪声 / 声明 σ（中位数比）。无 σ 或数据过短时返回 None。"""
-    if not me.sigma or len(me.values) < 9:
-        return None
-    sig = [s for s in me.sigma if s]
-    if not sig:
-        return None
-    step = max(1, len(me.values) // 200)
-    est = [local_sigma(me.values, i, n_half)
-           for i in range(1, len(me.values) - 1, step)]
-    est = sorted(e for e in est if e)
-    if not est:
-        return None
-    med_est = est[len(est) // 2]
-    med_sig = statistics.median(sig)
-    return (med_est / med_sig) if med_sig else None
 
 
 class IdentifyLines(Operator):

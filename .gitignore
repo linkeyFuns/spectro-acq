@@ -112,3 +112,8 @@ desktop.ini
 
 # PoC-3 的 sqlite 索引是探针产物（1.13 MB），可用 poc3_index_probe.py 重建
 /spectra_platform/poc/*.db
+
+# 验收脚本的中间输入/输出目录（每次重跑都会重生成，不是证据）
+/spectra_platform/poc/_p2/
+/spectra_platform/poc/_p3_tmp/
+/spectra_platform/poc/_drill_out/
