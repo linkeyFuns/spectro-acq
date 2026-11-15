@@ -1,0 +1,101 @@
+{
+ "checks": [
+  {
+   "name": "A1 补录落 append-only 文件，一行一条",
+   "ok": true,
+   "detail": "lines=2"
+  },
+  {
+   "name": "A2 记录带登记人与程序生成的时间",
+   "ok": true,
+   "detail": "阿七 / 2026-11-15 22:11:54"
+  },
+  {
+   "name": "A3 没有登记人直接拒绝写入",
+   "ok": true,
+   "detail": "who 必填：没有登记人的补录不可追溯"
+  },
+  {
+   "name": "A4 撤销生效但历史保留（记 3 条、有效 1 条）",
+   "ok": true,
+   "detail": "records=3 active=1"
+  },
+  {
+   "name": "B1 人工值与仪器值并存，不互相覆盖",
+   "ok": true,
+   "detail": "manual=1 header=1 有该键=1"
+  },
+  {
+   "name": "B2 冲突被点名为补录冲突，不是静默吞掉",
+   "ok": true,
+   "detail": "kinds=['annotation']"
+  },
+  {
+   "name": "B3 补录记录保留 who/time，可追溯到人",
+   "ok": true,
+   "detail": "阿七 @ 2026-11-15 22:11:55"
+  },
+  {
+   "name": "B4 按来源过滤能区分\"仪器报的\"和\"人填的\"",
+   "ok": true,
+   "detail": "以 header 值查 manual 来源 = 0 命中"
+  },
+  {
+   "name": "C1 先补录后建库：建库后自动挂上",
+   "ok": true,
+   "detail": "建库前 verified=False，建库后命中 1"
+  },
+  {
+   "name": "C2 补录锚点是内容哈希，不是路径",
+   "ok": true,
+   "detail": "同内容异路径哈希相同、异内容哈希不同（cb35d05860f0…）"
+  },
+  {
+   "name": "C3 能查\"还没登记样品\"的数据（本次应为 1 条）",
+   "ok": true,
+   "detail": "未登记=1"
+  },
+  {
+   "name": "D1 删库后恢复：三张表逐条一致",
+   "ok": true,
+   "detail": "状况=全一致 ok=True"
+  },
+  {
+   "name": "D2 备份只带补录也能恢复（库是投影）",
+   "ok": true,
+   "detail": "rebuild=True copied_db=False"
+  },
+  {
+   "name": "D3 恢复只重扫，原始数据目录零改动",
+   "ok": true,
+   "detail": "目录哈希前后一致"
+  },
+  {
+   "name": "D4 补录条数与备份清单对得上",
+   "ok": true,
+   "detail": "备份 3 / 恢复 3（两份样品 + 一条 hv）"
+  },
+  {
+   "name": "E1 目标库已存在时拒绝恢复（不擅自覆盖）",
+   "ok": true,
+   "detail": "目标库已存在：C:\\Users\\15418\\AppData\\Local\\Temp"
+  },
+  {
+   "name": "E2 备份被篡改时校验失败，不恢复一半",
+   "ok": true,
+   "detail": "补录文件校验失败（SHA256 与清单不符）"
+  },
+  {
+   "name": "E3 源目录不可用时退回拷库，并明确标注语义未复核",
+   "ok": true,
+   "detail": "copied_db=True notes=1"
+  },
+  {
+   "name": "E4 命令行能列出按键过滤的补录",
+   "ok": true,
+   "detail": "rc=0"
+  }
+ ],
+ "passed": 19,
+ "total": 19
+}

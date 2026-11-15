@@ -9,6 +9,8 @@
     python -m spectra_core.cli summary | rules | operators | capabilities
     python -m spectra_core.cli index  build <目录...> --db 索引.db [--no-incremental]
     python -m spectra_core.cli index  stats|check|peaks --db 索引.db
+    python -m spectra_core.cli index  annotate <文件或目录...> --set 键=值 --who 登记人
+    python -m spectra_core.cli index  annotations|backup|restore|rebuild
     python -m spectra_core.cli find   --db 索引.db [条件...] [--files 清单.txt]
 
 `run` 与 `batch` 的区别只有调度方式：两者用同一份单文件实现（process.process_one），
@@ -23,8 +25,9 @@ import json
 import os
 import sys
 
+from . import annotate
 from . import process as process_mod
-from .index import DEFAULT_DB, Index, iter_files
+from .index import DEFAULT_DB, Index, iter_files, restore
 from .pipeline import Pipeline, RULES
 from .registry import Registry
 
@@ -97,8 +100,23 @@ def _batch(args):
 
 
 def _index(args):
-    """建库 / 统计 / 一致性检查 / 峰位索引。"""
-    idx = Index(args.db)
+    """建库 / 统计 / 一致性检查 / 峰位索引 / 补录 / 备份恢复。"""
+    from .query import parse_condition
+
+    ann = getattr(args, 'annotations', None)
+    # restore 必须在构造 Index 之前处理：构造会创建库文件，
+    # 一旦创建，"目标库已存在"的检查就永远为真。
+    if args.action == 'restore':
+        try:
+            rep = restore(args.src, db_path=args.db, ann_path=ann,
+                          rebuild=not args.no_rebuild, overwrite=args.overwrite)
+        except (OSError, ValueError) as e:
+            print(json.dumps({'error': str(e)}, ensure_ascii=False, indent=1))
+            return 2
+        print(json.dumps(rep, ensure_ascii=False, indent=1))
+        return 0 if rep['ok'] else 1
+
+    idx = Index(args.db, ann_path=ann)
     try:
         if args.action == 'build':
             stat = idx.build(args.paths, incremental=not args.no_incremental,
@@ -107,6 +125,68 @@ def _index(args):
                              if args.verbose else None)
             print(json.dumps(stat, ensure_ascii=False, indent=1))
             return 0 if stat['errors'] == 0 else 1
+        if args.action == 'rebuild':
+            # 只搬走可重建的投影文件，原始数据一个字节都不碰
+            bak = idx.path + '.bak'
+            idx.close()
+            if os.path.isfile(bak):
+                os.remove(bak)
+            if os.path.isfile(idx.path):
+                os.replace(idx.path, bak)
+            idx = Index(args.db, ann_path=ann)
+            stat = idx.build(args.paths, incremental=False,
+                             rules_path=args.rules,
+                             progress=lambda i, n: print(u'  ... %d/%d' % (i, n))
+                             if args.verbose else None)
+            stat['old_db'] = bak
+            print(json.dumps(stat, ensure_ascii=False, indent=1))
+            return 0 if stat['errors'] == 0 else 1
+        if args.action == 'annotate':
+            sets = []
+            for spec in (args.set or []):
+                sets.append(('set',) + parse_condition(spec))
+            for key in (args.unset or []):
+                sets.append(('unset', key.strip(), '?', ''))
+            if not sets:
+                print(u'没有要写的字段（用 --set key=value 或 --unset key）')
+                return 2
+            rows, n_new = [], 0
+            for path in _collect(args.paths):
+                for kind, key, _op, value in sets:
+                    try:
+                        rec, in_db = idx.annotate(
+                            path, key, value, args.who, args.note,
+                            annotate.OP_UNSET if kind == 'unset' else annotate.OP_SET,
+                            apply=False)
+                    except (OSError, ValueError) as e:
+                        rows.append({'path': os.path.basename(path),
+                                     'key': key, 'error': str(e)})
+                        continue
+                    n_new += 1
+                    rows.append({'path': os.path.basename(path), 'key': key,
+                                 'value': rec['value'], 'op': rec['op'],
+                                 'in_db': in_db})
+            # 批量写完统一重放一次：每条都重放是 O(n²)
+            applied = idx.apply_annotations()
+            for r in rows:
+                if 'error' not in r:
+                    r['verified'] = r.pop('in_db')
+            print(json.dumps({'written': n_new, 'active': applied['active'],
+                              'rows': rows}, ensure_ascii=False, indent=1))
+            return 0 if n_new == len(rows) else 1
+        if args.action == 'annotations':
+            rows = idx.annotations(only_verified=args.verified)
+            if args.key:
+                rows = [r for r in rows if r['key'] == args.key]
+            _, errors, total = idx.annotation_state()
+            print(json.dumps({'file': idx.ann_path, 'records': total,
+                              'errors': errors, 'rows': rows},
+                             ensure_ascii=False, indent=1))
+            return 0
+        if args.action == 'backup':
+            man = idx.backup(args.to, copy_db=not args.no_db)
+            print(json.dumps(man, ensure_ascii=False, indent=1))
+            return 0
         if args.action == 'stats':
             print(json.dumps(idx.stats(), ensure_ascii=False, indent=1))
             return 0
@@ -144,6 +224,13 @@ def _find(args):
         except ValueError as e:
             print(u'条件解析失败：%s（%s）' % (spec, e))
             return 2
+    annos = []
+    for spec in args.anno or []:
+        try:
+            annos.append(parse_condition(spec))
+        except ValueError as e:
+            print(u'补录条件解析失败：%s（%s）' % (spec, e))
+            return 2
     c = Criteria(
         fidelity=_split(args.fidelity), state=_split(args.state),
         axis_quantity=args.axis_qty, axis_unit=args.axis_unit,
@@ -152,6 +239,8 @@ def _find(args):
         n_min=args.n_min, n_max=args.n_max,
         sigma=_split(args.sigma), capability=_split(args.capability),
         forbid=args.forbid, diagnostic=args.diag, conditions=conds,
+        cond_sources=_split(args.cond_source), anno=annos,
+        anno_missing=args.anno_missing,
         peak=args.peak, peak_tol=args.peak_tol, text=args.text,
         path_prefix=args.path_prefix,
         size_min=args.size_min, size_max=args.size_max,
@@ -183,9 +272,15 @@ def _find(args):
         for r in rows[:args.show]:
             ax = u'%s %s–%s' % (r['axis_quantity'] or '?', _fmt(r['axis_min']),
                                 _fmt(r['axis_max']))
-            print(u'  %-4s %-14s n=%-6s %s  %s' % (
+            # 补录单独标出来：和仪器读回的字段混在一行里就分不清哪个是实测值
+            extra = ''
+            if r.get('manual'):
+                extra = u'  [补录 %s]' % ', '.join(
+                    u'%s=%s' % (k, v) for k, v in sorted(r['manual'].items())[:3])
+            print(u'  %-4s %-14s n=%-6s %s  %s%s' % (
                 r['fidelity'], ax, r['axis_n'] or '-',
-                (r['sigma_origin'] or '-'), r['paths'][0] if r['paths'] else ''))
+                (r['sigma_origin'] or '-'), r['paths'][0] if r['paths'] else '',
+                extra))
         if len(rows) > args.show:
             print(u'  ... 其余 %d 条（用 --json 看全量）' % (len(rows) - args.show))
     return 0
@@ -252,9 +347,12 @@ def main(argv=None):
     ib.add_argument('--no-incremental', action='store_true', help=u'全部重解析')
     ib.add_argument('--rules', default='rules/index/derived_default.json',
                     help=u'派生件规则包（可替换；给空文件即不做任何标注）')
+    ib.add_argument('--annotations', default=None,
+                    help=u'补录文件（默认与库同名同目录）')
     ib.add_argument('--verbose', action='store_true')
     ist = isub.add_parser('stats', help=u'库里有什么（计数分布）')
     ist.add_argument('--db', default=DEFAULT_DB)
+    ist.add_argument('--annotations', default=None)
     ick = isub.add_parser('check', help=u'对照磁盘：缺失/内容变化/未登记（不修复）')
     ick.add_argument('roots', nargs='*', help=u'给目录时额外找"磁盘有、索引无"')
     ick.add_argument('--db', default=DEFAULT_DB)
@@ -267,6 +365,49 @@ def main(argv=None):
     ipk.add_argument('--axis-qty', default='wavelength',
                      help=u'在哪个轴上找峰（默认 wavelength；给 all 表示不限）')
     ipk.add_argument('--limit', type=int, default=None)
+
+    ian = isub.add_parser('annotate',
+                          help=u'登记人工补录字段（写 append-only 事实源，可追溯登记人）')
+    ian.add_argument('paths', nargs='+', help=u'文件或目录（库内路径免哈希）')
+    ian.add_argument('--set', action='append', default=None,
+                     metavar=u'键=值', help=u'要写入的字段，可多次')
+    ian.add_argument('--unset', action='append', default=None, metavar=u'键',
+                     help=u'撤销某个字段（追加一条反向记录，历史仍可查）')
+    ian.add_argument('--who', required=True, help=u'登记人（必填，用于追溯）')
+    ian.add_argument('--note', default='', help=u'备注')
+    ian.add_argument('--db', default=DEFAULT_DB)
+    ian.add_argument('--annotations', default=None,
+                     help=u'补录文件（默认与库同名同目录）')
+
+    ial = isub.add_parser('annotations', help=u'列补录（含未入库的记录）')
+    ial.add_argument('--db', default=DEFAULT_DB)
+    ial.add_argument('--key', default=None, help=u'只看某个键')
+    ial.add_argument('--verified', action='store_true',
+                     help=u'只看已挂到库内对象的补录')
+    ial.add_argument('--annotations', default=None)
+
+    ibk = isub.add_parser('backup', help=u'备份补录事实源（可选带库）')
+    ibk.add_argument('--to', required=True, help=u'备份目录')
+    ibk.add_argument('--db', default=DEFAULT_DB)
+    ibk.add_argument('--annotations', default=None)
+    ibk.add_argument('--no-db', action='store_true',
+                     help=u'只备份补录（库可重建，不必带走）')
+
+    irs = isub.add_parser('restore', help=u'从备份恢复（重扫源目录 + 重放补录）')
+    irs.add_argument('--from', dest='src', required=True, help=u'备份目录')
+    irs.add_argument('--db', default=DEFAULT_DB)
+    irs.add_argument('--annotations', default=None)
+    irs.add_argument('--no-rebuild', action='store_true',
+                     help=u'不重扫源目录，直接拷回旧库')
+    irs.add_argument('--overwrite', action='store_true',
+                     help=u'允许覆盖已存在的目标库')
+
+    irb = isub.add_parser('rebuild', help=u'彻底重建（旧库改名为 .bak，补录重放）')
+    irb.add_argument('paths', nargs='+')
+    irb.add_argument('--db', default=DEFAULT_DB)
+    irb.add_argument('--rules', default='rules/index/derived_default.json')
+    irb.add_argument('--annotations', default=None)
+    irb.add_argument('--verbose', action='store_true')
 
     fd = sub.add_parser('find', help=u'结构化检索；结果可写成批处理清单')
     fd.add_argument('--db', default=DEFAULT_DB)
@@ -287,6 +428,12 @@ def main(argv=None):
     fd.add_argument('--diag', default=None, help=u'诊断代码')
     fd.add_argument('--cond', action='append', default=None,
                     help=u'条件：key=value / key~value / key!=value / key?（可多次）')
+    fd.add_argument('--cond-source', default=None,
+                    help=u'限定条件来源：header,meta,manual（默认不限）')
+    fd.add_argument('--anno', action='append', default=None,
+                    help=u'人工补录：key=value / key~value / key!=value / key?')
+    fd.add_argument('--anno-missing', default=None, metavar=u'键',
+                    help=u'该补录字段尚未登记（找"还没填样品"的数据）')
     fd.add_argument('--peak', type=float, default=None, help=u'峰位（需先 index peaks）')
     fd.add_argument('--peak-tol', type=float, default=0.3)
     fd.add_argument('--text', default=None, help=u'文件头注释包含的文本')

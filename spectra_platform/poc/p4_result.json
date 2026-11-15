@@ -5,7 +5,7 @@
   {
    "check": "A1 2721 文件全部登记、零错误",
    "ok": true,
-   "detail": "seen=2721 files=2721 objects=2222 errors=0 5.6s"
+   "detail": "seen=2721 files=2721 objects=2222 errors=0 10.4s"
   },
   {
    "check": "A2 零拒绝：F4 也进库（可检索、可升级）",
@@ -20,7 +20,7 @@
   {
    "check": "A4 条件入库（不是\"有列头没内容\"）",
    "ok": true,
-   "detail": "conditions=28060"
+   "detail": "conditions=28069"
   },
   {
    "check": "A5 条件键是字段名，不是整句注释",
@@ -101,9 +101,9 @@
  "metrics": {
   "files": 2721,
   "objects": 2222,
-  "conditions": 28060,
+  "conditions": 28069,
   "peaks": 4595,
-  "build_s": 5.62,
-  "db_bytes": 7954432
+  "build_s": 10.43,
+  "db_bytes": 10678272
  }
 }

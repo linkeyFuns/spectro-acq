@@ -1,0 +1,142 @@
+{
+ "n_files": 10000,
+ "n_points": 150,
+ "fixture_seconds": 42.1,
+ "db": "C:\\Users\\15418\\AppData\\Local\\Temp\\p4_scale_10000\\scale.db",
+ "checks": [
+  {
+   "name": "全量建库 < 300 s",
+   "ok": true,
+   "detail": "49.8 s"
+  },
+  {
+   "name": "增量（无变化）< 5 s",
+   "ok": true,
+   "detail": "0.66 s"
+  },
+  {
+   "name": "检索中位 < 1 s",
+   "ok": true,
+   "detail": "max 0.619 s"
+  },
+  {
+   "name": "每条检索都有命中",
+   "ok": true,
+   "detail": "全部有命中"
+  },
+  {
+   "name": "check 不哈希 < 20 s",
+   "ok": true,
+   "detail": "0.5 s"
+  },
+  {
+   "name": "补录重放 1000 条 < 20 s",
+   "ok": true,
+   "detail": "0.27 s"
+  },
+  {
+   "name": "恢复后补录一条不少",
+   "ok": true,
+   "detail": "1000 → 1000"
+  },
+  {
+   "name": "恢复后对象数与备份一致",
+   "ok": true,
+   "detail": "10000 → 10000"
+  }
+ ],
+ "build": {
+  "seconds": 49.761,
+  "objects": 10000,
+  "files": 10000,
+  "errors": 0,
+  "conditions": 50000,
+  "db_bytes": 23646208
+ },
+ "incremental": {
+  "seconds": 0.659,
+  "parsed": 0,
+  "skipped": 10000
+ },
+ "queries": {
+  "axis 600-700": {
+   "hits": 2766,
+   "median_s": 0.203
+  },
+  "cond hv=-900": {
+   "hits": 2000,
+   "median_s": 0.199
+  },
+  "cond gas=N2": {
+   "hits": 3334,
+   "median_s": 0.293
+  },
+  "fidelity F0 + n>100": {
+   "hits": 10000,
+   "median_s": 0.619
+  },
+  "path prefix": {
+   "hits": 2500,
+   "median_s": 0.173
+  },
+  "组合": {
+   "hits": 4065,
+   "median_s": 0.349
+  }
+ },
+ "check": {
+  "seconds": 0.455,
+  "summary": {
+   "missing": 0,
+   "changed": 0,
+   "orphan": 0,
+   "indexed_files": 10000
+  }
+ },
+ "check_nohash": {
+  "seconds": 0.526
+ },
+ "annotations": {
+  "written": 1000,
+  "append_seconds": 7.5,
+  "replay_seconds": 0.268,
+  "active": 1000,
+  "file_bytes": 193000
+ },
+ "anno_query": {
+  "seconds": 0.04,
+  "hits": 20
+ },
+ "backup_seconds": 0.053,
+ "restore": {
+  "seconds": 53.0,
+  "ok": true,
+  "rebuilt": true,
+  "compare": {
+   "files": {
+    "before": 10000,
+    "after": 10000
+   },
+   "objects": {
+    "before": 10000,
+    "after": 10000
+   },
+   "conditions": {
+    "before": 51000,
+    "after": 51000
+   },
+   "annotations": {
+    "before": 1000,
+    "after": 1000
+   },
+   "manual_conditions": {
+    "before": 1000,
+    "after": 1000
+   },
+   "annotations_active": {
+    "before": 1000,
+    "after": 1000
+   }
+  }
+ }
+}

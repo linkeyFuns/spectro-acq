@@ -220,6 +220,56 @@ def main(argv=None):
                       % (icheck.get('missing'), icheck.get('changed'),
                          icheck.get('orphan'))))
 
+    # ---- 补录与备份恢复（P4 第二阶段）----
+    # 这一段必须走命令行而不是直接调 API：包外自检的目的是验证"用户拿到包能不能用"。
+    ann_cli = [sys.executable, '-m', 'spectra_core.cli']
+    ann_file = os.path.splitext(idb)[0] + '.annotations.jsonl'
+    proc = subprocess.run(ann_cli + ['index', 'annotate', bin_dir,
+                                     '--set', u'样品=selftest',
+                                     '--who', u'selftest', '--db', idb],
+                          cwd=ROOT, capture_output=True, text=True)
+    try:
+        astat = json.loads(proc.stdout)
+    except ValueError:
+        astat = {}
+    rows.append(check('cli annotate writes one record per file',
+                      proc.returncode == 0 and astat.get('written') == 2,
+                      'written=%s' % astat.get('written')))
+    proc = subprocess.run(ann_cli + ['find', '--db', idb,
+                                     '--anno', u'样品=selftest'],
+                          cwd=ROOT, capture_output=True, text=True)
+    rows.append(check('find --anno finds annotated objects',
+                      u'命中 2' in (proc.stdout or ''),
+                      (proc.stdout or '').strip().splitlines()[:1]))
+    proc = subprocess.run(ann_cli + ['index', 'annotate', bin_dir,
+                                     '--set', 'x=1', '--who', '',
+                                     '--db', idb],
+                          cwd=ROOT, capture_output=True, text=True)
+    rows.append(check('annotate rejects empty who',
+                      proc.returncode != 0,
+                      'rc=%s' % proc.returncode))
+
+    bk = os.path.join(out, 'bk')
+    shutil.rmtree(bk, ignore_errors=True)
+    subprocess.run(ann_cli + ['index', 'backup', '--to', bk, '--db', idb],
+                   cwd=ROOT, capture_output=True, text=True)
+    # 事故模拟：库与同目录补录一起没了，只剩备份
+    for p in (idb, ann_file):
+        if os.path.isfile(p):
+            os.remove(p)
+    proc = subprocess.run(ann_cli + ['index', 'restore', '--from', bk,
+                                     '--db', idb],
+                          cwd=ROOT, capture_output=True, text=True)
+    try:
+        rstat = json.loads(proc.stdout)
+    except ValueError:
+        rstat = {}
+    rows.append(check('restore rebuilds index and replays annotations',
+                      proc.returncode == 0 and rstat.get('ok') is True
+                      and rstat.get('annotations_active') == 2,
+                      'ok=%s active=%s' % (rstat.get('ok'),
+                                           rstat.get('annotations_active'))))
+
     plot = os.path.exists(stem + '.png')
     print('[INFO] plot %s' % ('produced' if plot
                               else 'skipped (matplotlib not installed)'))

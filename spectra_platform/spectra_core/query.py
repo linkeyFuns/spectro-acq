@@ -40,6 +40,9 @@ class Criteria:
     forbid: str = None              # 该能力被禁用（找"因为能力限制不能用"的数据）
     diagnostic: str = None
     conditions: list = field(default_factory=list)   # [(key, op, value)]
+    cond_sources: list = field(default_factory=list)  # 限定条件来源：header/meta/manual
+    anno: list = field(default_factory=list)          # 人工补录条件 [(key, op, value)]
+    anno_missing: str = None        # 缺这个补录字段（找"还没登记"的数据）
     peak: float = None              # 峰位（nm/任意轴单位，开放）
     peak_tol: float = 0.3
     text: str = None
@@ -51,19 +54,49 @@ class Criteria:
     limit: int = None
 
 
-def _cond_clause(key, op, value):
-    """条件 KV 子句。op: '=' 等值 / '~' 包含 / '!' 不等 / '?' 存在该键。"""
+def _cond_clause(key, op, value, sources=None):
+    """条件 KV 子句。op: '=' 等值 / '~' 包含 / '!' 不等 / '?' 存在该键。
+
+    `sources` 限定来源（header / meta / manual）。不传就是全都要——
+    日常检索不该强迫用户先想"这个字段是仪器报的还是我填的"。
+    """
+    src = ''
+    extra = []
+    if sources:
+        src = ' AND c.source IN (%s)' % ','.join('?' * len(sources))
+        extra = list(sources)
     if op == '?':
         return ('EXISTS (SELECT 1 FROM conditions c WHERE c.object_id=o.id '
-                'AND c.key=?)', [key])
+                'AND c.key=?%s)' % src, [key] + extra)
     if op == '!':
         return ('NOT EXISTS (SELECT 1 FROM conditions c WHERE c.object_id=o.id '
-                'AND c.key=? AND c.value=?)', [key, value])
+                'AND c.key=? AND c.value=?%s)' % src, [key, value] + extra)
     if op == '~':
         return ('EXISTS (SELECT 1 FROM conditions c WHERE c.object_id=o.id '
-                'AND c.key=? AND c.value LIKE ?)', [key, '%' + value + '%'])
+                'AND c.key=? AND c.value LIKE ?%s)' % src,
+                [key, '%' + value + '%'] + extra)
     return ('EXISTS (SELECT 1 FROM conditions c WHERE c.object_id=o.id '
-            'AND c.key=? AND c.value=?)', [key, value])
+            'AND c.key=? AND c.value=?%s)' % src, [key, value] + extra)
+
+
+def _anno_clause(key, op, value):
+    """人工补录子句。查的是 annotations 表（事实源投影），不是 conditions。
+
+    与条件检索分开是有意的：`--cond` 问"数据记录的属性"，
+    `--anno` 问"人登记过的属性"。合并成一个通道后，同一个键上
+    "仪器报 A、人填 B" 就再也分不出来了。
+    """
+    if op == '?':
+        return ('EXISTS (SELECT 1 FROM annotations a WHERE a.sha256=o.sha256 '
+                'AND a.key=?)', [key])
+    if op == '!':
+        return ('NOT EXISTS (SELECT 1 FROM annotations a WHERE a.sha256=o.sha256 '
+                'AND a.key=? AND a.value=?)', [key, value])
+    if op == '~':
+        return ('EXISTS (SELECT 1 FROM annotations a WHERE a.sha256=o.sha256 '
+                'AND a.key=? AND a.value LIKE ?)', [key, '%' + value + '%'])
+    return ('EXISTS (SELECT 1 FROM annotations a WHERE a.sha256=o.sha256 '
+            'AND a.key=? AND a.value=?)', [key, value])
 
 
 def build_sql(c):
@@ -139,9 +172,17 @@ def build_sql(c):
                      'AND d.code=?)')
         params.append(c.diagnostic)
     for key, op, value in c.conditions or []:
-        sql, ps = _cond_clause(key, op, value)
+        sql, ps = _cond_clause(key, op, value, c.cond_sources)
         where.append(sql)
         params += ps
+    for key, op, value in c.anno or []:
+        sql, ps = _anno_clause(key, op, value)
+        where.append(sql)
+        params += ps
+    if c.anno_missing:
+        where.append('NOT EXISTS (SELECT 1 FROM annotations a '
+                     'WHERE a.sha256=o.sha256 AND a.key=?)')
+        params.append(c.anno_missing)
     if c.peak is not None:
         where.append('EXISTS (SELECT 1 FROM peaks p WHERE p.object_id=o.id '
                      'AND p.position BETWEEN ? AND ?)')
