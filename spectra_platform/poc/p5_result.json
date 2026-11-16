@@ -1,0 +1,145 @@
+{
+ "status": "ok",
+ "p5": "插件开放性与二次开发可用性",
+ "plugin_api": 1,
+ "checks": [
+  {
+   "name": "A1 产品自带算子插件被加载并标出来源",
+   "ok": true,
+   "detail": "origin=plugin:integrate.py"
+  },
+  {
+   "name": "A2 没有插件目录时平台照常可用（不是错误）",
+   "ok": true,
+   "detail": "operators=8 errors=0"
+  },
+  {
+   "name": "A3 坏插件被记录，同目录的好插件照常加载",
+   "ok": true,
+   "detail": "errors=1"
+  },
+  {
+   "name": "A4 插件接口版本不符：拒载并说明支持范围",
+   "ok": true,
+   "detail": "插件接口版本 99 不受支持（本平台支持 [1]）；该文件未加载"
+  },
+  {
+   "name": "A5 与内置同 id：内置胜出且冲突可见（不静默覆盖）",
+   "ok": true,
+   "detail": "class=FindPeaks errors=1"
+  },
+  {
+   "name": "A6 非法 id / 非算子 / 未声明：三种都拒载并说明",
+   "ok": true,
+   "detail": "3 条错误"
+  },
+  {
+   "name": "B1 直线数据：弦基线把面积扣到 0",
+   "ok": true,
+   "detail": "area=0"
+  },
+  {
+   "name": "B2 baseline=none 与独立梯形积分逐值一致",
+   "ok": true,
+   "detail": "got=2100.000000 ref=2100.000000"
+  },
+  {
+   "name": "B3 未知参数被拒绝（参数表就是契约）",
+   "ok": true,
+   "detail": "code=UNKNOWN_PARAM"
+  },
+  {
+   "name": "B4 请求区间越界：截断到数据范围并出诊断",
+   "ok": true,
+   "detail": "codes=INTEGRATION_CLIPPED,INTEGRATION_NOTE"
+  },
+  {
+   "name": "B5 无 σ 时面积照算、σ 留空（不编造不确定度）",
+   "ok": true,
+   "detail": "σ=None"
+  },
+  {
+   "name": "B6 produces 能力按声明进入对象",
+   "ok": true,
+   "detail": "integrated_intensity"
+  },
+  {
+   "name": "B7 插件算子的汇总表进入 CSV 与报告（有出口才算算过）",
+   "ok": true,
+   "detail": "rc=0 csv=demo.integration.csv"
+  },
+  {
+   "name": "B8 文件端到端结果与独立复算一致",
+   "ok": true,
+   "detail": "csv=100.000 ref=100.000"
+  },
+  {
+   "name": "B9 同输入同参数两次运行，产物逐字节一致",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C1 加载插件前后核心指纹不变",
+   "ok": true,
+   "detail": "17 个核心文件"
+  },
+  {
+   "name": "C2 插件放临时目录即可生效（证明\"放文件即可\"）",
+   "ok": true,
+   "detail": "origin=plugin:mine.py"
+  },
+  {
+   "name": "C3 插件缺席时，报错指向插件而不是裸 KeyError",
+   "ok": true,
+   "detail": "'没有算子 peaks.integrate；相近的是：peaks.find、peaks.identify（若它来自插件：确认 plugins"
+  },
+  {
+   "name": "D0 plugins 报告列出全部扩展点且无错误",
+   "ok": true,
+   "detail": "ok=True"
+  },
+  {
+   "name": "D1 分号 + 小数逗号：读数正确且来源可追溯",
+   "ok": true,
+   "detail": "probe=decimal_comma_probe x0=400.0 y0=100.0"
+  },
+  {
+   "name": "D2 分号 + 点小数：不被小数逗号适配器误判",
+   "ok": true,
+   "detail": "probe=native_table fidelity=F2"
+  },
+  {
+   "name": "D3 上述导入全程只读：原始目录零改动",
+   "ok": true,
+   "detail": "sha=d714e22ec1da…"
+  }
+ ],
+ "passed": 22,
+ "total": 22,
+ "all_passed": true,
+ "failed": [],
+ "core_fingerprint": {
+  "__init__.py": "89f9684eb147d2bdbc80c0c506f79774b611dc1d7eae7f0df0677b3be2288bfd",
+  "annotate.py": "1e0927cd443a4c0cc5ab73e83f7dbe38b394ea11c958019de747f82b1b78eb61",
+  "batch.py": "ed1b6e792835dce73c1ee187922c854d72b24f3e1b55f5d7a1d1a48171e5d5c4",
+  "cli.py": "146cc5b84e80623e525b26a8d385ccb72a4394fa989506eecf30dcccaad148a5",
+  "grid.py": "eace68a610f90e095285ad313f56f53f42ee8d533c6f7be9fb505c2ea833cb2e",
+  "index.py": "fcad877a3a99eca66bacd9b6993209d22fe76861f515a697cf2f838f482974bf",
+  "model.py": "5a6261758be91a6a9145f269cf9af868c40dc98521fecbb03cdef23b19e1339a",
+  "pipeline.py": "c57816907a40a39e718ded62ad0f7856ec9ce17f2922b0c0ab8ecc8442037392",
+  "plotting.py": "e69200feacab701fc4e85b9795c114accb1810ba462d1125af89363589b27162",
+  "plugins.py": "6c6c3cc13cf4a0c3cd5f70930c40382a3baca582a96ef6bacc2eab305bb8ce35",
+  "process.py": "0f48af7e3dc64f330bb214d5d63c8730498697944854e19ccc292a1bd10ae392",
+  "query.py": "09e03daea430fe7dc333fa6fbc9bdb59785c0ac90b698310ead63a5559cce1d6",
+  "registry.py": "cebb57fd86338931302b876a50f8005d3e7467d93ee79fb289fe1e9b17dc6228",
+  "report.py": "3e6ac88a9e882967af617a10b740efc862f2f8f859d5aa39512b1c6e74630a9c",
+  "store.py": "bc83233ff83814fe06b41780f6c4563fdec2dd330d237d536572d9044213f148",
+  "table_parts.py": "8dfe06814455a2bafb5c90841edf013e1910db7c36e0f9941a826472d46dc1b1",
+  "uncertainty.py": "eabb24739bf77c97ebd27c40d52d80bc4bb9fa0f5a55626820609c225d762baf"
+ },
+ "limitations": [
+  "插件与适配器均为本机文件，不做沙箱隔离：能写文件就能执行任意代码",
+  "未验证多机并发加载；插件目录不随索引库迁移",
+  "绘图模板（figsize/dpi 等）尚未做成可配置项"
+ ]
+}

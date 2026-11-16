@@ -1,0 +1,9 @@
+{
+ "name": "integrate_full",
+ "version": "1",
+ "description": "全区间积分强度（依赖插件算子 peaks.integrate；σ 按独立假设传播）",
+ "steps": [
+  {"op": "clean.sigma_from_counts"},
+  {"op": "peaks.integrate", "params": {"lo": null, "hi": null, "baseline": "linear"}}
+ ]
+}

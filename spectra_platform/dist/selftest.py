@@ -110,6 +110,13 @@ def main(argv=None):
     rows.append(check('recipes present', len(reg.recipes) >= 1,
                       ','.join(r.name for r in reg.recipes)))
 
+    # 插件随包分发：包外自检必须证明"插件在干净环境里也装得上、跑得动"
+    preport = reg.plugins_report()
+    rows.append(check('operator plugin loaded',
+                      'peaks.integrate' in reg.operators, str(sorted(reg.operators))[:120]))
+    rows.append(check('plugin report clean (no load errors)', preport['ok'],
+                      json.dumps(preport['errors'], ensure_ascii=False)[:140]))
+
     p = Pipeline(registry=reg)
     obj, _store = p.import_file(sample)
     rows.append(check('import fidelity F0', obj.quality.fidelity == 'F0',
@@ -155,6 +162,38 @@ def main(argv=None):
                       'hits=%d/%d peaks=%d' % (len(hits), len(PEAKS_NM), len(found))))
 
     rows.append(check('raw file unchanged', sha256(sample) == before, 'sha256'))
+
+    # 插件算子端到端：配方 → 汇总表 → 报告，缺任何一环都说明"算完没人看得见"
+    iout = os.path.join(out, 'integrate')
+    shutil.rmtree(iout, ignore_errors=True)
+    iproc = subprocess.run(
+        [sys.executable, '-m', 'spectra_core.cli', 'run', sample,
+         '--out', iout, '--recipe', 'integrate_full', '--no-plot'],
+        cwd=ROOT, capture_output=True, text=True)
+    ifiles = os.listdir(iout) if os.path.isdir(iout) else []
+    icsv = [n for n in ifiles if n.endswith('.integration.csv')]
+    rows.append(check('plugin recipe runs end-to-end',
+                      iproc.returncode == 0 and len(icsv) == 1,
+                      (iproc.stdout or iproc.stderr).strip()[-120:]))
+    ival = None
+    if icsv:
+        import csv
+        with open(os.path.join(iout, icsv[0]), encoding='utf-8-sig') as f:
+            ival = float(list(csv.DictReader(f))[0]['积分强度'])
+    rows.append(check('plugin integration value is finite and non-zero',
+                      ival is not None and math.isfinite(ival) and ival != 0.0,
+                      'area=%s' % ival))
+
+    # 随包的适配器：分号 + 小数逗号必须读对（读错比读不了更糟）
+    euro = os.path.join(out, 'euro.csv')
+    with open(euro, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('Wavelength (nm);Intensity (cps)\n')
+        for i in range(10):
+            f.write(('%.1f;%.1f' % (X0 + i * STEP_NM, 100.0)).replace('.', ',') + '\n')
+    eobj, _ = p.import_file(euro)
+    rows.append(check('decimal-comma adapter reads 400,0 as 400.0',
+                      bool(eobj.axes) and abs(eobj.axes[0].values[0] - X0) < 1e-9,
+                      str(eobj.axes[0].values[0]) if eobj.axes else 'no axis'))
 
     # 批处理冒烟：原生 + 外部两列混合目录，跑两次验证分组与断点续跑
     bin_dir = os.path.join(out, 'batch_in')

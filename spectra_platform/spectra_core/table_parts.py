@@ -136,7 +136,15 @@ def find_segments(lines, prefix, marker):
     return out
 
 
-def _read_lines(ctx, path):
+def _read_lines(ctx, path, lines=None):
+    """读全文；`lines` 给出时直接用它。
+
+    `lines` 这个口子是给适配器用的：某些格式要先做一次文本变换（例如小数逗号
+    转小数点）才能套通用列映射。变换后传进来，仍然走同一份列映射与嗅探实现，
+    避免"换个格式就重写一遍解析"。
+    """
+    if lines is not None:
+        return list(lines)
     with open(path or ctx['path'], 'r', encoding=ctx['encoding'],
               errors='replace') as f:
         return f.read().splitlines()
@@ -171,10 +179,10 @@ def _dedup_names(names):
     return out
 
 
-def parse_delimited(ctx, template, path=None):
+def parse_delimited(ctx, template, path=None, lines=None):
     """按模板声明的列映射解析分隔表格，返回草案（分隔符由内容嗅探）。"""
     prefix = ctx['prefix']
-    lines = _read_lines(ctx, path)
+    lines = _read_lines(ctx, path, lines)
     delim, n_fields = sniff_delimiter(lines, prefix)
     if n_fields == 0:
         delim = ','                     # 退化：仍然只试逗号，行为同旧版
@@ -317,14 +325,14 @@ def _infer_specs(names):
     return specs, axis_qty, notes
 
 
-def parse_generic(ctx, template, path=None):
+def parse_generic(ctx, template, path=None, lines=None):
     """通用数值表：不依赖任何预先声明的列名，按单位词根推断语义。
 
     推断结果**必须**降保真度（模板 fidelity_base 为 F1/F2），因为保真度回答的
     是\"这个数值口径可信到什么程度\"，不是\"解析器有没有跑通\"。
     """
     prefix = ctx['prefix']
-    lines = _read_lines(ctx, path)
+    lines = _read_lines(ctx, path, lines)
     delim, n_fields = sniff_delimiter(lines, prefix)
     if n_fields < NUM_MIN_COLS:
         return None

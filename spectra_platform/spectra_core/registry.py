@@ -195,33 +195,142 @@ def _read_json_rel(rel, errors):
 
 
 class Registry:
-    def __init__(self):
+    def __init__(self, plugin_dirs=None):
         self.templates, self.template_errors = load_templates()
         self.probes, self.parsers, self.adapter_errors, self.adapters = load_adapters()
         self.rules, self.rule_errors = load_rules()
         self.recipes, self.recipe_errors = load_recipes()
+        # 插件目录显式给出时**只扫这些目录**（开发期试插件用，不污染产品目录）；
+        # 不给则扫产品自带的 plugins/operators。
+        self._plugin_dirs = plugin_dirs
         self._operators = None
+        self._op_origin = {}
+        self._plugin_ops, self._plugin_errors, self._plugin_files = [], [], []
         self._parsers_by_probe = {}
         for p in self.parsers:
             self._parsers_by_probe.setdefault(p.get('probe_id'), []).append(p)
 
     def reload(self):
-        self.__init__()
+        self.__init__(self._plugin_dirs)
+
+    # 插件加载是惰性的（避免 registry ↔ operators 的导入环），但"读错误列表"
+    # 必须先把它跑起来——否则在新实例上直接看 plugin_errors 会永远是空，
+    # 这正好是"坏插件静默通过"的样子。
+    @property
+    def plugin_ops(self):
+        self.operators
+        return self._plugin_ops
+
+    @property
+    def plugin_errors(self):
+        self.operators
+        return self._plugin_errors
+
+    @property
+    def plugin_files(self):
+        self.operators
+        return self._plugin_files
 
     @property
     def operators(self):
-        """算子表（惰性构建，避免 registry ↔ operators 的导入环）。"""
+        """算子表 = 内置 + 插件（惰性构建，避免 registry ↔ operators 的导入环）。
+
+        冲突处理：内置优先，插件按文件名顺序先到先得；被拒的插件算子记进
+        plugin_errors，绝不做"后加载覆盖先加载"这种静默替换。
+        """
         if self._operators is None:
             from .operators import builtin_operators
-            self._operators = builtin_operators()
+            from . import plugins
+
+            ops = builtin_operators()
+            origin = {k: 'builtin' for k in ops}
+            self._plugin_ops, self._plugin_errors, self._plugin_files = \
+                plugins.load_operators(self._plugin_dirs)
+            for op, fname in self._plugin_ops:
+                if op.id in ops:
+                    self._plugin_errors.append({
+                        'file': fname,
+                        'error': u'算子 id 与已有实现重复：%s（内置优先，'
+                                 u'该插件算子未生效）' % op.id})
+                    continue
+                ops[op.id] = op
+                origin[op.id] = 'plugin:%s' % fname
+            self._operators = ops
+            self._op_origin = origin
         return self._operators
 
     # 配方与批处理只认 `registry[op_id]`，这里让 Registry 直接可下标
     def __getitem__(self, op_id):
-        return self.operators[op_id]
+        try:
+            return self.operators[op_id]
+        except KeyError:
+            # 裸 KeyError('x') 会变成一句 "x"，看不出是配方写错还是插件没加载上。
+            import difflib
+            near = difflib.get_close_matches(op_id, list(self.operators),
+                                             n=3, cutoff=0.6)
+            msg = u'没有算子 %s' % op_id
+            if near:
+                msg += u'；相近的是：%s' % '、'.join(near)
+            if self.plugin_errors:
+                msg += (u'；另有 %d 个插件算子未加载（用 plugins 命令看原因）'
+                        % len(self.plugin_errors))
+            else:
+                msg += u'（若它来自插件：确认 plugins/operators/ 下有对应文件）'
+            raise KeyError(msg) from None
 
     def __contains__(self, op_id):
         return op_id in self.operators
+
+    def operator_origin(self, op_id):
+        """算子来源：builtin 或 plugin:<文件名>。目视核对"这条算子从哪来的"。"""
+        self.operators                      # 确保已解析
+        return self._op_origin.get(op_id, '?')
+
+    def plugin_dirs(self):
+        from . import plugins
+        return plugins.default_dirs() if self._plugin_dirs is None \
+            else [os.path.abspath(d) for d in self._plugin_dirs]
+
+    def plugins_report(self):
+        """扩展全景：装了什么、从哪个文件来、哪些加载失败。
+
+        为什么必须有这个命令：插件加载失败是**静默**的——算子表里少一个，
+        配方跑到那一步才报"没有算子 xxx"。等报错时，人已经不知道该去看哪个文件。
+        """
+        from . import plugins
+        self.operators                      # 触发插件解析
+        return {
+            'ok': not (self.plugin_errors or self.template_errors or
+                       self.adapter_errors or self.rule_errors or
+                       self.recipe_errors),
+            'plugin_api': plugins.PLUGIN_API,
+            'supported_api': list(plugins.SUPPORTED_API),
+            'operator_dirs': self.plugin_dirs(),
+            'operators': [{'id': op_id, 'version': self.operators[op_id].version,
+                           'origin': self._op_origin.get(op_id, '?')}
+                          for op_id in sorted(self.operators)],
+            'adapters': [{'file': name,
+                          'probes': [p['id'] for p in self.probes
+                                     if p.get('_adapter') == name],
+                          'parsers': [p['id'] for p in self.parsers
+                                      if p.get('_adapter') == name]}
+                         for name in self.adapters],
+            'templates': [{'name': t['name'], 'version': t.get('version'),
+                           'file': t.get('_file'), 'priority': t.get('priority')}
+                          for t in self.templates],
+            'rules': [{'id': r['id'], 'file': r.get('_file'),
+                       'capability': r.get('capability')} for r in self.rules],
+            'recipes': [{'name': r.name, 'version': r.version,
+                         'file': getattr(r, 'source_file', None)}
+                        for r in self.recipes],
+            'errors': {
+                'operators': self.plugin_errors,
+                'adapters': self.adapter_errors,
+                'templates': self.template_errors,
+                'rules': self.rule_errors,
+                'recipes': self.recipe_errors,
+            },
+        }
 
     def parser_for(self, probe_id):
         return self._parsers_by_probe.get(probe_id, [])

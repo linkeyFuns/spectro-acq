@@ -9,6 +9,7 @@
  },
  "registry": {
   "templates": [
+   "decimal_comma_v1",
    "xlsx_multi_target",
    "external_table",
    "discscan",
@@ -19,11 +20,13 @@
    "generic_numeric"
   ],
   "probes": [
+   "decimal_comma_probe",
    "meta_json",
    "xlsx_table",
    "native_table"
   ],
   "parsers": [
+   "decimal_comma_parse",
    "meta_json_parse",
    "native_table_parse",
    "xlsx_table_parse"
@@ -35,9 +38,11 @@
   ],
   "recipes": [
    "al_ar_n_identify",
+   "integrate_full",
    "standard_single"
   ],
   "adapters": [
+   "decimal_comma.py",
    "meta_json.py",
    "native_table.py",
    "xlsx_table.py"

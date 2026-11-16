@@ -6,7 +6,7 @@
     python -m spectra_core.cli run    <文件或目录...> --out <目录> [--recipe 名]
     python -m spectra_core.cli batch  <文件或目录...> --out <目录> [--recipe 名]
     python -m spectra_core.cli recipes
-    python -m spectra_core.cli summary | rules | operators | capabilities
+    python -m spectra_core.cli summary | rules | operators | plugins | capabilities
     python -m spectra_core.cli index  build <目录...> --db 索引.db [--no-incremental]
     python -m spectra_core.cli index  stats|check|peaks --db 索引.db
     python -m spectra_core.cli index  annotate <文件或目录...> --set 键=值 --who 登记人
@@ -45,7 +45,7 @@ def _collect(paths, skip_dirs=None):
 
 def _run(args):
     """单跑：逐文件处理并落盘。同名文件加序号后缀（人工逐个看时的习惯）。"""
-    registry = Registry()
+    registry = Registry(plugin_dirs=getattr(args, 'plugin_dir', None))
     try:
         recipe = registry.recipe(args.recipe)
     except KeyError as e:
@@ -84,7 +84,7 @@ def _run(args):
 
 def _batch(args):
     from .batch import run_batch
-    registry = Registry()
+    registry = Registry(plugin_dirs=getattr(args, 'plugin_dir', None))
     try:
         result = run_batch(
             args.paths, args.out, args.recipe, registry=registry,
@@ -314,8 +314,15 @@ def main(argv=None):
 
     sub.add_parser('summary', help=u'打印注册表与仓库摘要')
     sub.add_parser('rules', help=u'打印当前保真度规则（唯一口径）')
-    sub.add_parser('operators', help=u'打印算子能力契约（需要什么/产出什么）')
+    ops = sub.add_parser('operators', help=u'打印算子能力契约（需要什么/产出什么）')
+    ops.add_argument('--plugin-dir', action='append', default=None,
+                     metavar=u'目录',
+                     help=u'算子插件目录（可多次；给了就只扫这些目录）')
     sub.add_parser('recipes', help=u'打印可用配方（名字/版本/步骤）')
+    plg = sub.add_parser('plugins', help=u'列出所有扩展点与实际来源（含加载失败原因）')
+    plg.add_argument('--plugin-dir', action='append', default=None,
+                     metavar=u'目录', help=u'算子插件目录（可多次）')
+    plg.add_argument('--json', default=None, help=u'把全景写成 JSON')
 
     run = sub.add_parser('run', help=u'按配方逐个处理并输出表、图、报告')
     run.add_argument('paths', nargs='+')
@@ -323,6 +330,8 @@ def main(argv=None):
     run.add_argument('--recipe', default='standard_single')
     run.add_argument('--measure', default=None, help=u'只画指定曲线')
     run.add_argument('--no-plot', action='store_true', help=u'只出表与报告')
+    run.add_argument('--plugin-dir', action='append', default=None,
+                     metavar=u'目录', help=u'算子插件目录（可多次；给了就只扫这些目录）')
     run.add_argument('--json', default=None, help=u'把运行清单写成 JSON')
 
     bat = sub.add_parser('batch', help=u'批量处理目录：断点续跑 + 分组汇总 + 失败清单')
@@ -335,6 +344,8 @@ def main(argv=None):
     bat.add_argument('--no-plot', action='store_true', help=u'只出表与报告')
     bat.add_argument('--no-resume', action='store_true',
                      help=u'忽略已完成记录，全部重跑（不会删除旧产物）')
+    bat.add_argument('--plugin-dir', action='append', default=None,
+                     metavar=u'目录', help=u'算子插件目录（可多次；给了就只扫这些目录）')
 
     cap = sub.add_parser('capabilities', help=u'打印对象的能力与被禁能力（为什么不能做什么）')
     cap.add_argument('paths', nargs='+')
@@ -462,8 +473,20 @@ def main(argv=None):
         return 0
     if args.cmd == 'operators':
         from .operators import operator_catalog
-        print(json.dumps(operator_catalog(), ensure_ascii=False, indent=1))
+        reg = Registry(plugin_dirs=args.plugin_dir)
+        print(json.dumps(operator_catalog(reg), ensure_ascii=False, indent=1))
+        # 插件加载失败是静默少算子，必须在这里说出来（stdout 保持纯 JSON）
+        for e in reg.plugin_errors:
+            print(u'[插件未加载] %s: %s' % (e['file'], e['error']), file=sys.stderr)
         return 0
+    if args.cmd == 'plugins':
+        reg = Registry(plugin_dirs=args.plugin_dir)
+        rep = reg.plugins_report()
+        if args.json:
+            with open(args.json, 'w', encoding='utf-8') as f:
+                json.dump(rep, f, ensure_ascii=False, indent=1)
+        print(json.dumps(rep, ensure_ascii=False, indent=1))
+        return 0 if rep['ok'] else 1
     if args.cmd == 'recipes':
         reg = Registry()
         print(json.dumps([{'name': r.name, 'version': r.version,

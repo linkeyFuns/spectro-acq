@@ -67,6 +67,8 @@ def write_report(path, res, recipe, files, notes, stem):
     ident = report_mod.identification_table(res)
     if ident:
         lines += ['', report_mod.to_markdown(ident, u'谱线指认')]
+    for t in report_mod.extension_tables(res):
+        lines += ['', report_mod.to_markdown(t['rows'], t['title'])]
     if notes:
         lines += ['', u'## 说明', ''] + [u'- ' + n for n in notes]
     lines += ['', u'## 产物', '']
@@ -122,6 +124,13 @@ def process_one(path, recipe, registry, outdir, stem=None, plot=True,
         ident = report_mod.identification_table(res)
         if ident:
             files['identify'] = report_mod.write_csv(ident, stem + '.identify.csv')
+        # 插件算子产出的汇总表：文件名取算子给的 name，重名时加序号，不覆盖。
+        for t in report_mod.extension_tables(res):
+            key, k = t['name'], 2
+            while key in files:
+                key, k = '%s-%d' % (t['name'], k), k + 1
+            files[key] = report_mod.write_csv(
+                t['rows'], '%s.%s.csv' % (stem, key))
 
         if not plot:
             notes.append(u'按要求未出图（--no-plot）')

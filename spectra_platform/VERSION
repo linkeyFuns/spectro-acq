@@ -1,5 +1,6 @@
-0.5.0
+0.6.0
 # 光谱后处理平台 · 版本号（首行机读，勿改格式）
+# 0.6.0 = P5 第一批：算子插件（plugins/operators）+ 示例算子/适配器 + 插件契约与二次开发手册
 # 0.5.0 = P4 第二阶段：人工补录（append-only 事实源 + 登记人/时间）+ 备份恢复 + 万级实测
 # 0.4.0 = P4 索引与检索层：index build/stats/check/peaks + find；@清单可直接作输入
 # 0.3.0 = 不确定度语义分档（native/poisson/empirical/none）；无计数不再盲套 sqrt

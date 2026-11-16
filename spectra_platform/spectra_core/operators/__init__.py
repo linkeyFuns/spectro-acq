@@ -21,14 +21,26 @@ def builtin_operators():
     return out
 
 
-def operator_catalog():
+def operator_catalog(registry=None):
+    """算子清单。给 registry 时含插件算子并标出来源，否则只列内置。
+
+    留这个可选的 registry 参数，是为了让 `operators` 命令能如实列出插件算子，
+    同时 Poc 脚本仍可用 `operator_catalog()` 只看内置基线。
+    """
+    if registry is None:
+        items = [(op, 'builtin') for op in BUILTIN]
+    else:
+        items = [(registry[op_id], registry.operator_origin(op_id))
+                 for op_id in registry.operators]
     return [{'id': op.id, 'version': op.version,
+             'origin': origin,
              'requires': list(op.requires),
              'forbids': list(op.forbids),
              'produces': list(op.produces),
+             'revokes': list(op.revokes),
              'params': op.params,
              'description': (op.__doc__ or '').strip().split('\n')[0]}
-            for op in BUILTIN]
+            for op, origin in items]
 
 
 __all__ = ['Operator', 'OperatorError', 'Recipe', 'BatchRunner', 'derive',

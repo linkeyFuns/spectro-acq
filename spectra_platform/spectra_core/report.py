@@ -97,6 +97,27 @@ def identification_table(obj):
     return rows
 
 
+def extension_tables(obj):
+    """算子产出的汇总表：`extensions['tables']` → [{name, title, rows}]。
+
+    为什么需要这个出口：插件算子算得再对，报告里看不见就等于没算——人只能
+    写 Python 去读对象。约定表是**汇总**（每行一个结论），逐点数据走 curves.csv；
+    因此这里不做长度限制，但也不接收逐点数组。
+
+    表由算子自己组织（列名即表头），核心不认识任何具体列——这正是插件该有的样子。
+    """
+    out = []
+    for t in obj.extensions.get('tables') or []:
+        rows = (t or {}).get('rows') or []
+        if not rows:
+            continue
+        name = str(t.get('name') or 'table')
+        out.append({'name': name,
+                    'title': t.get('title') or name,
+                    'rows': rows})
+    return out
+
+
 def to_markdown(rows, title=''):
     if not rows:
         return ''

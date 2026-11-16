@@ -1,0 +1,12 @@
+{
+ "name": "decimal_comma_v1",
+ "version": "1",
+ "priority": 150,
+ "columns": {
+  "Wavelength (nm)": {"role": "axis", "quantity": "wavelength", "unit": "nm"},
+  "Intensity (cps)": {"role": "measure", "quantity": "count_rate", "unit": "cps"}
+ },
+ "capabilities": ["wavelength_axis", "quantitative_intensity", "peak_detection"],
+ "semantic_tags": ["spectrum", "external_table"],
+ "fidelity_base": "F1"
+}
