@@ -158,7 +158,7 @@
   {
    "index": 0,
    "op": "clean.baseline_median",
-   "version": "1",
+   "version": "2",
    "ok": true,
    "code": null,
    "message": ""

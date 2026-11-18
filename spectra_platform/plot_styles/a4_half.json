@@ -1,0 +1,12 @@
+{
+ "plot_style": 1,
+ "name": "a4_half",
+ "description": "学位论文半页宽（A4 正文 6.0 in 折半，600 dpi）——示例：自定义样式",
+ "figsize": [3.0, 2.4],
+ "dpi": 600,
+ "font_size": 8.0,
+ "font_family": ["Arial", "Microsoft YaHei", "DejaVu Sans"],
+ "line_width": 1.0,
+ "band_alpha": 0.28,
+ "ticks": "in"
+}

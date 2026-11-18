@@ -19,7 +19,15 @@ def comparison_table(obj, base_measure, only_detected=False):
             '基准净': round(r['net_base'], 3),
             '对比净': round(r['net_other'], 3),
             '净比': None if r['ratio'] is None else round(r['ratio'], 4),
+            '净比σ': (None if r.get('ratio_sigma') is None
+                      else round(r['ratio_sigma'], 4)),
             '归一化': None if r['normalized'] is None else round(r['normalized'], 4),
+            '归一化σ': (None if r.get('normalized_sigma') is None
+                        else round(r['normalized_sigma'], 4)),
+            '相对σ/%': (None if not r.get('normalized_sigma')
+                        or not r.get('normalized')
+                        else round(100.0 * r['normalized_sigma']
+                                   / abs(r['normalized']), 1)),
             '状态': r['status'],
             '原因': r['reason'],
             '混叠': '是' if r['aliased'] else '',
@@ -74,6 +82,9 @@ def peaks_table(obj):
             u'σ': None if p.get('sigma') is None else round(p['sigma'], 4),
             u'σ来源': p.get('sigma_origin', ''),
             u'信噪比': None if p.get('snr') is None else round(p['snr'], 2),
+            u'平顶': u'是' if p.get('flat_top') else '',
+            u'90%以上点数': p.get('n_top', ''),
+            u'顶面起伏': p.get('flat_spread', ''),
         })
     return rows
 
@@ -136,6 +147,14 @@ def to_markdown(rows, title=''):
 def limitations(obj):
     """限制与不可用项：从质量标签与诊断派生，不手写死。"""
     out = []
+    ds = obj.extensions.get('dark_subtraction')
+    if ds:
+        # 暗谱是"本底从哪来"的唯一答案，必须落在报告里：半年后翻回这张谱，
+        # 至少能知道它扣的是哪个文件、按什么比例扣的。
+        out.append(u'已扣实测暗谱 `%s`（scale=%g，%s，sha256 %s…）'
+                   % (ds.get('source'), ds.get('scale', 1.0),
+                      u'按点对齐' if ds.get('grid') == 'exact' else u'插值对齐',
+                      (ds.get('source_sha256') or '')[:12]))
     for iv in obj.quality.missing_intervals:
         if iv and iv[0] is not None:
             out.append(u'缺测段 %s–%s nm：该段不参与任何比较' % (iv[0], iv[1]))

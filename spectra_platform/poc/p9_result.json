@@ -1,0 +1,222 @@
+{
+ "checks": [
+  {
+   "name": "A1 标准表头在第 0 行",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "A2 元信息压在列名上方 → 仍取列名行",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "A3 纯数字无表头 → -1（不把首行数据当列名）",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "A4 数据行夹缺失标记仍能定位",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "A5 元信息行含数字也不误判为数据",
+   "ok": true,
+   "detail": "data_from_row=2 keyword_hits=1"
+  },
+  {
+   "name": "B1 三列强度 → 三列测量",
+   "ok": true,
+   "detail": [
+    "A",
+    "B",
+    "C"
+   ]
+  },
+  {
+   "name": "B2 轴取首列",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B3 空列跳过且不吞掉右侧列",
+   "ok": true,
+   "detail": "kept=['A', 'C'] dropped=['gap']"
+  },
+  {
+   "name": "B4 列名重复 → 去重后仍唯一",
+   "ok": true,
+   "detail": [
+    "x",
+    "x_2"
+   ]
+  },
+  {
+   "name": "B5 首列非数值 → 不认宽表",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B6 行数不足 → 不认宽表",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B7 宽表置信度低于显式模板（模板优先）",
+   "ok": true,
+   "detail": [
+    62
+   ]
+  },
+  {
+   "name": "C1 对象数 = 谱数",
+   "ok": true,
+   "detail": 3
+  },
+  {
+   "name": "C2 对象 id 唯一",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C3 内容键唯一（否则仓库会去重合并）",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C4 来源哈希仍是文件字节",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C5 轴逐值等于生成式",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C6 每条谱逐值等于它那一列",
+   "ok": true,
+   "detail": "max|Δ|=4.69e-13"
+  },
+  {
+   "name": "C7 三条谱共用同一根轴",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C8 推断语义 → F2 且写明是推断",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C9 每条都有 WIDE_TABLE 说明",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C10 重复导入复用同一批对象",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "D1 一文件出三行（逐谱记账）",
+   "ok": true,
+   "detail": [
+    "A",
+    "B",
+    "C"
+   ]
+  },
+  {
+   "name": "D2 汇总谱数 = 3",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "D3 全部 ok",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "D4 每谱分到自己的产物",
+   "ok": true,
+   "detail": "9 个产物"
+  },
+  {
+   "name": "D5 产物名带列名",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "D6 断点续跑：第二次全跳过",
+   "ok": true,
+   "detail": 3
+  },
+  {
+   "name": "E1 两列 CSV 仍是单对象单曲线",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "E2 模板命中时仍走模板（一对象三曲线）",
+   "ok": true,
+   "detail": [
+    [
+     "target_1",
+     3
+    ]
+   ]
+  },
+  {
+   "name": "E3 无法解析的文件仍是 F4 单对象",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "F1 一个文件仍只占一行 files",
+   "ok": true,
+   "detail": "files=1"
+  },
+  {
+   "name": "F2 objects 收全三条谱",
+   "ok": true,
+   "detail": "objects=3"
+  },
+  {
+   "name": "F3 索引里的对象 id 与同路径导入一致",
+   "ok": true,
+   "detail": 3
+  },
+  {
+   "name": "G1 真实表出 8 条谱",
+   "ok": true,
+   "detail": 8
+  },
+  {
+   "name": "G2 每条 1001 点",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "G3 轴 350–450 nm、步长 0.1",
+   "ok": true,
+   "detail": "350.0..450.0"
+  },
+  {
+   "name": "G4 列名原样保留（含中文重测后缀）",
+   "ok": true,
+   "detail": [
+    "1",
+    "2",
+    "3_1",
+    "3_2",
+    "3_3",
+    "3_0",
+    "3_2重测",
+    "3_2重测2"
+   ]
+  }
+ ],
+ "all_passed": true
+}

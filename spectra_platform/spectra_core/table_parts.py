@@ -136,6 +136,36 @@ def find_segments(lines, prefix, marker):
     return out
 
 
+def generate_axis(spec, n_rows):
+    """按模板声明的等间距轴生成数值（**唯一实现**，两种解析器共用）。
+
+    为什么必须有：只有强度列、省略等间距轴是仪器导出的常见形态（xlsx 尤其常见）。
+    但起点与步长是**外部知识**，不可能从数据里推出来——所以只允许模板显式声明，
+    通用兜底（`parse_generic`）永不生成轴。生成出来的轴不是文件事实，保真度必须降档。
+
+    返回 (values, info)：生成失败时 values 为 None，info 带原因。
+    """
+    try:
+        start = float(spec['start'])
+        step = float(spec['step'])
+    except (KeyError, TypeError, ValueError):
+        return None, {'error': u'axis_spec 缺 start/step 或不是数值'}
+    if n_rows <= 0:
+        return None, {'error': u'没有数据行，无法生成轴'}
+    if step == 0:
+        return None, {'error': u'axis_spec 的 step 为 0（轴不会变化）'}
+    declared = spec.get('count')
+    info = {'start': start, 'step': step, 'count': int(n_rows),
+            'declared_count': declared, 'count_mismatch': False,
+            'units': spec.get('unit', '')}
+    if declared is not None:
+        try:
+            info['count_mismatch'] = int(declared) != int(n_rows)
+        except (TypeError, ValueError):
+            info['count_mismatch'] = True
+    return [round(start + i * step, 10) for i in range(int(n_rows))], info
+
+
 def _read_lines(ctx, path, lines=None):
     """读全文；`lines` 给出时直接用它。
 
@@ -150,20 +180,82 @@ def _read_lines(ctx, path, lines=None):
         return f.read().splitlines()
 
 
-def _find_header(lines, prefix, delim):
+def _find_header(lines, prefix, delim, min_fields=2):
     """首个"不是纯数值"的数据行当作表头，返回 (行号, 字段, 原文)。
 
     为什么按内容判：没有表头的导出文件（两列裸数字）很常见，按位置硬取首行会把
     第一行数据当列名吃掉。
+
+    `min_fields` 默认 2；模板声明 axis_spec 时放宽到 1 —— 只有强度一列、
+    轴靠模板生成的表是合法形态，不能因为"切不出两列"就整份拒绝。
     """
     for i, ln in enumerate(lines):
         s = ln.strip()
         if not s or (prefix and s.startswith(prefix)):
             continue
         parts = split_row(s, delim)
-        if len(parts) >= 2 and not all(_num(p) is not None for p in parts):
+        if len(parts) >= min_fields and not all(_num(p) is not None for p in parts):
             return i, parts, s
     return None, [], ''
+
+
+# ---- 表头行定位（跨格式唯一实现）------------------------------------------
+#: 列名行常用词。只用来在"数据块上方的多行元信息"里挑出真正那一行，
+#: 不作为"是不是光谱"的判据——认不出来就退回最靠近数据的一行。
+HEADER_KEYWORDS = ('波长', 'wavelength', 'lambda', 'wl', 'λ', '强度', 'intensity',
+                   'counts', 'cps', 'signal', '信号', '通道', 'channel',
+                   '时间', 'time', 'raman', '拉曼', 'energy', '能量', 'nm')
+#: 数据行判据：一行里数值单元的最低占比与最少个数
+HEADER_NUM_RATIO = 0.6
+HEADER_MIN_NUMS = 2
+
+
+def _cell(v):
+    return '' if v is None else str(v).strip()
+
+
+def find_header_row(rows, keywords=None):
+    """在二维文本表里定位列名行，返回 (index, evidence)；-1 表示没有表头。
+
+    判据（只看内容，不看位置约定）：
+
+    1. 数据起始 = 第一行"首列是数、且数值单元 >= HEADER_MIN_NUMS、
+       数值占比 >= HEADER_NUM_RATIO"的行；
+    2. 列名行只在数据起始行**上方**找——"元信息在上、列名紧邻数据"是普遍形态；
+    3. 上方有多行时按关键词命中数挑，全不命中则取最靠近数据的那一行。
+
+    为什么必须按内容判：手工汇总表常见"测定顺序/单位/备注"压在列名之上。
+    写死 header_row=0 会把 `测定顺序` 当成第一列的列名，其后所有列的语义
+    随之错位——而且不会报错，只会安静地算出错误的轴。
+
+    首列判据的价值：轴列必须是逐行可比对的数值。这一条同时排掉了
+    "标题行恰好也有几个数字"的干扰（这类行的首格通常是文字)。
+    """
+    kws = [k.lower() for k in (keywords or HEADER_KEYWORDS)]
+    start = None
+    for i, row in enumerate(rows):
+        cells = [_cell(c) for c in row]
+        if not any(cells):
+            continue
+        nums = sum(1 for c in cells if c and _num(c) is not None)
+        if (_num(cells[0]) is not None and nums >= HEADER_MIN_NUMS
+                and nums / float(len(cells)) >= HEADER_NUM_RATIO):
+            start = i
+            break
+    if start is None:
+        return -1, 'no numeric data row'
+    if start == 0:
+        return -1, 'data starts at first row (no header)'
+    cand = [i for i in range(start) if any(_cell(c) for c in rows[i])]
+    if not cand:
+        return -1, 'empty metadata block'
+    best, best_hits = cand[-1], -1
+    for i in cand:
+        low = ' '.join(_cell(c).lower() for c in rows[i])
+        hits = sum(1 for k in kws if k in low)
+        if hits > best_hits:
+            best, best_hits = i, hits
+    return best, 'data_from_row=%d keyword_hits=%d' % (start, max(best_hits, 0))
 
 
 def _dedup_names(names):
@@ -183,13 +275,19 @@ def parse_delimited(ctx, template, path=None, lines=None):
     """按模板声明的列映射解析分隔表格，返回草案（分隔符由内容嗅探）。"""
     prefix = ctx['prefix']
     lines = _read_lines(ctx, path, lines)
+    ax_spec = template.get('axis_spec')
     delim, n_fields = sniff_delimiter(lines, prefix)
     if n_fields == 0:
         delim = ','                     # 退化：仍然只试逗号，行为同旧版
 
-    header_idx, columns, _raw = _find_header(lines, prefix, delim)
+    # 单列 + 声明 axis_spec：允许切成 1 列；无表头时按位置命名（col1）
+    min_fields = 1 if ax_spec else 2
+    header_idx, columns, _raw = _find_header(lines, prefix, delim, min_fields)
     if header_idx is None:
-        return None
+        if not ax_spec:
+            return None
+        header_idx = -1
+        columns = ['col%d' % (i + 1) for i in range(max(1, n_fields))]
     columns = _dedup_names(columns)
 
     raw = {c: [] for c in columns}
@@ -203,7 +301,7 @@ def parse_delimited(ctx, template, path=None, lines=None):
         for c, v in zip(columns, parts):
             raw[c].append(v)
 
-    specs = template.get('columns', {})
+    specs = dict(template.get('columns', {}))
     cols = {}
     for c, spec in specs.items():
         if c not in raw:
@@ -214,6 +312,29 @@ def parse_delimited(ctx, template, path=None, lines=None):
             cols[c] = [_num(v) for v in raw[c]]
         else:
             cols[c] = list(raw[c])
+
+    # 轴由模板声明生成（文件里没有该列时）。已存在则一律用文件里的真值：
+    # 生成轴只是补缺，不得覆盖原生轴。
+    axis_gen = None
+    if ax_spec:
+        name = ax_spec.get('name')
+        n = len(next(iter(cols.values()))) if cols else 0
+        if not name:
+            axis_gen = {'error': u'axis_spec 缺 name'}
+        elif name in cols and cols[name]:
+            axis_gen = {'skipped': u'文件已含轴列 %s，未生成' % name}
+        else:
+            vals, info = generate_axis(ax_spec, n)
+            if vals is None:
+                axis_gen = dict(info, name=name, source='template:%s'
+                                % template.get('name'))
+            else:
+                cols[name] = vals
+                specs[name] = {'role': 'axis',
+                               'quantity': ax_spec.get('quantity', 'wavelength'),
+                               'unit': ax_spec.get('unit', 'nm')}
+                axis_gen = dict(info, name=name, source='template:%s'
+                                % template.get('name'))
 
     segments = find_segments(lines, prefix, template.get('segment_marker'))
 
@@ -227,6 +348,7 @@ def parse_delimited(ctx, template, path=None, lines=None):
         'no_context_required': bool(template.get('no_context_required')),
         'segments_declared': segments,
         'segment_count': len(segments),
+        'axis_generated': axis_gen,
         'row_count': len(next(iter(cols.values()), [])),
     }
 

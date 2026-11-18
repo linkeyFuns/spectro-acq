@@ -5,7 +5,7 @@
   {
    "check": "A1 2721 文件全部登记、零错误",
    "ok": true,
-   "detail": "seen=2721 files=2721 objects=2222 errors=0 7.1s"
+   "detail": "seen=2721 files=2721 objects=2222 errors=0 11.1s"
   },
   {
    "check": "A2 零拒绝：F4 也进库（可检索、可升级）",
@@ -103,7 +103,7 @@
   "objects": 2222,
   "conditions": 28069,
   "peaks": 4595,
-  "build_s": 7.14,
+  "build_s": 11.06,
   "db_bytes": 10678272
  }
 }

@@ -17,7 +17,10 @@ from .model import new_object
 class ObjectStore:
     def __init__(self):
         self.objects = {}          # id -> DataObject
-        self.by_hash = {}          # sha256 -> object_id
+        self.by_hash = {}          # 内容 sha256 -> object_id
+        # 文件 sha256 -> [object_id]。宽表一个文件出多个对象，内容哈希各不相同，
+        # 只靠 by_hash 查不出"这份文件已经导过了"。
+        self.by_source = {}
         self.audit = []
 
     def _log(self, action, object_id, note=''):
@@ -39,8 +42,17 @@ class ObjectStore:
             return old, False
         self.objects[obj.id] = obj
         self.by_hash[obj.content_sha256] = obj.id
+        for sha in sorted(set(obj.provenance.source_sha256.values())):
+            ids = self.by_source.setdefault(sha, [])
+            if obj.id not in ids:
+                ids.append(obj.id)
         self._log('register', obj.id, 'fidelity=%s' % obj.quality.fidelity)
         return obj, True
+
+    def objects_of_source(self, file_sha):
+        """这份文件已经产出的全部对象（宽表会返回多条）。"""
+        return [self.objects[i] for i in self.by_source.get(file_sha, [])
+                if i in self.objects]
 
     def upgrade(self, old_id, new_obj):
         """F4 → F0 等升级：旧版本保留，双方写关系。"""
@@ -86,9 +98,13 @@ class ObjectStore:
                 'audit_events': len(self.audit)}
 
 
-def empty_for(path, sha, size, tags=None):
-    """F4 仅存档对象：字节与哈希已登记，可检索、可升级。"""
-    obj = new_object(path, sha, size, tags=tags or ['unparsed'])
+def empty_for(path, sha, size, tags=None, discriminator=None):
+    """F4 仅存档对象：字节与哈希已登记，可检索、可升级。
+
+    `discriminator` 只用于宽表——同一文件的第 N 条谱需要独立 id。
+    """
+    obj = new_object(path, sha, size, tags=tags or ['unparsed'],
+                     discriminator=discriminator)
     obj.quality.fidelity = 'F4'
     obj.quality.state = 'archived_only'
     obj.provenance.source_paths = [path]

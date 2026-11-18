@@ -1,25 +1,12 @@
 # -*- coding: utf-8 -*-
-"""出图：与表同源、必带 ±1σ、字体与版式沿用既有学术规范。
+"""出图：与表同源、必带 ±1σ；版面尺度来自样式（`plot_styles`），不在代码里写死。
 
 只从 DataObject 取数，不读文件；无 σ 时不出误差带并在图上注明，
 避免"看起来像有不确定度"的误导。
 """
 import os
 
-# Arial + Nature 取向（与 tools/plot_spectrum.py 同一口径）
-RC = {
-    # Arial 优先；中文按字形逐字回退（matplotlib 3.6+ 的字体回退）
-    'font.family': ['Arial', 'Microsoft YaHei', 'DejaVu Sans'],
-    'axes.unicode_minus': False,
-    'font.size': 8,
-    'axes.linewidth': 0.8,
-    'xtick.direction': 'in',
-    'ytick.direction': 'in',
-    'xtick.top': True,
-    'ytick.right': True,
-    'legend.frameon': False,
-    'figure.dpi': 120,
-}
+from . import plot_styles as styles_mod
 
 
 def _breaks(x):
@@ -48,11 +35,21 @@ def _split(values, cuts, pad=None):
 
 
 def render(obj, out_path, title='', xlabel=None, ylabel=None,
-           measure=None, annotate=None, sigma_band=True, labels=None):
-    """画一条或多条测量曲线的 ±1σ 带；返回 (png, pdf) 路径。"""
+           measure=None, annotate=None, sigma_band=True, labels=None,
+           style=None):
+    """画一条或多条测量曲线的 ±1σ 带；返回 (png, pdf) 路径。
+
+    style 可为样式名或样式 dict；None 用内置默认（`plot_styles.DEFAULT`）。
+    样式非法时抛 PlotStyleError，不退回默认值——静默退回等于让人拿错规格投稿。
+    """
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
+
+    st = (styles_mod.resolve(style) if isinstance(style, str) or style is None
+          else style)
+    rc = styles_mod.rc(st)
+    fsize = styles_mod.derived(st)
 
     if not obj.axes or not obj.measures:
         raise ValueError('对象没有可绘制的数据')
@@ -61,8 +58,8 @@ def render(obj, out_path, title='', xlabel=None, ylabel=None,
     picks = [m for m in obj.measures if measure is None or m.name == measure]
     cuts = _breaks(x)
 
-    with plt.rc_context(RC):
-        fig, ax = plt.subplots(figsize=(3.4, 2.6))
+    with plt.rc_context(rc):
+        fig, ax = plt.subplots(figsize=tuple(st['figsize']))
         labels = labels or {}
         for lo, hi in (ax0.missing_intervals or []):
             if lo is None or hi is None:
@@ -71,7 +68,8 @@ def render(obj, out_path, title='', xlabel=None, ylabel=None,
             ax.annotate(u'缺测', xy=((lo + hi) / 2.0, 1.0),
                         xycoords=('data', 'axes fraction'),
                         xytext=(0, -9), textcoords='offset points',
-                        ha='center', va='top', fontsize=6, color='0.35')
+                        ha='center', va='top', fontsize=fsize['note'],
+                        color='0.35')
         xs = _split(x, cuts, float('nan'))
         for m in picks:
             if m.sigma and sigma_band:
@@ -79,27 +77,47 @@ def render(obj, out_path, title='', xlabel=None, ylabel=None,
                             float('nan'))
                 hi = _split([v + s for v, s in zip(m.values, m.sigma)], cuts,
                             float('nan'))
-                ax.fill_between(xs, lo, hi, color='0.6', alpha=0.35, linewidth=0)
-            ax.plot(xs, _split(m.values, cuts), linewidth=0.9,
+                ax.fill_between(xs, lo, hi, color='0.6',
+                                alpha=st['band_alpha'], linewidth=0)
+            ax.plot(xs, _split(m.values, cuts), linewidth=st['line_width'],
                     label=labels.get(m.name, m.name) if len(picks) > 1 else None)
+        # 拟合曲线**只画在拟合窗口内**：窗口外没有拟合，把模型外推到全谱
+        # 等于暗示"这条线处处成立"。局部拟合的画法本身就是一句口径说明。
+        fits = (obj.extensions or {}).get('fits') or []
+        if fits:
+            from . import fitting as _fit
+            drawn = {m.name for m in picks}
+            for r in fits:
+                if not r.get('usable') or not r.get('params') \
+                        or r.get('measure') not in drawn \
+                        or not r.get('window_nm'):
+                    continue
+                lo, hi = r['window_nm']
+                tt = [lo + (hi - lo) * k / 299.0 for k in range(300)]
+                yy = _fit.shape(r['model'],
+                                [v - r['x_ref'] for v in tt], r['params'])
+                ax.plot(tt, [float(v) for v in yy], color='0.15',
+                        linewidth=st['line_width'] * 0.8, zorder=3)
         ax.set_xlabel(xlabel or ('%s / %s' % (ax0.quantity, ax0.unit)).strip(' /'))
         ax.set_ylabel(ylabel or ('%s / %s' % (picks[0].quantity,
                                                picks[0].unit)).strip(' /'))
         if title:
-            ax.set_title(title, fontsize=8)
+            ax.set_title(title)
         if annotate:
             top = max(max(m.values) for m in picks) or 1.0
             for note in annotate:
                 above = note['y'] < 0.85 * top
                 ax.annotate(note['text'], xy=(note['x'], note['y']),
                             xytext=(0, 7 if above else -12),
-                            textcoords='offset points', fontsize=6.5,
+                            textcoords='offset points',
+                            fontsize=fsize['note'],
                             ha='center', va='bottom' if above else 'top')
         if len(picks) > 1:
-            ax.legend(fontsize=6.5, loc='upper right')
+            ax.legend(fontsize=fsize['legend'], loc='upper right')
         if not any(m.sigma for m in picks):
             ax.text(0.01, 0.98, u'无不确定度数据（不画误差带）',
-                    transform=ax.transAxes, va='top', fontsize=6, color='0.4')
+                    transform=ax.transAxes, va='top', fontsize=fsize['note'],
+                    color='0.4')
         fig.tight_layout()
         stem, ext = os.path.splitext(out_path)
         png = out_path if ext.lower() == '.png' else stem + '.png'

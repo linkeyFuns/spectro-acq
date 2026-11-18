@@ -20,6 +20,20 @@ def _is_fallback(template):
 
 def detect(ctx, templates):
     cols = set(ctx['columns'])
+    # 单列文件在 read_context 里切不出列（没有分隔符），只能由模板显式声明
+    single_ok = False
+    if not cols:
+        vals = 0
+        for ln in ctx['lines']:
+            s = ln.strip()
+            if not s or (ctx['prefix'] and s.startswith(ctx['prefix'])):
+                continue
+            try:
+                float(s)
+                vals += 1
+            except ValueError:
+                pass
+        single_ok = vals >= 3
     out = []
     for t in templates:
         d = t.get('detect', {})
@@ -35,6 +49,17 @@ def detect(ctx, templates):
                             'evidence': 'numeric table (%d cols)' % n_fields})
             continue
         if not cols:
+            # 单列文件切不出列头，`header_contains` 只能按"首个非注释行整行"匹配。
+            # 不写 `header_contains` 也能命中，但会抢占**所有**单列文件——
+            # 模板作者要自己有意识地做这个选择。
+            need = d.get('header_contains') or []
+            first = next((ln.strip() for ln in ctx['lines']
+                          if ln.strip() and not (ctx['prefix']
+                                                 and ln.strip().startswith(ctx['prefix']))), '')
+            if (single_ok and d.get('single_column') and t.get('axis_spec')
+                    and all(n in first for n in need)):
+                out.append({'template': t, 'confidence': 55,
+                            'evidence': 'single column + axis_spec'})
             continue
         if d.get('comment_prefix') and d['comment_prefix'] != ctx['prefix']:
             continue

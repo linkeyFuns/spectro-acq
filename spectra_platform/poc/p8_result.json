@@ -1,0 +1,175 @@
+{
+ "phase": "P8",
+ "name": "暗谱相减（伴随文件）",
+ "when": "2026-11-18",
+ "all_passed": true,
+ "passed": 30,
+ "total": 30,
+ "failed": [],
+ "checks": [
+  {
+   "name": "A1 五条命名规则逐一命中",
+   "ok": true,
+   "detail": "stem.dark.ext→stem.dark.ext; stem_dark.ext→stem_dark.ext; stem-dark.ext→stem-dark.ext; dark/stem.ext→dark/stem.ext; dark/stem.dark.ext→dark/stem.dark.ext"
+  },
+  {
+   "name": "A2 多候选不按顺序猜，直接拒绝",
+   "ok": true,
+   "detail": "DARK_AMBIGUOUS：a.csv 同时命中 2 个暗谱候选，无法判断用哪个：stem.dark.ext=a.dark.csv、dark/ste"
+  },
+  {
+   "name": "A3 歧义信息列出全部候选来源",
+   "ok": true,
+   "detail": "stem.dark.ext、dark/stem.ext"
+  },
+  {
+   "name": "A4 无对应样品的 *_dark 仍当样品（不误杀）",
+   "ok": true,
+   "detail": "samples=1"
+  },
+  {
+   "name": "A5 命令行显式点名的文件不被当作伴随件",
+   "ok": true,
+   "detail": "自动=1 点名=2"
+  },
+  {
+   "name": "A6 预检如实区分\"有/没有\"",
+   "ok": true,
+   "detail": "found、missing"
+  },
+  {
+   "name": "B0 暗谱装配成功（规则与点数）",
+   "ok": true,
+   "detail": "stem.dark.ext n=201"
+  },
+  {
+   "name": "B1 逐点相减与闭式解一致",
+   "ok": true,
+   "detail": "max|Δ|=4.69e-13"
+  },
+  {
+   "name": "B2 σ 按 √(σs²+σd²) 合成",
+   "ok": true,
+   "detail": "σ[0]=10.000000 vs 10.000000"
+  },
+  {
+   "name": "B3 暗谱缺 σ 但像计数 → 按泊松补齐（不缩小误差）",
+   "ok": true,
+   "detail": "σ[0]=8.660254"
+  },
+  {
+   "name": "B4 暗谱不像计数且无 σ → 不编造并明确告警",
+   "ok": true,
+   "detail": "DARK_SUBTRACTED,DARK_SIGMA_INCOMPLETE,DARK_DWELL_UNKNOWN"
+  },
+  {
+   "name": "B5 端到端：扣暗谱后仍准确找到峰（峰位±半步长、净高≈幅值）",
+   "ok": true,
+   "detail": "n=1 lam=405.0 net=900.0"
+  },
+  {
+   "name": "C1 网格点数不一致 → 拒绝",
+   "ok": true,
+   "detail": "暗谱与样品的采样网格不一致（样品 201 点 400.0000–420.0000，暗谱 101 点 400.0000–410.0000），拒"
+  },
+  {
+   "name": "C2 整体平移 → 明确报出偏移量（提示顺序错了）",
+   "ok": true,
+   "detail": "DARK_GRID_SHIFTED shift=-0.2300000000000182"
+  },
+  {
+   "name": "C3 纯计数且时长不同 → 拒绝并给出建议 scale=0.5",
+   "ok": true,
+   "detail": "DARK_SCALE_REQUIRED suggested=0.5"
+  },
+  {
+   "name": "C4 计数率（cps）时差不同不拦，照 1:1 相减",
+   "ok": true,
+   "detail": "net[0]=0 class=rate"
+  },
+  {
+   "name": "C5 单位不明且时长不同 → 告警但执行（不假装核对过）",
+   "ok": true,
+   "detail": "net[0]=0"
+  },
+  {
+   "name": "C6 scale 与时长比不一致 → 告警但执行（人给的值为准）",
+   "ok": true,
+   "detail": "net[0]=0.0"
+  },
+  {
+   "name": "C7 配方要暗谱但没有 → 明确失败（不拿滚动估计顶替）",
+   "ok": true,
+   "detail": "配方要求扣暗谱，但这个对象没有伴随暗谱"
+  },
+  {
+   "name": "C8 暗谱无法解析（F4）→ 拒绝，不用空对象去减",
+   "ok": true,
+   "detail": "暗谱 s9.dark.csv 没有可用解析器（F4 仅存档），不能相减"
+  },
+  {
+   "name": "D1 插值对齐与解析解一致（线性函数，误差 <1e-9）",
+   "ok": true,
+   "detail": "max|Δ|=4.97e-13"
+  },
+  {
+   "name": "D2 插值模式留 DARK_RESAMPLED 诊断",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "D3 暗谱覆盖不足 → 拒绝外推",
+   "ok": true,
+   "detail": "暗谱覆盖 400.0000–410.0000，样品覆盖 400.0000–420.0000：超出暗谱范围的部分不能外推"
+  },
+  {
+   "name": "E1 暗谱路径与哈希进 provenance",
+   "ok": true,
+   "detail": "2 个来源"
+  },
+  {
+   "name": "E2 输出对象不残留逐点暗谱数组",
+   "ok": true,
+   "detail": "extensions=dark_subtraction"
+  },
+  {
+   "name": "E3 报告写明扣了哪个文件、按什么比例",
+   "ok": true,
+   "detail": "已扣实测暗谱 `sC.dark.csv`（scale=1，按点对齐，sha256 30a7cdad9fc2…）"
+  },
+  {
+   "name": "E4 落盘报告含暗谱行、原文件字节未变",
+   "ok": true,
+   "detail": "status=ok"
+  },
+  {
+   "name": "F1 批处理把伴随件排除，并在汇总里记账",
+   "ok": true,
+   "detail": "total=2 excluded=2 ok=2"
+  },
+  {
+   "name": "F2 批处理报告写明排除了几个",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "F3 --include-darks 时不排除（4 个输入全进队列）",
+   "ok": true,
+   "detail": "total=4"
+  }
+ ],
+ "naming_rules": [
+  "stem.dark.ext",
+  "stem_dark.ext",
+  "stem-dark.ext",
+  "dark/stem.ext",
+  "dark/stem.dark.ext"
+ ],
+ "boundaries": [
+  "暗谱是\"同一测量的组成部分\"，不是另一个样品：装配走扩展域，不进 measures（否则会被出图/找峰当成数据）",
+  "扣不扣由配方决定：文件旁边有暗谱但配方没有 clean.dark_subtract 时，平台不擅自扣（否则同一数据在两种配方下给出两组数）",
+  "发现只认命名约定且只有这一份实现；命中多条一律报错，不按顺序猜",
+  "积分时长不同而 scale 未给时拒绝：暗计数正比于时长，扣错倍数在产物上完全看不出来",
+  "插值允许、外推不允许：窗外没有暗谱数据，延伸等于编造"
+ ]
+}

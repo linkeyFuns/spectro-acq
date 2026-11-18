@@ -142,9 +142,16 @@ class DataObject:
         }
 
 
-def new_object(path, sha256, raw_bytes, tags=None):
+def new_object(path, sha256, raw_bytes, tags=None, discriminator=None):
+    """构造逻辑对象。
+
+    `discriminator` 用于"一个文件里有多条谱"的情形（宽表并排列）。
+    它参与 id 派生但不参与内容哈希——同一文件的两条谱必须拿到两个不同的
+    id，否则后一条会覆盖前一条，且不会有任何报错。
+    """
+    key = sha256 + path + ('\x00' + discriminator if discriminator else '')
     return DataObject(
-        id='obj-' + hashlib.sha256((sha256 + path).encode('utf-8')).hexdigest()[:16],
+        id='obj-' + hashlib.sha256(key.encode('utf-8')).hexdigest()[:16],
         version=1,
         created_at=time.strftime('%Y-%m-%d %H:%M:%S'),
         content_sha256=sha256,

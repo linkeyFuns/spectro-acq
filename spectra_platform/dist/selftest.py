@@ -37,6 +37,58 @@ X0, X1 = 400.0, 600.0
 BACKGROUND_CPS = 100.0
 
 
+def make_wide_xlsx(path):
+    """造一份"元信息行 + 列名行 + 三列强度"的宽表。
+
+    xlsx 适配器只用 zipfile + ElementTree 读三份部件（workbook / sharedStrings /
+    sheet1），所以这里也只写这三份——真实 xlsx 的样式与主题部件与解析无关。
+
+    形态刻意选成"列名上方压一行元信息"：手工汇总表几乎都长这样，而写死
+    header_row=0 会把 `sequence` 当成第一列的列名，其后所有列随之错位。
+    """
+    import zipfile
+    ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    xs = [400.0 + 0.2 * i for i in range(101)]
+    cols = {
+        'A': [100.0 + 50.0 * math.exp(-((v - 405.0) / 0.6) ** 2) for v in xs],
+        'B': [80.0 + 30.0 * math.exp(-((v - 410.0) / 0.5) ** 2) for v in xs],
+        'C': [120.0 + 70.0 * math.exp(-((v - 415.0) / 0.7) ** 2) for v in xs],
+    }
+    rows = [['sequence', '1', '2', '3'], ['wavelength', 'A', 'B', 'C']]
+    for i, v in enumerate(xs):
+        rows.append([v, cols['A'][i], cols['B'][i], cols['C'][i]])
+
+    strings, order = [], {}
+
+    def sid(s):
+        if s not in order:
+            order[s] = len(strings)
+            strings.append(s)
+        return order[s]
+
+    body = []
+    for ri, row in enumerate(rows, 1):
+        cells = []
+        for ci, v in enumerate(row):
+            ref = '%s%d' % (chr(65 + ci), ri)
+            if isinstance(v, str):
+                cells.append('<c r="%s" t="s"><v>%d</v></c>' % (ref, sid(v)))
+            else:
+                cells.append('<c r="%s"><v>%.15g</v></c>' % (ref, float(v)))
+        body.append('<row r="%d">%s</row>' % (ri, ''.join(cells)))
+    sheet = ('<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="%s">'
+             '<sheetData>%s</sheetData></worksheet>') % (ns, ''.join(body))
+    sst = ('<?xml version="1.0" encoding="UTF-8"?><sst xmlns="%s">%s</sst>'
+           % (ns, ''.join('<si><t>%s</t></si>' % s for s in strings)))
+    wb = ('<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="%s">'
+          '<sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>' % ns)
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('xl/workbook.xml', wb)
+        z.writestr('xl/sharedStrings.xml', sst)
+        z.writestr('xl/worksheets/sheet1.xml', sheet)
+    return path
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, 'rb') as f:
@@ -163,6 +215,71 @@ def main(argv=None):
 
     rows.append(check('raw file unchanged', sha256(sample) == before, 'sha256'))
 
+    # 伴随暗谱：同目录同网格的 *.dark.csv 必须被自动找到，并真的扣干净。
+    # 这两条合起来才能排除"找到了但没用"和"用了但扣错倍数"两种失败。
+    ddir = os.path.join(out, 'darkpair')
+    shutil.rmtree(ddir, ignore_errors=True)
+    os.makedirs(ddir, exist_ok=True)
+    dsample = os.path.join(ddir, 'synthetic_spectrum.csv')
+    shutil.copyfile(sample, dsample)
+    ndark = int(round((X1 - X0) / STEP_NM)) + 1
+    with open(os.path.join(ddir, 'synthetic_spectrum.dark.csv'), 'w',
+              encoding='utf-8', newline='\n') as f:
+        f.write('# synthetic dark (background only, same grid)\n')
+        f.write('wavelength_nm,cps,cps_sigma,total_counts\n')
+        for i in range(ndark):
+            f.write('%.4f,%.3f,%.4f,%d\n'
+                    % (X0 + i * STEP_NM, BACKGROUND_CPS,
+                       math.sqrt(BACKGROUND_CPS), round(BACKGROUND_CPS)))
+    dproc = subprocess.run([sys.executable, '-m', 'spectra_core.cli', 'darks',
+                            ddir], cwd=ROOT, capture_output=True, text=True)
+    rows.append(check('dark companion discovered by naming rule',
+                      dproc.returncode == 0 and 'synthetic_spectrum.dark.csv'
+                      in (dproc.stdout or ''),
+                      (dproc.stdout or dproc.stderr).strip()[-120:]))
+    dout = os.path.join(out, 'dark_run')
+    shutil.rmtree(dout, ignore_errors=True)
+    drun = subprocess.run([sys.executable, '-m', 'spectra_core.cli', 'run',
+                           dsample, '--out', dout, '--recipe', 'dark_single',
+                           '--no-plot'], cwd=ROOT, capture_output=True, text=True)
+    dstem = os.path.join(dout, 'synthetic_spectrum')
+    dvals = []
+    if os.path.exists(dstem + '.curves.csv'):
+        import csv
+        with open(dstem + '.curves.csv', encoding='utf-8-sig') as f:
+            for r in csv.DictReader(f):
+                dvals.append(float(r['cps']))
+    dmed = sorted(dvals)[len(dvals) // 2] if dvals else None
+    rows.append(check('dark subtracted (baseline ~0, peaks kept)',
+                      drun.returncode == 0 and dvals
+                      and abs(dmed) < 5.0 * 8.0 and max(dvals) > 7000.0,
+                      'median=%s max=%s' % (None if dmed is None else round(dmed, 2),
+                                            round(max(dvals), 1) if dvals else None)))
+
+    # 出图样式：内置可用、自定义目录被收录、错名字必须报错而不是安静退回默认
+    sdir = os.path.join(out, 'styles')
+    shutil.rmtree(sdir, ignore_errors=True)
+    sproc = subprocess.run([sys.executable, '-m', 'spectra_core.cli', 'styles',
+                            '--plot-style-dir', 'plot_styles'],
+                           cwd=ROOT, capture_output=True, text=True)
+    try:
+        scop = json.loads(sproc.stdout)
+    except ValueError:
+        scop = {}
+    snames = [s['name'] for s in scop.get('styles', [])]
+    rows.append(check('plot styles listed (builtin + custom dir)',
+                      sproc.returncode == 0
+                      and 'nature_1col' in snames and 'a4_half' in snames,
+                      ','.join(snames) or (sproc.stderr or '')[-120:]))
+    badproc = subprocess.run(
+        [sys.executable, '-m', 'spectra_core.cli', 'run', sample,
+         '--out', sdir, '--no-plot', '--plot-style', 'nope_style'],
+        cwd=ROOT, capture_output=True, text=True)
+    rows.append(check('unknown plot style rejected (not silently defaulted)',
+                      badproc.returncode == 2
+                      and 'PLOT_STYLE_UNKNOWN' in (badproc.stdout or ''),
+                      'rc=%d' % badproc.returncode))
+
     # 插件算子端到端：配方 → 汇总表 → 报告，缺任何一环都说明"算完没人看得见"
     iout = os.path.join(out, 'integrate')
     shutil.rmtree(iout, ignore_errors=True)
@@ -183,6 +300,37 @@ def main(argv=None):
     rows.append(check('plugin integration value is finite and non-zero',
                       ival is not None and math.isfinite(ival) and ival != 0.0,
                       'area=%s' % ival))
+
+    # 峰形拟合：真要算一个非线性最小二乘（scipy）。没装 scipy 就跳过并如实
+    # 标记——判失败等于说"包坏了"，而实际是"这台机器缺依赖"，两回事。
+    try:
+        from scipy.optimize import least_squares       # noqa: F401
+        have_scipy = True
+    except ImportError:
+        have_scipy = False
+    if not have_scipy:
+        rows.append(check('peak fit skipped (scipy missing)', True, 'SKIPPED'))
+    else:
+        from spectra_core.operators import builtin_operators
+        ops = builtin_operators()
+        pkt = ops['peaks.find'].run(obj, k_sigma=5.0)
+        ftr = ops['peaks.fit'].run(pkt, model='gaussian')
+        good = [r for r in ftr.extensions['fits'] if r['usable']]
+        # 合成线真值：486.13 nm / sigma 0.35 -> FWHM 0.8243 nm
+        err = ([abs(r['center'] - PEAKS_NM[1]) for r in good] or [None])
+        err = min(e for e in err if e is not None) if good else None
+        rows.append(check('peak fit recovers line center (<0.05 nm)',
+                          err is not None and err < 0.05,
+                          'n_usable=%d err=%s' % (len(good), err)))
+        fw = [abs(r['fwhm'] - 0.8243) for r in good if r['fwhm']]
+        rows.append(check('peak fit FWHM within 0.05 nm of 0.8243',
+                          bool(fw) and min(fw) < 0.05,
+                          'n=%d best=%s' % (len(fw), min(fw) if fw else None)))
+        # 拒绝路径：把半高点数门槛抬到不可能满足，必须一条都不给宽度
+        ftr2 = ops['peaks.fit'].run(pkt, model='gaussian', min_half_points=100)
+        rows.append(check('undersampled peaks yield no width',
+                          all(r['fwhm'] is None for r in ftr2.extensions['fits']),
+                          'n=%d' % len(ftr2.extensions['fits'])))
 
     # 随包的适配器：分号 + 小数逗号必须读对（读错比读不了更糟）
     euro = os.path.join(out, 'euro.csv')
@@ -308,6 +456,35 @@ def main(argv=None):
                       and rstat.get('annotations_active') == 2,
                       'ok=%s active=%s' % (rstat.get('ok'),
                                            rstat.get('annotations_active'))))
+
+    # 宽表：一个文件并排多条谱，旧口径会把第 2 条之后的列整列丢掉
+    wide_dir = os.path.join(out, 'wide_in')
+    shutil.rmtree(wide_dir, ignore_errors=True)
+    os.makedirs(wide_dir)
+    wide = make_wide_xlsx(os.path.join(wide_dir, 'wide.xlsx'))
+    proc = subprocess.run([sys.executable, '-m', 'spectra_core.cli',
+                           'import', wide],
+                          cwd=ROOT, capture_output=True, text=True)
+    try:
+        wres = json.loads(proc.stdout)
+    except ValueError:
+        wres = {}
+    wrows = wres.get('rows') or []
+    rows.append(check('wide xlsx yields one object per intensity column',
+                      proc.returncode == 0 and len(wrows) == 3,
+                      'objects=%d' % len(wrows)))
+    rows.append(check('wide columns stay F2 (inferred, not native)',
+                      bool(wrows) and all(r.get('fidelity') == 'F2'
+                                          for r in wrows),
+                      ','.join(str(r.get('fidelity')) for r in wrows)))
+
+    from spectra_core.table_parts import find_header_row
+    hidx, hev = find_header_row([['sequence', '1', '2', '3'],
+                                 ['wavelength', 'A', 'B', 'C'],
+                                 [400.0, 1.0, 2.0, 3.0],
+                                 [400.2, 2.0, 3.0, 4.0]])
+    rows.append(check('header row located under metadata row',
+                      hidx == 1, hev))
 
     plot = os.path.exists(stem + '.png')
     print('[INFO] plot %s' % ('produced' if plot

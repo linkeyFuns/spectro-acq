@@ -36,7 +36,7 @@
  "recipe": {
   "name": "three_target_compare",
   "version": "1",
-  "identity": "e6a69aaf9f0c01514dd5aa20ae871c76d57498828acf1c52cd6d18592faaa96a",
+  "identity": "b4badc45d0e2b164a06a0b001371905f05a1326e43940feb333fdc0a09de5807",
   "steps": [
    "clean.sigma_from_counts",
    "clean.baseline_median",
@@ -333,10 +333,13 @@
  "operators": [
   "clean.baseline_median",
   "clean.wavelength_offset",
+  "clean.wavelength_calibrate",
   "clean.sigma_from_counts",
+  "clean.dark_subtract",
   "peaks.find",
   "peaks.identify",
   "peaks.band_heads",
+  "peaks.fit",
   "normalize.gain",
   "normalize.ratios"
  ]

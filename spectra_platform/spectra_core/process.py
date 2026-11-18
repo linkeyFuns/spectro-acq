@@ -28,7 +28,14 @@ def safe_stem(path):
     return ''.join('_' if c in bad else c for c in stem) or 'spectrum'
 
 
-def unique_stem(path, content_sha, outdir, used=None):
+def safe_token(text, limit=24):
+    """把列名当文件名片段：去非法字符与空白，过长截断。"""
+    bad = '<>:"/\\|?* \t'
+    out = ''.join('_' if c in bad else c for c in str(text or '')).strip('_')
+    return (out[:limit] or 'col')
+
+
+def unique_stem(path, content_sha, outdir, label=None, used=None):
     """稳定且唯一：`名字__内容哈希前 8 位`。
 
     为什么不用 `名字-2/-3` 序号：序号依赖扫描顺序，加一个文件就会整体错位，
@@ -36,14 +43,20 @@ def unique_stem(path, content_sha, outdir, used=None):
     内容哈希做后缀则与顺序无关——同一份内容永远是同一个产物名。
     """
     base = '%s__%s' % (safe_stem(path), (content_sha or '')[:8])
+    if label:
+        # 宽表多条谱：内容哈希已能区分，再带列名是为了人只看文件名就知道是哪一列
+        base += '-' + safe_token(label)
     if used is not None:
         used.add(base)
     return os.path.join(outdir, base)
 
 
-def write_report(path, res, recipe, files, notes, stem):
+def write_report(path, res, recipe, files, notes, stem, title=None):
     """一页纸报告：这张图/表能信到什么程度，限制与不可用项必须写出来。"""
-    lines = [u'# %s' % os.path.basename(path), '']
+    lines = [u'# %s' % (title or os.path.basename(path)), '']
+    src = os.path.basename(path)
+    if title and title != src:
+        lines.append(u'- 来源文件：`%s`（本文件内含多条谱，本条为其中一条）' % src)
     lines += [u'- 逻辑对象：`%s`' % res.id,
               u'- 保真度：%s（σ 来源：%s）' % (res.quality.fidelity,
                                               res.quality.sigma_origin or u'无'),
@@ -80,22 +93,69 @@ def write_report(path, res, recipe, files, notes, stem):
     return out
 
 
-def process_one(path, recipe, registry, outdir, stem=None, plot=True,
-                measure=None, pipeline=None, render_lock=None):
-    """处理一个文件并落盘；返回分组结果 dict，**从不抛异常**。
+def process_file(path, recipe, registry, outdir, stem=None, plot=True,
+                 measure=None, pipeline=None, render_lock=None,
+                 plot_style=None, dark=None):
+    """处理一个文件的**全部**对象并落盘；返回逐谱结果列表，从不抛异常。
 
-    返回：{'status', 'code', 'message', 'fidelity', 'outputs', 'object_id',
-           'recipe_identity', 'notes'}
+    为什么返回列表：一个文件可能是宽表（一列轴并排多条谱）。硬合并成一条会
+    让每条谱各自的保真度、σ 与产物失去可追溯性。
+
+    plot_style：样式 dict（`plot_styles.resolve` 的产物）或 None（用默认）。
+    样式名非法应在调用方解析并报错——那是配置错误，不该记成"这个文件处理失败"。
+
+    dark：暗谱发现参数（`darks.Spec`）或 None（= 同目录自动发现）。
+    只有配方里确实有需要暗谱的算子时才去找文件——否则"旁边恰好有个 x_dark.csv"
+    就会变成一次看不见的额外 IO，还会让人怀疑平台是不是自作主张做了什么。
+
+    返回：[{'status', 'code', 'message', 'fidelity', 'outputs', 'object_id',
+            'recipe_identity', 'notes', 'label'}, ...]
     """
     from .pipeline import Pipeline
 
-    row = {'status': 'failed', 'code': None, 'message': '',
-           'fidelity': None, 'outputs': [], 'object_id': None,
-           'recipe_identity': None, 'notes': []}
     p = pipeline or Pipeline(registry=registry)
     try:
-        obj, _store = p.import_file(path)
-        stem = stem or unique_stem(path, obj.content_sha256, outdir)
+        # 作为对外可调的单文件入口，目录自建：让调用方忘了建目录就整块失败，
+        # 是"配置错误伪装成数据处理失败"的典型形态。
+        if outdir:
+            os.makedirs(outdir, exist_ok=True)
+        objs = p.import_paths(path)
+    except Exception as e:                              # noqa: BLE001
+        return [{'status': 'failed', 'code': type(e).__name__,
+                 'message': _one_line(e), 'fidelity': None, 'outputs': [],
+                 'object_id': None, 'recipe_identity': None, 'notes': [],
+                 'label': None}]
+
+    multi = len(objs) > 1
+    rows = []
+    for obj in objs:
+        label = None
+        if multi and obj.measures:
+            label = obj.measures[0].name
+        if multi:
+            # 每条谱各一套产物；名字带列名，人不必打开报告才知道是哪一列
+            s = unique_stem(path, obj.content_sha256, outdir, label=label)
+        else:
+            s = stem or unique_stem(path, obj.content_sha256, outdir)
+        title = os.path.basename(path)
+        if label:
+            title = u'%s · %s' % (title, label)
+        rows.append(_process_object(
+            obj, path, recipe, registry, s, title, plot=plot, measure=measure,
+            render_lock=render_lock, plot_style=plot_style, dark=dark,
+            label=label))
+    return rows
+
+
+def _process_object(obj, path, recipe, registry, stem, title, plot=True,
+                    measure=None, render_lock=None, plot_style=None,
+                    dark=None, label=None):
+    """对单个已导入对象跑配方并落盘；**从不抛异常**。"""
+    from . import report as report_mod2                     # noqa: F401
+    row = {'status': 'failed', 'code': None, 'message': '',
+           'fidelity': None, 'outputs': [], 'object_id': None,
+           'recipe_identity': None, 'notes': [], 'label': label}
+    try:
         row['object_id'] = obj.id
         row['fidelity'] = obj.quality.fidelity
 
@@ -104,6 +164,15 @@ def process_one(path, recipe, registry, outdir, stem=None, plot=True,
             row.update(status='unsupported', code='NO_PARSER',
                        message=why_unsupported(path, obj))
             return row
+
+        # 伴随暗谱：只有配方真的要用时才去找（见 process_file 说明）
+        if any(getattr(registry[s['op']], 'needs_dark', False)
+               for s in recipe.steps):
+            from . import darks as darks_mod
+            payload, note = darks_mod.resolve(obj, path, registry, dark)
+            if payload:
+                obj.extensions['dark'] = payload
+                row['notes'].append(note)
 
         # 先空跑前置检查：被禁能力在这里拦下，绝不留下半成品
         bad = next((r for r in recipe.preflight(obj, registry) if not r['ok']), None)
@@ -136,23 +205,26 @@ def process_one(path, recipe, registry, outdir, stem=None, plot=True,
             notes.append(u'按要求未出图（--no-plot）')
         else:
             try:
-                from . import plotting
+                from . import plot_styles, plotting
+                used = plot_style or plot_styles.resolve(None)
                 # matplotlib 不是线程安全的：批处理并发时把渲染串行化
                 if render_lock is not None:
                     with render_lock:
                         png, pdf = plotting.render(
-                            res, stem + '.png',
-                            title=os.path.basename(path), measure=measure)
+                            res, stem + '.png', title=title, measure=measure,
+                            style=used)
                 else:
                     png, pdf = plotting.render(
-                        res, stem + '.png',
-                        title=os.path.basename(path), measure=measure)
+                        res, stem + '.png', title=title, measure=measure,
+                        style=used)
                 files['png'], files['pdf'] = png, pdf
+                notes.append(u'出图样式：%s' % plot_styles.describe(used))
             except ImportError as e:
                 notes.append(u'未安装 matplotlib（%s），已跳过出图；'
                              u'数据表与报告不受影响' % e)
 
-        files['report'] = write_report(path, res, recipe, files, notes, stem)
+        files['report'] = write_report(path, res, recipe, files, notes, stem,
+                                       title=title)
         row.update(status='ok', outputs=[os.path.abspath(v) for v in files.values()])
         return row
     except OperatorError as e:
@@ -163,6 +235,19 @@ def process_one(path, recipe, registry, outdir, stem=None, plot=True,
         row.update(status='failed', code=type(e).__name__,
                    message=_one_line(e))
         return row
+
+
+def process_one(path, recipe, registry, outdir, stem=None, plot=True,
+                measure=None, pipeline=None, render_lock=None,
+                plot_style=None, dark=None):
+    """单对象入口（兼容旧调用）：宽表时只处理第一条。
+
+    需要全部谱的调用方用 `process_file`——批处理已改用它。
+    """
+    return process_file(path, recipe, registry, outdir, stem=stem, plot=plot,
+                        measure=measure, pipeline=pipeline,
+                        render_lock=render_lock, plot_style=plot_style,
+                        dark=dark)[0]
 
 
 def _one_line(e, limit=300):

@@ -6,6 +6,7 @@
     python -m spectra_core.cli run    <文件或目录...> --out <目录> [--recipe 名]
     python -m spectra_core.cli batch  <文件或目录...> --out <目录> [--recipe 名]
     python -m spectra_core.cli recipes
+    python -m spectra_core.cli styles [--plot-style-dir 目录]
     python -m spectra_core.cli summary | rules | operators | plugins | capabilities
     python -m spectra_core.cli index  build <目录...> --db 索引.db [--no-incremental]
     python -m spectra_core.cli index  stats|check|peaks --db 索引.db
@@ -43,6 +44,34 @@ def _collect(paths, skip_dirs=None):
     return iter_files(paths, skip_dirs)
 
 
+def _plot_style(args):
+    """按命令行参数解析出图样式；非法即中止（配置错不该降级成"图变小了"）。
+
+    返回 (样式 dict 或 None, 退出码 或 None)。样式名非法时直接打印全部可用项，
+    因为这是最容易犯的错：名字记错一个字符，得到的却是"正常出图"。
+    """
+    from . import plot_styles
+    dirs = getattr(args, 'plot_style_dir', None)
+    name = getattr(args, 'plot_style', None)
+    if not dirs and not name:
+        return None, None
+    styles, problems = plot_styles.load(dirs)
+    if any(p['level'] == 'error' for p in problems):
+        print(json.dumps({'error': u'出图样式加载失败', 'problems': problems},
+                         ensure_ascii=False, indent=1))
+        return None, 2
+    for p in problems:
+        print(u'[样式] %s' % p['message'], file=sys.stderr)
+    try:
+        st = plot_styles.resolve(name or plot_styles.DEFAULT, styles)
+    except plot_styles.PlotStyleError as e:
+        print(json.dumps({'error': str(e), 'code': e.code,
+                          'available': plot_styles.catalog(styles)},
+                         ensure_ascii=False, indent=1))
+        return None, 2
+    return st, None
+
+
 def _run(args):
     """单跑：逐文件处理并落盘。同名文件加序号后缀（人工逐个看时的习惯）。"""
     registry = Registry(plugin_dirs=getattr(args, 'plugin_dir', None))
@@ -54,11 +83,32 @@ def _run(args):
     if not args.out:
         print(json.dumps({'error': u'缺少 --out 输出目录'}, ensure_ascii=False))
         return 2
+    style, rc = _plot_style(args)
+    if rc is not None:
+        return rc
     os.makedirs(args.out, exist_ok=True)
+
+    from . import darks as darks_mod
+    files = _collect(args.paths)
+    if args.dark and len(files) > 1:
+        print(json.dumps({'error': u'--dark 只能用于单个输入文件；'
+                                   u'多文件请改用 --dark-dir 或命名约定'},
+                         ensure_ascii=False, indent=1))
+        return 2
+    dspec = darks_mod.Spec(enabled=not args.no_dark, explicit=args.dark,
+                           dirs=args.dark_dir)
+    # 命令行上点名的文件不算"伴随件"（见 darks.partition 的 keep 参数）
+    named = [x for x in args.paths if os.path.isfile(x)]
+    files, companions = darks_mod.partition(files, keep=named)
+    if companions:
+        print(u'[暗谱] %d 个文件被识别为伴随暗谱，已从样品列表排除：%s'
+              % (len(companions),
+                 '、'.join(os.path.basename(c['path']) for c in companions)),
+              file=sys.stderr)
 
     p = Pipeline(registry=registry)
     rows, used = [], set()
-    for path in _collect(args.paths):
+    for path in files:
         base = process_mod.safe_stem(path)
         k = 2
         while base in used:
@@ -68,7 +118,8 @@ def _run(args):
         row.update(process_mod.process_one(
             path, recipe, registry, args.out,
             stem=os.path.join(args.out, base),
-            plot=not args.no_plot, measure=args.measure, pipeline=p))
+            plot=not args.no_plot, measure=args.measure, pipeline=p,
+            plot_style=style, dark=dspec))
         row['outputs'] = [os.path.basename(v) for v in row['outputs']]
         rows.append(row)
         print(u'[%s] %s' % (row['status'], row['path']))
@@ -82,14 +133,42 @@ def _run(args):
     return 0 if ok == len(rows) else 1
 
 
+def _darks(args):
+    """预检：谁有暗谱、谁没有、用的是哪条规则。"""
+    from . import darks as darks_mod
+    files = _collect(args.paths)
+    samples, companions = darks_mod.partition(files)
+    rows = darks_mod.survey(samples, darks_mod.Spec(dirs=args.dark_dir))
+    found = [r for r in rows if r['status'] == 'found']
+    if args.json:
+        with open(args.json, 'w', encoding='utf-8') as f:
+            json.dump({'companions': companions, 'rows': rows},
+                      f, ensure_ascii=False, indent=1)
+    for r in rows:
+        print(u'%-9s %-28s %s' % (
+            r['status'], os.path.basename(r['sample']),
+            (u'%s  [%s]' % (os.path.basename(r['dark']), r['rule'])
+             if r['dark'] else (r['message'] or u''))))
+    print(u'共 %d 个样品：找到暗谱 %d，缺失 %d；另有 %d 个文件被识别为暗谱伴随件'
+          % (len(rows), len(found), len(rows) - len(found), len(companions)))
+    return 0 if len(found) == len(rows) else 1
+
+
 def _batch(args):
     from .batch import run_batch
+    from . import darks as darks_mod
     registry = Registry(plugin_dirs=getattr(args, 'plugin_dir', None))
+    style, rc = _plot_style(args)
+    if rc is not None:
+        return rc
+    dspec = darks_mod.Spec(enabled=not args.no_dark, dirs=args.dark_dir)
     try:
         result = run_batch(
             args.paths, args.out, args.recipe, registry=registry,
             workers=args.workers, plot=not args.no_plot,
-            resume=not args.no_resume, measure=args.measure)
+            resume=not args.no_resume, measure=args.measure,
+            plot_style=style, dark=dspec,
+            include_darks=getattr(args, 'include_darks', False))
     except KeyError as e:
         print(json.dumps({'error': str(e)}, ensure_ascii=False, indent=1))
         return 2
@@ -319,6 +398,10 @@ def main(argv=None):
                      metavar=u'目录',
                      help=u'算子插件目录（可多次；给了就只扫这些目录）')
     sub.add_parser('recipes', help=u'打印可用配方（名字/版本/步骤）')
+    sty = sub.add_parser('styles', help=u'打印可用出图样式（含来源与派生字号）')
+    sty.add_argument('--plot-style-dir', action='append', default=None,
+                     metavar=u'目录', help=u'自定义样式目录（可多次）')
+    sty.add_argument('--json', default=None, help=u'把样式清单写成 JSON')
     plg = sub.add_parser('plugins', help=u'列出所有扩展点与实际来源（含加载失败原因）')
     plg.add_argument('--plugin-dir', action='append', default=None,
                      metavar=u'目录', help=u'算子插件目录（可多次）')
@@ -332,7 +415,17 @@ def main(argv=None):
     run.add_argument('--no-plot', action='store_true', help=u'只出表与报告')
     run.add_argument('--plugin-dir', action='append', default=None,
                      metavar=u'目录', help=u'算子插件目录（可多次；给了就只扫这些目录）')
+    run.add_argument('--plot-style', default=None,
+                     help=u'出图样式名（styles 子命令可列；默认 nature_1col）')
+    run.add_argument('--plot-style-dir', action='append', default=None,
+                     metavar=u'目录', help=u'自定义样式目录（可多次）')
     run.add_argument('--json', default=None, help=u'把运行清单写成 JSON')
+    run.add_argument('--dark', default=None, metavar=u'文件',
+                     help=u'显式指定暗谱（只处理一个文件时可用；默认按命名约定找）')
+    run.add_argument('--dark-dir', action='append', default=None, metavar=u'目录',
+                     help=u'到这些目录里找暗谱（可多次）')
+    run.add_argument('--no-dark', action='store_true',
+                     help=u'不找暗谱（配方要求暗谱时会明确失败）')
 
     bat = sub.add_parser('batch', help=u'批量处理目录：断点续跑 + 分组汇总 + 失败清单')
     bat.add_argument('paths', nargs='+')
@@ -346,6 +439,20 @@ def main(argv=None):
                      help=u'忽略已完成记录，全部重跑（不会删除旧产物）')
     bat.add_argument('--plugin-dir', action='append', default=None,
                      metavar=u'目录', help=u'算子插件目录（可多次；给了就只扫这些目录）')
+    bat.add_argument('--plot-style', default=None,
+                     help=u'出图样式名（styles 子命令可列；默认 nature_1col）')
+    bat.add_argument('--plot-style-dir', action='append', default=None,
+                     metavar=u'目录', help=u'自定义样式目录（可多次）')
+    bat.add_argument('--dark-dir', action='append', default=None, metavar=u'目录',
+                     help=u'到这些目录里找暗谱（可多次）')
+    bat.add_argument('--no-dark', action='store_true',
+                     help=u'不找暗谱（配方要求暗谱时会明确失败）')
+    bat.add_argument('--include-darks', action='store_true',
+                     help=u'把伴随暗谱也当样品处理（默认排除并在报告里说明）')
+    dk = sub.add_parser('darks', help=u'预检：哪些样品找得到暗谱、用的是哪条命名规则')
+    dk.add_argument('paths', nargs='+')
+    dk.add_argument('--dark-dir', action='append', default=None, metavar=u'目录')
+    dk.add_argument('--json', default=None)
 
     cap = sub.add_parser('capabilities', help=u'打印对象的能力与被禁能力（为什么不能做什么）')
     cap.add_argument('paths', nargs='+')
@@ -494,6 +601,23 @@ def main(argv=None):
                            'steps': [s['op'] for s in r.steps]}
                           for r in reg.recipes], ensure_ascii=False, indent=1))
         return 0
+    if args.cmd == 'styles':
+        from . import plot_styles
+        styles, problems = plot_styles.load(args.plot_style_dir)
+        rows = plot_styles.catalog(styles)
+        if args.json:
+            with open(args.json, 'w', encoding='utf-8') as f:
+                json.dump({'default': plot_styles.DEFAULT, 'styles': rows,
+                           'problems': problems}, f, ensure_ascii=False, indent=1)
+        print(json.dumps({'default': plot_styles.DEFAULT, 'styles': rows},
+                         ensure_ascii=False, indent=1))
+        # 样式文件有问题必须说出来：否则会"安静地用内置默认值出图"
+        for p in problems:
+            print(u'[样式%s] %s' % (u'错误' if p['level'] == 'error' else u'警告',
+                                    p['message']), file=sys.stderr)
+        return 0 if not any(p['level'] == 'error' for p in problems) else 1
+    if args.cmd == 'darks':
+        return _darks(args)
     if args.cmd == 'run':
         return _run(args)
     if args.cmd == 'batch':
@@ -527,16 +651,18 @@ def main(argv=None):
         rows = []
         for path in _collect(args.paths):
             try:
-                obj, _store = p.import_file(path)
-                rows.append({
-                    'path': os.path.basename(path),
-                    'id': obj.id,
-                    'fidelity': obj.quality.fidelity,
-                    'sigma_origin': obj.quality.sigma_origin,
-                    'axes': [a.name for a in obj.axes],
-                    'measures': [m.name for m in obj.measures],
-                    'diagnostics': [d['code'] for d in obj.diagnostics],
-                })
+                # 一个文件可能产出多条谱（宽表）：逐条列出，不合并
+                for obj in p.import_paths(path):
+                    rows.append({
+                        'path': os.path.basename(path),
+                        'column': (obj.measures[0].name if obj.measures else None),
+                        'id': obj.id,
+                        'fidelity': obj.quality.fidelity,
+                        'sigma_origin': obj.quality.sigma_origin,
+                        'axes': [a.name for a in obj.axes],
+                        'measures': [m.name for m in obj.measures],
+                        'diagnostics': [d['code'] for d in obj.diagnostics],
+                    })
             except Exception as e:                          # noqa: BLE001
                 rows.append({'path': os.path.basename(path),
                              'error': repr(e)})

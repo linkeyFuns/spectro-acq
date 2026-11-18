@@ -36,6 +36,7 @@ sys.path.insert(0, HERE)
 
 from spectra_core import cli, plugins                                # noqa: E402
 from spectra_core.model import Axis, DataObject, Measure            # noqa: E402
+from spectra_core.operators import builtin_operators                # noqa: E402
 from spectra_core.operators.contract import OperatorError            # noqa: E402
 from spectra_core.pipeline import Pipeline                           # noqa: E402
 from spectra_core.registry import Registry, core_fingerprint         # noqa: E402
@@ -141,10 +142,13 @@ def main():
     empty = os.path.join(TMP, 'empty')
     os.makedirs(empty, exist_ok=True)
     reg_empty = Registry(plugin_dirs=[empty])
+    # 判据是"只有内置、零错误"，不写死条数：新增内置算子不该让本项变红
     add('A2 没有插件目录时平台照常可用（不是错误）',
-        len(reg_empty.operators) == 8 and not reg_empty.plugin_errors,
-        'operators=%d errors=%d' % (len(reg_empty.operators),
-                                    len(reg_empty.plugin_errors)))
+        len(reg_empty.operators) == len(builtin_operators())
+        and not reg_empty.plugin_errors,
+        'operators=%d builtin=%d errors=%d' % (len(reg_empty.operators),
+                                              len(builtin_operators()),
+                                              len(reg_empty.plugin_errors)))
 
     d1 = os.path.join(TMP, 'mix')
     write(os.path.join(d1, 'aa_broken.py'), 'def broken(:\n    pass\n')

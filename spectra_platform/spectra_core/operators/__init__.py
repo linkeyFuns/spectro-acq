@@ -2,12 +2,15 @@
 """内置算子注册表：新增算子只在本文件登记，核心管线不感知具体算子。"""
 from .contract import (Operator, OperatorError, Recipe, BatchRunner,
                        derive, RANK)
-from .cleaning import BaselineMedian, WavelengthOffset, SigmaFromCounts
+from .cleaning import (BaselineMedian, WavelengthOffset, WavelengthCalibrate,
+                       SigmaFromCounts, DarkSubtract)
 from .peaks import FindPeaks, IdentifyLines, BandHeads
+from .fitting import FitPeaks
 from .normalize import GainFromReference, NormalizeRatios
 
-BUILTIN = (BaselineMedian(), WavelengthOffset(), SigmaFromCounts(),
-           FindPeaks(), IdentifyLines(), BandHeads(),
+BUILTIN = (BaselineMedian(), WavelengthOffset(), WavelengthCalibrate(),
+           SigmaFromCounts(), DarkSubtract(),
+           FindPeaks(), IdentifyLines(), BandHeads(), FitPeaks(),
            GainFromReference(), NormalizeRatios())
 
 

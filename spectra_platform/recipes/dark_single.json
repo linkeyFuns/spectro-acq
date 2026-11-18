@@ -1,0 +1,11 @@
+{
+ "name": "dark_single",
+ "version": "1",
+ "description": "有实测暗谱时的标准流程：补 σ → 扣暗谱 → 估基线 → 找峰。暗谱按命名约定放在样品旁边（a.csv → a.dark.csv），或由 --dark / --dark-dir 指定。没有暗谱时用 standard_single，不要用本配方硬凑。",
+ "steps": [
+  {"op": "clean.sigma_from_counts", "params": {}},
+  {"op": "clean.dark_subtract", "params": {}},
+  {"op": "clean.baseline_median", "params": {"half_width_nm": 1.5}},
+  {"op": "peaks.find", "params": {"k_sigma": 3.0, "min_separation_nm": 0.15}}
+ ]
+}

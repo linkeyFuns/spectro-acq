@@ -33,19 +33,33 @@ def _axis_step(ax):
 
 
 class FindPeaks(Operator):
+    """找峰：净强度 ≥ kσ 的局部极大 + 近邻合并，并顺手做平顶（饱和）检验。
+
+    平顶判据沿用采集端 `py32/sp_peaks.flat_top` 的形状法（不是固定 cps 阈值）：
+    峰高 90% 以上连续 ≥4 个点、彼此相差 <3%。真实谱线在 90% 以上只占
+    ≈0.28×FWHM 且两端与中心差约 10%，测出来"又宽又平"只能是削顶。
+    两处代码不共享（32 位运行时与 64 位平台有分发边界），但**判据必须一致**，
+    改这里要同步改那里。
+    """
+
     id = 'peaks.find'
-    version = '1'
+    version = '2'        # v2: 峰表增加平顶/饱和列（形状判据，形状法）
     requires = ()
     produces = ('peak_table',)
     params = {'k_sigma': SIGMA_K, 'min_separation_nm': 0.15,
-              'noise_window_nm': NOISE_WINDOW_NM}
+              'noise_window_nm': NOISE_WINDOW_NM,
+              'flat_cut': 0.90, 'flat_nmin': 4, 'flat_spread_max': 0.03}
 
     def apply(self, obj, k_sigma=SIGMA_K, min_separation_nm=0.15,
-              noise_window_nm=NOISE_WINDOW_NM):
+              noise_window_nm=NOISE_WINDOW_NM, flat_cut=0.90,
+              flat_nmin=4, flat_spread_max=0.03):
         if not obj.axes or not obj.measures:
             raise OperatorError('NO_DATA', u'对象没有轴或强度，无法找峰')
         out = derive(obj, self.id, {'k_sigma': k_sigma,
-                                    'min_separation_nm': min_separation_nm})
+                                    'min_separation_nm': min_separation_nm,
+                                    'flat_cut': flat_cut,
+                                    'flat_nmin': flat_nmin,
+                                    'flat_spread_max': flat_spread_max})
         out.axes = [Axis(**{**a.__dict__, 'values': list(a.values)}) for a in obj.axes]
         out.measures = [Measure(**{**m.__dict__, 'values': list(m.values),
                                    'sigma': list(m.sigma) if m.sigma else None})
@@ -69,7 +83,12 @@ class FindPeaks(Operator):
                     u'“%s”没有不确定度且点数不足以估计噪声：无法判断峰是否显著，'
                     u'拒绝出峰表（生成假的 σ 会把噪声写成峰）' % me.name)
             for i in range(1, len(y) - 1):
-                if not (y[i] >= y[i - 1] and y[i] >= y[i + 1]):
+                # 至少**一侧严格大于**：等值连续段（补零段、饱和削平段、
+                # 恒定基线）若用 >= 判，段内每个点都是"局部极大"——一条
+                # 平谱能刷出几百个峰，而且每个峰的 top 会沿等值区间扩散到
+                # 整段，spread 全部失真。真峰永远有严格上升的一侧。
+                if not ((y[i] > y[i - 1] and y[i] >= y[i + 1]) or
+                        (y[i] >= y[i - 1] and y[i] > y[i + 1])):
                     continue
                 if y[i] <= 0:
                     continue
@@ -77,12 +96,28 @@ class FindPeaks(Operator):
                 if sig and y[i] < k_sigma * sig:
                     continue
                 # 局部极大去肩：极近的次峰被强峰吞掉
+                cut = flat_cut * y[i]
+                lo, hi = i, i
+                while lo - 1 >= 0 and y[lo - 1] is not None and y[lo - 1] >= cut:
+                    lo -= 1
+                while hi + 1 < len(y) and y[hi + 1] is not None and y[hi + 1] >= cut:
+                    hi += 1
+                top = [y[k] for k in range(lo, hi + 1)]
+                mx = max(top)
+                # 只有一个点时"起伏"无定义，报 0.0 会让人误读成"非常平"
+                spread = (((mx - min(top)) / mx) if mx > 0 else None) \
+                    if len(top) >= 2 else None
+                flat = bool(spread is not None and len(top) >= int(flat_nmin)
+                            and spread <= float(flat_spread_max))
                 peaks.append({
                     'measure': me.name, 'index': i,
                     'lam': round(ax.values[i], 4),
                     'net': y[i], 'sigma': sig, 'sigma_origin': origin,
                     'snr': (y[i] / sig) if sig else None,
                     'pos_u': round(step / 2.0, 4),
+                    'n_top': len(top),
+                    'flat_spread': None if spread is None else round(spread, 4),
+                    'flat_top': flat,
                     'detected': True,
                 })
         peaks.sort(key=lambda p: (p['measure'], p['lam']))
@@ -95,11 +130,24 @@ class FindPeaks(Operator):
                 continue
             merged.append(p)
         out.extensions['peaks'] = merged
-        out.extensions['peak_params'] = {'k_sigma': k_sigma, 'axis_step': step,
-                                         'min_separation_nm': min_separation_nm}
+        out.extensions['peak_params'] = {
+            'k_sigma': k_sigma, 'axis_step': step,
+            'min_separation_nm': min_separation_nm,
+            'flat_cut': flat_cut, 'flat_nmin': flat_nmin,
+            'flat_spread_max': flat_spread_max}
         out.diag('PEAKS_FOUND', 'info', 'peaks', 'n=%d' % len(merged),
                  u'峰值表已生成（判据 %.1fσ，峰位不确定度=半步长 %.3f nm）'
                  % (k_sigma, step / 2.0))
+        clipped = [p for p in merged if p.get('flat_top')]
+        if clipped:
+            out.diag('PEAK_CLIPPED', 'maintenance', 'peaks',
+                     'n=%d: %s' % (len(clipped),
+                                   ','.join('%.2f' % p['lam'] for p in clipped[:8])),
+                     u'%d 条峰顶呈平顶（峰高 90%% 以上 ≥%d 点、彼此相差 <%g%%）：'
+                     u'疑似探测器/计数链饱和，峰高不可用作定量'
+                     % (len(clipped), flat_nmin, 100 * flat_spread_max),
+                     u'降光应关小入缝 / 加 ND / 降高压；'
+                     u'调 BWTH 只改窗长不改光子到达速率，对饱和无效')
         # σ 与实测噪声对一次账，只**记录**不报警：
         # 报警的唯一出口是导入阶段的 validate()（SIGMA_UNDERSTATED/OVERSTATED），
         # 这里再报一次会让同一问题在报告里出现两条、还带两个不同的 code。
@@ -167,6 +215,11 @@ class IdentifyLines(Operator):
 
         rows, groups_out = [], []
         for me in obj.measures:
+            # 无原生 σ 时的兜底尺度：**全谱差分 MAD**，不是峰邻域。
+            # 峰邻域（±3 点）测到的是峰自己的斜率——同一根线越高"噪声"越大，
+            # SNR 恒为 ~3.5，与峰高无关（实测：1000 与 500 的峰 snr 都是 3.459）。
+            # 这个坑会让"强线"在 10σ 门前全部落选，且看起来完全合理。
+            sig_all = None if me.sigma else empirical_sigma(me.values)
             for g in groups:
                 # 先在各自的窗口取最大点
                 cand = []
@@ -189,9 +242,12 @@ class IdentifyLines(Operator):
                 for r in g:
                     j = center_j
                     y = me.values[j]
-                    sig = me.sigma[j] if me.sigma else None
-                    if sig is None:
-                        sig = local_sigma(me.values, j, 3)
+                    if me.sigma:
+                        sig = me.sigma[j]
+                        s_origin = normalise(me.sigma_origin)
+                    else:
+                        sig = sig_all[j] if sig_all else None
+                        s_origin = SEM_EMPIRICAL if sig else SEM_NONE
                     rows.append({
                         'measure': me.name,
                         'group': gid,
@@ -201,6 +257,7 @@ class IdentifyLines(Operator):
                         'residual_nm': round(xs[j] - offset_nm - r['wavelength_nm'], 4),
                         'net': y,
                         'sigma': sig,
+                        'sigma_origin': s_origin,
                         'snr': (y / sig) if sig else None,
                         'detected': bool(sig and y >= k_sigma * sig),
                         'pos_u': round(step / 2.0, 4),

@@ -1,0 +1,10 @@
+{
+ "name": "fit_peaks",
+ "version": "1",
+ "description": "峰形拟合：中位数本底 → 找峰 → 逐峰拟中心/峰高/FWHM/面积。宽度不可定的峰会被拒绝而不是硬给数。",
+ "steps": [
+  {"op": "clean.baseline_median", "params": {"half_width_nm": 1.5}},
+  {"op": "peaks.find", "params": {"k_sigma": 3.0, "min_separation_nm": 0.15}},
+  {"op": "peaks.fit", "params": {"model": "gaussian"}}
+ ]
+}

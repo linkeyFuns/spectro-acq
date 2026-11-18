@@ -1,0 +1,36 @@
+﻿级别,路径,大小,文件数,建议,依据/风险
+T0,C:\Users\G104\AppData\Local\Temp,1.79 GB,17737,清理 24h 前,可再生缓存；占用中的文件跳过
+T0,C:\Windows\SoftwareDistribution\Download,159.6 KB,2,清空,更新下载缓存
+T0,C:\Windows\Logs,40.9 MB,37,清理 30 天前,系统日志；保留最近
+T0,C:\360安全浏览器下载,0 B,0,删空目录,空目录
+T0,C:\Intel,0 B,0,删空目录,空目录
+T0,C:\MELEC,0 B,0,删空目录,空目录
+T0,C:\SnapPlugin,0 B,0,删空目录,空目录
+T1,C:\360Rec,36.8 MB,5,隔离,360 恢复/备份；文件为 2017-2018
+T1,E:\360Rec,12.5 MB,2,隔离,同上
+T1,F:\360Downloads,210.8 MB,59,隔离,360 下载残留
+T1,C:\found.000,164.8 KB,14,隔离,chkdsk 恢复碎片；先看内容
+T1,C:\found.001,0 B,2,隔离,同上
+T1,C:\SiLabs,3.9 MB,11,隔离,Silicon Labs 驱动残留；确认没有 CP210x 设备
+T1,C:\ProgramData\Package Cache,44.1 MB,35,隔离,安装缓存；近期不修复/卸载才动
+T1,E:\skype,145.1 MB,2,隔离,旧 Skype 数据/安装
+T1,E:\StormMedia,271.9 MB,83,隔离/待判断,未知媒体软件；先看内容
+T1,E:\LAB.zip,1.63 GB,1,校验后隔离,与 E:\LAB 疑似重复；校验文件数/哈希
+T1,E:\Andor.zip,65.4 MB,1,校验后隔离,与 E:\Andor 疑似重复
+T1,C:\Users\G104\Desktop\寿命测试系统安装.rar,495.9 MB,1,校验后隔离,安装包；确认 E:\软件 或其他位置有副本
+T1,C:\Users\G104\Desktop\AndorSolisSetup-4.31.30024.0-64-bit.exe,228.3 MB,1,校验后隔离,安装包；确认有副本
+T1,C:\Users\G104\Desktop\LAB\LabVIEW2011中文版\2011sp1LV-WinChn.exe,1.07 GB,1,校验后隔离,与 E:\LAB 重复
+T1,C:\Users\G104\Desktop\GPIB驱动\ni4882_302.exe,558 MB,1,校验后隔离,与 E:\LAB\GPIB驱动 重复
+NO,C:\Windows\Installer,932.9 MB,1053,不动,卸载/修复必需
+NO,C:\MSOCache,916.8 MB,84,不动,Office 安装缓存；除非要卸 Office
+NO,C:\SpectroConsole,52.4 MB,1205,不动,程序+数据+配置
+NO,E:\软件,3.59 GB,6064,不动/外置归档,离线安装包库
+NO,E:\培训视频,4.93 GB,3,不动/外置归档,培训视频，不是垃圾
+NO,E:\摩擦磨损培训,7.91 GB,5,不动/外置归档,培训视频，不是垃圾
+NO,F:\Hiden培训,13.34 GB,11,不动/外置归档,培训视频，不是垃圾
+NO,F:\2019光谱数据,748.6 KB,22,不动,光谱数据
+NO,E:\data,398.7 KB,13,不动,数据
+NO,E:\LAB,1.63 GB,121,不动,LabVIEW 工程/源码
+NO,E:\Andor,80.1 MB,61,不动,Andor 配置/安装
+NO,C:\Users\G104\Desktop\数据归档,Desktop 7.72GB 的一部分,-,不动,旧实验数据
+NO,C:\Documents and Settings,11.10 GB,30692,不动,junction 到 C:\Users，不是独立数据

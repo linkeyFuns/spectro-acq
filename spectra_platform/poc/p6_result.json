@@ -1,0 +1,162 @@
+{
+ "status": "ok",
+ "p6": "通用方法纳入核心（比值σ/基线分位/平顶/标定求解/模板轴生成）",
+ "checks": [
+  {
+   "name": "A1 增益与闭式解一致",
+   "ok": true,
+   "detail": "g=0.500000 vs 0.500000"
+  },
+  {
+   "name": "A2 增益 σ 与闭式解一致（含单线测量不确定度）",
+   "ok": true,
+   "detail": "u(g)=0.035322 vs 0.035322"
+  },
+  {
+   "name": "A3 比值全等时 σ 不为 0（不报假精度）",
+   "ok": true,
+   "detail": "MAD=0 仍给出 u(g)=0.035322"
+  },
+  {
+   "name": "A4 归一化值 σ 与闭式解一致",
+   "ok": true,
+   "detail": "u(n)=0.105311 vs 0.105311"
+  },
+  {
+   "name": "A5 报告表带 σ 列（净比σ/归一化σ/相对σ）",
+   "ok": true,
+   "detail": "参考λ/nm,主指认,对比列,Δλ/nm,基准净,对比净,净比,净比σ,归一化,归一化σ,相对σ/%,状态,原因,混叠"
+  },
+  {
+   "name": "A6 无原生 σ 时不冒充泊松（σ 证据等级标 empirical）",
+   "ok": true,
+   "detail": "gain=empirical row=empirical"
+  },
+  {
+   "name": "A7 噪声按全谱估（不再出现 SNR 恒≈3.46 的邻域假象）",
+   "ok": true,
+   "detail": "max snr=56.6（旧实现约 3.46）"
+  },
+  {
+   "name": "B1 密峰区中位数本底被抬高（现象先成立）",
+   "ok": true,
+   "detail": "median 本底=200.0"
+  },
+  {
+   "name": "B2 q=25 贴噪声下沿、不被峰抬高",
+   "ok": true,
+   "detail": "q25 本底=100.0（净高 100.0 vs 0.0）"
+  },
+  {
+   "name": "B3 q=50 与中位数逐点同值（向后兼容）",
+   "ok": true,
+   "detail": "method=window_median"
+  },
+  {
+   "name": "B4 方法名与 q 如实落盘",
+   "ok": true,
+   "detail": "window_percentile"
+  },
+  {
+   "name": "B5 非法 q 拒绝而不是静默截断",
+   "ok": true,
+   "detail": "code=BAD_PARAM"
+  },
+  {
+   "name": "C1 真峰不误报平顶",
+   "ok": true,
+   "detail": "n_top=1 spread=None"
+  },
+  {
+   "name": "C2 削顶峰被检出（≥4 点、起伏 <3%）",
+   "ok": true,
+   "detail": "n_top=6 spread=0.0"
+  },
+  {
+   "name": "C3 峰表导出带平顶列",
+   "ok": true,
+   "detail": "曲线,峰位/nm,峰位不确定度/nm,净强度,σ,σ来源,信噪比,平顶,90%以上点数,顶面起伏"
+  },
+  {
+   "name": "C4 削顶给出可行动的诊断",
+   "ok": true,
+   "detail": [
+    "n=2: 511.60,512.10"
+   ]
+  },
+  {
+   "name": "D1 已知偏移能反解回来（±半步长内）",
+   "ok": true,
+   "detail": "解出 +0.2215（真值 +0.2300，n=4）"
+  },
+  {
+   "name": "D2 扣轴后峰位与参考线重合",
+   "ok": true,
+   "detail": "546.078 vs 546.074"
+  },
+  {
+   "name": "D3 闭环：再解一次≈0（不重复扣）",
+   "ok": true,
+   "detail": "第二轮 +0.0000"
+  },
+  {
+   "name": "D4 残差散布过大时拒绝（CALIB_SCATTER）",
+   "ok": true,
+   "detail": "code=CALIB_SCATTER"
+  },
+  {
+   "name": "D5 可用线不足时拒绝（INSUFFICIENT_LINES）",
+   "ok": true,
+   "detail": "code=CALIB_INSUFFICIENT_LINES"
+  },
+  {
+   "name": "D6 apply=false 只求解不扣轴（可先看后改）",
+   "ok": true,
+   "detail": "首点仍为 400.000"
+  },
+  {
+   "name": "E1 模板声明后可生成等间距轴",
+   "ok": true,
+   "detail": "[350.0]…[351.0]"
+  },
+  {
+   "name": "E2 生成轴的对象保真度降为 F1",
+   "ok": true,
+   "detail": "fidelity=F1"
+  },
+  {
+   "name": "E3 生成轴留痕（AXIS_GENERATED + extensions）",
+   "ok": true,
+   "detail": "AXIS_GENERATED"
+  },
+  {
+   "name": "E4 未声明时绝不生成轴（F4 存档，不猜起点）",
+   "ok": true,
+   "detail": "fidelity=F4 axes=0"
+  },
+  {
+   "name": "E5 xlsx 单列同样生效（共用同一份生成实现）",
+   "ok": true,
+   "detail": "[400.0]…[402.0]"
+  },
+  {
+   "name": "E6 声明点数与行数不符时告警",
+   "ok": true,
+   "detail": "n=11"
+  },
+  {
+   "name": "E7 step=0 被拒绝（轴不会变化）",
+   "ok": true,
+   "detail": "info=axis_spec 的 step 为 0（轴不会变化）"
+  }
+ ],
+ "passed": 29,
+ "total": 29,
+ "all_passed": true,
+ "failed": [],
+ "boundaries": [
+  "轴生成只允许模板显式声明；通用兜底不生成轴",
+  "归一化仍要求显式给出基准列与参考线清单，不自动选线",
+  "平滑/线形拟合/响应函数校正不在本批（会改峰形或需新数据模型）"
+ ]
+}

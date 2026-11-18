@@ -38,6 +38,8 @@
   ],
   "recipes": [
    "al_ar_n_identify",
+   "dark_single",
+   "fit_peaks",
    "integrate_full",
    "standard_single"
   ],

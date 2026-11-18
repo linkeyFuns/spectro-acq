@@ -11,7 +11,7 @@
   {
    "name": "A2 没有插件目录时平台照常可用（不是错误）",
    "ok": true,
-   "detail": "operators=8 errors=0"
+   "detail": "operators=11 builtin=11 errors=0"
   },
   {
    "name": "A3 坏插件被记录，同目录的好插件照常加载",
@@ -81,7 +81,7 @@
   {
    "name": "C1 加载插件前后核心指纹不变",
    "ok": true,
-   "detail": "17 个核心文件"
+   "detail": "20 个核心文件"
   },
   {
    "name": "C2 插件放临时目录即可生效（证明\"放文件即可\"）",
@@ -91,7 +91,7 @@
   {
    "name": "C3 插件缺席时，报错指向插件而不是裸 KeyError",
    "ok": true,
-   "detail": "'没有算子 peaks.integrate；相近的是：peaks.find、peaks.identify（若它来自插件：确认 plugins"
+   "detail": "'没有算子 peaks.integrate；相近的是：peaks.fit、peaks.find、peaks.identify（若它来自插件："
   },
   {
    "name": "D0 plugins 报告列出全部扩展点且无错误",
@@ -121,20 +121,23 @@
  "core_fingerprint": {
   "__init__.py": "89f9684eb147d2bdbc80c0c506f79774b611dc1d7eae7f0df0677b3be2288bfd",
   "annotate.py": "1e0927cd443a4c0cc5ab73e83f7dbe38b394ea11c958019de747f82b1b78eb61",
-  "batch.py": "ed1b6e792835dce73c1ee187922c854d72b24f3e1b55f5d7a1d1a48171e5d5c4",
-  "cli.py": "146cc5b84e80623e525b26a8d385ccb72a4394fa989506eecf30dcccaad148a5",
+  "batch.py": "0bb18fac9c927846c95b70b503b2164507e581677537b1a6642af075d924c737",
+  "cli.py": "43c853dd4f522d3251b481f932205a347af00ccdad7f829928fb309901f85b37",
+  "darks.py": "c45b595a1e22bed3c4b4e3ad6559fda407deab7a5769c50f5fb2e9e665e16d2e",
+  "fitting.py": "b440cfd3363dcd647955b8533ff5da3e91bb1345cd1cb9ce2cdc1b12f996b9f7",
   "grid.py": "eace68a610f90e095285ad313f56f53f42ee8d533c6f7be9fb505c2ea833cb2e",
-  "index.py": "fcad877a3a99eca66bacd9b6993209d22fe76861f515a697cf2f838f482974bf",
-  "model.py": "5a6261758be91a6a9145f269cf9af868c40dc98521fecbb03cdef23b19e1339a",
-  "pipeline.py": "c57816907a40a39e718ded62ad0f7856ec9ce17f2922b0c0ab8ecc8442037392",
-  "plotting.py": "e69200feacab701fc4e85b9795c114accb1810ba462d1125af89363589b27162",
+  "index.py": "8357b7ab0e7aa79d665bd13abb1958d39f89369526d872cfa50f85fbf29f66ae",
+  "model.py": "f93cb5ceda583eb35bac191505caa82c11dfb02fdcad83021952e91e2d7f70ba",
+  "pipeline.py": "b520654050f78e8465f816bc2172fa80076b7eb2c00f02d5e264616044a3ada3",
+  "plot_styles.py": "3cc3b096962deff30bf961af3a2badeb8c3bc24215f7dcc37293f27ebb11cad3",
+  "plotting.py": "dd8b1f686193081c52c6efadd2c606b14751b4e89c8b5437b59e1289fbfbb8e9",
   "plugins.py": "6c6c3cc13cf4a0c3cd5f70930c40382a3baca582a96ef6bacc2eab305bb8ce35",
-  "process.py": "0f48af7e3dc64f330bb214d5d63c8730498697944854e19ccc292a1bd10ae392",
+  "process.py": "ff05c2576d2d97bb202656794fd2b9cf2080d5f4dee0a63c52a46ad9ad674133",
   "query.py": "09e03daea430fe7dc333fa6fbc9bdb59785c0ac90b698310ead63a5559cce1d6",
   "registry.py": "cebb57fd86338931302b876a50f8005d3e7467d93ee79fb289fe1e9b17dc6228",
-  "report.py": "3e6ac88a9e882967af617a10b740efc862f2f8f859d5aa39512b1c6e74630a9c",
-  "store.py": "bc83233ff83814fe06b41780f6c4563fdec2dd330d237d536572d9044213f148",
-  "table_parts.py": "8dfe06814455a2bafb5c90841edf013e1910db7c36e0f9941a826472d46dc1b1",
+  "report.py": "1225c706f0cfdf51dcbf5fa5bc2248e03dea7e290ed865e4edf6e141d941b7b8",
+  "store.py": "760e9f273d47b446fe46d30c98a614d96ff8bb90bb3e0a14705c6d9b8385c6e9",
+  "table_parts.py": "7ed294817d6ebc59e76b3219ee345b3586ea389a964aa71cdcfc84994b31f100",
   "uncertainty.py": "eabb24739bf77c97ebd27c40d52d80bc4bb9fa0f5a55626820609c225d762baf"
  },
  "limitations": [

@@ -575,17 +575,20 @@ class Index:
                     stat['skipped'] += 1
                     continue
             try:
-                obj, _ = pipeline.import_file(path)
-                role = self.add(obj, path, st)
+                objs = pipeline.import_paths(path)
             except Exception as e:                              # noqa: BLE001
                 stat['errors'] += 1
                 if len(stat['errors_detail']) < 20:
                     stat['errors_detail'].append('%s: %r' % (os.path.basename(path), e))
                 continue
-            stat['parsed'] += 1
-            stat['duplicate'] += 1 if role == 'duplicate' else 0
-            stat['derived'] += 1 if role == 'derived' else 0
-            stat['unparsed'] += 1 if role == 'unparsed' else 0
+            roles = []
+            for k, obj in enumerate(objs):
+                # files 表是一行一个文件，宽表的其余对象只进 objects 表
+                roles.append(self.add(obj, path, st, primary=(k == 0)))
+            stat['parsed'] += len(objs)
+            stat['duplicate'] += sum(1 for r in roles if r == 'duplicate')
+            stat['derived'] += sum(1 for r in roles if r == 'derived')
+            stat['unparsed'] += sum(1 for r in roles if r == 'unparsed')
         self.db.commit()
         # 补录投影必须在建库之后重放：新入库的对象此前没有 object_id，
         # 补录行挂着 sha256 但没挂到 conditions 上——不重放就等于"填了查不到"。
@@ -599,15 +602,22 @@ class Index:
         self.db.execute('UPDATE files SET size_bytes=?, mtime=? WHERE abs_path=?',
                         (st.st_size, st.st_mtime, path))
 
-    def add(self, obj, abs_path, st=None):
+    def add(self, obj, abs_path, st=None, primary=True):
         """把一个已导入对象写进索引，返回该文件的角色。
 
         角色：duplicate（内容已存在）/ derived（规则包命中）/ unparsed（F4）/
               primary（可解析的主数据）。
+
+        `primary=False`：只写 objects 侧，不覆盖 files 行——宽表一个文件出
+        多条谱，files 表仍应一行代表这一个文件。
         """
         abs_path = os.path.abspath(abs_path)
         st = st or os.stat(abs_path)
+        # 两个哈希不能混用：objects.sha256 是**对象**唯一键（宽表每条谱一个），
+        # files.sha256 是**文件**字节指纹（宽表所有谱共用）。混用会让 objects 的
+        # UNIQUE 冲突，INSERT OR REPLACE 静默覆盖——8 条谱进库只剩最后一条。
         sha = obj.content_sha256
+        sha_file = obj.provenance.source_sha256.get(abs_path) or sha
         exists = self.db.execute('SELECT id FROM objects WHERE id=?',
                                  (obj.id,)).fetchone()
         role, note = _role_of(abs_path, self.rules)
@@ -616,7 +626,8 @@ class Index:
         elif role is None:
             role = 'unparsed' if obj.quality.fidelity == 'F4' else 'primary'
 
-        self._insert_file(abs_path, sha, st, obj.id, role, note)
+        if primary:
+            self._insert_file(abs_path, sha_file, st, obj.id, role, note)
         if exists:
             return 'duplicate'
 
@@ -763,8 +774,9 @@ class Index:
         n_obj, n_peak, skipped = 0, 0, 0
         for r in rows:
             try:
-                obj, _ = pipeline.import_file(r['abs_path'])
-                if obj.quality.fidelity == 'F4':
+                objs = pipeline.import_paths(r['abs_path'])
+                obj = next((o for o in objs if o.id == r['object_id']), None)
+                if obj is None or obj.quality.fidelity == 'F4':
                     skipped += 1
                     continue
                 out = recipe.run(obj, registry)

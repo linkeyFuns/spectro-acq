@@ -1,0 +1,149 @@
+{
+ "phase": "P7 出图样式外置",
+ "passed": 25,
+ "total": 25,
+ "all_passed": true,
+ "failed": [],
+ "checks": [
+  {
+   "name": "A1 内置样式与默认值齐备",
+   "ok": true,
+   "detail": "n=4 default=nature_1col"
+  },
+  {
+   "name": "A2 每个样式产出的 PNG 像素 = figsize×dpi",
+   "ok": true,
+   "detail": "全部 4 个样式吻合"
+  },
+  {
+   "name": "A3 不指定样式时用 DEFAULT",
+   "ok": true,
+   "detail": "nature_1col → (1020, 780)"
+  },
+  {
+   "name": "A4 派生字号 = 基号×固定比例",
+   "ok": true,
+   "detail": "base=9 note=7.2 legend=7.65"
+  },
+  {
+   "name": "A5 rc 显式给出全部字号与 dpi（不继承默认）",
+   "ok": true,
+   "detail": "keys=18"
+  },
+  {
+   "name": "A6 rc 的 savefig.dpi 与 figure.dpi 同值（防保存悄悄降分辨率）",
+   "ok": true,
+   "detail": "300 / 300"
+  },
+  {
+   "name": "A7 自定义样式被加载且 origin 指向文件名",
+   "ok": true,
+   "detail": "origin=sty_p7_custom.json png=(1200, 900)"
+  },
+  {
+   "name": "A8 单个 JSON 可含多个样式",
+   "ok": true,
+   "detail": "p7_p1,p7_p2"
+  },
+  {
+   "name": "B1 拼错字段被拒",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B2 报错里给出最近邻建议（dip→dpi）",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B3 未知 plot_style 版本被拒",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B4 figsize 越界被拒",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B5 bool 冒充数字被拒（True 不等于 1）",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B6 ticks 非法值被拒",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B7 dpi<300 给警告但不拒用",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B8 同名覆盖内置样式：警告且 origin 为文件名",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B9 未知样式名报错并给最近邻",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B10 样式目录不存在报错（不静默）",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "B11 非法样式在 check() 阶段就被拒（不等到渲染）",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C1 两种样式都能跑通",
+   "ok": true,
+   "detail": "ok / ok"
+  },
+  {
+   "name": "C2 换样式后数据表逐字节一致（样式不碰数）",
+   "ok": true,
+   "detail": "98bdd0cf1254 vs 98bdd0cf1254"
+  },
+  {
+   "name": "C3 换样式后图片确实不同（不是没生效）",
+   "ok": true,
+   "detail": "(1020, 780) vs (1800, 1440)"
+  },
+  {
+   "name": "C4 报告记录出图样式（含尺寸/dpi/来源）",
+   "ok": true,
+   "detail": [
+    "- 出图样式：a4_half（3×2.4 in，600 dpi，8 pt，a4_half.json）"
+   ]
+  },
+  {
+   "name": "C5 不出图与出图的数据表一致",
+   "ok": true,
+   "detail": "98bdd0cf1254 vs 98bdd0cf1254"
+  },
+  {
+   "name": "C6 不出图时不产生 png",
+   "ok": true,
+   "detail": "['f.curves.csv', 'f.peaks.csv', 'f.report.md']"
+  }
+ ],
+ "builtin_styles": [
+  "nature_1col",
+  "nature_2col",
+  "screen",
+  "thesis_a4"
+ ],
+ "default": "nature_1col",
+ "boundaries": [
+  "样式只暴露整体尺度（figsize/dpi/基号/字体/线宽/透明度/刻度朝向），字号由基号派生，不接受逐个指定",
+  "未知字段直接拒绝：拼错的字段被忽略会导致\"以为配了 600 dpi\"",
+  "样式属于版式不属于算法：换样式不得改变任何数据表（C2/C5 固定此判据）",
+  "界面交互与\"拖入→出结论\"步骤数实测仍随界面阶段"
+ ]
+}

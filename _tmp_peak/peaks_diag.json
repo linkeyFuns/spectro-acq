@@ -1,0 +1,4186 @@
+{
+ "offset": 0.2135,
+ "clean": [
+  0.233,
+  0.198,
+  0.208,
+  0.228,
+  0.122,
+  0.264,
+  0.174,
+  0.219
+ ],
+ "merged": [
+  {
+   "F": {
+    "wl": 351.3,
+    "raw": 527.5,
+    "base": 363.6,
+    "net": 163.9,
+    "prom": 226.5,
+    "snr": 3.95,
+    "sigma": 57.4,
+    "fwhm": 0.13,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 351.3,
+   "hits": [
+    {
+     "w": 351.4388,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.139
+    },
+    {
+     "w": 350.9778,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.322
+    }
+   ],
+   "primary": {
+    "w": 351.4388,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.139
+   },
+   "blend": [
+    "Ar II 350.9778 (25)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 354.8,
+    "raw": 515.6,
+    "base": 372.5,
+    "net": 143.1,
+    "prom": 193.7,
+    "snr": 3.38,
+    "sigma": 57.4,
+    "fwhm": 0.21,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 354.8,
+   "hits": [
+    {
+     "w": 354.5845,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.216
+    },
+    {
+     "w": 354.5596,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.24
+    }
+   ],
+   "primary": {
+    "w": 354.5845,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.216
+   },
+   "blend": [
+    "Ar II 354.5596 (25)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 358.9,
+    "raw": 1213.0,
+    "base": 360.6,
+    "net": 852.4,
+    "prom": 929.9,
+    "snr": 16.21,
+    "sigma": 57.4,
+    "fwhm": 0.17,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 358.9,
+   "hits": [
+    {
+     "w": 358.8441,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.056
+    },
+    {
+     "w": 358.6557,
+     "I": 400.0,
+     "sp": "Al II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.244
+    }
+   ],
+   "primary": {
+    "w": 358.8441,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.056
+   },
+   "blend": [
+    "Al II 358.6557 (400)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 360.8,
+    "raw": 527.5,
+    "base": 345.7,
+    "net": 181.8,
+    "prom": 193.7,
+    "snr": 3.38,
+    "sigma": 57.4,
+    "fwhm": 0.44,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 360.8,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 373.1,
+    "raw": 596.0,
+    "base": 354.6,
+    "net": 241.4,
+    "prom": 298.0,
+    "snr": 5.19,
+    "sigma": 57.4,
+    "fwhm": 0.2,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 373.1,
+   "hits": [
+    {
+     "w": 372.9309,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.169
+    }
+   ],
+   "primary": {
+    "w": 372.9309,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.169
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 374.0,
+    "raw": 548.4,
+    "base": 357.6,
+    "net": 190.8,
+    "prom": 217.6,
+    "snr": 3.79,
+    "sigma": 57.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 374.0,
+   "hits": [
+    {
+     "w": 373.7889,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.211
+    }
+   ],
+   "primary": {
+    "w": 373.7889,
+    "I": 15.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.211
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 376.8,
+    "raw": 554.3,
+    "base": 348.7,
+    "net": 205.6,
+    "prom": 232.4,
+    "snr": 4.05,
+    "sigma": 57.4,
+    "fwhm": 0.18,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 376.8,
+   "hits": [
+    {
+     "w": 376.6119,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.188
+    },
+    {
+     "w": 377.0369,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.237
+    },
+    {
+     "w": 377.052,
+     "I": 7.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.252
+    },
+    {
+     "w": 376.527,
+     "I": 50.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.273
+    }
+   ],
+   "primary": {
+    "w": 376.6119,
+    "I": 15.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.188
+   },
+   "blend": [
+    "Ar I 377.0369 (1)",
+    "Ar II 377.0520 (7)",
+    "Ar II 376.5270 (50)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 380.5,
+    "raw": 524.5,
+    "base": 345.7,
+    "net": 178.8,
+    "prom": 208.6,
+    "snr": 3.64,
+    "sigma": 57.4,
+    "fwhm": 0.22,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 380.5,
+   "hits": [
+    {
+     "w": 380.49,
+     "I": 0,
+     "sp": "N2 C-B(0-2) 第二正带",
+     "ref": "方案",
+     "band": true,
+     "delta": 0.01
+    },
+    {
+     "w": 380.3172,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.183
+    }
+   ],
+   "primary": {
+    "w": 380.49,
+    "I": 0,
+    "sp": "N2 C-B(0-2) 第二正带",
+    "ref": "方案",
+    "band": true,
+    "delta": 0.01
+   },
+   "blend": [
+    "Ar II 380.3172 (8)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 383.1,
+    "raw": 786.8,
+    "base": 381.5,
+    "net": 405.3,
+    "prom": 384.5,
+    "snr": 6.7,
+    "sigma": 57.4,
+    "fwhm": 0.19,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 383.1,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 383.4,
+    "raw": 1537.8,
+    "base": 387.4,
+    "net": 1150.4,
+    "prom": 1162.3,
+    "snr": 20.26,
+    "sigma": 57.4,
+    "fwhm": 0.2,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 383.4,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 384.0,
+    "raw": 2402.1,
+    "base": 381.5,
+    "net": 2020.6,
+    "prom": 2124.9,
+    "snr": 37.03,
+    "sigma": 57.4,
+    "fwhm": 0.19,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 384.0,
+    "raw": 1707.7,
+    "base": 450.0,
+    "net": 1257.7,
+    "prom": 1448.4,
+    "snr": 4.82,
+    "sigma": 300.4,
+    "fwhm": 0.22,
+    "seg": "350-450"
+   },
+   "lam": 384.0,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 385.3,
+    "raw": 572.2,
+    "base": 375.5,
+    "net": 196.7,
+    "prom": 277.2,
+    "snr": 4.83,
+    "sigma": 57.4,
+    "fwhm": 0.24,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 385.3,
+   "hits": [
+    {
+     "w": 385.0581,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.242
+    }
+   ],
+   "primary": {
+    "w": 385.0581,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.242
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 387.0,
+    "raw": 536.4,
+    "base": 372.5,
+    "net": 163.9,
+    "prom": 220.5,
+    "snr": 3.84,
+    "sigma": 57.4,
+    "fwhm": 0.23,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 387.0,
+   "hits": [
+    {
+     "w": 386.8528,
+     "I": 12.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.147
+    }
+   ],
+   "primary": {
+    "w": 386.8528,
+    "I": 12.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.147
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 390.3,
+    "raw": 6717.4,
+    "base": 390.4,
+    "net": 6327.0,
+    "prom": 6413.4,
+    "snr": 111.78,
+    "sigma": 57.4,
+    "fwhm": 0.18,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 390.3,
+    "raw": 4482.3,
+    "base": 417.2,
+    "net": 4065.1,
+    "prom": 4211.1,
+    "snr": 14.02,
+    "sigma": 300.4,
+    "fwhm": 0.14,
+    "seg": "350-450"
+   },
+   "lam": 390.3,
+   "hits": [
+    {
+     "w": 390.0675,
+     "I": 400.0,
+     "sp": "Al II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.233
+    }
+   ],
+   "primary": {
+    "w": 390.0675,
+    "I": 400.0,
+    "sp": "Al II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.233
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 391.6,
+    "raw": 885.1,
+    "base": 387.4,
+    "net": 497.7,
+    "prom": 488.7,
+    "snr": 8.52,
+    "sigma": 57.4,
+    "fwhm": 0.18,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 391.6,
+   "hits": [
+    {
+     "w": 391.44,
+     "I": 0,
+     "sp": "N2+ B-X(0-0) 第一负带",
+     "ref": "方案",
+     "band": true,
+     "delta": 0.16
+    }
+   ],
+   "primary": {
+    "w": 391.44,
+    "I": 0,
+    "sp": "N2+ B-X(0-0) 第一负带",
+    "ref": "方案",
+    "band": true,
+    "delta": 0.16
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 393.0,
+    "raw": 569.2,
+    "base": 396.4,
+    "net": 172.8,
+    "prom": 238.4,
+    "snr": 4.16,
+    "sigma": 57.4,
+    "fwhm": 0.25,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 393.0,
+   "hits": [
+    {
+     "w": 392.8623,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.138
+    },
+    {
+     "w": 393.2547,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.255
+    }
+   ],
+   "primary": {
+    "w": 392.8623,
+    "I": 15.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.138
+   },
+   "blend": [
+    "Ar II 393.2547 (8)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 394.6,
+    "raw": 100651.4,
+    "base": 393.4,
+    "net": 100258.0,
+    "prom": 100290.8,
+    "snr": 1747.94,
+    "sigma": 57.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 394.6,
+    "raw": 85291.3,
+    "base": 488.8,
+    "net": 84802.5,
+    "prom": 84877.0,
+    "snr": 282.57,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 394.6,
+   "hits": [
+    {
+     "w": 394.6097,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.01
+    },
+    {
+     "w": 394.4006,
+     "I": 500.0,
+     "sp": "Al I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.199
+    },
+    {
+     "w": 394.8979,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.298
+    }
+   ],
+   "primary": {
+    "w": 394.6097,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.01
+   },
+   "blend": [
+    "Al I 394.4006 (500)",
+    "Ar I 394.8979 (1)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 396.4,
+    "raw": 142774.0,
+    "base": 375.5,
+    "net": 142398.5,
+    "prom": 142458.1,
+    "snr": 2482.86,
+    "sigma": 57.4,
+    "fwhm": 0.2,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 396.3,
+    "raw": 144073.4,
+    "base": 512.6,
+    "net": 143560.8,
+    "prom": 143823.1,
+    "snr": 478.81,
+    "sigma": 300.4,
+    "fwhm": 0.13,
+    "seg": "350-450"
+   },
+   "lam": 396.35,
+   "hits": [
+    {
+     "w": 396.152,
+     "I": 1000.0,
+     "sp": "Al I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.198
+    }
+   ],
+   "primary": {
+    "w": 396.152,
+    "I": 1000.0,
+    "sp": "Al I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.198
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 399.7,
+    "raw": 786.8,
+    "base": 372.5,
+    "net": 414.3,
+    "prom": 462.0,
+    "snr": 8.05,
+    "sigma": 57.4,
+    "fwhm": 0.18,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 399.7,
+   "hits": [
+    {
+     "w": 399.5,
+     "I": 50.0,
+     "sp": "N II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.2
+    },
+    {
+     "w": 399.4792,
+     "I": 12.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.221
+    }
+   ],
+   "primary": {
+    "w": 399.5,
+    "I": 50.0,
+    "sp": "N II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.2
+   },
+   "blend": [
+    "Ar II 399.4792 (12)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 401.6,
+    "raw": 631.8,
+    "base": 387.4,
+    "net": 244.4,
+    "prom": 280.1,
+    "snr": 4.88,
+    "sigma": 57.4,
+    "fwhm": 0.17,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 401.6,
+   "hits": [
+    {
+     "w": 401.3857,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.214
+    }
+   ],
+   "primary": {
+    "w": 401.3857,
+    "I": 15.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.214
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 403.6,
+    "raw": 765.9,
+    "base": 399.4,
+    "net": 366.5,
+    "prom": 411.3,
+    "snr": 7.17,
+    "sigma": 57.4,
+    "fwhm": 0.26,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 403.7,
+    "raw": 1323.2,
+    "base": 417.2,
+    "net": 906.0,
+    "prom": 1049.0,
+    "snr": 3.49,
+    "sigma": 300.4,
+    "fwhm": 0.4,
+    "seg": "350-450"
+   },
+   "lam": 403.65,
+   "hits": [
+    {
+     "w": 403.546,
+     "I": 7.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.104
+    },
+    {
+     "w": 403.3809,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.269
+    }
+   ],
+   "primary": {
+    "w": 403.546,
+    "I": 7.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.104
+   },
+   "blend": [
+    "Ar II 403.3809 (15)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 404.5,
+    "raw": 667.6,
+    "base": 402.3,
+    "net": 265.3,
+    "prom": 286.1,
+    "snr": 4.99,
+    "sigma": 57.4,
+    "fwhm": 0.23,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 404.5,
+    "raw": 1987.8,
+    "base": 417.2,
+    "net": 1570.6,
+    "prom": 1701.7,
+    "snr": 5.67,
+    "sigma": 300.4,
+    "fwhm": 0.35,
+    "seg": "350-450"
+   },
+   "lam": 404.5,
+   "hits": [
+    {
+     "w": 404.4418,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.058
+    },
+    {
+     "w": 404.2894,
+     "I": 50.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.211
+    },
+    {
+     "w": 404.131,
+     "I": 30.0,
+     "sp": "N II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.369
+    }
+   ],
+   "primary": {
+    "w": 404.4418,
+    "I": 1.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.058
+   },
+   "blend": [
+    "Ar II 404.2894 (50)",
+    "N II 404.1310 (30)"
+   ]
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 404.7,
+    "raw": 1460.3,
+    "base": 417.2,
+    "net": 1043.1,
+    "prom": 1093.7,
+    "snr": 3.64,
+    "sigma": 300.4,
+    "fwhm": 0.2,
+    "seg": "350-450"
+   },
+   "lam": 404.7,
+   "hits": [
+    {
+     "w": 404.4418,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.258
+    }
+   ],
+   "primary": {
+    "w": 404.4418,
+    "I": 1.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.258
+   },
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 405.0,
+    "raw": 1275.5,
+    "base": 423.2,
+    "net": 852.3,
+    "prom": 906.0,
+    "snr": 3.02,
+    "sigma": 300.4,
+    "fwhm": 0.38,
+    "seg": "350-450"
+   },
+   "lam": 405.0,
+   "hits": [
+    {
+     "w": 405.2921,
+     "I": 30.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.292
+    }
+   ],
+   "primary": {
+    "w": 405.2921,
+    "I": 30.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.292
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 405.5,
+    "raw": 1010.3,
+    "base": 408.3,
+    "net": 602.0,
+    "prom": 664.6,
+    "snr": 11.58,
+    "sigma": 57.4,
+    "fwhm": 0.14,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 405.5,
+    "raw": 2029.5,
+    "base": 456.0,
+    "net": 1573.5,
+    "prom": 1758.3,
+    "snr": 5.85,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 405.5,
+   "hits": [
+    {
+     "w": 405.2921,
+     "I": 30.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.208
+    }
+   ],
+   "primary": {
+    "w": 405.2921,
+    "I": 30.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.208
+   },
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 406.1,
+    "raw": 1516.9,
+    "base": 456.0,
+    "net": 1060.9,
+    "prom": 1102.6,
+    "snr": 3.67,
+    "sigma": 300.4,
+    "fwhm": 0.17,
+    "seg": "350-450"
+   },
+   "lam": 406.1,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 407.4,
+    "raw": 1695.8,
+    "base": 390.4,
+    "net": 1305.4,
+    "prom": 1365.0,
+    "snr": 23.79,
+    "sigma": 57.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 407.4,
+   "hits": [
+    {
+     "w": 407.2385,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.161
+    },
+    {
+     "w": 407.2005,
+     "I": 70.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.2
+    },
+    {
+     "w": 407.6628,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.263
+    }
+   ],
+   "primary": {
+    "w": 407.2385,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.161
+   },
+   "blend": [
+    "Ar II 407.2005 (70)",
+    "Ar II 407.6628 (8)"
+   ]
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 407.9,
+    "raw": 1382.8,
+    "base": 417.2,
+    "net": 965.6,
+    "prom": 1084.8,
+    "snr": 3.61,
+    "sigma": 300.4,
+    "fwhm": 0.22,
+    "seg": "350-450"
+   },
+   "lam": 407.9,
+   "hits": [
+    {
+     "w": 407.9574,
+     "I": 12.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.057
+    },
+    {
+     "w": 407.6628,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.237
+    },
+    {
+     "w": 408.2387,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.339
+    }
+   ],
+   "primary": {
+    "w": 407.9574,
+    "I": 12.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.057
+   },
+   "blend": [
+    "Ar II 407.6628 (8)",
+    "Ar II 408.2387 (8)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 408.2,
+    "raw": 616.9,
+    "base": 381.5,
+    "net": 235.4,
+    "prom": 226.5,
+    "snr": 3.95,
+    "sigma": 57.4,
+    "fwhm": 0.34,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 408.2,
+    "raw": 1260.6,
+    "base": 420.2,
+    "net": 840.4,
+    "prom": 917.9,
+    "snr": 3.06,
+    "sigma": 300.4,
+    "fwhm": 0.3,
+    "seg": "350-450"
+   },
+   "lam": 408.2,
+   "hits": [
+    {
+     "w": 408.2387,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.039
+    },
+    {
+     "w": 407.9574,
+     "I": 12.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.243
+    }
+   ],
+   "primary": {
+    "w": 408.2387,
+    "I": 8.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.039
+   },
+   "blend": [
+    "Ar II 407.9574 (12)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 410.6,
+    "raw": 882.1,
+    "base": 369.5,
+    "net": 512.6,
+    "prom": 548.3,
+    "snr": 9.56,
+    "sigma": 57.4,
+    "fwhm": 0.14,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 410.6,
+   "hits": [
+    {
+     "w": 410.3912,
+     "I": 50.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.209
+    }
+   ],
+   "primary": {
+    "w": 410.3912,
+    "I": 50.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.209
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 413.4,
+    "raw": 1817.9,
+    "base": 366.6,
+    "net": 1451.3,
+    "prom": 1499.0,
+    "snr": 26.13,
+    "sigma": 57.4,
+    "fwhm": 0.12,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 413.4,
+   "hits": [
+    {
+     "w": 413.1724,
+     "I": 100.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.228
+    }
+   ],
+   "primary": {
+    "w": 413.1724,
+    "I": 100.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.228
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 415.8,
+    "raw": 524.5,
+    "base": 378.5,
+    "net": 146.0,
+    "prom": 181.8,
+    "snr": 3.17,
+    "sigma": 57.4,
+    "fwhm": 0.18,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 416.0,
+    "raw": 1961.0,
+    "base": 417.2,
+    "net": 1543.8,
+    "prom": 1666.0,
+    "snr": 5.55,
+    "sigma": 300.4,
+    "fwhm": 0.21,
+    "seg": "350-450"
+   },
+   "lam": 415.9,
+   "hits": [
+    {
+     "w": 415.859,
+     "I": 11.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.041
+    },
+    {
+     "w": 415.6086,
+     "I": 12.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.291
+    }
+   ],
+   "primary": {
+    "w": 415.859,
+    "I": 11.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.041
+   },
+   "blend": [
+    "Ar II 415.6086 (12)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 416.1,
+    "raw": 1087.8,
+    "base": 378.5,
+    "net": 709.3,
+    "prom": 733.2,
+    "snr": 12.78,
+    "sigma": 57.4,
+    "fwhm": 0.18,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 416.1,
+   "hits": [
+    {
+     "w": 415.859,
+     "I": 11.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.241
+    },
+    {
+     "w": 416.418,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.318
+    }
+   ],
+   "primary": {
+    "w": 415.859,
+    "I": 11.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.241
+   },
+   "blend": [
+    "Ar I 416.4180 (1)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 416.6,
+    "raw": 602.0,
+    "base": 378.5,
+    "net": 223.5,
+    "prom": 214.6,
+    "snr": 3.74,
+    "sigma": 57.4,
+    "fwhm": 0.12,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 416.8,
+    "raw": 1278.5,
+    "base": 432.1,
+    "net": 846.4,
+    "prom": 950.7,
+    "snr": 3.17,
+    "sigma": 300.4,
+    "fwhm": 0.2,
+    "seg": "350-450"
+   },
+   "lam": 416.70000000000005,
+   "hits": [
+    {
+     "w": 416.418,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.282
+    }
+   ],
+   "primary": {
+    "w": 416.418,
+    "I": 1.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.282
+   },
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 417.4,
+    "raw": 1281.5,
+    "base": 426.2,
+    "net": 855.3,
+    "prom": 926.9,
+    "snr": 3.09,
+    "sigma": 300.4,
+    "fwhm": 0.34,
+    "seg": "350-450"
+   },
+   "lam": 417.4,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 418.4,
+    "raw": 599.0,
+    "base": 384.4,
+    "net": 214.6,
+    "prom": 235.4,
+    "snr": 4.1,
+    "sigma": 57.4,
+    "fwhm": 0.16,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 418.4,
+    "raw": 1373.9,
+    "base": 414.3,
+    "net": 959.6,
+    "prom": 1084.8,
+    "snr": 3.61,
+    "sigma": 300.4,
+    "fwhm": 0.59,
+    "seg": "350-450"
+   },
+   "lam": 418.4,
+   "hits": [
+    {
+     "w": 418.1884,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.212
+    }
+   ],
+   "primary": {
+    "w": 418.1884,
+    "I": 1.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.212
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 419.3,
+    "raw": 631.8,
+    "base": 381.5,
+    "net": 250.3,
+    "prom": 274.2,
+    "snr": 4.78,
+    "sigma": 57.4,
+    "fwhm": 0.22,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 419.3,
+   "hits": [
+    {
+     "w": 419.1029,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.197
+    },
+    {
+     "w": 419.0713,
+     "I": 3.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.229
+    }
+   ],
+   "primary": {
+    "w": 419.1029,
+    "I": 1.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.197
+   },
+   "blend": [
+    "Ar I 419.0713 (3)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 420.0,
+    "raw": 1189.1,
+    "base": 384.4,
+    "net": 804.7,
+    "prom": 846.4,
+    "snr": 14.75,
+    "sigma": 57.4,
+    "fwhm": 0.39,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 420.0,
+   "hits": [
+    {
+     "w": 420.0674,
+     "I": 11.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.067
+    },
+    {
+     "w": 419.8317,
+     "I": 6.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.168
+    }
+   ],
+   "primary": {
+    "w": 420.0674,
+    "I": 11.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.067
+   },
+   "blend": [
+    "Ar I 419.8317 (6)"
+   ]
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 420.3,
+    "raw": 1663.0,
+    "base": 411.3,
+    "net": 1251.7,
+    "prom": 1376.9,
+    "snr": 4.58,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 420.3,
+   "hits": [
+    {
+     "w": 420.0674,
+     "I": 11.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.233
+    }
+   ],
+   "primary": {
+    "w": 420.0674,
+    "I": 11.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.233
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 422.0,
+    "raw": 563.3,
+    "base": 396.4,
+    "net": 166.9,
+    "prom": 196.7,
+    "snr": 3.43,
+    "sigma": 57.4,
+    "fwhm": 0.16,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 422.0,
+   "hits": [
+    {
+     "w": 421.8665,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.134
+    },
+    {
+     "w": 422.2637,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.264
+    }
+   ],
+   "primary": {
+    "w": 421.8665,
+    "I": 8.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.134
+   },
+   "blend": [
+    "Ar II 422.2637 (8)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 423.0,
+    "raw": 1019.2,
+    "base": 414.3,
+    "net": 604.9,
+    "prom": 625.8,
+    "snr": 10.91,
+    "sigma": 57.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 423.0,
+    "raw": 2184.5,
+    "base": 411.3,
+    "net": 1773.2,
+    "prom": 1892.4,
+    "snr": 6.3,
+    "sigma": 300.4,
+    "fwhm": 0.12,
+    "seg": "350-450"
+   },
+   "lam": 423.0,
+   "hits": [
+    {
+     "w": 422.8158,
+     "I": 30.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.184
+    },
+    {
+     "w": 422.6988,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.301
+    }
+   ],
+   "primary": {
+    "w": 422.8158,
+    "I": 30.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.184
+   },
+   "blend": [
+    "Ar II 422.6988 (8)"
+   ]
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 423.4,
+    "raw": 1376.9,
+    "base": 420.2,
+    "net": 956.7,
+    "prom": 1055.0,
+    "snr": 3.51,
+    "sigma": 300.4,
+    "fwhm": 0.1,
+    "seg": "350-450"
+   },
+   "lam": 423.4,
+   "hits": [
+    {
+     "w": 423.722,
+     "I": 30.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.322
+    }
+   ],
+   "primary": {
+    "w": 423.722,
+    "I": 30.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.322
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 423.9,
+    "raw": 974.5,
+    "base": 447.0,
+    "net": 527.5,
+    "prom": 560.2,
+    "snr": 9.76,
+    "sigma": 57.4,
+    "fwhm": 0.13,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 423.9,
+   "hits": [
+    {
+     "w": 423.722,
+     "I": 30.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.178
+    },
+    {
+     "w": 424.178,
+     "I": 20.0,
+     "sp": "N II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.278
+    }
+   ],
+   "primary": {
+    "w": 423.722,
+    "I": 30.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.178
+   },
+   "blend": [
+    "N II 424.1780 (20)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 424.3,
+    "raw": 1719.6,
+    "base": 459.0,
+    "net": 1260.6,
+    "prom": 1284.5,
+    "snr": 22.39,
+    "sigma": 57.4,
+    "fwhm": 0.25,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 424.3,
+    "raw": 2133.8,
+    "base": 459.0,
+    "net": 1674.8,
+    "prom": 1734.4,
+    "snr": 5.77,
+    "sigma": 300.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "lam": 424.3,
+   "hits": [
+    {
+     "w": 424.178,
+     "I": 20.0,
+     "sp": "N II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.122
+    }
+   ],
+   "primary": {
+    "w": 424.178,
+    "I": 20.0,
+    "sp": "N II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.122
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 425.7,
+    "raw": 1084.8,
+    "base": 575.2,
+    "net": 509.6,
+    "prom": 488.8,
+    "snr": 8.52,
+    "sigma": 57.4,
+    "fwhm": 0.18,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 425.7,
+    "raw": 2113.0,
+    "base": 506.6,
+    "net": 1606.4,
+    "prom": 1713.6,
+    "snr": 5.7,
+    "sigma": 300.4,
+    "fwhm": 0.12,
+    "seg": "350-450"
+   },
+   "lam": 425.7,
+   "hits": [
+    {
+     "w": 425.9362,
+     "I": 6.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.236
+    }
+   ],
+   "primary": {
+    "w": 425.9362,
+    "I": 6.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.236
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 426.2,
+    "raw": 2747.8,
+    "base": 596.0,
+    "net": 2151.8,
+    "prom": 2172.6,
+    "snr": 37.87,
+    "sigma": 57.4,
+    "fwhm": 0.33,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 426.2,
+    "raw": 3281.2,
+    "base": 557.3,
+    "net": 2723.9,
+    "prom": 2986.2,
+    "snr": 9.94,
+    "sigma": 300.4,
+    "fwhm": 0.38,
+    "seg": "350-450"
+   },
+   "lam": 426.2,
+   "hits": [
+    {
+     "w": 425.9362,
+     "I": 6.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.264
+    }
+   ],
+   "primary": {
+    "w": 425.9362,
+    "I": 6.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.264
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 426.9,
+    "raw": 1865.6,
+    "base": 599.0,
+    "net": 1266.6,
+    "prom": 721.2,
+    "snr": 12.57,
+    "sigma": 57.4,
+    "fwhm": 0.17,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 426.9,
+   "hits": [
+    {
+     "w": 426.6527,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.247
+    },
+    {
+     "w": 426.6286,
+     "I": 3.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.271
+    },
+    {
+     "w": 427.2169,
+     "I": 4.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.317
+    }
+   ],
+   "primary": {
+    "w": 426.6527,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.247
+   },
+   "blend": [
+    "Ar I 426.6286 (3)",
+    "Ar I 427.2169 (4)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 427.1,
+    "raw": 1394.7,
+    "base": 596.0,
+    "net": 798.7,
+    "prom": 509.6,
+    "snr": 8.88,
+    "sigma": 57.4,
+    "fwhm": 0.1,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 427.1,
+   "hits": [
+    {
+     "w": 427.2169,
+     "I": 4.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.117
+    }
+   ],
+   "primary": {
+    "w": 427.2169,
+    "I": 4.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.117
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 427.4,
+    "raw": 1373.9,
+    "base": 533.5,
+    "net": 840.4,
+    "prom": 453.0,
+    "snr": 7.9,
+    "sigma": 57.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 427.4,
+    "raw": 2077.2,
+    "base": 524.5,
+    "net": 1552.7,
+    "prom": 1654.0,
+    "snr": 5.51,
+    "sigma": 300.4,
+    "fwhm": 0.25,
+    "seg": "350-450"
+   },
+   "lam": 427.4,
+   "hits": [
+    {
+     "w": 427.2169,
+     "I": 4.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.183
+    },
+    {
+     "w": 427.7528,
+     "I": 200.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.353
+    }
+   ],
+   "primary": {
+    "w": 427.2169,
+    "I": 4.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.183
+   },
+   "blend": [
+    "Ar II 427.7528 (200)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 428.0,
+    "raw": 3701.4,
+    "base": 485.8,
+    "net": 3215.6,
+    "prom": 3379.5,
+    "snr": 58.9,
+    "sigma": 57.4,
+    "fwhm": 0.19,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 428.0,
+    "raw": 5495.5,
+    "base": 506.6,
+    "net": 4988.9,
+    "prom": 5212.4,
+    "snr": 17.35,
+    "sigma": 300.4,
+    "fwhm": 0.18,
+    "seg": "350-450"
+   },
+   "lam": 428.0,
+   "hits": [
+    {
+     "w": 427.81,
+     "I": 0,
+     "sp": "N2+ B-X(0-1) 第一负带",
+     "ref": "方案",
+     "band": true,
+     "delta": 0.19
+    },
+    {
+     "w": 427.7528,
+     "I": 200.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.247
+    },
+    {
+     "w": 428.2898,
+     "I": 7.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.29
+    }
+   ],
+   "primary": {
+    "w": 427.81,
+    "I": 0,
+    "sp": "N2+ B-X(0-1) 第一负带",
+    "ref": "方案",
+    "band": true,
+    "delta": 0.19
+   },
+   "blend": [
+    "Ar II 427.7528 (200)",
+    "Ar II 428.2898 (7)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 428.3,
+    "raw": 831.5,
+    "base": 453.0,
+    "net": 378.5,
+    "prom": 402.3,
+    "snr": 7.01,
+    "sigma": 57.4,
+    "fwhm": 0.17,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 428.3,
+   "hits": [
+    {
+     "w": 428.2898,
+     "I": 7.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.01
+    }
+   ],
+   "primary": {
+    "w": 428.2898,
+    "I": 7.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.01
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 428.6,
+    "raw": 706.3,
+    "base": 453.0,
+    "net": 253.3,
+    "prom": 262.2,
+    "snr": 4.57,
+    "sigma": 57.4,
+    "fwhm": 0.14,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 428.6,
+   "hits": [
+    {
+     "w": 428.2898,
+     "I": 7.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.31
+    }
+   ],
+   "primary": {
+    "w": 428.2898,
+    "I": 7.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.31
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 428.9,
+    "raw": 676.5,
+    "base": 453.0,
+    "net": 223.5,
+    "prom": 229.5,
+    "snr": 4.0,
+    "sigma": 57.4,
+    "fwhm": 0.1,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 428.9,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 429.2,
+    "raw": 825.5,
+    "base": 444.1,
+    "net": 381.4,
+    "prom": 438.1,
+    "snr": 7.64,
+    "sigma": 57.4,
+    "fwhm": 0.17,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 429.2,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 429.6,
+    "raw": 608.0,
+    "base": 426.2,
+    "net": 181.8,
+    "prom": 196.7,
+    "snr": 3.43,
+    "sigma": 57.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 429.6,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 430.0,
+    "raw": 742.1,
+    "base": 420.2,
+    "net": 321.9,
+    "prom": 408.3,
+    "snr": 7.12,
+    "sigma": 57.4,
+    "fwhm": 0.14,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 430.2,
+    "raw": 1841.8,
+    "base": 432.1,
+    "net": 1409.7,
+    "prom": 1528.9,
+    "snr": 5.09,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 430.1,
+   "hits": [
+    {
+     "w": 430.065,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.035
+    },
+    {
+     "w": 430.0101,
+     "I": 3.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.09
+    }
+   ],
+   "primary": {
+    "w": 430.065,
+    "I": 8.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.035
+   },
+   "blend": [
+    "Ar I 430.0101 (3)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 430.2,
+    "raw": 682.5,
+    "base": 411.3,
+    "net": 271.2,
+    "prom": 196.7,
+    "snr": 3.43,
+    "sigma": 57.4,
+    "fwhm": 0.3,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 430.0,
+    "raw": 1597.4,
+    "base": 456.0,
+    "net": 1141.4,
+    "prom": 1215.9,
+    "snr": 4.05,
+    "sigma": 300.4,
+    "fwhm": 0.12,
+    "seg": "350-450"
+   },
+   "lam": 430.1,
+   "hits": [
+    {
+     "w": 430.065,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.035
+    },
+    {
+     "w": 430.0101,
+     "I": 3.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.09
+    }
+   ],
+   "primary": {
+    "w": 430.065,
+    "I": 8.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.035
+   },
+   "blend": [
+    "Ar I 430.0101 (3)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 430.8,
+    "raw": 616.9,
+    "base": 396.4,
+    "net": 220.5,
+    "prom": 217.5,
+    "snr": 3.79,
+    "sigma": 57.4,
+    "fwhm": 0.19,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 430.8,
+   "hits": [
+    {
+     "w": 430.9239,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.124
+    }
+   ],
+   "primary": {
+    "w": 430.9239,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.124
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 431.1,
+    "raw": 730.2,
+    "base": 399.4,
+    "net": 330.8,
+    "prom": 357.7,
+    "snr": 6.23,
+    "sigma": 57.4,
+    "fwhm": 0.26,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 431.2,
+    "raw": 1573.6,
+    "base": 423.2,
+    "net": 1150.4,
+    "prom": 1284.5,
+    "snr": 4.28,
+    "sigma": 300.4,
+    "fwhm": 0.29,
+    "seg": "350-450"
+   },
+   "lam": 431.15,
+   "hits": [
+    {
+     "w": 430.9239,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.226
+    }
+   ],
+   "primary": {
+    "w": 430.9239,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.226
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 431.8,
+    "raw": 637.8,
+    "base": 396.4,
+    "net": 241.4,
+    "prom": 256.3,
+    "snr": 4.47,
+    "sigma": 57.4,
+    "fwhm": 0.14,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 431.8,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 432.4,
+    "raw": 1224.9,
+    "base": 411.3,
+    "net": 813.6,
+    "prom": 917.9,
+    "snr": 3.06,
+    "sigma": 300.4,
+    "fwhm": 0.12,
+    "seg": "350-450"
+   },
+   "lam": 432.4,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 433.4,
+    "raw": 1308.3,
+    "base": 414.3,
+    "net": 894.0,
+    "prom": 944.7,
+    "snr": 16.46,
+    "sigma": 57.4,
+    "fwhm": 0.22,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 433.4,
+   "hits": [
+    {
+     "w": 433.3561,
+     "I": 3.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.044
+    },
+    {
+     "w": 433.5338,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.134
+    },
+    {
+     "w": 433.203,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.197
+    },
+    {
+     "w": 433.12,
+     "I": 70.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.28
+    }
+   ],
+   "primary": {
+    "w": 433.3561,
+    "I": 3.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.044
+   },
+   "blend": [
+    "Ar I 433.5338 (1)",
+    "Ar II 433.2030 (15)",
+    "Ar II 433.1200 (70)"
+   ]
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 433.6,
+    "raw": 1350.0,
+    "base": 411.3,
+    "net": 938.7,
+    "prom": 932.8,
+    "snr": 3.11,
+    "sigma": 300.4,
+    "fwhm": 0.1,
+    "seg": "350-450"
+   },
+   "lam": 433.6,
+   "hits": [
+    {
+     "w": 433.5338,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.066
+    },
+    {
+     "w": 433.3561,
+     "I": 3.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.244
+    },
+    {
+     "w": 433.203,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.397
+    }
+   ],
+   "primary": {
+    "w": 433.5338,
+    "I": 1.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.066
+   },
+   "blend": [
+    "Ar I 433.3561 (3)",
+    "Ar II 433.2030 (15)"
+   ]
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 433.8,
+    "raw": 1469.3,
+    "base": 408.3,
+    "net": 1061.0,
+    "prom": 1150.4,
+    "snr": 3.83,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 433.8,
+   "hits": [
+    {
+     "w": 433.5338,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.266
+    }
+   ],
+   "primary": {
+    "w": 433.5338,
+    "I": 1.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.266
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 434.3,
+    "raw": 578.2,
+    "base": 417.2,
+    "net": 161.0,
+    "prom": 199.7,
+    "snr": 3.48,
+    "sigma": 57.4,
+    "fwhm": 0.17,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 434.3,
+    "raw": 1317.3,
+    "base": 405.3,
+    "net": 912.0,
+    "prom": 923.9,
+    "snr": 3.08,
+    "sigma": 300.4,
+    "fwhm": 0.37,
+    "seg": "350-450"
+   },
+   "lam": 434.3,
+   "hits": [
+    {
+     "w": 434.5168,
+     "I": 1.0,
+     "sp": "Ar I",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.217
+    }
+   ],
+   "primary": {
+    "w": 434.5168,
+    "I": 1.0,
+    "sp": "Ar I",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.217
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 435.0,
+    "raw": 4717.7,
+    "base": 417.2,
+    "net": 4300.5,
+    "prom": 4398.8,
+    "snr": 76.67,
+    "sigma": 57.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 435.0,
+    "raw": 7334.4,
+    "base": 405.3,
+    "net": 6929.1,
+    "prom": 7075.1,
+    "snr": 23.55,
+    "sigma": 300.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "lam": 435.0,
+   "hits": [
+    {
+     "w": 434.8064,
+     "I": 250.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.194
+    },
+    {
+     "w": 435.2205,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.221
+    }
+   ],
+   "primary": {
+    "w": 434.8064,
+    "I": 250.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.194
+   },
+   "blend": [
+    "Ar II 435.2205 (15)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 435.4,
+    "raw": 849.4,
+    "base": 453.0,
+    "net": 396.4,
+    "prom": 396.4,
+    "snr": 6.91,
+    "sigma": 57.4,
+    "fwhm": 0.25,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 435.4,
+    "raw": 1496.1,
+    "base": 417.2,
+    "net": 1078.9,
+    "prom": 1105.7,
+    "snr": 3.68,
+    "sigma": 300.4,
+    "fwhm": 0.3,
+    "seg": "350-450"
+   },
+   "lam": 435.4,
+   "hits": [
+    {
+     "w": 435.2205,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.179
+    }
+   ],
+   "primary": {
+    "w": 435.2205,
+    "I": 15.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.179
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 436.4,
+    "raw": 751.0,
+    "base": 456.0,
+    "net": 295.0,
+    "prom": 277.1,
+    "snr": 4.83,
+    "sigma": 57.4,
+    "fwhm": 0.19,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 436.2,
+    "raw": 1326.2,
+    "base": 426.2,
+    "net": 900.0,
+    "prom": 920.9,
+    "snr": 3.07,
+    "sigma": 300.4,
+    "fwhm": 0.19,
+    "seg": "350-450"
+   },
+   "lam": 436.29999999999995,
+   "hits": [
+    {
+     "w": 436.2066,
+     "I": 8.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.093
+    }
+   ],
+   "primary": {
+    "w": 436.2066,
+    "I": 8.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.093
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 437.0,
+    "raw": 786.8,
+    "base": 435.1,
+    "net": 351.7,
+    "prom": 351.7,
+    "snr": 6.13,
+    "sigma": 57.4,
+    "fwhm": 0.13,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 437.0,
+   "hits": [
+    {
+     "w": 437.0753,
+     "I": 70.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.075
+    },
+    {
+     "w": 437.1329,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.133
+    },
+    {
+     "w": 436.7832,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.217
+    }
+   ],
+   "primary": {
+    "w": 437.0753,
+    "I": 70.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.075
+   },
+   "blend": [
+    "Ar II 437.1329 (25)",
+    "Ar II 436.7832 (15)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 437.3,
+    "raw": 1809.0,
+    "base": 435.1,
+    "net": 1373.9,
+    "prom": 1400.7,
+    "snr": 24.41,
+    "sigma": 57.4,
+    "fwhm": 0.14,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 437.3,
+    "raw": 3263.4,
+    "base": 426.2,
+    "net": 2837.2,
+    "prom": 2956.4,
+    "snr": 9.84,
+    "sigma": 300.4,
+    "fwhm": 0.2,
+    "seg": "350-450"
+   },
+   "lam": 437.3,
+   "hits": [
+    {
+     "w": 437.1329,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.167
+    },
+    {
+     "w": 437.0753,
+     "I": 70.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.225
+    },
+    {
+     "w": 437.5954,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.295
+    }
+   ],
+   "primary": {
+    "w": 437.1329,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.167
+   },
+   "blend": [
+    "Ar II 437.0753 (70)",
+    "Ar II 437.5954 (15)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 437.8,
+    "raw": 801.7,
+    "base": 417.2,
+    "net": 384.5,
+    "prom": 408.3,
+    "snr": 7.12,
+    "sigma": 57.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 437.8,
+    "raw": 2256.0,
+    "base": 429.2,
+    "net": 1826.8,
+    "prom": 1826.8,
+    "snr": 6.08,
+    "sigma": 300.4,
+    "fwhm": 0.19,
+    "seg": "350-450"
+   },
+   "lam": 437.8,
+   "hits": [
+    {
+     "w": 437.9667,
+     "I": 50.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.167
+    },
+    {
+     "w": 437.5954,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.205
+    }
+   ],
+   "primary": {
+    "w": 437.9667,
+    "I": 50.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.167
+   },
+   "blend": [
+    "Ar II 437.5954 (15)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 438.2,
+    "raw": 1350.0,
+    "base": 408.3,
+    "net": 941.7,
+    "prom": 1007.3,
+    "snr": 17.56,
+    "sigma": 57.4,
+    "fwhm": 0.13,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 438.2,
+    "raw": 3251.4,
+    "base": 444.1,
+    "net": 2807.3,
+    "prom": 2995.1,
+    "snr": 9.97,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 438.2,
+   "hits": [
+    {
+     "w": 437.9667,
+     "I": 50.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.233
+    },
+    {
+     "w": 438.5057,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.306
+    }
+   ],
+   "primary": {
+    "w": 437.9667,
+    "I": 50.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.233
+   },
+   "blend": [
+    "Ar II 438.5057 (15)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 438.7,
+    "raw": 810.6,
+    "base": 387.4,
+    "net": 423.2,
+    "prom": 414.2,
+    "snr": 7.22,
+    "sigma": 57.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 438.7,
+    "raw": 1502.0,
+    "base": 447.0,
+    "net": 1055.0,
+    "prom": 1120.5,
+    "snr": 3.73,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 438.7,
+   "hits": [
+    {
+     "w": 438.5057,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.194
+    }
+   ],
+   "primary": {
+    "w": 438.5057,
+    "I": 15.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.194
+   },
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 439.5,
+    "raw": 1469.3,
+    "base": 444.1,
+    "net": 1025.2,
+    "prom": 1093.8,
+    "snr": 3.64,
+    "sigma": 300.4,
+    "fwhm": 0.2,
+    "seg": "350-450"
+   },
+   "lam": 439.5,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 439.8,
+    "raw": 1663.0,
+    "base": 429.2,
+    "net": 1233.8,
+    "prom": 947.7,
+    "snr": 3.16,
+    "sigma": 300.4,
+    "fwhm": 0.29,
+    "seg": "350-450"
+   },
+   "lam": 439.8,
+   "hits": [
+    {
+     "w": 440.0097,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.21
+    },
+    {
+     "w": 440.0986,
+     "I": 70.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.299
+    }
+   ],
+   "primary": {
+    "w": 440.0097,
+    "I": 25.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.21
+   },
+   "blend": [
+    "Ar II 440.0986 (70)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 440.3,
+    "raw": 1746.4,
+    "base": 375.5,
+    "net": 1370.9,
+    "prom": 1406.7,
+    "snr": 24.52,
+    "sigma": 57.4,
+    "fwhm": 0.16,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 440.3,
+   "hits": [
+    {
+     "w": 440.0986,
+     "I": 70.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.201
+    },
+    {
+     "w": 440.0097,
+     "I": 25.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.29
+    }
+   ],
+   "primary": {
+    "w": 440.0986,
+    "I": 70.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.201
+   },
+   "blend": [
+    "Ar II 440.0097 (25)"
+   ]
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 440.7,
+    "raw": 1707.7,
+    "base": 429.2,
+    "net": 1278.5,
+    "prom": 1338.2,
+    "snr": 4.46,
+    "sigma": 300.4,
+    "fwhm": 0.12,
+    "seg": "350-450"
+   },
+   "lam": 440.7,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 441.2,
+    "raw": 1919.3,
+    "base": 441.1,
+    "net": 1478.2,
+    "prom": 1582.5,
+    "snr": 5.27,
+    "sigma": 300.4,
+    "fwhm": 0.1,
+    "seg": "350-450"
+   },
+   "lam": 441.2,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 441.6,
+    "raw": 1615.3,
+    "base": 444.1,
+    "net": 1171.2,
+    "prom": 1266.6,
+    "snr": 4.22,
+    "sigma": 300.4,
+    "fwhm": 0.2,
+    "seg": "350-450"
+   },
+   "lam": 441.6,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 442.5,
+    "raw": 1549.7,
+    "base": 423.2,
+    "net": 1126.5,
+    "prom": 1174.2,
+    "snr": 3.91,
+    "sigma": 300.4,
+    "fwhm": 0.2,
+    "seg": "350-450"
+   },
+   "lam": 442.5,
+   "hits": [
+    {
+     "w": 442.6001,
+     "I": 130.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.1
+    }
+   ],
+   "primary": {
+    "w": 442.6001,
+    "I": 130.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.1
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 442.8,
+    "raw": 3263.4,
+    "base": 378.5,
+    "net": 2884.9,
+    "prom": 2938.6,
+    "snr": 51.22,
+    "sigma": 57.4,
+    "fwhm": 0.12,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 442.8,
+    "raw": 6899.2,
+    "base": 420.2,
+    "net": 6479.0,
+    "prom": 6607.1,
+    "snr": 22.0,
+    "sigma": 300.4,
+    "fwhm": 0.14,
+    "seg": "350-450"
+   },
+   "lam": 442.8,
+   "hits": [
+    {
+     "w": 442.6001,
+     "I": 130.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.2
+    },
+    {
+     "w": 443.0189,
+     "I": 50.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.219
+    },
+    {
+     "w": 443.0996,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.3
+    }
+   ],
+   "primary": {
+    "w": 442.6001,
+    "I": 130.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.2
+   },
+   "blend": [
+    "Ar II 443.0189 (50)",
+    "Ar II 443.0996 (15)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 443.2,
+    "raw": 1499.1,
+    "base": 384.4,
+    "net": 1114.7,
+    "prom": 1072.9,
+    "snr": 18.7,
+    "sigma": 57.4,
+    "fwhm": 0.19,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 443.2,
+   "hits": [
+    {
+     "w": 443.0996,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.1
+    },
+    {
+     "w": 443.0189,
+     "I": 50.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.181
+    },
+    {
+     "w": 443.3838,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.184
+    }
+   ],
+   "primary": {
+    "w": 443.0996,
+    "I": 15.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.1
+   },
+   "blend": [
+    "Ar II 443.0189 (50)",
+    "Ar II 443.3838 (15)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 443.6,
+    "raw": 587.1,
+    "base": 384.4,
+    "net": 202.7,
+    "prom": 181.8,
+    "snr": 3.17,
+    "sigma": 57.4,
+    "fwhm": 0.12,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 443.6,
+    "raw": 1952.1,
+    "base": 381.5,
+    "net": 1570.6,
+    "prom": 1582.6,
+    "snr": 5.27,
+    "sigma": 300.4,
+    "fwhm": 0.19,
+    "seg": "350-450"
+   },
+   "lam": 443.6,
+   "hits": [
+    {
+     "w": 443.3838,
+     "I": 15.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.216
+    },
+    {
+     "w": 443.9461,
+     "I": 7.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.346
+    }
+   ],
+   "primary": {
+    "w": 443.3838,
+    "I": 15.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.216
+   },
+   "blend": [
+    "Ar II 443.9461 (7)"
+   ]
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 443.9,
+    "raw": 1612.3,
+    "base": 420.2,
+    "net": 1192.1,
+    "prom": 1245.7,
+    "snr": 4.15,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 443.9,
+   "hits": [
+    {
+     "w": 443.9461,
+     "I": 7.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.046
+    }
+   ],
+   "primary": {
+    "w": 443.9461,
+    "I": 7.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.046
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 444.2,
+    "raw": 551.3,
+    "base": 384.4,
+    "net": 166.9,
+    "prom": 175.8,
+    "snr": 3.06,
+    "sigma": 57.4,
+    "fwhm": 0.21,
+    "seg": "350-450"
+   },
+   "N": null,
+   "lam": 444.2,
+   "hits": [
+    {
+     "w": 443.9461,
+     "I": 7.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.254
+    }
+   ],
+   "primary": {
+    "w": 443.9461,
+    "I": 7.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.254
+   },
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 444.5,
+    "raw": 1609.3,
+    "base": 423.2,
+    "net": 1186.1,
+    "prom": 1266.6,
+    "snr": 4.22,
+    "sigma": 300.4,
+    "fwhm": 0.28,
+    "seg": "350-450"
+   },
+   "lam": 444.5,
+   "hits": [
+    {
+     "w": 444.703,
+     "I": 30.0,
+     "sp": "N II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.203
+    },
+    {
+     "w": 444.8879,
+     "I": 12.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.388
+    }
+   ],
+   "primary": {
+    "w": 444.703,
+    "I": 30.0,
+    "sp": "N II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.203
+   },
+   "blend": [
+    "Ar II 444.8879 (12)"
+   ]
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 445.0,
+    "raw": 1329.2,
+    "base": 420.2,
+    "net": 909.0,
+    "prom": 909.0,
+    "snr": 3.03,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 445.0,
+   "hits": [
+    {
+     "w": 444.8879,
+     "I": 12.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.112
+    },
+    {
+     "w": 444.703,
+     "I": 30.0,
+     "sp": "N II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.297
+    }
+   ],
+   "primary": {
+    "w": 444.8879,
+    "I": 12.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.112
+   },
+   "blend": [
+    "N II 444.7030 (30)"
+   ]
+  },
+  {
+   "F": {
+    "wl": 445.1,
+    "raw": 605.0,
+    "base": 384.4,
+    "net": 220.6,
+    "prom": 262.3,
+    "snr": 4.57,
+    "sigma": 57.4,
+    "fwhm": 0.18,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 445.3,
+    "raw": 1367.9,
+    "base": 423.2,
+    "net": 944.7,
+    "prom": 1049.0,
+    "snr": 3.49,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 445.20000000000005,
+   "hits": [
+    {
+     "w": 444.8879,
+     "I": 12.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.312
+    }
+   ],
+   "primary": {
+    "w": 444.8879,
+    "I": 12.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.312
+   },
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 445.8,
+    "raw": 1663.0,
+    "base": 423.2,
+    "net": 1239.8,
+    "prom": 1365.0,
+    "snr": 4.54,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 445.8,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 446.1,
+    "raw": 1546.7,
+    "base": 420.2,
+    "net": 1126.5,
+    "prom": 1123.5,
+    "snr": 3.74,
+    "sigma": 300.4,
+    "fwhm": 0.49,
+    "seg": "350-450"
+   },
+   "lam": 446.1,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 446.7,
+    "raw": 1558.7,
+    "base": 393.4,
+    "net": 1165.3,
+    "prom": 1159.3,
+    "snr": 3.86,
+    "sigma": 300.4,
+    "fwhm": 0.56,
+    "seg": "350-450"
+   },
+   "lam": 446.7,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 447.7,
+    "raw": 1099.7,
+    "base": 381.5,
+    "net": 718.2,
+    "prom": 727.2,
+    "snr": 12.67,
+    "sigma": 57.4,
+    "fwhm": 0.12,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 447.6,
+    "raw": 1496.1,
+    "base": 420.2,
+    "net": 1075.9,
+    "prom": 1129.5,
+    "snr": 3.76,
+    "sigma": 300.4,
+    "fwhm": 0.13,
+    "seg": "350-450"
+   },
+   "lam": 447.65,
+   "hits": [
+    {
+     "w": 447.4759,
+     "I": 30.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.174
+    }
+   ],
+   "primary": {
+    "w": 447.4759,
+    "I": 30.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.174
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 448.4,
+    "raw": 1511.0,
+    "base": 381.5,
+    "net": 1129.5,
+    "prom": 1174.2,
+    "snr": 20.46,
+    "sigma": 57.4,
+    "fwhm": 0.15,
+    "seg": "350-450"
+   },
+   "N": {
+    "wl": 448.4,
+    "raw": 3665.7,
+    "base": 432.1,
+    "net": 3233.6,
+    "prom": 3349.8,
+    "snr": 11.15,
+    "sigma": 300.4,
+    "fwhm": 0.11,
+    "seg": "350-450"
+   },
+   "lam": 448.4,
+   "hits": [
+    {
+     "w": 448.1811,
+     "I": 70.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.219
+    }
+   ],
+   "primary": {
+    "w": 448.1811,
+    "I": 70.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.219
+   },
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 449.2,
+    "raw": 1853.7,
+    "base": 464.9,
+    "net": 1388.8,
+    "prom": 1421.6,
+    "snr": 4.73,
+    "sigma": 300.4,
+    "fwhm": 0.19,
+    "seg": "350-450"
+   },
+   "lam": 449.2,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 449.8,
+    "raw": 1919.3,
+    "base": 464.9,
+    "net": 1454.4,
+    "prom": 1499.1,
+    "snr": 4.99,
+    "sigma": 300.4,
+    "fwhm": 0.2,
+    "seg": "350-450"
+   },
+   "lam": 449.8,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 490.7,
+    "raw": 572.2,
+    "base": 381.5,
+    "net": 190.7,
+    "prom": 202.7,
+    "snr": 4.59,
+    "sigma": 44.2,
+    "fwhm": 0.1,
+    "seg": "490-500"
+   },
+   "N": {
+    "wl": 490.8,
+    "raw": 1853.7,
+    "base": 289.1,
+    "net": 1564.6,
+    "prom": 1564.6,
+    "snr": 4.02,
+    "sigma": 388.9,
+    "fwhm": 0.11,
+    "seg": "490-500"
+   },
+   "lam": 490.75,
+   "hits": [
+    {
+     "w": 490.4752,
+     "I": 7.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.275
+    }
+   ],
+   "primary": {
+    "w": 490.4752,
+    "I": 7.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.275
+   },
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 491.0,
+    "raw": 1812.0,
+    "base": 289.1,
+    "net": 1522.9,
+    "prom": 1439.5,
+    "snr": 3.7,
+    "sigma": 388.9,
+    "fwhm": 0.19,
+    "seg": "490-500"
+   },
+   "lam": 491.0,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 492.3,
+    "raw": 2044.4,
+    "base": 375.5,
+    "net": 1668.9,
+    "prom": 1788.1,
+    "snr": 4.6,
+    "sigma": 388.9,
+    "fwhm": 0.2,
+    "seg": "490-500"
+   },
+   "lam": 492.3,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 492.5,
+    "raw": 1674.9,
+    "base": 387.4,
+    "net": 1287.5,
+    "prom": 1299.4,
+    "snr": 3.34,
+    "sigma": 388.9,
+    "fwhm": 0.29,
+    "seg": "490-500"
+   },
+   "lam": 492.5,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 493.5,
+    "raw": 706.3,
+    "base": 363.6,
+    "net": 342.7,
+    "prom": 390.4,
+    "snr": 8.84,
+    "sigma": 44.2,
+    "fwhm": 0.24,
+    "seg": "490-500"
+   },
+   "N": {
+    "wl": 493.5,
+    "raw": 2503.4,
+    "base": 387.4,
+    "net": 2116.0,
+    "prom": 2223.3,
+    "snr": 5.72,
+    "sigma": 388.9,
+    "fwhm": 0.11,
+    "seg": "490-500"
+   },
+   "lam": 493.5,
+   "hits": [
+    {
+     "w": 493.3209,
+     "I": 12.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.179
+    }
+   ],
+   "primary": {
+    "w": 493.3209,
+    "I": 12.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.179
+   },
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 494.4,
+    "raw": 1671.9,
+    "base": 408.3,
+    "net": 1263.6,
+    "prom": 1367.9,
+    "snr": 3.52,
+    "sigma": 388.9,
+    "fwhm": 0.2,
+    "seg": "490-500"
+   },
+   "lam": 494.4,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 495.1,
+    "raw": 1621.2,
+    "base": 408.3,
+    "net": 1212.9,
+    "prom": 1287.4,
+    "snr": 3.31,
+    "sigma": 388.9,
+    "fwhm": 0.2,
+    "seg": "490-500"
+   },
+   "lam": 495.1,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 495.4,
+    "raw": 1734.5,
+    "base": 417.2,
+    "net": 1317.3,
+    "prom": 1403.7,
+    "snr": 3.61,
+    "sigma": 388.9,
+    "fwhm": 0.19,
+    "seg": "490-500"
+   },
+   "lam": 495.4,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 496.0,
+    "raw": 1925.2,
+    "base": 417.2,
+    "net": 1508.0,
+    "prom": 1525.8,
+    "snr": 3.92,
+    "sigma": 388.9,
+    "fwhm": 0.28,
+    "seg": "490-500"
+   },
+   "lam": 496.0,
+   "hits": [
+    {
+     "w": 496.398,
+     "I": 80.0,
+     "sp": "N I",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.398
+    }
+   ],
+   "primary": {
+    "w": 496.398,
+    "I": 80.0,
+    "sp": "N I",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.398
+   },
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 496.7,
+    "raw": 1916.3,
+    "base": 363.6,
+    "net": 1552.7,
+    "prom": 1594.4,
+    "snr": 36.09,
+    "sigma": 44.2,
+    "fwhm": 0.15,
+    "seg": "490-500"
+   },
+   "N": {
+    "wl": 496.7,
+    "raw": 4985.9,
+    "base": 405.3,
+    "net": 4580.6,
+    "prom": 4735.6,
+    "snr": 12.18,
+    "sigma": 388.9,
+    "fwhm": 0.22,
+    "seg": "490-500"
+   },
+   "lam": 496.7,
+   "hits": [
+    {
+     "w": 496.508,
+     "I": 70.0,
+     "sp": "Ar II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.192
+    },
+    {
+     "w": 496.398,
+     "I": 80.0,
+     "sp": "N I",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.302
+    }
+   ],
+   "primary": {
+    "w": 496.508,
+    "I": 70.0,
+    "sp": "Ar II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.192
+   },
+   "blend": [
+    "N I 496.3980 (80)"
+   ]
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 497.1,
+    "raw": 1695.8,
+    "base": 399.4,
+    "net": 1296.4,
+    "prom": 1344.1,
+    "snr": 3.46,
+    "sigma": 388.9,
+    "fwhm": 0.19,
+    "seg": "490-500"
+   },
+   "lam": 497.1,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": {
+    "wl": 497.4,
+    "raw": 575.2,
+    "base": 363.6,
+    "net": 211.6,
+    "prom": 232.5,
+    "snr": 5.26,
+    "sigma": 44.2,
+    "fwhm": 0.16,
+    "seg": "490-500"
+   },
+   "N": null,
+   "lam": 497.4,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 498.0,
+    "raw": 1797.1,
+    "base": 423.2,
+    "net": 1373.9,
+    "prom": 1564.6,
+    "snr": 4.02,
+    "sigma": 388.9,
+    "fwhm": 0.11,
+    "seg": "490-500"
+   },
+   "lam": 498.0,
+   "hits": [],
+   "primary": null,
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 499.3,
+    "raw": 1552.7,
+    "base": 444.1,
+    "net": 1108.6,
+    "prom": 1218.9,
+    "snr": 3.13,
+    "sigma": 388.9,
+    "fwhm": 0.1,
+    "seg": "490-500"
+   },
+   "lam": 499.3,
+   "hits": [
+    {
+     "w": 499.436,
+     "I": 20.0,
+     "sp": "N II",
+     "ref": "NIST",
+     "band": false,
+     "delta": -0.136
+    }
+   ],
+   "primary": {
+    "w": 499.436,
+    "I": 20.0,
+    "sp": "N II",
+    "ref": "NIST",
+    "band": false,
+    "delta": -0.136
+   },
+   "blend": []
+  },
+  {
+   "F": null,
+   "N": {
+    "wl": 499.7,
+    "raw": 1618.3,
+    "base": 444.1,
+    "net": 1174.2,
+    "prom": 1174.2,
+    "snr": 3.02,
+    "sigma": 388.9,
+    "fwhm": 0.1,
+    "seg": "490-500"
+   },
+   "lam": 499.7,
+   "hits": [
+    {
+     "w": 499.436,
+     "I": 20.0,
+     "sp": "N II",
+     "ref": "NIST",
+     "band": false,
+     "delta": 0.264
+    }
+   ],
+   "primary": {
+    "w": 499.436,
+    "I": 20.0,
+    "sp": "N II",
+    "ref": "NIST",
+    "band": false,
+    "delta": 0.264
+   },
+   "blend": []
+  }
+ ]
+}

@@ -6,6 +6,7 @@
 
 保真度规则（RULES）是产品口径的唯一来源；PoC 探针不再作为口径依据。
 """
+import hashlib
 import math
 import os
 import re
@@ -17,7 +18,7 @@ from .model import (Axis, Measure, Provenance, Quality, new_object,
                     sha256_file, Diagnostic, SCHEMA_VERSION)
 from .registry import Registry
 from .uncertainty import (SEM_NATIVE, SEM_NONE, SEM_POISSON, audit,
-                          normalise, poisson_sigma)
+                          dwell_from, normalise, poisson_sigma)
 from .store import ObjectStore, empty_for
 
 STATUS_RE = re.compile(r'_(?:aborted|terminated|incomplete|fail\d*)(?:-\d+)?_')
@@ -172,6 +173,7 @@ def bind(ctx, chosen, draft, obj, rules=None):
                              resolution=spec.get('resolution'),
                              interpolated=bool(spec.get('interpolated'))))
 
+    acq = {}                    # 采集参数（目前只有积分时长），供暗谱核对用
     for col, spec in measure_specs:
         vals = cols.get(col, [])
         sigma, origin = None, 'none'
@@ -195,8 +197,19 @@ def bind(ctx, chosen, draft, obj, rules=None):
                     sigma = [math.sqrt(v / float(dwell)) if v and v > 0 else 0.0
                              for v in vals]
                     origin = SEM_POISSON
+                    if 'dwell_s' not in acq:
+                        acq.update({'dwell_s': float(dwell),
+                                    'dwell_source': 'template'})
                 except (TypeError, ValueError):
                     sigma, origin = None, SEM_NONE
+        # 时长反解与 σ 走哪条路无关：只要有计数列就能算。
+        # 放进 elif 里会漏掉"已有原生 σ 列"的文件——而那恰恰是最该核对的一类。
+        if ('dwell_s' not in acq and counts_col
+                and len(cols.get(counts_col) or []) == len(vals)):
+            t, spread = dwell_from(cols.get(counts_col, []), vals)
+            if t:
+                acq.update({'dwell_s': t, 'dwell_source': 'counts/cps',
+                            'dwell_rel_spread': spread})
         obj.measures.append(Measure(
             name=spec.get('label', col), quantity=spec.get('quantity', col),
             unit=spec.get('unit', ''), values=vals,
@@ -205,10 +218,14 @@ def bind(ctx, chosen, draft, obj, rules=None):
 
     obj.capabilities = list(draft.get('capabilities')
                             or template.get('capabilities', []))
+    if acq:
+        # 积分时长是"同条件"唯一可机读的证据；暗谱扣除与跨批次比较都靠它。
+        # 只知道一个数也照样登记——不知道就说不知道，不填默认值。
+        obj.extensions['acq'] = acq
     obj.semantic_tags = list(draft.get('semantic_tags') or [])
     obj.provenance = Provenance(
         source_paths=[ctx['path']],
-        source_sha256={ctx['path']: obj.content_sha256},
+        source_sha256={ctx['path']: ctx.get('file_sha') or obj.content_sha256},
         software={'importer': _IMPORTER, 'template': template.get('name'),
                   'probe': chosen.get('probe_id')},
         importer=dict(_IMPORTER),
@@ -229,6 +246,30 @@ def bind(ctx, chosen, draft, obj, rules=None):
 
     if ctx['status']:
         lower('F1')
+    # 轴由模板生成：数值是"按声明的起点/步长铺出来的"，不是文件里记下来的。
+    # 能定量用，但不能再宣称原生口径 —— 这是 F1 与 F0 的分界。
+    ag = draft.get('axis_generated') or {}
+    if ag.get('name') and not ag.get('error') and not ag.get('skipped'):
+        lower('F1')
+        obj.extensions['axis_spec'] = dict(ag)
+        obj.diag('AXIS_GENERATED', 'maintenance', 'axis',
+                 'start=%s step=%s n=%s' % (ag.get('start'), ag.get('step'),
+                                            ag.get('count')),
+                 u'轴列 `%s` 由模板 axis_spec 生成（文件本身不含该列）；'
+                 u'保真度降为 F1：数值可用于定量，但不是文件里的原生记录'
+                 % ag['name'],
+                 u'核对起点/步长与采集设置一致；若文件本应含轴列，'
+                 u'说明导出方式或列映射有误')
+        if ag.get('count_mismatch'):
+            obj.diag('AXIS_COUNT_MISMATCH', 'maintenance', 'axis',
+                     'declared=%s actual=%s' % (ag.get('declared_count'),
+                                                ag.get('count')),
+                     u'模板声明的点数与文件实际行数不一致，已按实际行数生成轴',
+                     u'核对 axis_spec.count 与导出设置；步长或截断位置可能已变')
+    elif ag.get('error'):
+        obj.diag('AXIS_SPEC_FAILED', 'maintenance', 'axis', ag['error'],
+                 u'模板声明了 axis_spec，但轴未能生成：%s' % ag['error'],
+                 u'补齐 start/step 或改用含轴列的导出')
     if guessed:
         lower('F2')
         # 推断出来的语义必须让人看得见：F2 的含义就是"能读进来，但轴/单位/σ 是猜的"。
@@ -359,50 +400,117 @@ def validate(ctx, obj):
                      % (m.name, rep['ratio']))
 
 
+def _content_key(file_sha, label):
+    """一个文件里多条谱时，每条谱自己的内容键。
+
+    不直接复用文件哈希：那样 8 条谱会拿到同一个内容哈希，仓库的去重逻辑
+    会把第 2~8 条当成"同一内容的重复来源"而合并掉。
+    """
+    return hashlib.sha256(('%s#%s' % (file_sha, label)).encode('utf-8')).hexdigest()
+
+
+def _note_wide(draft, objs):
+    """宽表的一次性说明：额外工作表与未采用的列。
+
+    挂在第一个对象上而不是每条都挂——同一条事实重复 8 遍只会把报告淹掉。
+    """
+    wide = (draft.get('wide') if isinstance(draft, dict) else None) or {}
+    if not objs:
+        return
+    extra = [s for s in (wide.get('sheets') or []) if s != wide.get('sheet')]
+    if extra:
+        objs[0].diag('XLSX_EXTRA_SHEETS', 'maintenance', 'sheet',
+                     ';'.join(extra),
+                     u'同一工作簿另有 %d 个工作表未导入：%s'
+                     % (len(extra), u'、'.join(str(s) for s in extra)),
+                     u'默认只读一个工作表（不猜哪张才是原始数据）；'
+                     u'需要时把要用的那张另存为单独文件再导入')
+    dropped = wide.get('dropped') or []
+    if dropped:
+        objs[0].diag('WIDE_COLUMNS_SKIPPED', 'info', 'columns',
+                     ','.join(str(d.get('column')) for d in dropped[:8]),
+                     u'宽表里有 %d 列不是数值列，已跳过（不计为测量列）'
+                     % len(dropped),
+                     u'若其中含有效强度列，检查该列是否夹了文本、公式或合并单元格')
+
+
 class Pipeline:
     def __init__(self, registry=None, store=None):
         self.registry = registry or Registry()
         self.store = store or ObjectStore()
 
-    def import_file(self, path):
-        """七阶段全流程；只读输入，产物只在内存中。"""
+    def import_paths(self, path):
+        """导入一个文件，返回它产出的**全部**对象（1..N）。
+
+        为什么可能多于一个：宽表——一列自变量 + 若干列强度并排。每条强度列
+        都是一条独立的谱。旧口径"一文件一对象"会把第 2 条之后的列整列丢掉，
+        而且不会报错。返回顺序 = 文件里的列顺序，稳定可复现。
+        """
         path = os.path.abspath(path)
         sha = sha256_file(path)
         size = os.path.getsize(path)
-        existing = self.store.by_hash.get(sha)
-        if existing:
-            obj = self.store.get(existing)
-            obj.diag('DUPLICATE_SOURCE', 'info', 'path', path,
-                     u'内容哈希相同，复用已有逻辑对象')
-            return obj, self.store
 
-        # 统一从 F4 存档对象起步：state / capabilities / provenance 只有一处定义
+        # 文件级去重：同一份字节已经导过，直接把上次那批对象还回去
+        known = self.store.objects_of_source(sha)
+        if known:
+            for obj in known:
+                obj.diag('DUPLICATE_SOURCE', 'info', 'path', path,
+                         u'内容哈希相同，复用已有逻辑对象')
+            return known
+
         ctx = read_context(path)
-        obj = empty_for(path, sha, size)
+        ctx['file_sha'] = sha        # 多对象时内容哈希被派生，来源指纹仍是文件字节
+        shell = empty_for(path, sha, size)
 
         candidates = probe(ctx, self.registry)          # 2 探测
-        chosen = negotiate(ctx, candidates, obj)        # 3 协商
+        chosen = negotiate(ctx, candidates, shell)      # 3 协商
         if chosen is None:
-            obj.diag('NO_PROBE_MATCH', 'info', 'probe',
-                     ';'.join(c.get('probe_id', '?') for c in candidates) or 'none',
-                     u'暂无解析器：按 F4 先存后解，不拒绝',
-                     u'在 adapters/ 或 templates/ 新增注册项后可升级')
-            validate(ctx, obj)
-            self.store.register(obj)
-            return obj, self.store
+            shell.diag('NO_PROBE_MATCH', 'info', 'probe',
+                       ';'.join(c.get('probe_id', '?') for c in candidates) or 'none',
+                       u'暂无解析器：按 F4 先存后解，不拒绝',
+                       u'在 adapters/ 或 templates/ 新增注册项后可升级')
+            validate(ctx, shell)
+            self.store.register(shell)
+            return [shell]
 
         draft = parse(ctx, chosen, self.registry)       # 4 解析
         if not draft:
-            obj.diag('NO_PARSER', 'maintenance', 'probe', chosen['probe_id'],
-                     u'探测器命中但无解析器，按 F4 存档')
-            validate(ctx, obj)
-            self.store.register(obj)
-            return obj, self.store
+            shell.diag('NO_PARSER', 'maintenance', 'probe', chosen['probe_id'],
+                       u'探测器命中但无解析器，按 F4 存档')
+            validate(ctx, shell)
+            self.store.register(shell)
+            return [shell]
 
-        bind(ctx, chosen, draft, obj, self.registry.rules)   # 5 绑定
-        validate(ctx, obj)                             # 6 校验
-        obj, _created = self.store.register(obj)       # 7 登记
-        return obj, self.store
+        drafts = (draft.get('objects') if isinstance(draft, dict) else None) or [draft]
+        multi = len(drafts) > 1
+
+        objs = []
+        for d in drafts:
+            label = d.get('label') if multi else None
+            obj = empty_for(path, sha, size, discriminator=label)
+            if multi:
+                obj.content_sha256 = _content_key(sha, label)
+            bind(ctx, chosen, d, obj, self.registry.rules)   # 5 绑定
+            validate(ctx, obj)                              # 6 校验
+            if multi:
+                obj.diag('WIDE_TABLE', 'info', 'layout',
+                         'label=%s of %d' % (label, len(drafts)),
+                         u'本文件是宽表：一列轴并排 %d 条谱，本条是 `%s`'
+                         % (len(drafts), label),
+                         u'各列共用同一根轴；跨列比较前先确认它们是否同条件采集')
+            objs.append(obj)
+
+        _note_wide(draft, objs)
+        for obj in objs:
+            self.store.register(obj)                        # 7 登记
+        return objs
+
+    def import_file(self, path):
+        """单对象入口（兼容旧调用）：宽表时返回第一条。
+
+        需要全量对象的调用方用 `import_paths`——批处理与索引都已改用它。
+        """
+        return self.import_paths(path)[0], self.store
 
     def upgrade(self, old_id):
         """挂上新解析器后重解析：旧版本保留，生成新版本。"""

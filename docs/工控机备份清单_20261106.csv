@@ -1,0 +1,18 @@
+﻿优先级,路径,大小,内容,方式
+P0,C:\SpectroConsole,52.4 MB,程序 + runtime64/py32 + 数据 + 配置 + 日志,直接复制/zip
+P0,C:\SpectroConsole\现场验证_SR430快照,590.9 KB,200-800nm/0.1nm/6002 点全谱 + 曲线/摘要/Excel,随 C:\SpectroConsole
+P0,C:\SpectroConsole\光学条件.json 等,约 2.1 MB,光学条件/操作日志/诊断日志,随 C:\SpectroConsole
+P0,F:\2019光谱数据,748.6 KB,2019 年光谱数据（22 文件）,zip
+P0,E:\data,398.7 KB,data 目录（13 文件）,zip
+P0,E:\LAB,1.63 GB,LabVIEW 工程/源码,zip（或备份 LAB.zip，二选一）
+P0,E:\Andor,80.1 MB,Andor 配置/安装源,zip（或 Andor.zip）
+P0,C:\Users\G104\Desktop\数据归档,Desktop 7.72GB 的一部分,旧实验数据/软件归档,zip
+P0,C:\ProgramData\National Instruments,待导出,NI MAX 仪器配置,MAX 导出 或 zip
+P1,C:\Users\G104\Desktop,7.72 GB,资料/旧数据/安装包（去掉重复安装包后）,zip（排除安装包/重复件）
+P1,E:\软件,3.59 GB,离线安装包库,zip
+P1,E:\寿命测量安装程序,370.8 MB,寿命测量系统安装源,zip
+P1,E:\ESP CD,1.80 GB,Hiden ESP 安装源（Hiden 在用才需要）,zip
+P2,E:\培训视频,4.93 GB,培训视频（3 个 MPG）,外置 USB/NAS
+P2,E:\摩擦磨损培训,7.91 GB,培训视频（5 个 MPG）,外置 USB/NAS
+P2,F:\Hiden培训,13.34 GB,培训视频（11 个 MPG）,外置 USB/NAS
+P2,F:\360Downloads,210.8 MB,360 下载残留,不备份

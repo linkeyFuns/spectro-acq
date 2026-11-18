@@ -19,8 +19,9 @@ import shutil
 import threading
 import time
 
+from . import darks
 from .model import sha256_file
-from .process import process_one, unique_stem
+from .process import process_file, unique_stem
 
 SCHEMA = 'spectra-batch/1'
 STATE_NAME = '_batch_state.json'
@@ -102,9 +103,10 @@ def _write_issues(path, rows):
     bad = [r for r in rows if r['status'] != 'ok']
     with open(path, 'w', encoding='utf-8-sig', newline='') as f:
         w = csv.writer(f)
-        w.writerow(['path', 'status', 'code', 'message', 'object_id'])
+        w.writerow(['path', 'column', 'status', 'code', 'message', 'object_id'])
         for r in bad:
-            w.writerow([r['path'], r['status'], r.get('code') or '',
+            w.writerow([r['path'], r.get('label') or '', r['status'],
+                        r.get('code') or '',
                         (r.get('message') or '').replace('\n', ' '),
                         r.get('object_id') or ''])
     return path
@@ -120,6 +122,15 @@ def _write_report(path, ctx, rows, summary):
               u'- 用时：%.1f s' % summary['elapsed_s'],
               u'- 输入文件数：%d（去重后 %d 份内容）'
               % (summary['total'], summary['unique'])]
+    if summary.get('objects') and summary['objects'] != summary['total']:
+        # 一个文件里多条谱时必须显式说清楚，否则"8 个文件 64 行结果"看起来像重复
+        lines.append(u'- 谱数：%d（宽表一个文件并排多条，逐谱独立产出）'
+                     % summary['objects'])
+    if summary.get('darks_excluded'):
+        # 排除是"少处理了文件"，必须显式记账；否则报告看起来一切正常。
+        lines.append(u'- 暗谱伴随件：%d 个已从样品列表排除（`a_dark.csv` 有对应 '
+                     u'`a.csv` 时视为前者的暗谱；`--include-darks` 可改）'
+                     % summary['darks_excluded'])
     lines += ['', u'## 分组', '', u'| 分组 | 数量 | 含义 |', '| --- | --- | --- |']
     for k in GROUP_ORDER:
         lines.append(u'| %s | %d | %s |' % (k, len(by[k]), GROUP_LABEL[k]))
@@ -133,8 +144,11 @@ def _write_report(path, ctx, rows, summary):
             note = u'与 `%s` 同内容' % (r.get('dup_of') or '')
         elif r['status'] == 'skipped':
             note = u'产物已存在且未改动'
+        name = os.path.basename(r['path'])
+        if r.get('label'):
+            name = u'%s · %s' % (name, r['label'])
         lines.append(u'| %s | %s | %s | %s |' % (
-            _md(os.path.basename(r['path'])), r['status'],
+            _md(name), r['status'],
             r.get('fidelity') or '-', _md(note)[:120]))
     if by['failed'] or by['blocked']:
         lines += ['', u'## 未产出清单（按原因）', '']
@@ -158,7 +172,8 @@ def _md(text):
 
 
 def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
-              resume=True, measure=None):
+              resume=True, measure=None, plot_style=None, dark=None,
+              include_darks=False):
     """扫描 → 去重 → 断点续跑判定 → 并发处理 → 汇总落盘。"""
     from .registry import Registry
     registry = registry or Registry()
@@ -173,6 +188,13 @@ def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
 
     # 1) 展开输入并算内容哈希（此时还谈不上\"解析\"，只是认字节）
     files = _ordered_files(paths)
+    # 伴随暗谱不是样品：`a.csv` 与 `a_dark.csv` 同在一个目录时，后者是前者的
+    # 输入而不是又一个待处理的谱。只在"对应样品确实存在"时才排除，且排除
+    # 数量写进报告——少处理一个文件必须能被看见，不能靠猜。
+    darks_found = []
+    if not include_darks:
+        named = [p for p in paths if os.path.isfile(p)]
+        files, darks_found = darks.partition(files, keep=named)
     entries, seen = [], {}
     for path in files:
         try:
@@ -204,11 +226,13 @@ def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
                      outputs=[o['path'] if isinstance(o, dict) else o
                               for o in done.get('outputs') or []],
                      object_id=done.get('object_id'),
+                     labels=done.get('labels') or [],
                      recipe_identity=done.get('recipe_identity'))
             continue
         if reusable and done.get('status') == 'unsupported':
             e.update(status='skipped', fidelity='F4',
                      object_id=done.get('object_id'),
+                     labels=done.get('labels') or [],
                      message=done.get('message'))
             continue
         todo.append(e)
@@ -220,11 +244,26 @@ def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
     def work(entry):
         pipeline = _new_pipeline(registry)
         stem = unique_stem(entry['path'], entry['sha'], out)
-        res = process_one(entry['path'], recipe, registry, out, stem=stem,
-                          plot=plot, measure=measure, pipeline=pipeline,
-                          render_lock=render_lock)
-        entry.update(res)
-        entry['outputs'] = _snapshot_outputs(res.get('outputs') or [])
+        results = process_file(entry['path'], recipe, registry, out, stem=stem,
+                               plot=plot, measure=measure, pipeline=pipeline,
+                               render_lock=render_lock, plot_style=plot_style,
+                               dark=dark)
+        entry['results'] = results
+        # 文件级分组取"最坏"的那个谱：只要有谱没产出，这个文件就不算跑完。
+        # 逐谱明细完整留在 results 里，报告与清单都按谱列出。
+        statuses = [r['status'] for r in results]
+        entry['status'] = next((s for s in ('failed', 'blocked', 'unsupported', 'ok')
+                                if s in statuses), 'failed')
+        first_bad = next((r for r in results if r['status'] != 'ok'), None)
+        if results:
+            entry['fidelity'] = results[0].get('fidelity')
+            entry['object_id'] = results[0].get('object_id')
+            entry['recipe_identity'] = results[0].get('recipe_identity')
+        if first_bad:
+            entry['code'] = first_bad.get('code')
+            entry['message'] = first_bad.get('message')
+        entry['outputs'] = _snapshot_outputs(
+            [o for r in results for o in (r.get('outputs') or [])])
         if entry['status'] in ('ok', 'unsupported'):
             with lock:
                 state[entry['sha']] = {
@@ -234,6 +273,8 @@ def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
                     'object_id': entry.get('object_id'),
                     'message': entry.get('message'),
                     'recipe_identity': entry.get('recipe_identity'),
+                    'n_objects': len(results),
+                    'labels': [r.get('label') for r in results],
                     'outputs': entry['outputs'],
                 }
                 _atomic_write_json(state_path, {'schema': SCHEMA, 'sig': sig,
@@ -257,14 +298,35 @@ def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
                 print(u'[%s] %s' % (e['status'], os.path.basename(e['path'])))
 
     # 4) 汇总（按输入顺序，不按完成顺序——报告要可复现）
-    rows = [{'path': e['path'], 'status': e['status'], 'code': e.get('code'),
-             'message': e.get('message'), 'fidelity': e.get('fidelity'),
-             'outputs': e.get('outputs') or [], 'object_id': e.get('object_id'),
-             'dup_of': e.get('dup_of'),
-             'recipe_identity': e.get('recipe_identity')} for e in entries]
-    summary = {'total': len(rows), 'unique': len(seen),
+    rows = []
+    for e in entries:
+        detail = e.get('results') or []
+        if not detail:
+            # 断点续跑跳过时没有 results：按上次记录的列名展开，保证"谱数"
+            # 在两次运行之间一致——否则第一次 ok=3、第二次 skipped=1，
+            # 看起来像丢了两条谱。
+            labels = e.get('labels') or []
+            for lb in (labels or [None]):
+                rows.append({'path': e['path'], 'status': e['status'],
+                             'code': e.get('code'), 'message': e.get('message'),
+                             'fidelity': e.get('fidelity'), 'label': lb,
+                             'outputs': e.get('outputs') or [],
+                             'object_id': e.get('object_id'),
+                             'dup_of': e.get('dup_of'),
+                             'recipe_identity': e.get('recipe_identity')})
+            continue
+        for r in detail:
+            rows.append({'path': e['path'], 'status': r['status'],
+                         'code': r.get('code'), 'message': r.get('message'),
+                         'fidelity': r.get('fidelity'), 'label': r.get('label'),
+                         'outputs': r.get('outputs') or [],
+                         'object_id': r.get('object_id'), 'dup_of': None,
+                         'recipe_identity': r.get('recipe_identity')})
+    summary = {'total': len(entries), 'unique': len(seen),
+               'objects': len(rows),
                'recipe': recipe.name, 'sig': sig,
-               'workers': workers, 'elapsed_s': round(time.time() - t0, 2)}
+               'workers': workers, 'elapsed_s': round(time.time() - t0, 2),
+               'darks_excluded': len(darks_found)}
     for k in GROUP_ORDER:
         summary[k] = sum(1 for r in rows if r['status'] == k)
     ctx = {'recipe': recipe.name, 'out': os.path.abspath(out),
