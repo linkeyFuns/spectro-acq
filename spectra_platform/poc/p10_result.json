@@ -1,0 +1,222 @@
+{
+ "all_passed": true,
+ "total": 43,
+ "passed": 43,
+ "checks": [
+  {
+   "name": "A1 gaussian 面积对数值积分",
+   "ok": true,
+   "detail": "num=532.234 ana=532.234"
+  },
+  {
+   "name": "A2 lorentzian 面积对数值积分",
+   "ok": true,
+   "detail": "num=785.336 ana=785.398"
+  },
+  {
+   "name": "A3 voigt 面积对数值积分",
+   "ok": true,
+   "detail": "ana=453.367 num=453.357"
+  },
+  {
+   "name": "A4a gaussian 半高处剖面=峰高一半",
+   "ok": true,
+   "detail": "y(±w/2)/A=0.50000/0.50000"
+  },
+  {
+   "name": "A4b lorentzian 半高处剖面=峰高一半",
+   "ok": true,
+   "detail": "y(±w/2)/A=0.50000/0.50000"
+  },
+  {
+   "name": "A4c voigt 半高处剖面=峰高一半",
+   "ok": true,
+   "detail": "y(±w/2)/A=0.49988/0.49988"
+  },
+  {
+   "name": "A5 voigt(γ→0) 退化为高斯",
+   "ok": true,
+   "detail": "0.4709640 vs 0.4709640"
+  },
+  {
+   "name": "A6 voigt(σ_g→0) 退化为洛伦兹",
+   "ok": true,
+   "detail": "0.5000015 vs 0.5000000"
+  },
+  {
+   "name": "B gaussian 中心回到真值 2σ 内",
+   "ok": true,
+   "detail": "504.9983±0.0018 vs 505.0000"
+  },
+  {
+   "name": "B gaussian FWHM 回到真值 2σ 内",
+   "ok": true,
+   "detail": "0.4999±0.0039 vs 0.5000"
+  },
+  {
+   "name": "B gaussian 面积偏差 <3%",
+   "ok": true,
+   "detail": "524.80±4.16 vs 532.23"
+  },
+  {
+   "name": "B gaussian 基线残余回到 200（±2%）",
+   "ok": true,
+   "detail": "197.63"
+  },
+  {
+   "name": "B lorentzian 中心回到真值 2σ 内",
+   "ok": true,
+   "detail": "504.9966±0.0022 vs 505.0000"
+  },
+  {
+   "name": "B lorentzian FWHM 回到真值 2σ 内",
+   "ok": true,
+   "detail": "0.4919±0.0069 vs 0.5000"
+  },
+  {
+   "name": "B lorentzian 面积偏差 <3%",
+   "ok": true,
+   "detail": "772.59±8.19 vs 785.40"
+  },
+  {
+   "name": "B lorentzian 基线残余回到 200（±2%）",
+   "ok": true,
+   "detail": "201.15"
+  },
+  {
+   "name": "B voigt 中心回到真值 2σ 内",
+   "ok": true,
+   "detail": "504.9988±0.0016 vs 505.0000"
+  },
+  {
+   "name": "B voigt FWHM 回到真值 2σ 内",
+   "ok": true,
+   "detail": "0.3182±0.0051 vs 0.3102"
+  },
+  {
+   "name": "B voigt 面积偏差 <3%",
+   "ok": true,
+   "detail": "400.06±7.63 vs 406.27"
+  },
+  {
+   "name": "B voigt 基线残余回到 200（±2%）",
+   "ok": true,
+   "detail": "201.44"
+  },
+  {
+   "name": "C0 蒙特卡洛有效次数 ≥35",
+   "ok": true,
+   "detail": "50/50"
+  },
+  {
+   "name": "C1 中心 z 的标准差 ≈1（0.75~1.30）",
+   "ok": true,
+   "detail": "sd=0.985 均值=-0.079"
+  },
+  {
+   "name": "C2 中心 1σ 覆盖率 50~85%",
+   "ok": true,
+   "detail": "68.0%"
+  },
+  {
+   "name": "C3 FWHM z 的标准差 ≈1（0.70~1.35）",
+   "ok": true,
+   "detail": "sd=0.912 均值=+0.114"
+  },
+  {
+   "name": "C4 FWHM 系统偏差 <1%",
+   "ok": true,
+   "detail": "+0.091%"
+  },
+  {
+   "name": "D1 欠采样被拒且参数为空",
+   "ok": true,
+   "detail": "30 条，半高点数=[1, 2]"
+  },
+  {
+   "name": "D2 position_only 给峰位但不给宽度",
+   "ok": true,
+   "detail": "30 条，最强 504.999（真 505.0）"
+  },
+  {
+   "name": "D3 峰翼撞边界 → 拒绝（edge/no_width）",
+   "ok": true,
+   "detail": "3 条，状态 ['no_width']"
+  },
+  {
+   "name": "D4 不可分辨双峰 → 记账（同组峰数>1 + 诊断点名）",
+   "ok": true,
+   "detail": "merged=3，诊断=True"
+  },
+  {
+   "name": "D5 峰形误配 → 拒绝且标为不可用",
+   "ok": true,
+   "detail": "状态=multipeak χ²/dof=3.7053 门槛=1.5"
+  },
+  {
+   "name": "D6 平顶饱和 → flat_top",
+   "ok": true,
+   "detail": "1 条"
+  },
+  {
+   "name": "D7 纯噪声 → 至多 1 条可用（假阳性）",
+   "ok": true,
+   "detail": "峰表 60 条，可用 1 条"
+  },
+  {
+   "name": "D8 无峰表 → 明确拒绝",
+   "ok": true,
+   "detail": "PEAK_TABLE_MISSING"
+  },
+  {
+   "name": "D9 未知峰形 → 明确拒绝",
+   "ok": true,
+   "detail": "BAD_MODEL"
+  },
+  {
+   "name": "E1 表行数 = 拟合记录数",
+   "ok": true,
+   "detail": "59 vs 59"
+  },
+  {
+   "name": "E2 表里观测峰位始终有值",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "E3 欠采样行：观测峰位有值、拟合中心为空",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "E4 幂等：同输入两次逐值一致",
+   "ok": true,
+   "detail": "56 行"
+  },
+  {
+   "name": "E5 无 σ → χ² 留空 + 报残差 RMS + 明确诊断",
+   "ok": true,
+   "detail": "resid_rms=18.289656"
+  },
+  {
+   "name": "F1 真实表 8 条谱全部处理成功",
+   "ok": true,
+   "detail": "ok=8 failed=0"
+  },
+  {
+   "name": "F2 每条谱都产出 fit.csv",
+   "ok": true,
+   "detail": "8 个"
+  },
+  {
+   "name": "F3 0.1 nm 步长下多数峰宽度不可定",
+   "ok": true,
+   "detail": "欠采样=296 可用=19"
+  },
+  {
+   "name": "F4 报告里真的渲染出拟合表",
+   "ok": true,
+   "detail": ""
+  }
+ ]
+}

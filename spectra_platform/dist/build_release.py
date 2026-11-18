@@ -24,6 +24,7 @@ OUT_DIR = os.path.join(HERE, 'out')
 # 白名单：目录 -> 扩展名过滤（None 表示全部）
 INCLUDE_DIRS = {
     'spectra_core': '.py',
+    'spectra_ui': None,          # 界面层：含 static/ 下的 html/css/js（无外链）
     'adapters': '.py',
     'templates': '.json',
     'rules': '.json',
@@ -46,6 +47,7 @@ INCLUDE_FILES = [
     ('docs/二次开发手册.md', '二次开发手册.md'),
     ('docs/术语与口径手册.md', '术语与口径手册.md'),
     ('CHANGELOG.md', 'CHANGELOG.md'),
+    ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md'),
 ]
 OPTIONAL_FILES = [('LICENSE', 'LICENSE')]
 BIN_DIR = os.path.join(HERE, 'bin')
@@ -53,7 +55,8 @@ EVIDENCE = ['s1_acceptance_result.json', 's2_result.json',
             's2b_capability_result.json', 'p2_result.json', 'p3_result.json',
             'p4_result.json', 'p4b_result.json', 'p4c_result.json',
             'p5_result.json', 'p6_result.json', 'p7_result.json',
-            'p8_result.json', 'p9_result.json', 'p10_result.json']
+            'p8_result.json', 'p9_result.json', 'p10_result.json',
+            'p11_result.json']
 
 
 def sha256(path):

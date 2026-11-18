@@ -1,23 +1,23 @@
 {
  "n_files": 10000,
  "n_points": 150,
- "fixture_seconds": 32.39,
+ "fixture_seconds": 18.87,
  "db": "C:\\Users\\15418\\AppData\\Local\\Temp\\p4_scale_10000\\scale.db",
  "checks": [
   {
    "name": "全量建库 < 300 s",
    "ok": true,
-   "detail": "42.1 s"
+   "detail": "68.4 s"
   },
   {
    "name": "增量（无变化）< 5 s",
    "ok": true,
-   "detail": "0.54 s"
+   "detail": "0.66 s"
   },
   {
    "name": "检索中位 < 1 s",
    "ok": true,
-   "detail": "max 0.345 s"
+   "detail": "max 0.540 s"
   },
   {
    "name": "每条检索都有命中",
@@ -27,12 +27,12 @@
   {
    "name": "check 不哈希 < 20 s",
    "ok": true,
-   "detail": "0.2 s"
+   "detail": "0.7 s"
   },
   {
    "name": "补录重放 1000 条 < 20 s",
    "ok": true,
-   "detail": "0.27 s"
+   "detail": "0.33 s"
   },
   {
    "name": "恢复后补录一条不少",
@@ -46,7 +46,7 @@
   }
  ],
  "build": {
-  "seconds": 42.093,
+  "seconds": 68.399,
   "objects": 10000,
   "files": 10000,
   "errors": 0,
@@ -54,38 +54,38 @@
   "db_bytes": 23646208
  },
  "incremental": {
-  "seconds": 0.543,
+  "seconds": 0.663,
   "parsed": 0,
   "skipped": 10000
  },
  "queries": {
   "axis 600-700": {
    "hits": 2766,
-   "median_s": 0.137
+   "median_s": 0.208
   },
   "cond hv=-900": {
    "hits": 2000,
-   "median_s": 0.22
+   "median_s": 0.174
   },
   "cond gas=N2": {
    "hits": 3334,
-   "median_s": 0.215
+   "median_s": 0.241
   },
   "fidelity F0 + n>100": {
    "hits": 10000,
-   "median_s": 0.345
+   "median_s": 0.54
   },
   "path prefix": {
    "hits": 2500,
-   "median_s": 0.088
+   "median_s": 0.171
   },
   "组合": {
    "hits": 4065,
-   "median_s": 0.235
+   "median_s": 0.357
   }
  },
  "check": {
-  "seconds": 0.17,
+  "seconds": 0.414,
   "summary": {
    "missing": 0,
    "changed": 0,
@@ -94,22 +94,22 @@
   }
  },
  "check_nohash": {
-  "seconds": 0.211
+  "seconds": 0.748
  },
  "annotations": {
   "written": 1000,
-  "append_seconds": 7.51,
-  "replay_seconds": 0.273,
+  "append_seconds": 4.9,
+  "replay_seconds": 0.33,
   "active": 1000,
   "file_bytes": 193000
  },
  "anno_query": {
-  "seconds": 0.049,
+  "seconds": 0.043,
   "hits": 20
  },
- "backup_seconds": 0.068,
+ "backup_seconds": 0.051,
  "restore": {
-  "seconds": 55.05,
+  "seconds": 41.56,
   "ok": true,
   "rebuilt": true,
   "compare": {

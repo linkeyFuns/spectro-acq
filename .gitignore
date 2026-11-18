@@ -117,3 +117,8 @@ desktop.ini
 /spectra_platform/poc/_p2/
 /spectra_platform/poc/_p3_tmp/
 /spectra_platform/poc/_drill_out/
+
+# ---- spectra_platform 界面层的默认输出与自检产物 ----
+/spectra_platform/_ui_out/
+/spectra_platform/_work_realdata/_ui_out/
+/spectra_platform/_tmp_selftest/

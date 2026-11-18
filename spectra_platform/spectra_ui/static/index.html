@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>光谱后处理</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css?t=__TOKEN__">
+</head>
+<body>
+
+<header class="bar">
+  <div class="brand">
+    <span class="logo" data-icon="activity"></span>
+    <span class="title">光谱后处理</span>
+    <span class="ver" id="ver">v__VERSION__</span>
+    <span class="off" title="服务已断开"></span>
+  </div>
+
+  <div class="actions">
+    <div class="field"><label for="recipe">配方</label><select id="recipe"></select></div>
+    <div class="field"><label for="style">样式</label><select id="style"></select></div>
+    <div class="field"><label for="workers">并发</label>
+      <select id="workers"><option value="1">1</option><option value="2">2</option><option value="4">4</option></select>
+    </div>
+    <button class="btn primary" id="run" disabled><span data-icon="play"></span><span id="run-label">运行</span></button>
+    <button class="btn ghost" id="cancel" hidden><span data-icon="square"></span><span>停止</span></button>
+  </div>
+
+  <div class="tail">
+    <button class="icon" id="theme" title="切换主题"><span data-icon="moon"></span></button>
+  </div>
+
+  <div class="progress" id="progress" hidden><span></span></div>
+</header>
+
+<main>
+  <aside class="pane" id="pane-files">
+    <div class="pane-head">
+      <h2>文件</h2>
+      <span class="count" id="fcount">0</span>
+    </div>
+    <div class="adder">
+      <input id="pathbox" placeholder="粘贴路径，回车加入" spellcheck="false" autocomplete="off">
+      <button class="icon sm" id="add" title="加入"><span data-icon="plus"></span></button>
+    </div>
+    <div class="list" id="files"></div>
+    <div class="pane-foot">
+      <button class="btn ghost sm" id="browse"><span data-icon="folder-open"></span>浏览</button>
+      <button class="btn ghost sm" id="clear"><span data-icon="trash-2"></span>清空</button>
+    </div>
+  </aside>
+
+  <section class="pane" id="pane-view">
+    <div class="view-head" id="view-head">
+      <div class="t"><b>预览</b><span>选左侧文件，或直接运行</span></div>
+    </div>
+    <div class="view-body" id="view"></div>
+  </section>
+
+  <aside class="pane" id="pane-result">
+    <div class="pane-head">
+      <h2>运行账</h2>
+      <span class="count" id="job">—</span>
+    </div>
+    <div class="summary" id="summary"></div>
+    <div class="list" id="ledger"></div>
+    <div class="logline" id="logline">还没有运行记录</div>
+  </aside>
+</main>
+
+<div class="modal" id="modal" hidden>
+  <div class="mask" data-close="1"></div>
+  <div class="sheet">
+    <div class="sheet-head">
+      <h2>选择文件</h2>
+      <button class="icon sm" id="modal-close" title="关闭"><span data-icon="x"></span></button>
+    </div>
+    <div class="crumb" id="crumb"></div>
+    <div class="list" id="browser"></div>
+    <div class="sheet-foot">
+      <label class="check"><input type="checkbox" id="showall"> 显示全部类型</label>
+      <span class="hint" id="browse-hint"></span>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script>window.__UI_TOKEN__ = "__TOKEN__";</script>
+<script src="/icons.js?t=__TOKEN__"></script>
+<script src="/app.js?t=__TOKEN__"></script>
+</body>
+</html>

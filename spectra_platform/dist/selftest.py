@@ -486,6 +486,80 @@ def main(argv=None):
     rows.append(check('header row located under metadata row',
                       hidx == 1, hev))
 
+    # ---- 界面层（可选卫星包）：静态资源、离线、核心隔离、服务可起 ----
+    # 这一段刻意只用标准库：包里没有浏览器自动化，也不该有。
+    try:
+        import threading
+        import urllib.error
+        import urllib.request
+
+        ui_dir = os.path.join(ROOT, 'spectra_ui')
+        ui_static = os.path.join(ui_dir, 'static')
+        ui_files = ('index.html', 'app.css', 'app.js', 'icons.js')
+        rows.append(check('ui package present',
+                          all(os.path.isfile(os.path.join(ui_static, n))
+                              for n in ui_files),
+                          ', '.join(ui_files)))
+
+        external = []
+        for name in ui_files:
+            with open(os.path.join(ui_static, name), 'r', encoding='utf-8') as f:
+                text = f.read().replace('http://www.w3.org/', '')
+            if 'http://' in text or 'https://' in text or '//cdn' in text:
+                external.append(name)
+        rows.append(check('ui works offline (no external refs)', not external,
+                          ','.join(external) or 'clean'))
+
+        core_hits = []
+        core_dir = os.path.join(ROOT, 'spectra_core')
+        for name in sorted(os.listdir(core_dir)):
+            if not name.endswith('.py'):
+                continue
+            with open(os.path.join(core_dir, name), 'r', encoding='utf-8') as f:
+                src = f.read()
+            if 'spectra_ui' in src or 'http.server' in src or 'tkinter' in src:
+                core_hits.append(name)
+        rows.append(check('core free of UI/network imports', not core_hits,
+                          ','.join(core_hits) or 'clean'))
+
+        from spectra_ui.server import make_server as ui_make_server
+        from spectra_ui.session import Session as UiSession
+
+        ui_sess = UiSession(out, outdir=os.path.join(out, 'ui_out'))
+        ui_srv, ui_token = ui_make_server(ui_sess)
+        threading.Thread(target=ui_srv.serve_forever, daemon=True).start()
+        ui_base = 'http://127.0.0.1:%d' % ui_srv.server_address[1]
+
+        def ui_get(path, with_token=True):
+            req = urllib.request.Request(ui_base + path)
+            if with_token:
+                req.add_header('X-Token', ui_token)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status, resp.read()
+            except urllib.error.HTTPError as exc:
+                return exc.code, exc.read()
+
+        code, _body = ui_get('/', with_token=False)
+        rows.append(check('ui refuses requests without token', code == 403,
+                          'HTTP %d' % code))
+        code, body = ui_get('/api/state')
+        try:
+            ui_state = json.loads(body.decode('utf-8'))
+        except ValueError:
+            ui_state = {}
+        rows.append(check('ui state endpoint responds',
+                          code == 200 and 'recipes' in ui_state
+                          and 'paths' in ui_state, 'HTTP %d' % code))
+        code, body = ui_get('/')
+        rows.append(check('ui page injects token', b'__TOKEN__' not in body,
+                          '%d bytes' % len(body)))
+        ui_srv.shutdown()
+        ui_srv.server_close()
+    except Exception as exc:                            # noqa: BLE001
+        rows.append(check('ui layer usable', False,
+                          '%s: %s' % (type(exc).__name__, exc)))
+
     plot = os.path.exists(stem + '.png')
     print('[INFO] plot %s' % ('produced' if plot
                               else 'skipped (matplotlib not installed)'))

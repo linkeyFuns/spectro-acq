@@ -173,8 +173,14 @@ def _md(text):
 
 def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
               resume=True, measure=None, plot_style=None, dark=None,
-              include_darks=False):
-    """扫描 → 去重 → 断点续跑判定 → 并发处理 → 汇总落盘。"""
+              include_darks=False, should_stop=None):
+    """扫描 → 去重 → 断点续跑判定 → 并发处理 → 汇总落盘。
+
+    should_stop：可选回调，返回 True 时**在文件边界**停止（当前文件跑完为止），
+    未开始的条目标 `cancelled` 并在 `summary['stopped']` 记账。给界面用的协作式
+    中止；CLI 不传，行为与以前完全一致。为什么不做成"立即停"：一个文件内部
+    没有可安全中断的点，硬杀线程会留下半截产物。
+    """
     from .registry import Registry
     registry = registry or Registry()
     recipe = registry.recipe(recipe_name)          # 不存在则 KeyError，由调用方处理
@@ -281,13 +287,27 @@ def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
                                                 'psig': psig, 'items': state})
         return entry
 
+    stopped = False
     if workers <= 1:
-        for e in todo:
+        for i, e in enumerate(todo):
+            if should_stop is not None and should_stop():
+                stopped = True
+                for rest in todo[i:]:
+                    rest.update(status='cancelled',
+                                message=u'用户中止（尚未开始）')
+                break
             work(e)
             print(u'[%s] %s' % (e['status'], os.path.basename(e['path'])))
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(work, e): e for e in todo}
+            futures = {}
+            for e in todo:
+                # 只有还没提交的能撤；已经在跑的那些照常跑完（文件是原子单位）
+                if should_stop is not None and should_stop():
+                    stopped = True
+                    e.update(status='cancelled', message=u'用户中止（尚未开始）')
+                    continue
+                futures[pool.submit(work, e)] = e
             for fut in concurrent.futures.as_completed(futures):
                 e = futures[fut]
                 try:
@@ -329,6 +349,9 @@ def run_batch(paths, out, recipe_name, registry, workers=1, plot=True,
                'darks_excluded': len(darks_found)}
     for k in GROUP_ORDER:
         summary[k] = sum(1 for r in rows if r['status'] == k)
+    if stopped:
+        # 中止是"少处理了文件"，必须显式记账；否则报告看起来像跑完了
+        summary['stopped'] = True
     ctx = {'recipe': recipe.name, 'out': os.path.abspath(out),
            'sig': sig, 'workers': workers, 'resume': resume}
 

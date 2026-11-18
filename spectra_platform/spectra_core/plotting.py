@@ -115,9 +115,11 @@ def render(obj, out_path, title='', xlabel=None, ylabel=None,
         if len(picks) > 1:
             ax.legend(fontsize=fsize['legend'], loc='upper right')
         if not any(m.sigma for m in picks):
-            ax.text(0.01, 0.98, u'无不确定度数据（不画误差带）',
-                    transform=ax.transAxes, va='top', fontsize=fsize['note'],
-                    color='0.4')
+            # 放在画布底边，不放坐标区里：这句话是口径说明而不是数据。
+            # 压在图内会挡住谱线，而"最强线在第几个像素"事先不可知。
+            fig.text(0.5, 0.006, u'无不确定度数据（不画误差带）',
+                     ha='center', va='bottom', fontsize=fsize['note'] * 0.95,
+                     color='0.4')
         fig.tight_layout()
         stem, ext = os.path.splitext(out_path)
         png = out_path if ext.lower() == '.png' else stem + '.png'
