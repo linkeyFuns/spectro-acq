@@ -2257,6 +2257,37 @@ class App:
             health_hg=getattr(self, '_health_hg', None),
             health_accept=getattr(self, '_health_accept', None))
 
+    def _paint_region(self, want, order):
+        """把 `render_*` 返回的快照按 name 列表刷到控件上（幂等，差异缓存在调用方）。
+
+        ★ 2026-11-19（P2）：这段 14 行原本在 8 个 `_render_*` 里各抄一份
+          （hv / optics / status / sr_state / topbar / export / stage / instr_switch），
+          其中只有 `_render_status_region` 多一个 StringVar 分支。收成一处：
+          `var_` 前缀的控件是 `tk.StringVar`（要 `.set()`，`config` 不认），
+          其余按 (text, fg, state) 三项刷新；`None` 表示"这一项不动"。
+          差异缓存（`want == 上次快照就 return`）仍留在各调用方 —— 那是各区的语义。
+        """
+        for name in order:
+            spec = want.get(name)
+            w = getattr(self, name, None)
+            if spec is None or w is None:
+                continue
+            text, fg, stt = spec
+            try:
+                if name.startswith('var_'):
+                    # textvariable：set 而非 config
+                    if text is not None:
+                        w.set(text)
+                    continue
+                if text is not None:
+                    w.config(text=text)
+                if fg is not None:
+                    w.config(fg=fg)
+                if stt is not None:
+                    w.config(state=stt)
+            except Exception:                   # noqa: BLE001  控件已销毁（关窗中）
+                pass
+
     def _render_hv_region(self):
         """按 UiState 快照统一刷新「高压 + 工作模式」区（幂等，只在变化时写控件）。
 
@@ -2276,21 +2307,7 @@ class App:
         if want == self._hv_region_state:
             return                                  # 没变化 ⇒ 一个字节都不写
         self._hv_region_state = want
-        for name in self._HV_REGION_ORDER:
-            spec = want.get(name)
-            w = getattr(self, name, None)
-            if spec is None or w is None:
-                continue
-            text, fg, stt = spec
-            try:
-                if text is not None:
-                    w.config(text=text)
-                if fg is not None:
-                    w.config(fg=fg)
-                if stt is not None:
-                    w.config(state=stt)
-            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
-                pass
+        self._paint_region(want, self._HV_REGION_ORDER)
 
     def _render_optics_region(self):
         """按 UiState 快照统一刷新「单色仪与光路」+ 扫描页光栅提示（幂等）。
@@ -2310,21 +2327,7 @@ class App:
         if want == self._optics_region_state:
             return                                  # 没变化 ⇒ 一个字节都不写
         self._optics_region_state = want
-        for name in self._OPTICS_REGION_ORDER:
-            spec = want.get(name)
-            w = getattr(self, name, None)
-            if spec is None or w is None:
-                continue
-            text, fg, stt = spec
-            try:
-                if text is not None:
-                    w.config(text=text)
-                if fg is not None:
-                    w.config(fg=fg)
-                if stt is not None:
-                    w.config(state=stt)
-            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
-                pass
+        self._paint_region(want, self._OPTICS_REGION_ORDER)
 
     def _render_status_region(self):
         """按 UiState 快照统一刷新状态区（暗本底提示 + 底部统一状态行，幂等）。
@@ -2345,25 +2348,7 @@ class App:
         if want == self._status_region_state:
             return                                  # 没变化 ⇒ 一个字节都不写
         self._status_region_state = want
-        for name in self._STATUS_REGION_ORDER:
-            spec = want.get(name)
-            w = getattr(self, name, None)
-            if spec is None or w is None:
-                continue
-            text, fg, stt = spec
-            try:
-                if name.startswith('var_'):         # textvariable：set 而非 config
-                    if text is not None:
-                        w.set(text)
-                    continue
-                if text is not None:
-                    w.config(text=text)
-                if fg is not None:
-                    w.config(fg=fg)
-                if stt is not None:
-                    w.config(state=stt)
-            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
-                pass
+        self._paint_region(want, self._STATUS_REGION_ORDER)
 
     def _render_sr_state_region(self):
         """按 UiState 快照统一刷新「SR430 配置」页同步灯（幂等，P4）。
@@ -2383,21 +2368,7 @@ class App:
         if want == self._link_region_state:
             return                                  # 没变化 ⇒ 一个字节都不写
         self._link_region_state = want
-        for name in self._SR_STATE_REGION_ORDER:
-            spec = want.get(name)
-            w = getattr(self, name, None)
-            if spec is None or w is None:
-                continue
-            text, fg, stt = spec
-            try:
-                if text is not None:
-                    w.config(text=text)
-                if fg is not None:
-                    w.config(fg=fg)
-                if stt is not None:
-                    w.config(state=stt)
-            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
-                pass
+        self._paint_region(want, self._SR_STATE_REGION_ORDER)
 
     def _render_topbar_region(self):
         """按 UiState 快照统一刷新顶栏读数区（幂等，★ 2026-10-23 UI/UX S4 新增）。
@@ -2418,21 +2389,7 @@ class App:
         if want == self._topbar_region_state:
             return                                  # 没变化 ⇒ 一个字节都不写
         self._topbar_region_state = want
-        for name in self._TOPBAR_REGION_ORDER:
-            spec = want.get(name)
-            w = getattr(self, name, None)
-            if spec is None or w is None:
-                continue
-            text, fg, stt = spec
-            try:
-                if text is not None:
-                    w.config(text=text)
-                if fg is not None:
-                    w.config(fg=fg)
-                if stt is not None:
-                    w.config(state=stt)
-            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
-                pass
+        self._paint_region(want, self._TOPBAR_REGION_ORDER)
 
     # ---------- 顶栏「当前 nm」：一个出口、四个入口（★ 2026-10-24 T6） ----------
     # ---------- 顶栏「峰值 + 峰位」与「当前 nm」 ----------
@@ -2547,21 +2504,7 @@ class App:
         if want == self._export_region_state:
             return                                  # 没变化 ⇒ 一个字节都不写
         self._export_region_state = want
-        for name in self._EXPORT_REGION_ORDER:
-            spec = want.get(name)
-            w = getattr(self, name, None)
-            if spec is None or w is None:
-                continue
-            text, fg, stt = spec
-            try:
-                if text is not None:
-                    w.config(text=text)
-                if fg is not None:
-                    w.config(fg=fg)
-                if stt is not None:
-                    w.config(state=stt)
-            except Exception:                       # noqa: BLE001  控件已销毁（关窗中）
-                pass
+        self._paint_region(want, self._EXPORT_REGION_ORDER)
 
     def _render_stage_region(self):
         """按 UiState 快照统一刷新阶段列（5 盏灯 + 当前阶段一句话，幂等）。
@@ -2580,21 +2523,7 @@ class App:
         if want == self._stage_region_state:
             return                                  # 没变化 ⇒ 一个字节都不写
         self._stage_region_state = want
-        for name in self._STAGE_REGION_ORDER:
-            spec = want.get(name)
-            w = getattr(self, name, None)
-            if spec is None or w is None:
-                continue
-            text, fg, stt = spec
-            try:
-                if text is not None:
-                    w.config(text=text)
-                if fg is not None:
-                    w.config(fg=fg)
-                if stt is not None:
-                    w.config(state=stt)
-            except Exception:                       # noqa: BLE001  控件已销毁
-                pass
+        self._paint_region(want, self._STAGE_REGION_ORDER)
 
     def _render_health_region(self):
         """测试页只更新「上次运行」一行；逐项结果统一写右侧日志。
@@ -9872,21 +9801,7 @@ class App:
         if want == self._instr_switch_state:
             return
         self._instr_switch_state = want
-        for name in ('chk_instr', 'lbl_instr_state', 'lbl_instr_hv_note'):
-            spec = want.get(name)
-            w = getattr(self, name, None)
-            if spec is None or w is None:
-                continue
-            text, fg, stt = spec
-            try:
-                if text is not None:
-                    w.config(text=text)
-                if fg is not None:
-                    w.config(fg=fg)
-                if stt is not None:
-                    w.config(state=stt)
-            except Exception:                   # noqa: BLE001  控件已销毁
-                pass
+        self._paint_region(want, ('chk_instr', 'lbl_instr_state', 'lbl_instr_hv_note'))
 
     def do_connect(self):
         """连接仪器（「仪器连接」开关 ON；服务不在时顺手把它拉起来）。

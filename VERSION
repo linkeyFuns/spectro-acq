@@ -1,10 +1,26 @@
-1.23.0-rc24
+1.23.0-rc25
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.23.0-rc25（2026-11-19 · 界面渲染去重 + 旧手册归档）
+  · P2-a 界面：8 个 `_render_*` 里各抄一份的「(text, fg, state) → 控件」块
+    （含 `_render_status_region` 独有的 StringVar 分支）收成一处
+    `App._paint_region(want, order)`，`sp_gui.py` 净减 85 行。
+    差异缓存与各区语义留在调用方，渲染结果逐控件等价。
+  · P2-b 文档：`光谱仪标准使用说明书.md`（770 行）归档 —— 其开头自述
+    「已合并进《光谱仪使用手册》，仅作历史留存」，逐行比对 83.6% 重合。
+    根目录文档 11 → **10**。其余 4 本（主手册 / 调试说明书 / 工程师版 / 原理）
+    经重叠度核算（3%~10%）确认是**刻意分工**，不合并。
+  · README 文档入口改指 `docs/reference|reports`，删除硬编码版本号
+    （"当前版本 1.23.0-rc2" 已漂了 20 多个版本）。
+  · 校正：`tools/onetime/{make_ni_junction,restore_desktop_com}.py` 被
+    `repair-ni-paths.bat` 按硬路径调用，已从归档目录放回原位。
+  · 新增 issue 文案的 `**不是**` 改成「不是」——Tk 不渲染 Markdown，
+    `check_gui_style` 会把它当"界面会出现星号"拦下（实测拦住了）。
+
 1.23.0-rc24（2026-11-19 · 档位表单一来源 + 过程产物归档）
   · P1 常量收敛：SR430 档位表（bin 宽）此前在 5 处各一份 ——
     py32/sp_worker.py、sp_gui.py（BWTH_BIN_S）、py32/sp_wavelength_cal.py、

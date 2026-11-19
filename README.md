@@ -6,8 +6,9 @@
 > 面向**现场操作者**的说明在发布包里的 `发布包\SpectroConsole\README.md`
 > 与《光谱仪使用手册》（`光谱仪使用手册.html`，v1.2 · 2026-10-31）。本文件面向**维护这套代码的人**。
 >
-> 现行文档入口：异常排查 → `光谱仪调试说明书_20261031.md`；参数/验收 → `标准配置_光谱测量_20261029.md`；
-> 原理 → `光谱仪调试原理_系统方法.md`。当前版本 **1.23.0-rc2**。
+> 现行文档入口：异常排查 → `docs/reference/光谱仪调试说明书_20261031.md`；
+> 参数/验收 → `docs/reference/标准配置_光谱测量_20261029.md`；
+> 原理 → `光谱仪调试原理_系统方法.md`。**版本以 `VERSION` 第一行为准**（本文件不再重复写版本号）。
 
 ---
 
@@ -58,10 +59,13 @@ tools\               测试与工具：scan_dry_run.py(主回归,40 组) / gui_s
                      check_gui_style.py / log_verify.py / check_curve_text.py /
                      build_dist.py / check_dist_drift.py / plot_spectrum.py /
                      audit_silent_except.py(静默异常审计) / check_eol.py(行尾守卫，见下)
-tools\onetime\       一次性脚本 36 个（不被产品代码引用）。其中 make_ni_junction.py /
-                     restore_desktop_com.py 仍被 repair-ni-paths.bat 调用，不可删
+tools\onetime\       仍被 `.bat` 引用的 2 个一次性脚本（make_ni_junction.py /
+                     restore_desktop_com.py，被 repair-ni-paths.bat 调用，不可删）。
+                     其余 67 个一次性脚本已归档到 docs\archive\onetime\
 docs\contract\       长期有效的仪器事实与设计约束（含 版本更新与回滚流程 / 工程化取舍与豁免清单）
-docs\archive\        已完成的过程产物 43 篇（留痕，不删）
+docs\reference\      现行参考（选型 / 方案 / 标准配置 / 配件清单 / 调试说明书）
+docs\reports\        一次性现场产出，按月分目录（2026-09 / 2026-10 / 2026-11）
+docs\archive\        已完成的过程产物与过期方案（留痕，不删）
 光谱仪使用手册.*      使用手册（.html 为交付版，内嵌 SVG 图）
 _tmp_merge\          手册的**源分块**（改手册改这里，再跑 assemble.py 生成成品）
 发布包\SpectroConsole\  可交付包（build_dist.py 生成，不入 git）

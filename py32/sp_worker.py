@@ -2385,7 +2385,7 @@ class Worker:
         if _why == 'comm' or got is None:
             emit({'t': 'issue', 'code': 'bwth_readback_none', 'severity': 'err',
                   'msg': u'BWTH 设定失败：请求 %d，连续 %d 轮回读都拿不到应答'
-                         u'（GPIB 通信失败，**不是**这个档位写不进去）→ %s中止'
+                         u'（GPIB 通信失败，不是「这个档位写不进去」）→ %s中止'
                          u'（不用错误窗口算 cps）。'
                          u'请先查 SR430 电源与 GPIB 线（必要时拔插 GPIB-USB-HS），'
                          u'重连后再试。'
