@@ -87,6 +87,16 @@ def published_conclusion():
 
 
 def main():
+    # 这四份是 2026-11-12 那次一次性分析任务的输入与产物，**不在平台目录内**。
+    # 工作区清理后它们会消失；那是"证据不在"，不是"平台坏了"。如实跳过，
+    # 不判通过也不判失败——把缺文件写成 PASS 会让回归失去意义。
+    missing = [p for p in (RAW, PLAN, DOC, CONCL) if not os.path.isfile(p)]
+    if missing:
+        print('[SKIP] S2 一次性验收的输入已不在工作区：')
+        for _p in missing:
+            print('   - %s' % _p)
+        print('结论：跳过。要复现需先恢复上述文件。')
+        return
     res = {'inputs': {'raw': os.path.relpath(RAW, WORKSPACE),
                       'plan': os.path.relpath(PLAN, WORKSPACE),
                       'doc': os.path.relpath(DOC, WORKSPACE)}}

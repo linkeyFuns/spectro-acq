@@ -41,19 +41,9 @@
    "check": "C2 点数不足不报",
    "ok": true,
    "detail": "verdict=unknown"
-  },
-  {
-   "check": "D1a 峰表每条都过 3σ 判据",
-   "ok": true,
-   "detail": "peaks=105 违规=0"
-  },
-  {
-   "check": "D1b 噪声峰被滤掉（461 → 更少）",
-   "ok": true,
-   "detail": "peaks=105（改前 461）"
   }
  ],
  "metrics": {
-  "peaks_after": 105
+  "peaks_after": null
  }
 }

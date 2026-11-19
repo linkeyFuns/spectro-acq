@@ -3,13 +3,13 @@
 from .contract import (Operator, OperatorError, Recipe, BatchRunner,
                        derive, RANK)
 from .cleaning import (BaselineMedian, WavelengthOffset, WavelengthCalibrate,
-                       SigmaFromCounts, DarkSubtract)
+                       SigmaFromCounts, DarkSubtract, Despike)
 from .peaks import FindPeaks, IdentifyLines, BandHeads
 from .fitting import FitPeaks
 from .normalize import GainFromReference, NormalizeRatios
 
 BUILTIN = (BaselineMedian(), WavelengthOffset(), WavelengthCalibrate(),
-           SigmaFromCounts(), DarkSubtract(),
+           SigmaFromCounts(), DarkSubtract(), Despike(),
            FindPeaks(), IdentifyLines(), BandHeads(), FitPeaks(),
            GainFromReference(), NormalizeRatios())
 

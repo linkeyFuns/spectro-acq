@@ -74,6 +74,17 @@ def write_report(path, res, recipe, files, notes, stem, title=None):
     if lim:
         lines += ['', u'## 限制与不可用项', '']
         lines += [u'- ' + x for x in lim]
+    cal = report_mod.calibration_summary(res)
+    if cal:
+        lines += ['', u'## 波长标定', ''] + [u'- ' + x for x in cal]
+    ctab = report_mod.calibration_table(res)
+    if ctab:
+        lines += ['', report_mod.to_markdown(ctab, u'逐线残差')]
+    dtab = report_mod.despike_table(res)
+    if dtab:
+        lines += ['', report_mod.to_markdown(
+            dtab, u'单点尖峰剔除记录（%d 点）'
+            % ((res.extensions.get('despike') or {}).get('n_removed') or 0))]
     peaks = report_mod.peaks_table(res)
     if peaks:
         lines += ['', report_mod.to_markdown(peaks, u'峰值表（峰位不确定度=半步长）')]

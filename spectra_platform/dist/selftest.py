@@ -332,6 +332,46 @@ def main(argv=None):
                           all(r['fwhm'] is None for r in ftr2.extensions['fits']),
                           'n=%d' % len(ftr2.extensions['fits'])))
 
+    # 波长标定与尖峰剔除：包内必须能自证"解得出、剔得掉、不误杀"。
+    # 详细判据在 poc/p12；这里只保证随包的核心路径没被改坏。
+    try:
+        from spectra_core.operators import builtin_operators
+        ops = builtin_operators()
+        ref = [{'wavelength_nm': v} for v in PEAKS_NM]
+        base0 = ops['clean.wavelength_calibrate'].run(
+            obj, reference=ref, apply=False).extensions['wavelength_calibration']
+        moved = ops['clean.wavelength_offset'].run(obj, offset_nm=-0.2)
+        capp = ops['clean.wavelength_calibrate'].run(moved, reference=ref,
+                                                    apply=True)
+        base1 = capp.extensions['wavelength_calibration']
+        rows.append(check(
+            'calibrate resolves a 0.2 nm axis shift',
+            abs((base1['offset_nm'] - base0['offset_nm']) - 0.2) < 0.01,
+            '%.4f -> %.4f' % (base0['offset_nm'], base1['offset_nm'])))
+        reuse = base1['reusable']['params']
+        back = ops['clean.wavelength_offset'].run(moved, **reuse)
+        dmax = max(abs(a - b) for a, b in
+                   zip(capp.axes[0].values, back.axes[0].values))
+        rows.append(check(
+            'calibration reusable via wavelength_offset',
+            dmax < 1e-6, 'max=%.2e' % dmax))
+
+        spike = ops['clean.wavelength_offset'].run(obj, offset_nm=0.0)
+        idx = 500
+        spike.measures[0].values[idx] += 5000.0
+        dsp = ops['clean.despike'].run(spike)
+        hit = [p['index'] for p in dsp.extensions['despike']['points']]
+        real_idx = [i for i, v in enumerate(obj.axes[0].values)
+                    if any(abs(v - pk) <= 1.5 for pk in PEAKS_NM)]
+        rows.append(check('despike finds the injected single spike',
+                          idx in hit and len(hit) <= 2, 'hit=%s' % hit))
+        rows.append(check('despike leaves real lines alone',
+                          not (set(hit) & set(real_idx)),
+                          'real_points=%d' % len(real_idx)))
+    except Exception as exc:                            # noqa: BLE001
+        rows.append(check('calibrate / despike smoke', False,
+                          type(exc).__name__))
+
     # 随包的适配器：分号 + 小数逗号必须读对（读错比读不了更糟）
     euro = os.path.join(out, 'euro.csv')
     with open(euro, 'w', encoding='utf-8', newline='\n') as f:

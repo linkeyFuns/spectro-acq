@@ -4,17 +4,17 @@
   {
    "check": "B1 混杂目录不中断",
    "ok": true,
-   "detail": "total=12/12"
+   "detail": "total=11/11"
   },
   {
    "check": "B2 分组计数",
    "ok": true,
-   "detail": "ok=7 dup=1 unsup=4 failed=0"
+   "detail": "ok=6/6 dup=1 unsup=4 failed=0"
   },
   {
    "check": "B3 同内容判重且只产出一份",
    "ok": true,
-   "detail": "curves=7"
+   "detail": "curves=6"
   },
   {
    "check": "B4 unsupported 三类原因可区分",
@@ -39,12 +39,12 @@
   {
    "check": "B8 断点续跑全跳过且产物未重写",
    "ok": true,
-   "detail": "skipped=11 ok=0 mtime_same=True"
+   "detail": "skipped=10 ok=0 mtime_same=True"
   },
   {
    "check": "B9 删产物只重跑该条",
    "ok": true,
-   "detail": "ok=1 skipped=10"
+   "detail": "ok=1 skipped=9"
   },
   {
    "check": "B10 换配方全重跑且缺能力进 blocked",
@@ -54,12 +54,12 @@
   {
    "check": "B11 并发 2 与串行 1 曲线表逐字节一致",
    "ok": true,
-   "detail": "7/7 一致"
+   "detail": "6/6 一致"
   },
   {
    "check": "B12 输入文件未被修改",
    "ok": true,
-   "detail": "12 个输入"
+   "detail": "11 个输入"
   },
   {
    "check": "B13 补模板后原 unsupported 自动转为 ok",
@@ -69,19 +69,19 @@
   {
    "check": "B14 分组数字自洽",
    "ok": true,
-   "detail": "sum=12 total=12"
+   "detail": "sum=11 total=11"
   }
  ],
  "first_run": {
-  "total": 12,
-  "unique": 11,
-  "objects": 12,
+  "total": 11,
+  "unique": 10,
+  "objects": 11,
   "recipe": "standard_single",
   "sig": "ce01fade0ba2050a1cef56b276960ff8f044b60a609cb7cac2fe9452870a34f4",
   "workers": 1,
-  "elapsed_s": 0.61,
+  "elapsed_s": 0.26,
   "darks_excluded": 0,
-  "ok": 7,
+  "ok": 6,
   "skipped": 0,
   "duplicate": 1,
   "unsupported": 4,
@@ -89,31 +89,31 @@
   "failed": 0
  },
  "resume_run": {
-  "total": 12,
-  "unique": 11,
-  "objects": 12,
+  "total": 11,
+  "unique": 10,
+  "objects": 11,
   "recipe": "standard_single",
   "sig": "ce01fade0ba2050a1cef56b276960ff8f044b60a609cb7cac2fe9452870a34f4",
   "workers": 1,
-  "elapsed_s": 0.05,
+  "elapsed_s": 0.03,
   "darks_excluded": 0,
   "ok": 0,
-  "skipped": 11,
+  "skipped": 10,
   "duplicate": 1,
   "unsupported": 0,
   "blocked": 0,
   "failed": 0
  },
  "recipe_switch": {
-  "total": 12,
-  "unique": 11,
-  "objects": 12,
+  "total": 11,
+  "unique": 10,
+  "objects": 11,
   "recipe": "al_ar_n_identify",
   "sig": "669138ced9ef0090837a5e2b18ff9422f3163642c0f3b146394d76606489d095",
   "workers": 1,
-  "elapsed_s": 0.95,
+  "elapsed_s": 0.17,
   "darks_excluded": 0,
-  "ok": 5,
+  "ok": 4,
   "skipped": 0,
   "duplicate": 1,
   "unsupported": 4,
@@ -121,15 +121,15 @@
   "failed": 0
  },
  "regression_run": {
-  "total": 12,
-  "unique": 11,
-  "objects": 12,
+  "total": 11,
+  "unique": 10,
+  "objects": 11,
   "recipe": "standard_single",
   "sig": "ce01fade0ba2050a1cef56b276960ff8f044b60a609cb7cac2fe9452870a34f4",
   "workers": 1,
-  "elapsed_s": 0.47,
+  "elapsed_s": 0.23,
   "darks_excluded": 0,
-  "ok": 8,
+  "ok": 7,
   "skipped": 0,
   "duplicate": 1,
   "unsupported": 3,
@@ -148,7 +148,7 @@
   "text": "C:\\Users\\15418\\WorkBuddy\\2026-09-09-10-02-24\\spectra_platform\\poc\\_p2\\in\\readme.txt",
   "variant": "C:\\Users\\15418\\WorkBuddy\\2026-09-09-10-02-24\\spectra_platform\\poc\\_p2\\in\\vendor_v2.csv",
   "copy": "C:\\Users\\15418\\WorkBuddy\\2026-09-09-10-02-24\\spectra_platform\\poc\\_p2\\in\\sub\\native_copy.csv",
-  "real": "C:\\Users\\15418\\WorkBuddy\\2026-09-09-10-02-24\\spectra_platform\\poc\\_p2\\in\\real_al_targets.xlsx"
+  "real": null
  },
  "artifact_dir": "C:\\Users\\15418\\WorkBuddy\\2026-09-09-10-02-24\\spectra_platform\\poc\\_p2\\out_seq"
 }

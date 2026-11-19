@@ -31,6 +31,23 @@ def segments_of(values, step):
     return _grid_segments(values, step)
 
 
+def poly_offset(x, coefficients, x_ref=0.0, x_scale=1.0):
+    """多项式偏差 Δλ(x)=Σ c_k·t^k，t=(x-x_ref)/x_scale。
+
+    系数与 x_ref/x_scale 必须成对使用：同一个物理曲线换一组归一化参数，
+    系数数值完全不同。单独抄系数而不抄另外两个参数，是这类标定最常见的错。
+    """
+    if not coefficients:
+        return 0.0
+    scale = float(x_scale) if x_scale else 1.0
+    t = (float(x) - float(x_ref)) / scale
+    total, power = 0.0, 1.0
+    for c in coefficients:
+        total += float(c) * power
+        power *= t
+    return total
+
+
 def window_median(values, half_width, step, segs):
     """逐点窗口中位数；窗口在同一段内截断。返回 (基线, 每点窗口宽度)。"""
     n = len(values)
@@ -164,27 +181,587 @@ class BaselineMedian(Operator):
 
 
 class WavelengthOffset(Operator):
+    """按给定偏差整体校正波长轴；可套用已解出的多项式系数。
+
+    与 `clean.wavelength_calibrate` 的分工不许混：
+      - `offset`：偏差已由外部给出（例如上一轮标定的结论），只负责执行；
+      - `calibrate`：只有参考线表，需要从实测谱里把偏差求出来。
+    两者的输出能力相同（`wavelength_corrected`），因为对下游而言结果是一回事。
+
+    `coefficients` 非空时按 `Δλ(x)=Σ c_k·t^k`（t=(x-x_ref)/x_scale）扣轴：
+    这是把 `calibrate` 解出的模型原样复用的唯一入口，三个参数必须成组使用。
+    为空时退回单一平移 `offset_nm`（v1 行为，逐值一致）。
+    """
+
     id = 'clean.wavelength_offset'
-    version = '1'
+    version = '2'        # v2: 支持多项式系数（复用标定结果）
     requires = ('wavelength_axis',)
     produces = ('wavelength_corrected',)
-    params = {'offset_nm': 0.0}
+    params = {'offset_nm': 0.0, 'coefficients': None,
+              'x_ref': 0.0, 'x_scale': 1.0}
 
-    def apply(self, obj, offset_nm=0.0):
-        out = derive(obj, self.id, {'offset_nm': offset_nm})
+    def apply(self, obj, offset_nm=0.0, coefficients=None,
+              x_ref=0.0, x_scale=1.0):
+        coeffs = None if coefficients is None else [float(c) for c in coefficients]
+        if coeffs is not None:
+            if not coeffs:
+                raise OperatorError(
+                    'EMPTY_COEFFICIENTS',
+                    u'coefficients 给了空列表：要么不给（退回 offset_nm），'
+                    u'要么至少给一个系数')
+            if not x_scale:
+                raise OperatorError(
+                    'BAD_X_SCALE',
+                    u'x_scale 不能为 0：它是多项式自变量的归一化尺度，'
+                    u'系数离开它就没有意义')
+            mode = 'poly'
+            conf = {'coefficients': coeffs, 'x_ref': float(x_ref),
+                    'x_scale': float(x_scale)}
+        else:
+            mode = 'offset'
+            conf = {'offset_nm': float(offset_nm)}
+
+        out = derive(obj, self.id, dict(conf, mode=mode))
+        peak = 0.0
         for ax in obj.axes:
-            vals = [v - offset_nm for v in ax.values] if ax.quantity == 'wavelength' \
-                else list(ax.values)
+            if ax.quantity != 'wavelength':
+                out.axes.append(Axis(**{**ax.__dict__, 'values': list(ax.values)}))
+                continue
+            if coeffs is None:
+                vals = [v - offset_nm for v in ax.values]
+                peak = max(peak, abs(float(offset_nm)))
+            else:
+                vals, peak = [], 0.0
+                for v in ax.values:
+                    d = poly_offset(v, coeffs, x_ref, x_scale)
+                    peak = max(peak, abs(d))
+                    vals.append(v - d)
             out.axes.append(Axis(**{**ax.__dict__, 'values': vals}))
         for me in obj.measures:
             out.measures.append(Measure(**{**me.__dict__,
                                            'values': list(me.values),
                                            'sigma': list(me.sigma) if me.sigma else None}))
-        out.extensions['wavelength_offset'] = {'offset_nm': offset_nm,
-                                              'direction': 'measured_minus_reference'}
-        out.diag('WAVELENGTH_OFFSET', 'info', 'axis', '%+.3f nm' % offset_nm,
-                 u'系统波长偏差已从轴上扣除（强度不变）')
+        out.extensions['wavelength_offset'] = dict(
+            conf, mode=mode, applied=True,
+            max_abs_nm=round(peak, 6),
+            direction='measured_minus_reference')
+        out.diag('WAVELENGTH_OFFSET', 'info', 'axis',
+                 ('%+.4f nm' % offset_nm) if coeffs is None
+                 else u'模型偏差（max %.4f nm，%d 阶）' % (peak, len(coeffs) - 1),
+                 u'系统波长偏差已从轴上扣除（强度不变）',
+                 u'该模型是本段光栅上的仪器特性；跨光栅段需各自标定')
         return out
+
+
+class WavelengthCalibrate(Operator):
+    """从参考谱线**反解**系统波长偏差（标定求解），并可选地扣到轴上。
+
+    与 `clean.wavelength_offset` 的分工不许混：
+      - `offset`：偏差已由外部给出（例如上一轮标定的结论），只负责执行；
+      - `calibrate`：只有参考线表，需要从实测谱里把偏差求出来。
+    两者的输出能力相同（`wavelength_corrected`），因为对下游而言结果是一回事。
+
+    判据：
+      1. 每条参考线在 ±window_nm 内取**最近**的局部极大点（不取最大点：
+         最大点可能属于旁边更强的邻线，会把残差拉到半个窗宽）。
+      2. 该峰须达到 min_snr（全谱差分 MAD 噪声），否则不参与——线表里
+         有而谱上测不到的弱线，拿它的位置算偏差就是拿噪声算偏差。
+      3. `degree=0`：偏差 = 残差中位数（抗单线误配），散布 = MAD。
+         `degree≥1`：最小二乘拟合多项式，迭代 sigma-clip 剔除误配线后重拟合。
+         为什么不能只做平移：真实单色仪的偏差随波长变化（光栅转角非线性、
+         丝杠周期误差），用一个常数硬扣会让两端各偏一点，且**残差不会被报告**。
+      4. 参与线数 < max(min_lines, degree+2)，或散布超限 ⇒ 拒绝执行并点名。
+         高阶还要多一条：残差改善不足 10% 说明该阶次没有真实依据（过拟合）。
+
+    输出 `extensions['wavelength_calibration']['reusable']` 是一段可直接写进
+    配方的参数（喂给 `clean.wavelength_offset`），这是标定复用的唯一途径。
+    """
+
+    id = 'clean.wavelength_calibrate'
+    version = '2'        # v2: 支持 1~3 阶色散模型、抗差重拟合、外推警示
+    requires = ('wavelength_axis',)
+    produces = ('wavelength_corrected',)
+    params = {'reference': [], 'window_nm': 0.30, 'min_lines': 3,
+              'max_mad_nm': 0.10, 'min_snr': 3.0, 'apply': True,
+              'degree': 0, 'max_rms_nm': 0.15,
+              'extrapolate_warn_nm': 10.0}
+
+    def apply(self, obj, reference, window_nm=0.30, min_lines=3,
+              max_mad_nm=0.10, min_snr=3.0, apply=True, degree=0,
+              max_rms_nm=0.15, extrapolate_warn_nm=10.0):
+        if not reference:
+            raise OperatorError('NO_REFERENCE', u'未提供参考谱线表')
+        if not obj.axes or not obj.measures:
+            raise OperatorError('NO_DATA', u'对象没有轴或强度')
+        deg = int(degree)
+        if deg < 0 or deg > 3:
+            raise OperatorError(
+                'CALIB_BAD_DEGREE',
+                u'degree 只支持 0~3（给了 %r）：更高阶开始拟合噪声，'
+                u'而且参考线数量通常不足以约束' % (degree,),
+                {'suggestion': u'先用 degree=1 看残差是否随波长单调；'
+                                u'真有弯曲再升到 2'})
+        ax = next((a for a in obj.axes if a.quantity == 'wavelength'), None)
+        if ax is None:
+            raise OperatorError('NO_WAVELENGTH_AXIS', u'没有波长为单位的轴')
+        xs = ax.values
+        y = obj.measures[0].values
+        step = step_of(xs)
+        # 显著性门槛用**全谱差分 MAD**，不用峰邻域：邻域窗口量到的是峰自身的斜率，
+        # 同一条强线会被算出 SNR≈3.5（与峰高无关），于是"线表里明明有的线"
+        # 全部落选、标定被拒。噪声是整张谱的属性，不是峰顶的属性。
+        sig_noise = empirical_sigma(y)
+
+        maxima = [i for i in range(1, len(y) - 1)
+                  if y[i] is not None and y[i] > 0
+                  and y[i] >= y[i - 1] and y[i] >= y[i + 1]]
+        # 显著性必须按**高出局部基线的量**算，不能按绝对强度算：
+        # 本底 50、噪声 3 cps 时，一个只高出 2 cps 的噪声涨落也有 17σ，
+        # 而匹配规则是"取最近的极大"——噪声点会抢在真峰前面被选中。
+        # 实测：真偏差 +0.18 nm 的谱被解成 -0.06 nm（选中的是 0.24 nm 外的
+        # 噪声起伏），残差表看起来完全正常。峰高门槛才是唯一能挡住它的判据。
+        h_local = max(2, int(round(0.5 / step))) if step else 5
+
+        def peak_height(i):
+            lo, hi = max(0, i - h_local), min(len(y), i + h_local + 1)
+            nb = [v for v in y[lo:hi] if v is not None]
+            if len(nb) < 3:
+                return None
+            return y[i] - statistics.median(nb)
+
+        rows = []
+        for r in sorted(reference, key=lambda r: r['wavelength_nm']):
+            ref = float(r['wavelength_nm'])
+            best = None
+            for i in maxima:
+                d = xs[i] - ref
+                if abs(d) > window_nm:
+                    continue
+                h = peak_height(i)
+                if h is None or h <= 0:
+                    continue
+                sig = sig_noise[i] if sig_noise else None
+                snr = (h / sig) if sig else None
+                if sig and snr is not None and snr < min_snr:
+                    continue
+                if best is None or abs(d) < abs(best[0]):
+                    best = (d, i, snr)
+            if best is None:
+                rows.append({'ref_nm': ref, 'species': r.get('species', ''),
+                             'status': 'no_peak', 'measured_nm': None,
+                             'residual_nm': None, 'snr': None,
+                             'fit_residual_nm': None, 'used': False})
+            else:
+                rows.append({'ref_nm': ref, 'species': r.get('species', ''),
+                             'status': 'matched',
+                             'measured_nm': round(xs[best[1]], 4),
+                             'residual_nm': round(best[0], 4),
+                             'snr': None if best[2] is None else round(best[2], 2),
+                             'fit_residual_nm': None, 'used': False})
+
+        matched = [k for k, r in enumerate(rows) if r['status'] == 'matched']
+        used = [rows[k]['residual_nm'] for k in matched]
+        need = max(1, int(min_lines), deg + 2)
+        if len(used) < need:
+            if deg == 0:
+                raise OperatorError(
+                    'CALIB_INSUFFICIENT_LINES',
+                    u'参考线只匹配到 %d 条（要求 ≥%d）：线表与这张谱对不上，拒绝标定'
+                    % (len(used), need),
+                    {'matched': used, 'rows': rows, 'window_nm': window_nm,
+                     'suggestion': u'核对线表波长范围、光栅段与步长；'
+                                   u'必要时放大 window_nm 或先做粗扫'})
+            raise OperatorError(
+                'CALIB_DEGREE_TOO_HIGH',
+                u'%d 条参考线不足以定 %d 阶色散（至少需 %d 条：每加一阶多一个'
+                u'自由参数）' % (len(used), deg, need),
+                {'matched': used, 'rows': rows, 'degree': deg, 'need': need,
+                 'suggestion': u'改为 degree=1；或把 window_nm 放大以匹配更多线；'
+                               u'参考线集中在窄段时高阶本来就没有约束力'})
+
+        clipped_rows = []
+        if deg == 0:
+            offset = statistics.median(used)
+            mad = statistics.median([abs(r - offset) for r in used])
+            if mad > float(max_mad_nm):
+                raise OperatorError(
+                    'CALIB_SCATTER',
+                    u'残差散布过大（MAD=%.4f nm > %.4f）：不是单一系统偏移，拒绝硬扣'
+                    % (mad, max_mad_nm),
+                    {'offset_candidate': offset, 'mad_nm': mad, 'rows': rows,
+                     'suggestion': u'逐线看残差：若随波长单调变化是刻度/步长错了；'
+                                   u'若个别线偏得远是用错线表或该线被混叠'})
+            coeffs = [round(offset, 8)]
+            x_ref, x_scale = 0.0, 1.0
+            kept_rows = list(matched)
+        else:
+            xs_u = [rows[k]['measured_nm'] for k in matched]
+            rs_u = [rows[k]['residual_nm'] for k in matched]
+            coeffs, x_ref, x_scale, kept_local, clip_local = \
+                _fit_poly_robust(xs_u, rs_u, deg)
+            kept_rows = [matched[i] for i in kept_local]
+            clipped_rows = [matched[i] for i in clip_local]
+            if len(kept_rows) < deg + 2:
+                raise OperatorError(
+                    'CALIB_OUTLIERS_LEFT',
+                    u'抗差剔除后只剩 %d 条线（%d 阶至少要 %d 条）'
+                    % (len(kept_rows), deg, deg + 2),
+                    {'kept': len(kept_rows), 'degree': deg,
+                     'suggestion': u'降低阶次或换一份更干净的谱：'
+                                   u'多数线都对不上时不是"离群"，是线表错了'})
+
+        # 拟合残差：对所有 matched 行按最终模型重算，未参与拟合的也给出，
+        # 这样"被剔掉的那条线偏了多少"在表里看得见，而不是悄悄消失。
+        resid = []
+        for k in matched:
+            pred = poly_offset(rows[k]['measured_nm'], coeffs, x_ref, x_scale)
+            r = rows[k]['residual_nm'] - pred
+            rows[k]['fit_residual_nm'] = round(r, 6)
+            rows[k]['used'] = k in kept_rows
+            if k in kept_rows:
+                resid.append(r)
+        rms = math.sqrt(sum(r * r for r in resid) / len(resid)) if resid else None
+        max_abs = max(abs(r) for r in resid) if resid else None
+        n_clipped = len(clipped_rows)
+
+        if deg == 0:
+            mad = statistics.median([abs(r) for r in resid]) if resid else 0.0
+            scatter = round(mad, 6)
+            sigma_nm = round(1.4826 * mad, 6)
+            version_thr = float(max_mad_nm)
+        else:
+            mad = statistics.median([abs(r) for r in resid]) if resid else 0.0
+            scatter = round(rms, 6) if rms is not None else 0.0
+            sigma_nm = round(rms, 6) if rms is not None else None
+            version_thr = float(max_rms_nm)
+            if rms is not None and rms > version_thr:
+                raise OperatorError(
+                    'CALIB_SCATTER',
+                    u'%d 阶拟合残差仍达 RMS=%.4f nm（上限 %.4f）：偏差不是平滑的'
+                    u'色散曲线，硬扣会把轴扣歪' % (deg, rms, version_thr),
+                    {'degree': deg, 'rms_nm': rms, 'rows': rows,
+                     'suggestion': u'看逐线残差：若个别线偏得远是用错线表；'
+                                   u'若整体呈锯齿，是步长/单位与轴不一致'})
+
+        # 过拟合提示：加一阶几乎不改善，说明这阶没有真实依据。
+        overfit = None
+        if deg >= 1 and len(kept_rows) >= deg + 3:
+            xs_u = [rows[k]['measured_nm'] for k in kept_rows]
+            rs_u = [rows[k]['residual_nm'] for k in kept_rows]
+            try:
+                _c, _x0, _s, r_low = _fit_poly(xs_u, rs_u, deg - 1)
+                rms_low = math.sqrt(sum(float(v) * float(v) for v in r_low)
+                                    / len(r_low)) if len(r_low) else None
+            except OperatorError:
+                rms_low = None
+            if rms_low and rms and rms_low > 0:
+                gain = (rms_low - rms) / rms_low
+                if gain < 0.10:
+                    overfit = round(gain, 4)
+
+        # 外推：参考线没覆盖到的谱段，模型只是"延长线"，必须点名。
+        cov = [min(rows[k]['ref_nm'] for k in kept_rows),
+               max(rows[k]['ref_nm'] for k in kept_rows)]
+        ax_lo, ax_hi = min(xs), max(xs)
+        ext_low = max(0.0, cov[0] - ax_lo)
+        ext_high = max(0.0, ax_hi - cov[1])
+        ext_max = max(ext_low, ext_high)
+
+        conf = {'coefficients': [round(c, 8) for c in coeffs],
+                'x_ref': round(float(x_ref), 6),
+                'x_scale': round(float(x_scale), 6)}
+        out = derive(obj, self.id, {
+            'degree': deg, 'n_used': len(kept_rows),
+            'model': conf, 'window_nm': window_nm,
+            'min_lines': min_lines, 'max_mad_nm': max_mad_nm,
+            'max_rms_nm': max_rms_nm, 'min_snr': min_snr,
+            'apply': bool(apply)})
+        for a in obj.axes:
+            if apply and a.quantity == 'wavelength':
+                vals = [v - poly_offset(v, coeffs, x_ref, x_scale) for v in a.values]
+            else:
+                vals = list(a.values)
+            out.axes.append(Axis(**{**a.__dict__, 'values': vals}))
+        for me in obj.measures:
+            out.measures.append(Measure(**{**me.__dict__,
+                                           'values': list(me.values),
+                                           'sigma': list(me.sigma) if me.sigma else None}))
+
+        out.extensions['wavelength_calibration'] = {
+            'model': dict(conf, kind='poly', degree=deg, unit='nm'),
+            # offset_nm 保留给旧消费者：degree=0 时是整体偏移；
+            # degree≥1 时只是 x_ref 处的偏差，**不是**整体平移，看 model。
+            'offset_nm': round(coeffs[0], 6),
+            'offset_kind': 'shift' if deg == 0 else 'value_at_x_ref',
+            'applied': bool(apply),
+            'degree': deg,
+            'n_matched': len(matched), 'n_used': len(kept_rows),
+            'n_clipped': n_clipped, 'min_lines': min_lines,
+            'mad_nm': round(mad, 6), 'rms_nm': None if rms is None else round(rms, 6),
+            'max_abs_residual_nm': None if max_abs is None else round(max_abs, 6),
+            'sigma_nm': sigma_nm, 'scatter_threshold_nm': version_thr,
+            'window_nm': window_nm, 'step_nm': step,
+            'coverage_nm': [round(cov[0], 4), round(cov[1], 4)],
+            'extrapolation_nm': {'low': round(ext_low, 4),
+                                 'high': round(ext_high, 4),
+                                 'max': round(ext_max, 4)},
+            'overfit_gain': overfit,
+            'direction': 'measured_minus_reference',
+            'reusable': {
+                'op': 'clean.wavelength_offset',
+                'params': dict(conf),
+                'note': u'把这组参数写进配方的 clean.wavelength_offset 步骤，'
+                        u'即可在同类谱上复用本次标定（不必重新解）',
+            },
+            'lines': rows,
+        }
+        out.diag('WAVELENGTH_CALIBRATED', 'info', 'axis',
+                 ('%+.4f nm (n=%d, MAD=%.4f)' % (coeffs[0], len(kept_rows), mad))
+                 if deg == 0 else
+                 ('%d 阶 (n=%d, RMS=%.4f nm)' % (deg, len(kept_rows), rms or 0.0)),
+                 (u'波长偏差已从轴上扣除' if apply
+                  else u'已求出波长偏差但未扣除（apply=false）'),
+                 u'该模型是本段光栅上的仪器特性；跨光栅段需各自标定')
+        if deg == 0 and scatter > 0 and n_clipped == 0:
+            # degree=0 没有重拟合环节，只有散布超限才拒绝；这里不重复提示
+            pass
+        if n_clipped:
+            out.diag('CALIB_OUTLIERS', 'maintenance', 'axis',
+                     ','.join('%g' % rows[k]['ref_nm'] for k in clipped_rows),
+                     u'%d 条线偏离色散曲线超过 3×MAD，已在拟合中剔除：'
+                     u'它们仍列在标定表里（used=false），但没有参与定系数'
+                     % n_clipped,
+                     u'逐条核对：偏得远通常是线表用错、该线被混叠，或峰顶有尖峰')
+        if overfit is not None:
+            out.diag('CALIB_OVERFIT', 'maintenance', 'axis',
+                     'gain=%.1f%%' % (100.0 * overfit),
+                     u'升到 %d 阶只把残差改善 %.1f%%（<10%%）：这一阶没有真实依据，'
+                     u'多出来的系数在拟合噪声' % (deg, 100.0 * overfit),
+                     u'降到 %d 阶；若残差仍大，问题在峰位读数而不在阶次'
+                     % max(0, deg - 1))
+        if ext_max > float(extrapolate_warn_nm):
+            out.diag('CALIB_EXTRAPOLATED', 'maintenance', 'axis',
+                     'low=%.1f nm high=%.1f nm' % (ext_low, ext_high),
+                     u'参考线只覆盖 %.1f~%.1f nm，谱轴在两端分别外推了 %.1f / %.1f nm：'
+                     u'外推段的波长是模型延长出来的，不是被线约束住的'
+                     % (cov[0], cov[1], ext_low, ext_high),
+                     u'在该段补测 1~2 条已知线（或把扫描范围缩到线覆盖内）'
+                     u'再重新标定；外推段的峰位不得与覆盖段同等引用')
+        if any(r['status'] != 'matched' for r in rows):
+            out.diag('CALIB_LINES_UNUSED', 'maintenance', 'axis',
+                     ','.join('%g' % r['ref_nm'] for r in rows
+                              if r['status'] != 'matched'),
+                     u'部分参考线在窗内没有达到 %.1fσ 的峰，未参与标定' % min_snr,
+                     u'这些线可能超出当前波长范围，或在当前分辨率下不可分辨')
+        return out
+
+
+class Despike(Operator):
+    """单点尖峰（宇宙射线/孤立坏点）剔除：只认孤立单点，不碰真实窄线。
+
+    判据三条同时成立（缺一不可）：
+      1. 高于局部中值 k_sigma 倍噪声尺度。噪声取**全谱差分 MAD**：单点尖峰
+         抬不高全谱尺度，而取峰邻域会被它自己污染（邻域里的"噪声"就是尖峰）。
+      2. 严格单点极大：两侧都有点且都低于它——平台、台阶、单调上升沿不满足。
+      3. **两侧邻点都在峰高的 1/4 以下**（相对局部基线）。这是唯一能区分
+         "1 点尖峰"与"真实窄线"的判据：宇宙射线是 δ 函数，邻点就是基线；
+         真实谱线受仪器函数卷积，采样满足 FWHM≥3 步时峰顶两侧 1 点处至少
+         还有半高。只比"突出多少"是不够的——窄线峰顶同样突出（实测把
+         FWHM 0.14 nm 的线整条误杀，且看起来完全合理）。
+
+    替换用**线性插值**而非中值：中值在陡峭基线上会造出台阶，而插值至少
+    与两侧连续。该点的 σ 合成到 sqrt(σ² + (Δ/2)²)——被"打回"的点不能再
+    冒充精确点，否则它会以极小的 σ 重新变成显著峰。
+
+    剔除比例超过 max_fraction 直接拒绝：那说明判据与数据不匹配（步长、
+    噪声模型、或整份文件根本不是谱），不是"这条谱宇宙射线特别多"。
+
+    **不可判的情形**：步长粗到真实线只占 1 个点时，本算子无法把它与宇宙
+    射线区分。此时应当先解决采样（见 `peaks.fit` 的欠采样判据），而不是
+    调大 k_sigma —— 调大只会漏掉真的尖峰，调小则开始吃真线。
+    """
+
+    id = 'clean.despike'
+    version = '1'
+    requires = ()
+    produces = ()
+    params = {'k_sigma': 6.0, 'window': 2, 'action': 'replace',
+              'max_fraction': 0.02, 'max_report': 200}
+
+    def apply(self, obj, k_sigma=6.0, window=2, action='replace',
+              max_fraction=0.02, max_report=200):
+        if action not in ('replace', 'flag'):
+            raise OperatorError(
+                'BAD_ACTION',
+                u'action 只支持 replace / flag（给了 %r）' % (action,),
+                {'allowed': ['replace', 'flag'],
+                 'suggestion': u'flag 只记账不改值，用于先看命中多少；'
+                               u'确认判据合适后再换 replace'})
+        if not obj.measures:
+            raise OperatorError('NO_DATA', u'对象没有强度列')
+        out = derive(obj, self.id, {'k_sigma': k_sigma, 'window': int(window),
+                                    'action': action,
+                                    'max_fraction': max_fraction})
+        for ax in obj.axes:
+            out.axes.append(Axis(**{**ax.__dict__, 'values': list(ax.values)}))
+
+        total_hits, all_points, truncated = 0, [], False
+        for me in obj.measures:
+            y = me.values
+            n = len(y)
+            sig_all = empirical_sigma(y)
+            hits = []
+            if sig_all:
+                h = max(1, int(window))
+                last = -2
+                for i in range(1, n - 1):
+                    if y[i] is None or y[i - 1] is None or y[i + 1] is None:
+                        continue
+                    if i - last <= 1:      # 相邻两点不可能都是孤立尖峰
+                        continue
+                    s = sig_all[i]
+                    if not s or s <= 0:
+                        continue
+                    lo, hi = max(0, i - h), min(n, i + h + 1)
+                    nb = [y[j] for j in range(lo, hi)
+                          if j != i and y[j] is not None]
+                    if len(nb) < 2:
+                        continue
+                    m = statistics.median(nb)
+                    rel = y[i] - m
+                    if rel <= float(k_sigma) * s:
+                        continue
+                    if not (y[i] > y[i - 1] and y[i] > y[i + 1]):
+                        continue
+                    # 邻点必须在峰高的 1/4 以下：真线是卷积出来的钟形，峰顶
+                    # 两侧至少还有半高；只有 δ 函数才会让邻点贴着基线。
+                    if max(y[i - 1], y[i + 1]) - m > 0.25 * rel:
+                        continue
+                    hits.append((i, s))
+                    last = i
+            frac = (len(hits) / float(n)) if n else 0.0
+            if frac > float(max_fraction):
+                raise OperatorError(
+                    'DESPIKE_TOO_MANY',
+                    u'判据命中 %d/%d 点（%.1f%% > %.1f%%）：这不是孤立尖峰，'
+                    u'是判据与数据不匹配' % (len(hits), n, 100.0 * frac,
+                                             100.0 * float(max_fraction)),
+                    {'measure': me.name, 'n_removed': len(hits), 'n_points': n,
+                     'suggestion': u'先确认步长与噪声尺度：步长错一个量级时，'
+                                   u'真实的窄线会被当成单点尖峰；'
+                                   u'若数据本身是示波器波形而非光谱，不要用本算子'})
+
+            new_vals = list(y)
+            new_sig = list(me.sigma) if me.sigma else None
+            for i, s in hits:
+                if action == 'replace':
+                    v = 0.5 * (y[i - 1] + y[i + 1])
+                    new_vals[i] = v
+                    if new_sig is not None and new_sig[i] is not None:
+                        new_sig[i] = math.sqrt(
+                            new_sig[i] ** 2 + ((y[i] - v) / 2.0) ** 2)
+                if len(all_points) < int(max_report):
+                    all_points.append({
+                        'measure': me.name, 'index': i,
+                        'x': out.axes[0].values[i] if out.axes else None,
+                        'y': y[i],
+                        'y_new': new_vals[i] if action == 'replace' else y[i],
+                        'excess_sigma': round((y[i] - 0.5 * (y[i - 1] + y[i + 1])) / s, 2),
+                    })
+                else:
+                    truncated = True
+            total_hits += len(hits)
+            out.measures.append(Measure(
+                **{**me.__dict__, 'values': new_vals,
+                   'sigma': new_sig,
+                   'sigma_origin': me.sigma_origin}))
+
+        n_all = sum(len(m.values) for m in obj.measures)
+        out.extensions['despike'] = {
+            'k_sigma': k_sigma, 'window': int(window), 'action': action,
+            'n_removed': total_hits,
+            'fraction': round(total_hits / float(max(1, n_all)), 6),
+            'max_fraction': max_fraction,
+            'points': all_points, 'truncated': truncated,
+            'note': (u'值为线性插值结果，σ 已按 sqrt(σ²+(Δ/2)²) 放大；'
+                     u'被替换的点仍列在 points 里，可逐点核查'),
+        }
+        if total_hits:
+            out.diag('DESPIKE_REMOVED', 'info', 'values',
+                     'n=%d, %.2f%%' % (total_hits,
+                                       100.0 * out.extensions['despike']['fraction']),
+                     u'%s：剔除 %d 个单点尖峰（%s）'
+                     % ('、'.join(sorted({p['measure'] for p in all_points}))
+                        or '强度列', total_hits,
+                        u'已插值替换' if action == 'replace' else u'仅标记未改值'),
+                     u'看 points 里的 excess_sigma：正常应在 k_sigma 之上；'
+                     u'若密集出现，先查探测器/宇宙射线屏蔽，而不是调大 k_sigma')
+        return out
+
+
+def _fit_poly(xs, ys, degree):
+    """最小二乘多项式拟合；返回 (系数, x_ref, x_scale, 残差数组)。
+
+    自变量先归一化到 [-1, 1] 再拟合：直接对 400~800 nm 拟合三次，法方程的
+    条件数会到 1e10 量级，系数在数值上完全不可信（看起来收敛，其实三位后就飘）。
+    归一化后条件数回到个位数，这一点与 `poly_offset` 必须成对理解。
+    """
+    try:
+        import numpy as np
+    except ImportError:
+        raise OperatorError(
+            'NUMPY_REQUIRED',
+            u'多项式标定（degree≥1）需要 numpy：平台把它作为可选依赖，'
+            u'degree=0 的平移标定不需要',
+            {'suggestion': u'运行 bin\\INSTALL_OFFLINE.bat 装离线依赖；'
+                            u'或先用 degree=0'})
+    n = len(xs)
+    x0 = sum(xs) / float(n)
+    half = max(abs(x - x0) for x in xs)
+    scale = half if half > 0 else 1.0
+    t = np.array([(x - x0) / scale for x in xs], dtype=float)
+    V = np.vander(t, degree + 1, increasing=True)
+    c, _res, rank, _sv = np.linalg.lstsq(V, np.array(ys, dtype=float), rcond=None)
+    if rank < degree + 1:
+        raise OperatorError(
+            'CALIB_SINGULAR',
+            u'参考线在波长上过于集中，%d 阶设计矩阵秩亏（rank=%d/%d）'
+            % (degree, rank, degree + 1),
+            {'suggestion': u'降低阶次；或增加覆盖不同波长的参考线'})
+    r = np.array(ys, dtype=float) - V @ c
+    return [float(v) for v in c], float(x0), float(scale), r
+
+
+def _fit_poly_robust(xs, ys, degree, rounds=3, k=3.0):
+    """迭代 sigma-clip 后拟合：先把误配线剔掉，再定系数。
+
+    为什么必须抗差：一条写错 0.3 nm 的参考线，在 3 阶拟合里能把整条曲线
+    拉弯，而残差 RMS 只从 0.01 涨到 0.04——不看不出来。剔掉后重拟合是
+    唯一能让"个别线错了"和"模型不该这么高阶"区分开的做法。
+
+    返回 (系数, x_ref, x_scale, 保留的局部下标, 被剔除的局部下标)。
+    """
+    keep = list(range(len(xs)))
+    clipped = []
+    coeffs, x0, scale, r = _fit_poly([xs[i] for i in keep],
+                                     [ys[i] for i in keep], degree)
+    for _ in range(int(rounds)):
+        if len(keep) <= degree + 2:       # 再剔就没有自由度了
+            break
+        r = list(r)
+        med = statistics.median(r)
+        mad = statistics.median([abs(v - med) for v in r])
+        if mad <= 0:
+            break
+        thr = float(k) * 1.4826 * mad
+        bad = [i for i, v in zip(keep, r) if abs(v - med) > thr]
+        if not bad:
+            break
+        clipped.extend(bad)
+        keep = [i for i in keep if i not in bad]
+        coeffs, x0, scale, r = _fit_poly([xs[i] for i in keep],
+                                         [ys[i] for i in keep], degree)
+    return coeffs, x0, scale, keep, clipped
 
 
 class SigmaFromCounts(Operator):
@@ -257,133 +834,6 @@ class SigmaFromCounts(Operator):
                      u'%s：输入已带 σ（来源 %s），本步不重建，避免覆盖既有不确定度'
                      % ('、'.join(kept),
                         normalise(out.quality.sigma_origin) or 'unknown'))
-        return out
-
-
-class WavelengthCalibrate(Operator):
-    """从参考谱线**反解**系统波长偏移（标定求解），并可选地整体扣到轴上。
-
-    与 `clean.wavelength_offset` 的分工不许混：
-      - `offset`：偏差已由外部给出（例如上一轮标定的结论），只负责执行；
-      - `calibrate`：只有参考线表，需要从实测谱里把偏差求出来。
-    两者的输出能力相同（`wavelength_corrected`），因为对下游而言结果是一回事。
-
-    判据：
-      1. 每条参考线在 ±window_nm 内取**最近**的局部极大点（不取最大点：
-         最大点可能属于旁边更强的邻线，会把残差拉到半个窗宽）。
-      2. 该峰须达到 min_snr（局部差分 MAD 噪声），否则不参与——线表里
-         有而谱上测不到的弱线，拿它的位置算偏差就是拿噪声算偏差。
-      3. 偏移 = 残差中位数（抗单线误配）；散布 = MAD。
-      4. 参与线数 < min_lines，或 MAD > max_mad_nm ⇒ 拒绝执行并点名。
-         这两种情况都说明"线表与这张谱对不上"，硬扣只会把轴扣歪。
-    """
-
-    id = 'clean.wavelength_calibrate'
-    version = '1'
-    requires = ('wavelength_axis',)
-    produces = ('wavelength_corrected',)
-    params = {'reference': [], 'window_nm': 0.30, 'min_lines': 3,
-              'max_mad_nm': 0.10, 'min_snr': 3.0, 'apply': True}
-
-    def apply(self, obj, reference, window_nm=0.30, min_lines=3,
-              max_mad_nm=0.10, min_snr=3.0, apply=True):
-        if not reference:
-            raise OperatorError('NO_REFERENCE', u'未提供参考谱线表')
-        if not obj.axes or not obj.measures:
-            raise OperatorError('NO_DATA', u'对象没有轴或强度')
-        ax = next((a for a in obj.axes if a.quantity == 'wavelength'), None)
-        if ax is None:
-            raise OperatorError('NO_WAVELENGTH_AXIS', u'没有波长为单位的轴')
-        xs = ax.values
-        y = obj.measures[0].values
-        step = step_of(xs)
-        # 显著性门槛用**全谱差分 MAD**，不用峰邻域：邻域窗口量到的是峰自身的斜率，
-        # 同一条强线会被算出 SNR≈3.5（与峰高无关），于是"线表里明明有的线"
-        # 全部落选、标定被拒。噪声是整张谱的属性，不是峰顶的属性。
-        sig_noise = empirical_sigma(y)
-
-        maxima = [i for i in range(1, len(y) - 1)
-                  if y[i] is not None and y[i] > 0
-                  and y[i] >= y[i - 1] and y[i] >= y[i + 1]]
-        rows = []
-        for r in sorted(reference, key=lambda r: r['wavelength_nm']):
-            ref = float(r['wavelength_nm'])
-            best = None
-            for i in maxima:
-                d = xs[i] - ref
-                if abs(d) > window_nm:
-                    continue
-                sig = sig_noise[i] if sig_noise else None
-                snr = (y[i] / sig) if sig else None
-                if sig and snr is not None and snr < min_snr:
-                    continue
-                if best is None or abs(d) < abs(best[0]):
-                    best = (d, i, snr)
-            if best is None:
-                rows.append({'ref_nm': ref, 'species': r.get('species', ''),
-                             'status': 'no_peak', 'measured_nm': None,
-                             'residual_nm': None, 'snr': None})
-            else:
-                rows.append({'ref_nm': ref, 'species': r.get('species', ''),
-                             'status': 'matched',
-                             'measured_nm': round(xs[best[1]], 4),
-                             'residual_nm': round(best[0], 4),
-                             'snr': None if best[2] is None else round(best[2], 2)})
-
-        used = [r['residual_nm'] for r in rows if r['status'] == 'matched']
-        if len(used) < max(1, int(min_lines)):
-            raise OperatorError(
-                'CALIB_INSUFFICIENT_LINES',
-                u'参考线只匹配到 %d 条（要求 ≥%d）：线表与这张谱对不上，拒绝标定'
-                % (len(used), min_lines),
-                {'matched': used, 'rows': rows, 'window_nm': window_nm,
-                 'suggestion': u'核对线表波长范围、光栅段与步长；'
-                               u'必要时放大 window_nm 或先做粗扫'})
-        offset = statistics.median(used)
-        mad = statistics.median([abs(r - offset) for r in used])
-        if mad > float(max_mad_nm):
-            raise OperatorError(
-                'CALIB_SCATTER',
-                u'残差散布过大（MAD=%.4f nm > %.4f）：不是单一系统偏移，拒绝硬扣'
-                % (mad, max_mad_nm),
-                {'offset_candidate': offset, 'mad_nm': mad, 'rows': rows,
-                 'suggestion': u'逐线看残差：若随波长单调变化是刻度/步长错了；'
-                               u'若个别线偏得远是用错线表或该线被混叠'})
-
-        out = derive(obj, self.id, {'offset_nm': round(offset, 6),
-                                    'window_nm': window_nm,
-                                    'min_lines': min_lines,
-                                    'max_mad_nm': max_mad_nm,
-                                    'min_snr': min_snr, 'apply': bool(apply)})
-        for a in obj.axes:
-            vals = ([v - offset for v in a.values]
-                    if (apply and a.quantity == 'wavelength') else list(a.values))
-            out.axes.append(Axis(**{**a.__dict__, 'values': vals}))
-        for me in obj.measures:
-            out.measures.append(Measure(**{**me.__dict__,
-                                           'values': list(me.values),
-                                           'sigma': list(me.sigma) if me.sigma else None}))
-        out.extensions['wavelength_calibration'] = {
-            'offset_nm': round(offset, 6),
-            'applied': bool(apply),
-            'n_matched': len(used), 'min_lines': min_lines,
-            'mad_nm': round(mad, 6),
-            'sigma_nm': round(1.4826 * mad, 6),
-            'window_nm': window_nm, 'step_nm': step,
-            'direction': 'measured_minus_reference',
-            'lines': rows,
-        }
-        out.diag('WAVELENGTH_CALIBRATED', 'info', 'axis',
-                 '%+.4f nm (n=%d, MAD=%.4f)' % (offset, len(used), mad),
-                 (u'系统波长偏差已从轴上扣除' if apply
-                  else u'已求出系统波长偏差但未扣除（apply=false）'),
-                 u'该偏差是本段光栅上的仪器常数；跨光栅段需各自标定')
-        if any(r['status'] != 'matched' for r in rows):
-            out.diag('CALIB_LINES_UNUSED', 'maintenance', 'axis',
-                     ','.join('%g' % r['ref_nm'] for r in rows
-                              if r['status'] != 'matched'),
-                     u'部分参考线在窗内没有达到 %.1fσ 的峰，未参与标定' % min_snr,
-                     u'这些线可能超出当前波长范围，或在当前分辨率下不可分辨')
         return out
 
 

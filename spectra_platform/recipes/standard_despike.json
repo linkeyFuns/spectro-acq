@@ -1,0 +1,11 @@
+{
+ "name": "standard_despike",
+ "version": "1",
+ "description": "标准单谱（含单点尖峰剔除）：σ 重建 → 去宇宙射线 → 中位数本底 → 找峰。",
+ "steps": [
+  {"op": "clean.sigma_from_counts", "params": {}},
+  {"op": "clean.despike", "params": {"k_sigma": 6.0}},
+  {"op": "clean.baseline_median", "params": {"half_width_nm": 1.5}},
+  {"op": "peaks.find", "params": {"k_sigma": 3.0, "min_separation_nm": 0.15}}
+ ]
+}

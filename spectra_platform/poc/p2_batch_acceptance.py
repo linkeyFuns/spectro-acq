@@ -183,11 +183,15 @@ def main():
         s1['total'] == n_total and not any(r['status'] == 'pending'
                                           for r in r1['rows']),
         'total=%d/%d' % (s1['total'], n_total))
+    # 真实数据文件是**可选的**（_tmp_peak 可能已被清理）：期望值必须跟着输入
+    # 走，写死 7 会让"少一个文件"变成"分组计数错了"，把环境问题伪装成逻辑问题。
+    expect_ok = 6 + (1 if files.get('real') else 0)
     add('B2 分组计数',
-        s1['ok'] == 7 and s1['duplicate'] == 1 and s1['unsupported'] == 4
+        s1['ok'] == expect_ok and s1['duplicate'] == 1 and s1['unsupported'] == 4
         and s1['failed'] == 0,
-        'ok=%d dup=%d unsup=%d failed=%d' % (s1['ok'], s1['duplicate'],
-                                             s1['unsupported'], s1['failed']))
+        'ok=%d/%d dup=%d unsup=%d failed=%d' % (s1['ok'], expect_ok,
+                                                s1['duplicate'],
+                                                s1['unsupported'], s1['failed']))
     add('B3 同内容判重且只产出一份',
         rows1['native_copy.csv']['status'] == 'duplicate'
         and len([f for f in os.listdir(os.path.join(out1))

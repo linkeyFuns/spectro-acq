@@ -56,7 +56,7 @@
   {
    "name": "快照版本与 VERSION 一致",
    "ok": true,
-   "detail": "0.12.0 / 0.12.0"
+   "detail": "0.13.0 / 0.13.0"
   },
   {
    "name": "快照可 JSON 序列化且无 NaN",
@@ -126,7 +126,7 @@
   {
    "name": "运行中 state 不被阻塞（<0.8s）",
    "ok": true,
-   "detail": "0.01s，busy=True"
+   "detail": "0.02s，busy=True"
   },
   {
    "name": "运行中页面拿到进度",

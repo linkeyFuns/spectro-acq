@@ -11,7 +11,7 @@
   {
    "name": "A2 没有插件目录时平台照常可用（不是错误）",
    "ok": true,
-   "detail": "operators=11 builtin=11 errors=0"
+   "detail": "operators=12 builtin=12 errors=0"
   },
   {
    "name": "A3 坏插件被记录，同目录的好插件照常加载",
@@ -132,10 +132,10 @@
   "plot_styles.py": "3cc3b096962deff30bf961af3a2badeb8c3bc24215f7dcc37293f27ebb11cad3",
   "plotting.py": "b74f81311955404d5d57886707380e595b4b476556c137578131c7ade7c66179",
   "plugins.py": "6c6c3cc13cf4a0c3cd5f70930c40382a3baca582a96ef6bacc2eab305bb8ce35",
-  "process.py": "ff05c2576d2d97bb202656794fd2b9cf2080d5f4dee0a63c52a46ad9ad674133",
+  "process.py": "d47242f72956e11ca5598c7674d97ca80f5f719c38a46664872fb5acd58ba2a6",
   "query.py": "09e03daea430fe7dc333fa6fbc9bdb59785c0ac90b698310ead63a5559cce1d6",
   "registry.py": "cebb57fd86338931302b876a50f8005d3e7467d93ee79fb289fe1e9b17dc6228",
-  "report.py": "1225c706f0cfdf51dcbf5fa5bc2248e03dea7e290ed865e4edf6e141d941b7b8",
+  "report.py": "ee6ae92853c0cb271d4bce82971cd7d98d706c09b60a394989dff2d0184bec40",
   "store.py": "760e9f273d47b446fe46d30c98a614d96ff8bb90bb3e0a14705c6d9b8385c6e9",
   "table_parts.py": "7ed294817d6ebc59e76b3219ee345b3586ea389a964aa71cdcfc84994b31f100",
   "uncertainty.py": "eabb24739bf77c97ebd27c40d52d80bc4bb9fa0f5a55626820609c225d762baf"

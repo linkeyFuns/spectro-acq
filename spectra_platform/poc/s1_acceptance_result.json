@@ -41,6 +41,7 @@
    "dark_single",
    "fit_peaks",
    "integrate_full",
+   "standard_despike",
    "standard_single"
   ],
   "adapters": [

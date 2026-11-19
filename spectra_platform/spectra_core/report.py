@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """报告与表格导出：与图同源（都从 DataObject 取数），列出限制与不可用项。"""
 import csv
+import json
 
 from .uncertainty import SEM_EMPIRICAL, SEM_POISSON, normalise
 
@@ -104,6 +105,76 @@ def identification_table(obj):
             u'检出': u'是' if r['detected'] else u'否',
             u'混叠': u'是' if r['aliased'] else u'',
             u'组内重定中心': r.get('center_from') or '',
+        })
+    return rows
+
+
+def calibration_summary(obj):
+    """波长标定的结论摘要。**残差必须写出来**——只报"已标定"等于没报。"""
+    cal = obj.extensions.get('wavelength_calibration') or {}
+    if not cal:
+        return []
+    deg = int(cal.get('degree') or 0)
+    out = []
+    if deg == 0:
+        out.append(u'模型：平移 %+0.4f nm（degree=0，不含色散）'
+                   % float(cal.get('offset_nm') or 0.0))
+    else:
+        out.append(u'模型：%d 阶多项式（系数见下），残差 RMS %s nm'
+                   % (deg, cal.get('rms_nm')))
+    out.append(u'参与线：%d 条（匹配 %d 条，剔除 %d 条）'
+               % (cal.get('n_used') or 0, cal.get('n_matched') or 0,
+                  cal.get('n_clipped') or 0))
+    out.append(u'残差：MAD %s nm，最大 |残差| %s nm（门槛 %s nm）'
+               % (cal.get('mad_nm'), cal.get('max_abs_residual_nm'),
+                  cal.get('scatter_threshold_nm')))
+    cov = cal.get('coverage_nm') or [None, None]
+    ext = cal.get('extrapolation_nm') or {}
+    out.append(u'参考线覆盖：%s~%s nm；谱轴在两端外推 %s / %s nm'
+               % (cov[0], cov[1], ext.get('low'), ext.get('high')))
+    if cal.get('overfit_gain') is not None:
+        out.append(u'**阶次存疑**：升一阶只改善 %.1f%%，该阶没有真实依据'
+                   % (100.0 * float(cal['overfit_gain'])))
+    reuse = cal.get('reusable') or {}
+    if reuse.get('params'):
+        out.append(u'复用参数（写进 `%s`）：`%s`'
+                   % (reuse.get('op'), json.dumps(reuse['params'],
+                                                  ensure_ascii=False,
+                                                  sort_keys=True)))
+    return out
+
+
+def calibration_table(obj):
+    """逐线标定表：raw 残差与**模型解释后**的残差必须分列，否则看不出谁被剔。"""
+    cal = obj.extensions.get('wavelength_calibration') or {}
+    rows = []
+    for r in cal.get('lines') or []:
+        rows.append({
+            u'参考λ/nm': r['ref_nm'],
+            u'指认': r.get('species') or '',
+            u'状态': r.get('status'),
+            u'实测λ/nm': r.get('measured_nm'),
+            u'残差/nm': r.get('residual_nm'),
+            u'拟合残差/nm': r.get('fit_residual_nm'),
+            u'参与拟合': u'是' if r.get('used') else u'否',
+            u'信噪比': r.get('snr'),
+        })
+    return rows
+
+
+def despike_table(obj):
+    """单点尖峰记录：逐点列出原值、替换值与被判定的强度。"""
+    d = obj.extensions.get('despike') or {}
+    rows = []
+    flag = (d.get('action') == 'flag')
+    for p in d.get('points') or []:
+        rows.append({
+            u'曲线': p.get('measure'),
+            u'点序号': p.get('index'),
+            u'波长/nm': p.get('x'),
+            u'原值': p.get('y'),
+            u'替换为': (u'（未改）' if flag else p.get('y_new')),
+            u'超出门槛/σ': p.get('excess_sigma'),
         })
     return rows
 
