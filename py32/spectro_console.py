@@ -78,6 +78,28 @@ def info(msg):
     print(msg)
 
 
+# ★ 2026-11-19（P3）：控制台没有 A 档的完整采集时序（不等 MCSS 收尾、没有
+#   "等不到触发就判失败"这套判据），硬跑只会拿到 None 或半条记录。
+#   与其装作能采，不如在入口就说清楚。
+_A_WARNED = [False]
+
+
+def _console_trig_a():
+    """当前登记是否模式 A。读盘失败按 B 处理（与控制台其余口径一致）。"""
+    try:
+        return sp_optics.acq_mode()[0] == 'A'
+    except Exception:                            # noqa: BLE001
+        return False
+
+
+def _console_refuse_a(what):
+    """A 档下拒绝一个会连续采数的功能，并指到正确的入口。"""
+    info('\n   ✗ %s 未启动：当前登记为模式 A（外部 TTL）。' % what)
+    info('     控制台不等待 TRIGGER 边沿，也没有 A 档的超时判失败语义，')
+    info('     在这里跑只会得到空数据。请改用界面 RUN_SPECTRO_GUI.bat，')
+    info('     或先到「工作模式」页切回模式 B。')
+
+
 class Instruments:
     def __init__(self):
         self.gpib_ok = False
@@ -242,6 +264,14 @@ class Instruments:
         """触发一次并读回一条记录 → (cps, total)"""
         if not self.gpib_ok:
             return None
+        # ★ 2026-11-19（P3）：A 档下这里原本会照发 AUX1 ±5 V 脉冲 —— 既与
+        #   外部 TTL 抢线，又因为等不到边沿而返回空数据。控制台不实现 A 档时序。
+        if _console_trig_a():
+            if not _A_WARNED[0]:
+                _A_WARNED[0] = True
+                info('   ✗ 模式 A（外部 TTL）：控制台不产生触发，单次读数会一直等不到边沿。')
+                info('     时间分辨/外部触发采集请用界面或 daemon 的 once 命令。')
+            return None
         self.wr('CLRS')
         time.sleep(0.15)
         self.wr('SSCN')
@@ -394,12 +424,19 @@ def do_standard_setup():
     """一键标准配置"""
     info('\n正在写入标准配置…')
     if INS.gpib_ok:
+        # ★★ 2026-11-19（P3 / 与 do_setup 同口径）：模式 A 下不写 TRLV/TRSL。
+        #   这两项由外部触发源极性决定（正脉冲 TRSL=0/+1~+2 V；负脉冲
+        #   TRSL=1/−0.2 V），控制台读不到源是哪种。写回 B 档值会让 A 档
+        #   「永远触发不了，且不报硬件错」。
+        _skip_trig = _console_trig_a()
         setup = [('OUTP', '1'), ('BCLK', '0'), ('BWTH', str(sp_std.DEFAULT_BWTH)),
                  ('BREC', '1'),
                  ('BOFF', '0'), ('ACMD', '0'), ('DCLV', sp_std.disc_v_str()),
-                 ('DCSL', str(sp_std.DISC_SLOPE)),
-                 ('TRLV', '%g' % sp_std.TRIG_LEVEL_V),
-                 ('TRSL', str(sp_std.TRIG_SLOPE)), ('RSCN', '1'), ('AUX1', '0')]
+                 ('DCSL', str(sp_std.DISC_SLOPE))]
+        if not _skip_trig:
+            setup += [('TRLV', '%g' % sp_std.TRIG_LEVEL_V),
+                      ('TRSL', str(sp_std.TRIG_SLOPE))]
+        setup += [('RSCN', '1'), ('AUX1', '0')]
         ok = True
         for k, v in setup:
             if not INS.wr('%s %s' % (k, v)):
@@ -408,6 +445,8 @@ def do_standard_setup():
         time.sleep(0.4)
         INS.wr('*CLS'); INS.wr('CLRS')
         info('   SR430 参数: %s' % ('全部写入 ✅' if ok else '部分失败'))
+        if _skip_trig:
+            info('   模式 A：TRLV/TRSL 保持原值未动 —— 触发沿与电平必须与外部源极性配套')
     else:
         info('   SR430 未连接，跳过')
 
@@ -445,6 +484,9 @@ def do_monitor():
     """光路监测：回车停止"""
     if not INS.gpib_ok:
         info('   SR430 未连接')
+        return
+    if _console_trig_a():
+        _console_refuse_a(u'光路监测')
         return
     info('\n开始光路监测（每 ~6 秒一个点，按 Enter 停止）')
     info('  提示：想验证光路，用手电直照光纤纤芯（不是照缝口），连照 3 次\n')
@@ -586,6 +628,9 @@ def do_darkbase(n=30):
     """暗本底基线：均值/标准差/CV，落 CSV + JSON"""
     if not INS.gpib_ok:
         info('   SR430 未连接')
+        return
+    if _console_trig_a():
+        _console_refuse_a(u'暗本底基线')
         return
     info('\n采 %d 点暗本底（约 %.0f 秒）—— 请遮光、关灯' % (n, n * 2.3))
     vals = []

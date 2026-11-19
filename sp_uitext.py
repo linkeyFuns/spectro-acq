@@ -182,7 +182,7 @@ TEXT = {
 
     'mode.note.A': dict(
         tier='L2', kind='note', life='durable', page='mode',
-        short=u'⚠ 模式 A 尚未上机验证：先核对触发沿与电平'),
+        short=u'模式 A 仅验证正脉冲/1 Hz：先核对触发沿与电平'),
 
     # ==================== 单色仪与光路（optics）====================
     'optics.seg.help': dict(
