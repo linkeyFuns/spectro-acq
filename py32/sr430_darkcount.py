@@ -31,9 +31,11 @@ OUTDIR = os.path.join(BASE, '现场验证_SR430快照')
 os.makedirs(OUTDIR, exist_ok=True)
 
 # ---- 采集参数（刻意用大 bin：暗计数不关心时间结构，换取长开门时间）----
-BWTH = 16                      # 16 -> 1.3107 ms
-T_BIN = 1.3107e-3
-NBINS = 1024                   # BREC=1
+BWTH = 16                      # 16 -> 1.31072 ms
+# ★ 2026-11-19：以前这里抄了一份 BWTH_TBL，16~19 档写成 1.3107e-3 / 2.6214e-3 /
+#   5.2429e-3 / 10.486e-3（差 0.002%）。现在统一取 sp_std（唯一字面量）。
+T_BIN = sp_std.BIN_WIDTH[BWTH]
+NBINS = sp_std.NBINS           # BREC=1
 REC_WINDOW = NBINS * T_BIN     # 每条记录的真实开门时间 ≈ 1.342 s
 TARGET_OPEN_S = 30.0           # 目标累计开门时间
 DWELL_LOW = 0.05               # AUX1=0 保持（够输出复位）
@@ -45,11 +47,7 @@ STD = {'TRLV': '%g' % sp_std.TRIG_LEVEL_V, 'TRSL': str(sp_std.TRIG_SLOPE),
        'AUX1': '0', 'AUX2': '0', 'BCLK': '0', 'BWTH': '6', 'BREC': '1',
        'RSCN': '1000', 'BOFF': '0', 'ACMD': '0', 'TCNT': '1', 'PTOG': '0'}
 
-BWTH_TBL = {0: 5e-9, 1: 40e-9, 2: 80e-9, 3: 160e-9, 4: 320e-9, 5: 640e-9,
-            6: 1.28e-6, 7: 2.56e-6, 8: 5.12e-6, 9: 10.24e-6, 10: 20.48e-6,
-            11: 40.96e-6, 12: 81.92e-6, 13: 163.84e-6, 14: 327.68e-6,
-            15: 655.36e-6, 16: 1.3107e-3, 17: 2.6214e-3, 18: 5.2429e-3,
-            19: 10.486e-3}
+BWTH_TBL = sp_std.BIN_WIDTH     # ★ 2026-11-19：不再抄表
 
 g = ctypes.WinDLL(r'C:\Windows\SysWOW64\gpib-32.dll')
 for fn in ('ThreadIbsta', 'ThreadIberr', 'ThreadIbcntl'):

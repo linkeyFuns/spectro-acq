@@ -18,12 +18,17 @@
     py32\\python.exe -u py32\\sr430_fastscan_probe.py --skip-binb    # 跳过 BINB?
 """
 import ctypes
+import os
 import sys
 import time
 
+# ★ 2026-11-19：档位表 / NBINS 统一取 sp_std（唯一字面量），不再本文件抄一份
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sp_std  # noqa: E402
+
 PAD = 8
 ERR = 0x8000
-NBINS = 1024
+NBINS = sp_std.NBINS
 
 gpib = ctypes.WinDLL(r'C:\Windows\SysWOW64\gpib-32.dll')
 for fn in ('ThreadIbsta', 'ThreadIberr', 'ThreadIbcntl'):
@@ -39,11 +44,7 @@ gpib.ibrd.restype = ctypes.c_int
 
 ud = gpib.ibdev(0, PAD, 0, 11, 1, 0)
 
-BWTH_TBL = {0: 5e-9, 1: 40e-9, 2: 80e-9, 3: 160e-9, 4: 320e-9,
-            5: 640e-9, 6: 1.28e-6, 7: 2.56e-6, 8: 5.12e-6,
-            9: 10.24e-6, 10: 20.48e-6, 11: 40.96e-6, 12: 81.92e-6,
-            13: 163.84e-6, 14: 327.68e-6, 15: 655.36e-6,
-            16: 1.31072e-3, 17: 2.62144e-3, 18: 5.24288e-3, 19: 10.48576e-3}
+BWTH_TBL = sp_std.BIN_WIDTH      # ★ 2026-11-19：不再抄表
 
 
 def wr(cmd):

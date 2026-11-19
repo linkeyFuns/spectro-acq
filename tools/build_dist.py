@@ -91,7 +91,7 @@ def _skip(name):
 # ★ 许可类文件必须随包分发 —— 内嵌 Python 是 PSF 许可、Andor DLL 有再分发限制，
 #   THIRD_PARTY_NOTICES.md 是说明"哪些能跟着这个包走、哪些不能"的唯一凭据。
 #   CHANGELOG.md 让现场能看"这个版本和上一个差在哪"（更新/回滚时用得上）。
-DOCS = ['光谱仪使用手册.md', '光谱仪使用手册.html', '程序说明.md', '文件清单.md',
+DOCS = ['光谱仪使用手册.md', '光谱仪使用手册.html', '程序说明.md',
         'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']
 
 # ---- DLL（开发布局：LAB_work\\LAB\\2011andorSR430积分）----
@@ -861,7 +861,7 @@ SpectroConsole\\
   runtime64\\                          64 位界面运行时（Python 3.13 + Tcl/Tk，自包含）
   dll\\                                ShamrockCIF.dll + atshamrock.dll
   tools\\                              自检 6 件套 + 出图 + 静默异常审计
-  文档\\                               使用手册（.md + **.html**）+ 图示\\ + 程序说明 + 文件清单
+  文档\\                               使用手册（.md + **.html**）+ 图示\\ + 程序说明 
                                       + LICENSE + THIRD_PARTY_NOTICES.md + CHANGELOG.md
   现场验证_SR430快照\\                  数据输出（程序自动建）
   日志\\                               诊断日志（程序自动建，保留 180 天）

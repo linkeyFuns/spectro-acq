@@ -1031,18 +1031,19 @@ def main():
         app._precheck_feed(v)
     chk(app.pre_last_bad is True, '预检：数值乱跳 → 判不合格（会拦一次）')
 
-    # 5h BWTH 表与后端同源（两侧解释器不同没法 import，只能对源码文本 —— 防漂移）
-    src = open(os.path.join(ROOT, 'py32', 'sp_worker.py'), encoding='utf-8').read()
+    # 5h BWTH 表与**唯一来源**一致（★ 2026-11-19：界面已直接 import sp_std；
+    #    这里仍对源码文本核一遍，防"有人又在别处抄一份"）
+    src = open(os.path.join(ROOT, 'sp_std.py'), encoding='utf-8').read()
     m = re.search(r'BIN_WIDTH\s*=\s*\{([^}]+)\}', src)
     if not m:
-        chk(False, '读不到后端 BIN_WIDTH 表')
+        chk(False, '读不到 sp_std.BIN_WIDTH 表')
     else:
         pairs = re.findall(r'(\d+)\s*:\s*([0-9.eE+-]+)', m.group(1))
         back = dict((int(k), float(v)) for k, v in pairs)
         same = (len(back) == len(sp_gui.BWTH_BIN_S)
                 and all(abs(back.get(i, -1) - sp_gui.BWTH_BIN_S[i]) < 1e-12
                         for i in range(len(sp_gui.BWTH_BIN_S))))
-        chk(same, 'GUI 的 BWTH 表与 sp_worker.BIN_WIDTH 逐档一致（%d 档）' % len(back))
+        chk(same, 'GUI 的 BWTH 表与 sp_std.BIN_WIDTH 逐档一致（%d 档）' % len(back))
 
     # 5i 光栅匹配规则（波段要和闪耀区对上）
     chk(abs(sp_gui.grating_cross_nm() - 575.0) < 0.01,

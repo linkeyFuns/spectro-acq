@@ -51,8 +51,8 @@ OUTDIR = sp_paths.SNAP_DIR
 
 # ★ 2026-10-20：收敛到 sp_optics（AUX2→高压换算的唯一来源）
 HV_SCALE = sp_optics.HV_SCALE
-T_BIN = 1.3107e-3
-NBINS = 1024
+T_BIN = sp_std.BIN_WIDTH[16]      # ★ 2026-11-19：档位表收到 sp_std（唯一字面量）
+NBINS = sp_std.NBINS
 REC_WINDOW = NBINS * T_BIN
 SHAMROCK_OK = 20202
 SETTLE_S = 0.9          # 波长机械到位后的稳定时间
@@ -62,11 +62,7 @@ SETTLE_S = 0.9          # 波长机械到位后的稳定时间
 #   （1.342 s）除计数 → 仪器若停在别的档，cps 被按比例算错且静默不报错
 #   （停在默认 14 → 窗口 0.336 s → cps 低估 4 倍，记忆里点名的"最危险"那类）。
 #   修复：标定前强制设 BWTH 并读回核对；cps 分母一律按"读回档位"的真实窗口算。
-BIN_WIDTH = {0: 5e-9, 1: 40e-9, 2: 80e-9, 3: 160e-9, 4: 320e-9, 5: 640e-9,
-             6: 1.28e-6, 7: 2.56e-6, 8: 5.12e-6, 9: 10.24e-6, 10: 20.48e-6,
-             11: 40.96e-6, 12: 81.92e-6, 13: 163.84e-6, 14: 327.68e-6,
-             15: 655.36e-6, 16: 1.31072e-3, 17: 2.62144e-3, 18: 5.24288e-3,
-             19: 10.48576e-3}
+BIN_WIDTH = sp_std.BIN_WIDTH      # ★ 2026-11-19：不再抄表（唯一字面量在 sp_std）
 TARGET_BWTH = 16            # 标定用最长窗（1.342 s）：弱 Hg 线要最大信噪比
 TARGET_BREC = 1             # 记录长度 = 1×1024 bins（read_once 按 1024 bin 读数）
 

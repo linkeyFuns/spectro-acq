@@ -51,6 +51,7 @@ from tkinter import filedialog, messagebox, ttk
 #   哪天改了 sp_optics 的上限，界面还在按老数字放行，而且是静默的。
 import sp_optics              # 人工登记的光学条件（与界面同目录；失败即抛栈）
 import sp_proto               # 通道 HOST/PORT/协议版本单源（同目录）
+import sp_std                 # ★ 2026-11-19：SR430 档位表 / NBINS / 默认档的唯一来源
 
 try:
     import sp_config          # 配置打包 / 解包（纯逻辑，py32 侧也能自测）
@@ -110,9 +111,10 @@ PY32 = os.path.join(BASE, 'py32', 'python.exe')
 DAEMON_HOST = sp_proto.HOST
 DAEMON_PORT = sp_proto.PORT
 
-# 采集常量（与 py32/sp_worker.py 一致；界面只用来显示，不参与任何硬件操作）
-NBINS = 1024                 # 记录长度（BWTH=16、BREC=1 时的 bin 数）
-BIN_WIDTH_MS = 1.31072       # BWTH=16 → 每个 bin 的宽度（ms）【仅 BWTH=16 档】
+# 采集常量（★ 2026-11-19：全部取自 sp_std —— 界面与后端现在**直接 import 同一张表**，
+# 不再靠"两处各写一份 + 冒烟测试比对文本"来防漂移）
+NBINS = sp_std.NBINS                 # 记录长度（BREC=1 时的 bin 数）
+BIN_WIDTH_MS = sp_std.BIN_WIDTH[16] * 1000.0   # BWTH=16 单 bin 宽度（ms）
 # ★★ 2026-10-20：`REC_WINDOW` 以前焊死在 BWTH=16 档（1.34218 s），而默认档是 14
 #   （0.33554 s）⇒ 界面上"窗口 / 累计活时间"**一律错 4 倍**，还会被抄进实验记录。
 #   现在：REC_WINDOW 只作**缺省值**，实际显示用 self.rec_window ——
@@ -368,13 +370,12 @@ WL_POLL_MS = 2500           # 顶栏「当前 nm」轮询间隔（★ 2026-10-24
 SCAN_STEPS = ('10', '5', '2', '1', '0.5', '0.2', '0.1', '0.01')
 
 # ★ 耗时估算用：SR430 各档 bin 宽（秒），索引 = BWTH(0~19)，窗口 = 1024 × bin 宽。
-#   与 py32/sp_worker.py 的 BIN_WIDTH **同源**（两侧解释器不同，没法 import）。
-#   冒烟测试会读 sp_worker.py 原文比对，防止两边漂移。
-BWTH_BIN_S = (5e-9, 40e-9, 80e-9, 160e-9, 320e-9, 640e-9, 1.28e-6, 2.56e-6,
-              5.12e-6, 10.24e-6, 20.48e-6, 40.96e-6, 81.92e-6, 163.84e-6,
-              327.68e-6, 655.36e-6, 1.31072e-3, 2.62144e-3, 5.24288e-3, 10.48576e-3)
-BWTH_WINDOW = tuple(1024 * b for b in BWTH_BIN_S)
-DEFAULT_BWTH = 14
+#   ★ 2026-11-19：改成**直接引用 sp_std**（与后端同一份），不再在界面抄一份元组。
+#   以前注释说"两侧解释器不同没法 import"——那是误解：sp_std 只依赖标准库，
+#   64 位界面 import 它没有任何问题（sp_optics/sp_proto 早就是这么做的）。
+BWTH_BIN_S = sp_std.BIN_WIDTH_LIST
+BWTH_WINDOW = sp_std.BWTH_WINDOW
+DEFAULT_BWTH = sp_std.DEFAULT_BWTH
 # 每点固定成本（秒）：机械定位 + 稳定 + 命令往返 + 二进制读数。
 # ★ 由实测反推：nrec=1 / BWTH=14 实测 2.48 s/点，窗口 0.3355 s，
 #   固定 = 2.48 − (0.3355 + 0.5) = 1.6445 ⇒ 取 1.64。

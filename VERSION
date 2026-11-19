@@ -1,10 +1,31 @@
-1.23.0-rc23
+1.23.0-rc24
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.23.0-rc24（2026-11-19 · 档位表单一来源 + 过程产物归档）
+  · P1 常量收敛：SR430 档位表（bin 宽）此前在 5 处各一份 ——
+    py32/sp_worker.py、sp_gui.py（BWTH_BIN_S）、py32/sp_wavelength_cal.py、
+    py32/sr430_darkcount.py、py32/sr430_fastscan_probe.py；
+    其中 darkcount 那份把 16~19 档抄成 1.3107e-3/2.6214e-3/5.2429e-3/10.486e-3
+    （差 0.002%，不报错）。现唯一字面量收到 `sp_std.BIN_WIDTH`，并派生
+    `NBINS` / `BIN_WIDTH_LIST` / `BWTH_WINDOW`；界面改为直接 import sp_std，
+    `DEFAULT_BWTH` 不再裸写 14。窗口、cps 与 rc23 **逐位相同**（14 档
+    0.33554432 s 有断言）。
+  · `scan_dry_run` 新增 [92] 组：断言唯一字面量在 sp_std、其余 5 处无副本、
+    界面默认档/窗口表取自 sp_std（防回退）。
+  · P0 归档：根目录 36 份日期报告 + 14 份现场 txt → `docs/reports/YYYY-MM/`；
+    13 份现行参考 → `docs/reference/`；4 份过期 → `docs/archive/`；
+    `tools/onetime`（69 个）与 3 个零引用脚本 → 归档；`drivers/`(771MB)、
+    `.venv`、`_tmp_peak`、`_push_20261107`、`B1备份`、旧发布包 → D 盘
+    `SpectroConsole_assets`（详见 `docs/归档说明_20261119.md`）。
+  · 文档纠偏：AGENTS 的方法数 269→311、两个大文件 9.5k/9.2k→10.7k/10.7k；
+    CONTRIBUTING 用例组数 40→87，并停用已归档的 `文件清单.md`。
+  · 未动（有意）：`spectra_platform/env`（在用）、`_tmp_merge`（手册分块源）、
+    `操作日志.md`（程序写）、两进程架构、`sp_gui`/`sp_worker` 不按行数拆。
+
 1.23.0-rc23（2026-11-19 · BWTH 回读失败与「写不进去」分开处理）
   · 起因：2026-11-17 复盘 17 号上机记录时，fun 的记忆是"BWTH 设 14 就报错、设 16 就好"。
     日志核对结果：17 号当天没有任何一次 BWTH 写入失败；唯一的同款报错在

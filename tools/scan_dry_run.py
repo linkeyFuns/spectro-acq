@@ -10615,6 +10615,38 @@ def main():
     finally:
         sp_worker.emit = _emit91
 
+    # ================================================================
+    print('[92] 档位表单一来源（2026-11-19 收敛，防再抄一份）')
+    # 起因：档位表曾在 5 个文件各有一份；sr430_darkcount 那份把 16~19 档
+    # 抄成 1.3107e-3 / 2.6214e-3 / 5.2429e-3 / 10.486e-3（差 0.002%）——
+    # 数值全合法、不报错，只是 cps 分母悄悄不同。现在唯一字面量在 sp_std。
+    _root92 = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _std92 = open(os.path.join(_root92, 'sp_std.py'), encoding='utf-8').read()
+    check('92a sp_std 里是完整档位表（0~19、非线性）',
+          'BIN_WIDTH = {' in _std92 and '19: 10.48576e-3' in _std92
+          and '6: 1.28e-6' in _std92)
+    _dup92 = []
+    for _rel92 in ('py32/sp_worker.py', 'sp_gui.py',
+                   'py32/sp_wavelength_cal.py', 'py32/sr430_darkcount.py',
+                   'py32/sr430_fastscan_probe.py'):
+        _p92 = os.path.join(_root92, _rel92)
+        if not os.path.isfile(_p92):
+            continue
+        if '5e-9, 40e-9' in open(_p92, encoding='utf-8').read():
+            _dup92.append(_rel92)
+    check('92b 其余 5 处不再出现档位表字面量', not _dup92,
+          '仍有：%s' % ', '.join(_dup92))
+    _gui92 = open(os.path.join(_root92, 'sp_gui.py'), encoding='utf-8').read()
+    check('92c 界面默认档取自 sp_std（不再裸写 14）',
+          'DEFAULT_BWTH = sp_std.DEFAULT_BWTH' in _gui92
+          and 'DEFAULT_BWTH = 14' not in _gui92)
+    check('92d 界面档位表 / 窗口表取自 sp_std',
+          'BWTH_BIN_S = sp_std.BIN_WIDTH_LIST' in _gui92
+          and 'BWTH_WINDOW = sp_std.BWTH_WINDOW' in _gui92)
+    check('92e 14 档窗口 = 1024 × 327.68 µs（0.33554432 s）',
+          abs(sp_worker.sp_std.BWTH_WINDOW[14] - 0.33554432) < 1e-12,
+          '%.9f' % sp_worker.sp_std.BWTH_WINDOW[14])
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)

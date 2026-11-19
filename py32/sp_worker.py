@@ -125,8 +125,11 @@ def _parse_cond_text(text):
     return out
 
 
-T_BIN = 1.3107e-3
-NBINS = 1024
+# ★ 2026-11-19（P1）：档位表 / NBINS 收到 sp_std（唯一字面量），这里只做别名。
+#   以前 T_BIN 写的是四舍五入值 1.3107e-3，与真值 1.31072e-3 差 0.002%
+#   —— 单独看不影响结论，但它和另外 4 份副本各差一点，对不上时根本无法判断谁对。
+T_BIN = sp_std.BIN_WIDTH[16]      # 旧口径的"默认档"，仅作缺省显示
+NBINS = sp_std.NBINS
 REC_WINDOW = NBINS * T_BIN
 SHAMROCK_OK = 20202
 
@@ -304,12 +307,9 @@ def settle_for(move_nm):
         return SETTLE_MAX_S
     return min(SETTLE_MAX_S, SETTLE_MIN_S + SETTLE_PER_NM_S * d)
 
-# ---- BWTH 档位表（bin 宽，秒）★ 手册原文，注意无 10 ns / 20 ns 档 ----
-BIN_WIDTH = {0: 5e-9, 1: 40e-9, 2: 80e-9, 3: 160e-9, 4: 320e-9, 5: 640e-9,
-             6: 1.28e-6, 7: 2.56e-6, 8: 5.12e-6, 9: 10.24e-6, 10: 20.48e-6,
-             11: 40.96e-6, 12: 81.92e-6, 13: 163.84e-6, 14: 327.68e-6,
-             15: 655.36e-6, 16: 1.31072e-3, 17: 2.62144e-3, 18: 5.24288e-3,
-             19: 10.48576e-3}
+# ---- BWTH 档位表（bin 宽，秒）★ 唯一字面量在 sp_std，这里只是别名 ----
+#   手册原文，非线性，无 10 ns / 20 ns 档。改档位去改 sp_std.BIN_WIDTH。
+BIN_WIDTH = sp_std.BIN_WIDTH
 
 # ---- 触发忙时 / 最高触发频率（SR430 手册公式）----
 # Tbusy = N×Tbin + N×250 ns + 150 µs

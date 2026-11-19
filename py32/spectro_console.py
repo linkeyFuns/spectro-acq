@@ -36,7 +36,7 @@ SNAP_DIR = sp_paths.SNAP_DIR
 # ★ 2026-10-20：收敛到 sp_optics（界面 / 后端 / 本控制台同源，不再各写一份）
 HV_SCALE = sp_optics.HV_SCALE   # Remote 控压标定：V/AUX2
 WORK_HV = -1000.0         # 平台曲线确定的工作点
-T_BIN = 327.68e-6         # BWTH=14（rc75 起标准统一 14）
+T_BIN = sp_std.BIN_WIDTH[sp_std.DEFAULT_BWTH]   # ★ 2026-11-19：档位表收到 sp_std
 NBINS = 1024
 REC_WINDOW = NBINS * T_BIN  # ≈0.3355 s
 SHAMROCK_OK = 20202

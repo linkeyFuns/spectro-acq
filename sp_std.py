@@ -45,6 +45,27 @@ FLIPPER2 = 1            # 出口摆镜：1 = 侧出 → PMT
 # ---- 采集档 ----
 DEFAULT_BWTH = 14       # 默认 bin 宽度档（自动选档的封顶值）
 
+# ==== SR430 档位表（bin 宽，秒）====
+# ★★ 唯一字面量。这张表是**非线性**的（手册原文，**没有 10 ns / 20 ns 档**：
+#   0=5 ns、1=40 ns、2=80 ns…），必须查表，不能按倍数推算。
+#   2026-11-19 收敛：此前它在 5 处各有一份 ——
+#     py32/sp_worker.py、sp_gui.py（BWTH_BIN_S）、py32/sp_wavelength_cal.py、
+#     py32/sr430_darkcount.py、py32/sr430_fastscan_probe.py。
+#   其中 darkcount 那份把 16~19 档抄成了 1.3107e-3 / 2.6214e-3 / 5.2429e-3 /
+#   10.486e-3（与原值差 0.002%）—— 这就是"同一事实抄多份"必然的结局：
+#   数值全合法、不报错、只是 cps 分母悄悄变了。
+#   改档位只改这里；其余文件一律 `= sp_std.BIN_WIDTH` 或 `sp_std.NBINS`。
+BIN_WIDTH = {0: 5e-9, 1: 40e-9, 2: 80e-9, 3: 160e-9, 4: 320e-9, 5: 640e-9,
+             6: 1.28e-6, 7: 2.56e-6, 8: 5.12e-6, 9: 10.24e-6, 10: 20.48e-6,
+             11: 40.96e-6, 12: 81.92e-6, 13: 163.84e-6, 14: 327.68e-6,
+             15: 655.36e-6, 16: 1.31072e-3, 17: 2.62144e-3, 18: 5.24288e-3,
+             19: 10.48576e-3}
+NBINS = 1024            # 记录长度（BREC=1 时的 bin 数）
+#: 下标即档位的元组（给"按索引取"的调用方用，如界面的 BWTH_WINDOW[bwth]）
+BIN_WIDTH_LIST = tuple(BIN_WIDTH[i] for i in range(20))
+#: 各档采集窗口（秒）= NBINS × bin 宽；窗口既是等待判据又是 cps 的分母
+BWTH_WINDOW = tuple(NBINS * BIN_WIDTH[i] for i in range(20))
+
 
 def disc_v_str(nd: int = 3) -> str:
     """DCLV 的定长字符串（默认 '-0.010'）。
