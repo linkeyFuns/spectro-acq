@@ -154,8 +154,8 @@ TEXT = {
         tier='L3', kind='note', life='durable', page='mode',
         help=u'模式 B（内部 AUX1）：t=0 由程序制造，没有物理意义，'
              u'只能看秒级以上慢变化，不能据此下寿命结论。\n'
-             u'模式 A（外部 TTL）：t=0 有物理意义；已进采集路径但尚未上机验证，'
-             u'首次使用前人工核对触发沿与电平。'),
+             u'模式 A（外部 TTL）：t=0 有物理意义；已真机验证（正脉冲上升沿 / 1 Hz / '
+             u'nrec≤10），但仍不可用于寿命结论，首次使用前人工核对触发沿与电平。'),
 
     'mode.hz.tail': dict(
         tier='L1', kind='param', life='durable', page='mode',

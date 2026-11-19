@@ -2490,16 +2490,24 @@ class Worker:
             time.sleep(poll)
 
     def _report_trigger_limit(self, bwth, nrec, trig_hz, what):
-        """报告本次 BWTH 下的触发上限；模式 A 有登记频率时判断是否超限。
+        """报告本次 BWTH 下的触发上限；模式 A 超限时**拒绝启动**（返回 False）。
 
         SR430 的 Tbusy 只与 bin 数/bin 宽有关，与 RSCN 无关：
         每条记录采完后还要 250 ns/bin 的累加时间，期间到达的触发被静默丢弃。
-        所以在模式 A 下，外部触发频率必须 < 1/Tbusy；否则"设了 nrec 条"也
-        只会采到更少的条数，且仪器不报错。
+
+        ★★ 2026-11-19（G4）：以前超限只报一条红字，扫描照跑 —— 现场往往
+          点完「开始」就不再看日志，等发现时已经丢了几十个点的计数。
+          现在 nrec>1 且登记频率 > 1/Tbusy → 直接返回 False，一个点都不采。
+
+        ★ 为什么 nrec==1 不拦：一次上膛只要 1 条记录，记录期间的额外触发
+          被丢弃不影响这一条（程序等 SCAN? 到 1 就走），只浪费触发。
+          把它一起拦掉既会制造"狼来了"，也堵死"高频源 + 单条采集"的合法用法。
+
+        返回 True = 允许继续；False = 本次不启动（调用方必须中止任务）。
         """
         tbusy = tbusy_s(bwth)
         if tbusy is None:
-            return
+            return True
         fmax = 1.0 / tbusy
         _tg = getattr(self, 'trig_mode', sp_optics.TRIG_DEFAULT)
         base = (u'%s：BWTH=%d → 单条记录忙时 %.4g s（%d×Tbin + 累加 + 150 µs），'
@@ -2507,25 +2515,38 @@ class Worker:
                 % (what, int(bwth), tbusy, NBINS, fmax))
         if _tg != 'A':
             emit({'t': 'log', 'msg': base + u'；模式 B 每点只发一条触发，不受外部频率限制'})
-            return
-        if trig_hz and trig_hz > 0:
-            if trig_hz > fmax:
-                _eff = fmax
-                emit({'t': 'issue',
-                      'code': 'trig_rate_over_limit', 'severity': 'err',
-                      'msg': base + (u'；登记的 %.6g Hz 超过上限 → 超出的触发会被'
-                                     u'静默丢弃，实际累加条数会少于 nrec。'
-                                     u'按上限估算每点 %d 条至少 %.2f s。'
-                                     u'请降低触发频率或增大 BWTH。')
-                      % (trig_hz, int(nrec), nrec / _eff)})
-            else:
-                emit({'t': 'log',
-                      'msg': base + (u'；登记 %.6g Hz → 每点 %d 条约 %.2f s')
-                      % (trig_hz, int(nrec), nrec / trig_hz)})
-        else:
+            return True
+        if not trig_hz or trig_hz <= 0:
             emit({'t': 'log',
                   'msg': base + u'；模式 A 未登记触发频率（trig_hz=0），'
                                  u'无法判断是否超限，请确认外部频率低于此值'})
+            return True
+        if trig_hz <= fmax:
+            emit({'t': 'log',
+                  'msg': base + (u'；登记 %.6g Hz → 每点 %d 条约 %.2f s')
+                  % (trig_hz, int(nrec), nrec / trig_hz)})
+            return True
+        # ---- 超限：只有 nrec>1 才会真的少采数据 ----
+        if int(nrec) <= 1:
+            emit({'t': 'log',
+                  'msg': base + (u'；登记 %.6g Hz 超过单条记录忙时上限，但本任务 '
+                                 u'nrec=1 → 多余的触发被丢弃、不影响这一条数据；'
+                                 u'若要每点累加多条，请降频或增大 BWTH') % trig_hz})
+            return True
+        # 给一个"这个频率最大能用哪一档"的可执行建议（从 0 往上找，最后一个满足的）
+        _hint = u'无（该频率下 1024 bin 的任一档都装不下）'
+        for _b in range(20):
+            _tb = tbusy_s(_b)
+            if _tb is not None and (1.0 / _tb) >= trig_hz:
+                _hint = u'%d 档（bin %.5g s）' % (_b, BIN_WIDTH[_b])
+        emit({'t': 'issue',
+              'code': 'trig_rate_over_limit', 'severity': 'err',
+              'msg': base + (u'；登记的 %.6g Hz 超过上限 → 第 2 条起会被 SR430 '
+                             u'静默丢弃，实际累加条数少于 nrec。本次不启动：'
+                             u'请降低触发频率，或把 BWTH 降到 %s。'
+                             u'（nrec=%d 要求触发周期 > %.4g s）')
+              % (trig_hz, _hint, int(nrec), tbusy)})
+        return False
 
     def _note_rate_error(self, raw, where=u'采集', quiet=False):
         """ERRS? 里出现 bit6（Rate Error）→ 计数并**每任务只报一次**。
@@ -3221,13 +3242,35 @@ class Worker:
 
         if part in ('sr430', 'all'):
             if self.gpib_ok:
+                # ★★ 2026-11-19（模式 A 兼容）：A 档**不写 TRLV/TRSL**。
+                #   这两项由外部触发源的极性决定（正脉冲用 TRSL=0 / TRLV +1~+2 V；
+                #   负脉冲用 TRSL=1 / TRLV −0.2 V），程序读不到源是哪种 ⇒ 替它
+                #   写 B 档的 −0.2 V/下降沿会让 A 档「永远触发不了，且不报硬件错」，
+                #   只表现为每点等到超时。
+                #   为什么现读盘而不用 self.trig_mode：do_setup 不是采集任务，
+                #   快照可能是上一次任务留下的（任务外它不会刷新）。
+                _t_setup, _h_setup, _bad_setup = sp_optics.acq_mode_strict()
+                # 模式登记值读不懂时同样不碰触发参数 —— 不知道该按哪套写。
+                _skip_trig = (_t_setup == 'A') or bool(_bad_setup)
                 setup = [('OUTP', '1'), ('BCLK', '0'),
                          ('BWTH', str(DEFAULT_BWTH)), ('BREC', '1'),
                          ('BOFF', '0'), ('ACMD', '0'), ('DCLV', '%g' % STD_DCLV),
-                         ('DCSL', '1'),
-                         ('TRLV', '%g' % sp_std.TRIG_LEVEL_V),
-                         ('TRSL', '%d' % sp_std.TRIG_SLOPE), ('RSCN', '1'),
-                         ('AUX1', '%g' % AUX1_REST)]
+                         ('DCSL', '1')]
+                if not _skip_trig:
+                    setup += [('TRLV', '%g' % sp_std.TRIG_LEVEL_V),
+                              ('TRSL', '%d' % sp_std.TRIG_SLOPE)]
+                setup += [('RSCN', '1'), ('AUX1', '%g' % AUX1_REST)]
+                if _skip_trig:
+                    emit({'t': 'issue',
+                          'code': 'std_setup_skipped_trigger_polarity',
+                          'severity': 'warn',
+                          'msg': (u'标准配置未改动 TRLV/TRSL：%s。'
+                                  u'触发沿与电平必须与外部触发源极性配套 —— '
+                                  u'正脉冲用 TRSL=0、TRLV 设 +1~+2 V；'
+                                  u'负脉冲用 TRSL=1、TRLV 设 -0.2 V。'
+                                  u'设错会「永远触发不了且不报错」。')
+                                 % (u'模式登记值读不懂，请先到「工作模式」页确认触发方式'
+                                    if _bad_setup else u'当前为模式 A（外部 TTL）')})
                 with self.io_lock:
                     _bad = self._sr430_write_checked(setup)
                     time.sleep(0.2)
@@ -3237,6 +3280,10 @@ class Worker:
                           'msg': 'SR430 标准参数写入后回读不一致（%d 项）：%s'
                                  % (len(_bad),
                                     '；'.join('%s 写 %s 读 %r' % b for b in _bad))})
+                elif _skip_trig:
+                    emit({'t': 'log',
+                          'msg': 'SR430 标准参数已写入 ✅（逐项回读一致；'
+                                 'TRLV/TRSL 保持原值未动）'})
                 else:
                     emit({'t': 'log',
                           'msg': 'SR430 标准参数已写入 ✅（逐项回读一致）'})
@@ -7380,7 +7427,13 @@ class Worker:
         # ★ 2026-11-07：分段扫描每段可带独立 nrec —— Tbusy 上限按**最大** nrec 判
         #   （触发间隔由单点内最多条数决定，取最坏情况才安全）。
         _nrec_max = max([_x['nrec'] for _x in segs] or [nrec])
-        self._report_trigger_limit(want_bwth, _nrec_max, trig_hz, u'波长扫描')
+        if not self._report_trigger_limit(want_bwth, _nrec_max, trig_hz, u'波长扫描'):
+            # ★ 2026-11-19（G4）：触发频率装不下 nrec 条 → 一个点都不采。
+            #   此时还没建 CSV（文件创建在后面），所以不会留下空文件。
+            self._pre_task_abort = True
+            emit({'t': 'log',
+                  'msg': '触发频率与采集窗不匹配 → 扫描未启动（未写任何数据）'})
+            return
         # ★ 2026-11-03：本点的期望计数 = 探针光强 × **本次窗口**（探针是在旧档上读的，
         #   所以必须等窗口定下来再乘）。给 _read_point_resilient 判空缓冲用。
         _exp_cnt = (_probe_cps * self.rec_window) if _probe_cps else None
@@ -8721,7 +8774,11 @@ class Worker:
         want_bwth = max(0, min(19, want_bwth))
         if not self._apply_bwth(want_bwth, u'时间扫描'):
             return
-        self._report_trigger_limit(want_bwth, nrec, trig_hz, u'时间扫描')
+        if not self._report_trigger_limit(want_bwth, nrec, trig_hz, u'时间扫描'):
+            self._pre_task_abort = True
+            emit({'t': 'log',
+                  'msg': '触发频率与采集窗不匹配 → 时间扫描未启动（未写任何数据）'})
+            return
         # ★ 2026-11-03：期望计数 = 探针光强 × 本次窗口（判空缓冲用，见 _probe_bwth）
         _exp_cnt = (_probe_cps * self.rec_window) if _probe_cps else None
 

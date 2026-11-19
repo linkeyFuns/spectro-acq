@@ -2834,6 +2834,20 @@ def main():
                 check('19k②★ 模式 B 采集时序不变（AUX1 ±5 门控照旧，不许改坏老路径）',
                       'AUX1 5' in _a1_b and 'AUX1 -5' in _a1_b, str(_a1_b))
 
+                # ===== 场景 2b：G4 触发频率装不下 nrec → 拒绝启动 =====
+                #   2026-11-19：以前只报红字照跑，现场点完「开始」就不看日志，
+                #   等发现时已经丢了几十个点的计数。现在 nrec>1 必须硬拒。
+                _m, _d, _w = _run19k('do_scan', 'A', 'remote',
+                                     cfg={'start': 500, 'stop': 502, 'step': 1,
+                                          'nrec': 10, 'bwth': 16, 'trig_hz': 5})
+                check('19k②b ★ G4：A 档 5 Hz × BWTH16 × nrec=10 → 拒绝启动（不再静默丢计数）',
+                      not _d and u'未启动' in _m and u'超过上限' in _m, _m[-200:])
+                _m, _d, _w = _run19k('do_scan', 'A', 'remote',
+                                     cfg={'start': 500, 'stop': 502, 'step': 1,
+                                          'nrec': 1, 'bwth': 16, 'trig_hz': 5})
+                check('19k②c G4 对照：nrec=1 同一频率 → 照跑（多余触发不影响单条数据）',
+                      _d, _m[-160:])
+
                 # ===== 场景 3：异常 / 无效模式 → 提示并中断 =====
                 _m, _d, _w = _run19k('do_scan', 'X', 'remote',
                                      cfg={'start': 500, 'stop': 502, 'step': 1,
@@ -8877,6 +8891,28 @@ def main():
           len(_rate_issues) == 1 and _w74._rate_err_pts == 2,
           'issues=%d pts=%s' % (len(_rate_issues), _w74._rate_err_pts))
 
+    # ★ 2026-11-19（G4）：返回值语义 = 允不允许启动。
+    #   nrec>1 才硬拒；nrec=1 只浪费触发、不影响数据，不能制造"狼来了"。
+    def _trig74r(trig_hz, nrec, trig='A'):
+        _w = make_worker(FakeInstrument(), tmp)
+        _w.trig_mode = trig
+        _w.bwth = 16
+        _old = sp_worker.emit
+        sp_worker.emit = lambda obj: None
+        try:
+            return _w._report_trigger_limit(16, nrec, trig_hz, u'测试')
+        finally:
+            sp_worker.emit = _old
+
+    check('74j ★ G4：模式 A + nrec=10 + 5 Hz（> BWTH16 上限 0.745 Hz）→ 返回 False（拒绝启动）',
+          _trig74r(5.0, 10) is False, '')
+    check('74k G4 对照：模式 A + nrec=1 + 5 Hz → 允许（多余触发不影响这一条）',
+          _trig74r(5.0, 1) is True, '')
+    check('74l G4 对照：模式 B + nrec=10 + 5 Hz → 允许（B 不受外部频率限制）',
+          _trig74r(5.0, 10, trig='B') is True, '')
+    check('74m G4 对照：模式 A + nrec=10 + 0.5 Hz（< 上限）→ 允许',
+          _trig74r(0.5, 10) is True, '')
+
     print('[75] 外部触发频率登记（工作模式页 / 配置导入）')
     _hz_old = sp_optics.get_trig_hz()
     try:
@@ -10550,6 +10586,50 @@ def main():
         check('90l 验证计划订正未回潮：TRSL=0（正 TTL 上升沿）+ 数据头「人工登记」口径',
               u'TRSL=0' in _vp90 and u'触发=A(人工登记)' in _vp90
               and u'TRSL=1（外部 TTL 上升沿）' not in _vp90, '')
+
+    # ---------- 90m~90p：P0「恢复标准配置」不得改掉 A 档的触发极性 ----------
+    #   2026-11-19：A 档下按一下顶栏那个按钮，TRLV/TRSL 被写回 B 档的
+    #   −0.2 V / 下降沿 ⇒ A 档从此「永远触发不了且不报硬件错」。
+    def _setup90(trig, bad=None):
+        _f = FakeInstrument()
+        _w = make_worker(_f, tmp)
+        _w.gpib_ok = True
+        _old_ams = sp_optics.acq_mode_strict
+        sp_optics.acq_mode_strict = lambda: (trig, 'remote', list(bad or []))
+        _ev = []
+        sp_worker.emit = _ev.append
+        try:
+            _w.do_setup('sr430')
+        finally:
+            sp_optics.acq_mode_strict = _old_ams
+            sp_worker.emit = _emit90_real
+        return _f, _ev
+
+    _f90sA, _ev90sA = _setup90('A')
+    _trig_wr_A = [c for c in _f90sA.wr_log
+                  if c.split()[:1] in (['TRLV'], ['TRSL'])]
+    check('90m ★ P0：模式 A 下「恢复标准配置」不写 TRLV/TRSL（否则 A 档永远触发不了）',
+          not _trig_wr_A, repr(_trig_wr_A))
+    check('90n ★ P0：跳过时发 std_setup_skipped_trigger_polarity(warn)，并写清正/负脉冲怎么设',
+          any(e.get('code') == 'std_setup_skipped_trigger_polarity'
+              and e.get('severity') == 'warn'
+              and u'TRSL=0' in (e.get('msg') or u'') for e in _ev90sA),
+          str([e.get('code') for e in _ev90sA]))
+
+    _f90sB, _ev90sB = _setup90('B')
+    _trig_wr_B = [c for c in _f90sB.wr_log
+                  if c.split()[:1] in (['TRLV'], ['TRSL'])]
+    check('90o P0 对照：模式 B 仍照旧写 TRLV/TRSL（老路径不许改坏）',
+          len(_trig_wr_B) == 2, repr(_trig_wr_B))
+    check('90p P0 对照：模式 B 不发跳过提示',
+          not any(e.get('code') == 'std_setup_skipped_trigger_polarity'
+                  for e in _ev90sB), '')
+
+    _f90sX, _ev90sX = _setup90('B', bad=[u'触发方式 \'Z\' 不是合法值'])
+    _trig_wr_X = [c for c in _f90sX.wr_log
+                  if c.split()[:1] in (['TRLV'], ['TRSL'])]
+    check('90q P0：模式登记值读不懂时也不碰 TRLV/TRSL（宁可不动，不替人猜）',
+          not _trig_wr_X, repr(_trig_wr_X))
 
     # ================================================================
     # ================================================================
