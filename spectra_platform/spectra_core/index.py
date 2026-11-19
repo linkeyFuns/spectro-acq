@@ -281,10 +281,14 @@ _DDL = [
         object_id TEXT NOT NULL,
         code TEXT NOT NULL,
         level TEXT NOT NULL)''',
+    # 峰表。sigma / pos_u 是峰高的噪声与峰位的半步长——趋势曲线要靠它们
+    # 画误差棒；没有这两列就只能画光秃秃的点，等于丢掉"这数有多准"。
     '''CREATE TABLE IF NOT EXISTS peaks (
         object_id TEXT NOT NULL,
         position REAL NOT NULL,
         height REAL,
+        sigma REAL,
+        pos_u REAL,
         snr REAL,
         label TEXT)''',
     '''CREATE TABLE IF NOT EXISTS files (
@@ -380,6 +384,14 @@ class Index:
         cols = {r['name'] for r in self.db.execute('PRAGMA table_info(conflicts)')}
         if 'kind' not in cols:
             self.db.execute("ALTER TABLE conflicts ADD COLUMN kind TEXT DEFAULT ''")
+        # 峰表加不确定度列（0.14.0）。旧库就地加列，旧行留 NULL：
+        # "这一行的 σ 不知道"必须与"σ=0"分开，NULL 正是这个意思。
+        # 趋势命令遇到全表 NULL 会明确要求重跑 index peaks，而不是画无误差棒的点。
+        pcols = {r['name'] for r in self.db.execute('PRAGMA table_info(peaks)')}
+        if 'sigma' not in pcols:
+            self.db.execute('ALTER TABLE peaks ADD COLUMN sigma REAL')
+        if 'pos_u' not in pcols:
+            self.db.execute('ALTER TABLE peaks ADD COLUMN pos_u REAL')
         # 单列 object_id 索引被复合索引取代（单列是复合前缀，留着只是白占空间）
         for stale in ('ix_cond_obj', 'ix_axes_obj', 'ix_cap_obj', 'ix_diag_obj'):
             self.db.execute('DROP INDEX IF EXISTS %s' % stale)
@@ -741,18 +753,26 @@ class Index:
         """
         registry = registry or Registry()
         pipeline = Pipeline(registry=registry)
+        # 取数从 **objects** 出发，不从 files 出发：宽表（xlsx 一列一条谱）里
+        # 只有第一条对象在 files 表有一行，按 files join 会让第 2 条之后的谱
+        # 静默拿不到峰表——与 0.10.0 那次"8 条谱进库只剩 1 条"同源。
+        # 派生件（role='derived'，如平台自己的产物）仍然排除：在它们上面建峰
+        # 等于把自己的输出当实验数据。
+        _base = ('SELECT o.id AS object_id, '
+                 'COALESCE((SELECT f.abs_path FROM files f '
+                 '          WHERE f.object_id=o.id '
+                 '          ORDER BY CASE f.role WHEN \'primary\' THEN 0 '
+                 '                   ELSE 1 END LIMIT 1), o.path) AS abs_path '
+                 'FROM objects o JOIN axes a ON a.object_id=o.id ')
+        _skip = ("AND NOT EXISTS (SELECT 1 FROM files f "
+                 "WHERE f.object_id=o.id AND f.role='derived') "
+                 "GROUP BY o.id ORDER BY abs_path")
         if axis_quantity:
             rows = self.db.execute(
-                "SELECT DISTINCT f.abs_path, f.object_id FROM files f "
-                "JOIN axes a ON a.object_id=f.object_id "
-                "WHERE f.role='primary' AND a.quantity=? "
-                "GROUP BY f.object_id ORDER BY f.abs_path",
+                _base + 'WHERE a.quantity=? ' + _skip,
                 (axis_quantity,)).fetchall()
         else:
-            rows = self.db.execute(
-                "SELECT DISTINCT abs_path, object_id FROM files "
-                "WHERE role='primary' AND object_id IS NOT NULL "
-                "ORDER BY abs_path").fetchall()
+            rows = self.db.execute(_base + 'WHERE 1=1 ' + _skip).fetchall()
         if limit:
             rows = rows[:int(limit)]
         # 必须跑完整配方再取峰：直接调 peaks.find 是在**未扣底**的原始强度上判 3σ，
@@ -786,13 +806,97 @@ class Index:
                 continue
             if peaks:
                 self.db.executemany(
-                    'INSERT INTO peaks(object_id,position,height,snr,label) VALUES(?,?,?,?,?)',
-                    [(r['object_id'], p.get('lam'), p.get('net'),
-                      p.get('snr'), p.get('measure')) for p in peaks])
+                    'INSERT INTO peaks(object_id,position,height,sigma,pos_u,snr,label) '
+                    'VALUES(?,?,?,?,?,?,?)',
+                    [(r['object_id'], p.get('lam'), p.get('net'), p.get('sigma'),
+                      p.get('pos_u'), p.get('snr'), p.get('measure'))
+                     for p in peaks])
                 n_obj += 1
                 n_peak += len(peaks)
         self.db.commit()
+        # 峰表出自哪个配方、建在哪根轴上、什么时候建的，必须记下来：
+        # 趋势曲线会引用这张表，而"这些峰是标准配方扣底后判的"与"是去尖峰后判的"
+        # 不是同一批数。不记就等于让下游无法核对来源。
+        self.set_meta('peaks_recipe', recipe.name)
+        self.set_meta('peaks_axis', axis_quantity or '')
+        self.set_meta('peaks_built_at', time.strftime('%Y-%m-%d %H:%M:%S'))
+        self.db.commit()
         return {'objects': n_obj, 'peaks': n_peak, 'skipped': skipped}
+
+    def peak_rows(self):
+        """峰表全量 + 每个峰所属对象的路径/条件，供趋势曲线使用。
+
+        路径取 `objects.path` 而**不是** `files.abs_path`：宽表一个文件出 N 条
+        对象，files 表只留第一行，靠它 join 会让第 2 条之后的谱静默消失
+        ——正是 0.10.0 那次"8 条谱进库只剩 1 条"的同一类错误。
+
+        返回 (rows, meta)。rows 每项是一个峰；meta 说明这批峰是谁建的，
+        因为"标准配方扣底后判的峰"与"去尖峰后判的峰"不是同一批数。
+        """
+        meta = {
+            'recipe': self.meta('peaks_recipe'),
+            'axis': self.meta('peaks_axis'),
+            'built_at': self.meta('peaks_built_at'),
+        }
+        objs = {r['id']: dict(r) for r in self.db.execute(
+            'SELECT id, path, fidelity, axis_quantity, axis_unit, state '
+            'FROM objects')}
+        meta['objects'] = len(objs)
+
+        measures = {}
+        conds, sources = {}, {}
+        ids = list(objs)
+        # SQLite 变量上限 32766（3.32+）；按 500 分批既安全又都走索引
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            ph = ','.join('?' * len(chunk))
+            for r in self.db.execute(
+                    'SELECT object_id, name, unit FROM measures '
+                    'WHERE object_id IN (%s)' % ph, chunk):
+                measures[(r['object_id'], r['name'] or '')] = r['unit'] or ''
+            for r in self.db.execute(
+                    'SELECT object_id, key, value, source FROM conditions '
+                    'WHERE object_id IN (%s)' % ph, chunk):
+                oid = r['object_id']
+                # 人工补录覆盖仪器值：补录是"人核对过"的修正，不是另一个说法
+                if r['source'] == 'manual' or r['key'] not in conds.get(oid, {}):
+                    conds.setdefault(oid, {})[r['key']] = r['value']
+                    sources.setdefault(oid, {})[r['key']] = r['source']
+
+        peaks = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            ph = ','.join('?' * len(chunk))
+            for r in self.db.execute(
+                    'SELECT object_id, position, height, sigma, pos_u, snr, label '
+                    'FROM peaks WHERE object_id IN (%s) '
+                    'ORDER BY object_id, label, position' % ph, chunk):
+                peaks.setdefault(r['object_id'], []).append(dict(r))
+
+        rows = []
+        for oid, plist in peaks.items():
+            o = objs.get(oid) or {}
+            for p in plist:
+                label = p['label'] or ''
+                rows.append({
+                    'object_id': oid,
+                    'path': o.get('path') or '',
+                    'fidelity': o.get('fidelity') or '',
+                    'state': o.get('state') or '',
+                    'axis_quantity': o.get('axis_quantity') or '',
+                    'axis_unit': o.get('axis_unit') or '',
+                    'measure': label,
+                    'unit': measures.get((oid, label), ''),
+                    'position': p['position'],
+                    'height': p['height'],
+                    'sigma': p['sigma'],
+                    'pos_u': p['pos_u'],
+                    'snr': p['snr'],
+                    'conds': conds.get(oid, {}),
+                    'cond_sources': sources.get(oid, {}),
+                })
+        meta['with_peaks'] = len(peaks)
+        return rows, meta
 
     # -- 检索 ---------------------------------------------------------
     def search(self, criteria):

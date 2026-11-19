@@ -1,0 +1,202 @@
+{
+ "all_passed": true,
+ "total": 39,
+ "passed": 39,
+ "checks": [
+  {
+   "name": "A1 接受 '100'",
+   "ok": true,
+   "detail": "(100.0, '')"
+  },
+  {
+   "name": "A1 接受 '100 W'",
+   "ok": true,
+   "detail": "(100.0, 'W')"
+  },
+  {
+   "name": "A1 接受 '100W'",
+   "ok": true,
+   "detail": "(100.0, 'W')"
+  },
+  {
+   "name": "A1 接受 '1.5e3'",
+   "ok": true,
+   "detail": "(1500.0, '')"
+  },
+  {
+   "name": "A1 接受 '0.5 %'",
+   "ok": true,
+   "detail": "(0.5, '%')"
+  },
+  {
+   "name": "A2 六种歧义写法全部拒绝",
+   "ok": true,
+   "detail": "'100-200'→单位部分 '-200' 无法解释（含；'100±5'→含 ±（中心值±误差），不是一个设定；'1,5 W'→含逗号（“1,5”在小数逗号环境下是"
+  },
+  {
+   "name": "A3 单位指数可接受（W·cm^-2）",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "A4 逗号拒绝时把两种读法都写出来",
+   "ok": true,
+   "detail": "含逗号（“1,5”在小数逗号环境下是 1.5、在千分位环境下是 1500，无法判"
+  },
+  {
+   "name": "B1 窗口内取最近峰（不是最强）",
+   "ok": true,
+   "detail": "选中 500.0 nm（强峰在 500.40）"
+  },
+  {
+   "name": "B2 次近峰高度 ≥ 一半时打 ambiguous",
+   "ok": true,
+   "detail": "['ambiguous']"
+  },
+  {
+   "name": "B3 窗口内无峰 → no_peak 且给出最近峰位",
+   "ok": true,
+   "detail": "±0.50 nm 内没有峰（最近的峰在 500.400 nm）"
+  },
+  {
+   "name": "B4 多曲线未指定 → 排除并给两条出路；measure 模式逐条成点",
+   "ok": true,
+   "detail": "ctx=2 点 / ambiguous_measure"
+  },
+  {
+   "name": "B5 无该条件 → no_x 并列出已登记键",
+   "ok": true,
+   "detail": "没有登记条件 'power'（已登记：无）"
+  },
+  {
+   "name": "C1 4 个条件点（100/150/200/250）且按 x 升序",
+   "ok": true,
+   "detail": "x=[100.0, 150.0, 200.0, 250.0]"
+  },
+  {
+   "name": "C2 200 W 两个文件合成一点（n=2）",
+   "ok": true,
+   "detail": "n=[1, 1, 2, 1]"
+  },
+  {
+   "name": "C3 峰高与直接跑配方逐值相同",
+   "ok": true,
+   "detail": "trend=774.080000 recipe=774.080000"
+  },
+  {
+   "name": "C4 重复点：σ=max(测量标准误, 散布标准误) 与手算一致",
+   "ok": true,
+   "detail": "meas=0.7071 scat=2.0000 used=2.0000"
+  },
+  {
+   "name": "C5 散布超过测量噪声 2 倍 → scatter",
+   "ok": true,
+   "detail": "['scatter']"
+  },
+  {
+   "name": "C6 产物 csv 已生成且非空",
+   "ok": true,
+   "detail": "885 bytes"
+  },
+  {
+   "name": "C6 产物 png 已生成且非空",
+   "ok": true,
+   "detail": "54965 bytes"
+  },
+  {
+   "name": "C6 产物 pdf 已生成且非空",
+   "ok": true,
+   "detail": "19138 bytes"
+  },
+  {
+   "name": "C6 产物 report 已生成且非空",
+   "ok": true,
+   "detail": "1568 bytes"
+  },
+  {
+   "name": "C7 报告写明峰表配方与三件事",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C8 报告列出被排除对象",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "name": "C9 CSV 的 σ 全为非空正数",
+   "ok": true,
+   "detail": "4 行"
+  },
+  {
+   "name": "D1 旧库峰高 σ 由信噪比反解并留痕",
+   "ok": true,
+   "detail": "4/4 行带 sigma_from_snr"
+  },
+  {
+   "name": "D2 旧库画峰位 → TREND_NO_SIGMA（不画无误差棒的点）",
+   "ok": true,
+   "detail": "TREND_NO_SIGMA"
+  },
+  {
+   "name": "D3 空库 → TREND_NO_PEAKS",
+   "ok": true,
+   "detail": "TREND_NO_PEAKS"
+  },
+  {
+   "name": "D4 库路径不存在 → TREND_DB_MISSING，且不顺手建空库",
+   "ok": true,
+   "detail": "TREND_DB_MISSING made=False"
+  },
+  {
+   "name": "D5 分组超过 8 条 → TREND_TOO_MANY_SERIES",
+   "ok": true,
+   "detail": "TREND_TOO_MANY_SERIES"
+  },
+  {
+   "name": "D6 --strict 有排除项时退出码 1",
+   "ok": true,
+   "detail": "rc=1"
+  },
+  {
+   "name": "D7 不加 --strict 时退出码 0（部分排除是常态）",
+   "ok": true,
+   "detail": "rc=0"
+  },
+  {
+   "name": "E1 缺 σ 的点打 no_sigma（不是 σ=0）",
+   "ok": true,
+   "detail": "['no_sigma']"
+  },
+  {
+   "name": "E2 混合 σ 时仍能出图（空心标记路径）",
+   "ok": true,
+   "detail": "24965 bytes"
+  },
+  {
+   "name": "F1 峰位模式的 y 单位来自轴（nm）",
+   "ok": true,
+   "detail": "['nm']"
+  },
+  {
+   "name": "F2 峰位模式的 y 值在 500 nm 附近（不是强度）",
+   "ok": true,
+   "detail": "[500.0, 500.0, 500.05, 500.1]"
+  },
+  {
+   "name": "F3 峰位模式的歧义判据按峰高（不误报）",
+   "ok": true,
+   "detail": "0 点带 ambiguous"
+  },
+  {
+   "name": "G1 宽表三条谱各成一点，x=100/200/300 W",
+   "ok": true,
+   "detail": "points=3"
+  },
+  {
+   "name": "G2 列名的单位被识别为 W",
+   "ok": true,
+   "detail": "W"
+  }
+ ]
+}

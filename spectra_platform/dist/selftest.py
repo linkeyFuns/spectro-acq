@@ -447,6 +447,67 @@ def main(argv=None):
                       % (icheck.get('missing'), icheck.get('changed'),
                          icheck.get('orphan'))))
 
+    # ---- 趋势曲线（P13）----
+    # 一条能自证的判据链：峰表由 index peaks 建 → trend 只读它 → CSV 的峰高
+    # 必须随条件单调上升、峰位必须仍在 500 nm 附近。任何一环重算或取错列，
+    # 这两个断言都会破。
+    tdir = os.path.join(out, 'trend')
+    tdata = os.path.join(tdir, 'data')
+    shutil.rmtree(tdir, ignore_errors=True)
+    os.makedirs(tdata, exist_ok=True)
+    random.seed(5)
+    for k, (label, amp) in enumerate((('100 W', 800.0), ('150 W', 1200.0),
+                                      ('200 W', 1600.0), ('100-200 W', 900.0))):
+        with open(os.path.join(tdata, 't%d.csv' % k), 'w',
+                  encoding='ascii', newline='\n') as f:
+            f.write('# power=%s\n' % label)
+            f.write('wavelength_nm,cps,cps_sigma\n')
+            # 必须覆盖到 500 nm 之外：截止在峰顶之前时"最近的峰"会落在
+            # 截断边缘，趋势图匹配不到，而症状看着像"窗口给错了"
+            for i in range(600):
+                x = 480.0 + 0.05 * i
+                v = 40.0 + amp * math.exp(-0.5 * ((x - 500.0) / 0.09) ** 2)
+                f.write('%.4f,%.3f,%.4f\n'
+                        % (x, v + random.gauss(0, math.sqrt(v)), math.sqrt(v)))
+    tdb = os.path.join(tdir, 'trend.db')
+    tout = os.path.join(tdir, 'out')
+    cli = [sys.executable, '-m', 'spectra_core.cli']
+    subprocess.run(cli + ['index', 'build', tdata, '--db', tdb],
+                   cwd=ROOT, capture_output=True)
+    subprocess.run(cli + ['index', 'peaks', '--db', tdb],
+                   cwd=ROOT, capture_output=True)
+    proc = subprocess.run(cli + ['trend', '--db', tdb, '--x-key', 'power',
+                                 '--peak', '500', '--tol', '1.0',
+                                 '--strict', '--out', tout],
+                          cwd=ROOT, capture_output=True, text=True)
+    rows.append(check('cli trend exits 1 with --strict when a condition is '
+                      'unparsable', proc.returncode == 1,
+                      'rc=%d' % proc.returncode))
+    tcsv = os.path.join(tout, 'trend_height_500.0nm.csv')
+    trows = []
+    if os.path.isfile(tcsv):
+        import csv as _csv
+        with open(tcsv, encoding='utf-8-sig') as f:
+            trows = list(_csv.DictReader(f))
+    rows.append(check('trend csv has one row per condition (bad one dropped)',
+                      len(trows) == 3
+                      and [round(float(r['x'])) for r in trows] == [100, 150, 200],
+                      'n=%d x=%s' % (len(trows),
+                                     [r['x'] for r in trows])))
+    ys = [float(r['y']) for r in trows] if trows else []
+    rows.append(check('trend height rises with power',
+                      len(ys) == 3 and ys[0] < ys[1] < ys[2],
+                      'y=%s' % ['%.0f' % v for v in ys]))
+    rows.append(check('trend y carries sigma from the peak index',
+                      bool(trows) and all(float(r['y_sigma']) > 0 for r in trows),
+                      'sigma=%s' % ([r['y_sigma'] for r in trows][:2])))
+    rows.append(check('trend report names the recipe and the exclusions',
+                      os.path.isfile(os.path.join(
+                          tout, 'trend_height_500.0nm_report.md'))
+                      and 'standard_single' in open(os.path.join(
+                          tout, 'trend_height_500.0nm_report.md'),
+                          encoding='utf-8').read()))
+
     # ---- 补录与备份恢复（P4 第二阶段）----
     # 这一段必须走命令行而不是直接调 API：包外自检的目的是验证"用户拿到包能不能用"。
     ann_cli = [sys.executable, '-m', 'spectra_core.cli']
@@ -517,6 +578,25 @@ def main(argv=None):
                       bool(wrows) and all(r.get('fidelity') == 'F2'
                                           for r in wrows),
                       ','.join(str(r.get('fidelity')) for r in wrows)))
+
+    # 宽表的第 2..N 条谱在 files 表里没有独立行。峰表若按 files join 取数，
+    # 会静默只给第一列建峰——检索与趋势都拿不到其余列，而且不报任何错。
+    wdb = os.path.join(out, 'wide_idx', 'w.db')
+    shutil.rmtree(os.path.dirname(wdb), ignore_errors=True)
+    subprocess.run([sys.executable, '-m', 'spectra_core.cli', 'index', 'build',
+                    wide, '--db', wdb], cwd=ROOT, capture_output=True)
+    subprocess.run([sys.executable, '-m', 'spectra_core.cli', 'index', 'peaks',
+                    '--db', wdb], cwd=ROOT, capture_output=True)
+    try:
+        from spectra_core.index import Index as _Index
+        _i = _Index(wdb)
+        ncov = _i.db.execute(
+            'SELECT COUNT(DISTINCT object_id) FROM peaks').fetchone()[0]
+        _i.close()
+    except Exception:                                  # noqa: BLE001
+        ncov = -1
+    rows.append(check('peak index covers every wide-table column', ncov == 3,
+                      'objects_with_peaks=%s' % ncov))
 
     from spectra_core.table_parts import find_header_row
     hidx, hev = find_header_row([['sequence', '1', '2', '3'],

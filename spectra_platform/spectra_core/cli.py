@@ -292,6 +292,54 @@ def _index(args):
     return 1
 
 
+def _trend(args):
+    """趋势曲线：查询索引 → 统计 → 图/表/报告。
+
+    不重跑配方：峰表来自 `index peaks`。所以这个命令的耗时与文件数无关，
+    只与索引大小有关——一万条峰也是秒级。
+    """
+    from . import trend as trend_mod
+    style, rc = _plot_style(args)
+    if rc is not None:
+        return rc
+    try:
+        res = trend_mod.run(
+            args.db, out_dir=args.out, x_from=args.x_from, x_key=args.x_key,
+            peak=args.peak, tol=args.tol, metric=args.metric,
+            measure=args.measure, series_key=args.series, x_tol=args.x_tol,
+            x_err=args.x_err, style=style, title=args.title,
+            strict=args.strict, xlabel=args.xlabel, ylabel=args.ylabel)
+    except trend_mod.TrendError as e:
+        print(json.dumps({'error': str(e), 'code': e.code},
+                         ensure_ascii=False, indent=1))
+        return 2
+
+    if args.json:
+        with open(args.json, 'w', encoding='utf-8') as f:
+            json.dump(res, f, ensure_ascii=False, indent=1)
+    if not args.quiet:
+        print(u'趋势：%s @ %.2f ± %.2f nm' % (res['y']['label'], res['peak'], res['tol']))
+        print(u'  x：%s' % res['x']['label'])
+        print(u'  点：%d 个条件点 / %d 条谱'
+              % (res['points'], res['objects']))
+        if len(res['series']) > 1:
+            print(u'  分组：%s' % u'、'.join(
+                u'%s(%d 点)' % (s['key'] or u'(未分组)', s['n_points'])
+                for s in res['series']))
+        if res['sigma_missing']:
+            print(u'  σ：%d 个点无不确定度（图上为空心标记）' % res['sigma_missing'])
+        for e in res['excluded'][:10]:
+            print(u'  [排除] %s：%s' % (e['name'], e['detail']))
+        if len(res['excluded']) > 10:
+            print(u'  [排除] 另有 %d 个，见报告' % (len(res['excluded']) - 10))
+        for n in res['notes']:
+            print(u'  [提示] %s' % n)
+        print(u'产物：%s' % res['files']['report'])
+    if res.get('strict_violation'):
+        return 1
+    return 0
+
+
 def _find(args):
     """结构化检索；结果可直接写成批处理输入清单。"""
     from .query import Criteria, build_sql, parse_condition
@@ -570,7 +618,35 @@ def main(argv=None):
     fd.add_argument('--files', default=None, help=u'写出路径清单（供 batch @file 使用）')
     fd.add_argument('--quiet', action='store_true')
 
+    tr = sub.add_parser('trend', help=u'趋势曲线：同一峰沿一个条件的变化（需先 index peaks）')
+    tr.add_argument('--db', default=DEFAULT_DB)
+    tr.add_argument('--x-from', default='cond', choices=['cond', 'measure'],
+                    help=u'x 取条件键（cond，默认）还是宽表列名（measure）')
+    tr.add_argument('--x-key', default=None, help=u'条件键名（--x-from cond 时必填）')
+    tr.add_argument('--peak', type=float, required=True, help=u'目标峰位（nm）')
+    tr.add_argument('--tol', type=float, default=0.5, help=u'峰位匹配窗口 ±nm（默认 0.5）')
+    tr.add_argument('--y', dest='metric', default='height',
+                    choices=['height', 'center'], help=u'纵轴：峰高（默认）或峰位')
+    tr.add_argument('--measure', default=None, help=u'只取某条曲线的峰（曲线名）')
+    tr.add_argument('--series', default=None, help=u'再按某条件分组，一条曲线一组')
+    tr.add_argument('--x-tol', type=float, default=0.0,
+                    help=u'视为同一条件的 x 容差（默认 0：解析后相等才算同一点）')
+    tr.add_argument('--x-err', default=None,
+                    help=u'x 误差：绝对值，或百分比（如 1%%）')
+    tr.add_argument('--xlabel', default=None)
+    tr.add_argument('--ylabel', default=None)
+    tr.add_argument('--title', default=None)
+    tr.add_argument('--out', default=None, help=u'输出目录（默认 trend_<时间戳>）')
+    tr.add_argument('--plot-style', default=None)
+    tr.add_argument('--plot-style-dir', default=None)
+    tr.add_argument('--strict', action='store_true',
+                    help=u'有对象被排除时返回非零（脚本里用）')
+    tr.add_argument('--json', default=None, help=u'把摘要写成 JSON')
+    tr.add_argument('--quiet', action='store_true')
+
     args = ap.parse_args(argv)
+    if args.cmd == 'trend':
+        return _trend(args)
     if args.cmd == 'index':
         return _index(args)
     if args.cmd == 'find':

@@ -56,7 +56,7 @@ EVIDENCE = ['s1_acceptance_result.json', 's2_result.json',
             'p4_result.json', 'p4b_result.json', 'p4c_result.json',
             'p5_result.json', 'p6_result.json', 'p7_result.json',
             'p8_result.json', 'p9_result.json', 'p10_result.json',
-            'p11_result.json', 'p12_result.json']
+            'p11_result.json', 'p12_result.json', 'p13_result.json']
 
 
 def sha256(path):
