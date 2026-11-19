@@ -18,7 +18,7 @@ rem
 rem  This script does NOT change HV, grating, slit or filter.
 rem  It only scans wavelength and triggers.
 rem ===========================================================
-cd /d "%~dp0."
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
@@ -42,14 +42,14 @@ echo ===========================================================
 echo.
 pause
 
-"%~dp0py32\python.exe" -u "%~dp0py32\sp_client.py" --timeout 20 status >>"%LOG%" 2>&1
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\py32\sp_client.py" --timeout 20 status >>"%LOG%" 2>&1
 if errorlevel 2 (
   echo [STOP] Cannot reach the daemon. Start START_SPECTRO_DAEMON.bat first.
   pause
   exit /b 2
 )
 
-"%~dp0py32\python.exe" -u "%~dp0py32\sp_client.py" --timeout 7200 "scan:start=%START%,stop=%STOP%,step=%STEP%,nrec=%NREC%,bwth=%BWTH%,grating=0,gr_switch=0,hv_manual=%HV%,bg_sub=scan,save_bins=0,note=%NOTE%" >>"%LOG%" 2>&1
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\py32\sp_client.py" --timeout 7200 "scan:start=%START%,stop=%STOP%,step=%STEP%,nrec=%NREC%,bwth=%BWTH%,grating=0,gr_switch=0,hv_manual=%HV%,bg_sub=scan,save_bins=0,note=%NOTE%" >>"%LOG%" 2>&1
 set "RC=%ERRORLEVEL%"
 echo.
 if "%RC%"=="0" echo [done] survey finished. Log: %LOG%

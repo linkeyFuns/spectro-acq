@@ -19,13 +19,13 @@ rem  BEFORE YOU START:
 rem    - daemon running, and RESTARTED after 2026-09-27
 rem      (aux1test is a new command; the old daemon does not know it)
 rem ===========================================================
-cd /d "%~dp0."
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 chcp 65001 >nul
 
-"%~dp0py32\python.exe" -u "%~dp0tools\aux1_test.py"
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\tools\aux1_test.py"
 echo.
 pause

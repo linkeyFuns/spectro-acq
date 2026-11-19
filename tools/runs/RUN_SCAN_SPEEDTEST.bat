@@ -19,7 +19,7 @@ rem  IMPORTANT: if sp_worker.py was just edited, you MUST restart the
 rem  resident service first (STOP_SPECTRO_DAEMON.bat then
 rem  START_SPECTRO_DAEMON.bat), otherwise the old code keeps running.
 rem ===========================================================
-cd /d "%~dp0."
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
@@ -36,13 +36,13 @@ echo ===========================================================
 echo.
 pause
 
-"%~dp0py32\python.exe" -u "%~dp0py32\sp_client.py" --timeout 600 "scan:%SCAN_ARGS%"
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\py32\sp_client.py" --timeout 600 "scan:%SCAN_ARGS%"
 
 echo.
 echo -----------------------------------------------------------
 echo  Plotting the spectrum ...
 echo -----------------------------------------------------------
-"%~dp0py32\python.exe" -u "%~dp0tools\do_plot.py"
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\tools\do_plot.py"
 
 echo.
 echo [done] press any key to close this window

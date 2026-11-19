@@ -1,12 +1,12 @@
 @echo off
 rem ===========================================================
-rem  Wavelength scan - 600 to 700 nm, 0.5 nm step   [speed-up build]
+rem  Wavelength scan - 600 to 700 nm, 1 nm step   [speed-up build]
 rem
 rem  Speed-up build 2026-09-26 (stability verified 2026-09-27):
 rem  binary BINB? read (0.06 s) + BWTH=14 window + SCAN? polling.
 rem  Per point ~2.5 s (was 6.66 s).
 rem
-rem  Default: 600 -> 700 nm, 0.5 nm step => 201 points, about 7.9 minutes.
+rem  Default: 600 -> 700 nm, 1 nm step => 101 points, about 4.0 minutes.
 rem
 rem  CUSTOMIZE: edit the numbers below, then double-click.
 rem    SCAN_START / SCAN_STOP  = range in nm (change to scan other bands)
@@ -20,7 +20,7 @@ rem    ,resume_from=<full path of that spectrum_*.csv>
 rem
 rem  NOTE: start the daemon first (RUN_SPECTRO_GUI.bat).
 rem ===========================================================
-cd /d "%~dp0."
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
@@ -29,17 +29,17 @@ chcp 65001 >nul
 
 set "SCAN_START=600"
 set "SCAN_STOP=700"
-set "SCAN_STEP=0.5"
+set "SCAN_STEP=1"
 set "SCAN_NREC=1"
 set "SCAN_BWTH=14"
-set "SCAN_TAG=600to700_s05"
+set "SCAN_TAG=600to700_s1"
 set "SCAN_ARGS=start=%SCAN_START%,stop=%SCAN_STOP%,step=%SCAN_STEP%,nrec=%SCAN_NREC%,bwth=%SCAN_BWTH%,grating=0,bg_sub=1,save_bins=0,tag=%SCAN_TAG%"
 
 echo ===========================================================
-echo  Wavelength scan 600-700 nm / 0.5 nm   (speed-up build)
+echo  Wavelength scan 600-700 nm / 1 nm   (speed-up build)
 echo -----------------------------------------------------------
 echo  Args: %SCAN_ARGS%
-echo  About 201 points, roughly 7.9 minutes.
+echo  About 101 points, roughly 4.0 minutes.
 echo.
 echo  BEFORE YOU START - make sure:
 echo    1. Daemon is running (RUN_SPECTRO_GUI.bat)
@@ -51,13 +51,13 @@ echo ===========================================================
 echo.
 pause
 
-"%~dp0py32\python.exe" -u "%~dp0py32\sp_client.py" --timeout 3600 "scan:%SCAN_ARGS%"
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\py32\sp_client.py" --timeout 3600 "scan:%SCAN_ARGS%"
 
 echo.
 echo -----------------------------------------------------------
 echo  Plotting the spectrum ...
 echo -----------------------------------------------------------
-"%~dp0py32\python.exe" -u "%~dp0tools\do_plot.py"
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\tools\do_plot.py"
 
 echo.
 echo [done] press any key to close this window

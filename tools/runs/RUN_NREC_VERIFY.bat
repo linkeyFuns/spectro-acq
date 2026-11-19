@@ -22,7 +22,7 @@ rem  This script does NOT change HV, grating, slit or filter.
 rem  It only moves wavelength 600.2..600.4 nm and triggers.
 rem  To test another line, edit WL_START/WL_STOP/WL_STEP below.
 rem ===========================================================
-cd /d "%~dp0."
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
@@ -46,19 +46,19 @@ pause
 
 echo.
 echo [1/2] nrec=1 ...
-"%~dp0py32\python.exe" -u "%~dp0py32\sp_client.py" --timeout 180 "scan:%COMMON%,nrec=1,note=nrec1"
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\py32\sp_client.py" --timeout 180 "scan:%COMMON%,nrec=1,note=nrec1"
 if errorlevel 1 goto fail
 
 echo.
 echo [2/2] nrec=8 ...
-"%~dp0py32\python.exe" -u "%~dp0py32\sp_client.py" --timeout 300 "scan:%COMMON%,nrec=8,note=nrec8"
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\py32\sp_client.py" --timeout 300 "scan:%COMMON%,nrec=8,note=nrec8"
 if errorlevel 1 goto fail
 
 echo.
 echo -----------------------------------------------------------
 echo  Comparing the two files ...
 echo -----------------------------------------------------------
-"%~dp0py32\python.exe" -u "%~dp0tools\nrec_verify.py" --minutes 20
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\tools\nrec_verify.py" --minutes 20
 set "RC=%ERRORLEVEL%"
 echo.
 if "%RC%"=="0" echo [RESULT] PASS - nrec really accumulates.

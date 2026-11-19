@@ -19,7 +19,7 @@ rem
 rem  If your next scans need another range/grating, edit START/STOP
 rem  and make sure the current grating matches the measured segment.
 rem ===========================================================
-cd /d "%~dp0."
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
@@ -41,7 +41,7 @@ echo ===========================================================
 echo.
 pause
 
-"%~dp0py32\python.exe" -u "%~dp0py32\sp_client.py" --timeout 900 "darkscan:start=%START%,stop=%STOP%,step=%STEP%,nrec=1,bwth=%BWTH%,hv_manual=%HV%,tag=%TAG%"
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\py32\sp_client.py" --timeout 900 "darkscan:start=%START%,stop=%STOP%,step=%STEP%,nrec=1,bwth=%BWTH%,hv_manual=%HV%,tag=%TAG%"
 set "RC=%ERRORLEVEL%"
 echo.
 if "%RC%"=="0" echo [done] dark baseline written. Check the fixed-name baseline CSV header.

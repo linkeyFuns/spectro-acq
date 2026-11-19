@@ -15,15 +15,15 @@ rem  Output: SNAP_DIR\spectrum_*.csv
 rem          baseline_lines_summary.txt  (line-by-line check)
 rem  Log   : baseline_250_800.log
 rem ===========================================================
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 chcp 65001 >nul
-set "PY=%~dp0py32\python.exe"
-set "CL=%~dp0py32\sp_client.py"
-set "LOG=%~dp0baseline_250_800.log"
+set "PY=%~dp0..\..\py32\python.exe"
+set "CL=%~dp0..\..\py32\sp_client.py"
+set "LOG=%~dp0..\..\baseline_250_800.log"
 set "HV=-1005"
 
 echo ===== baseline start %TIME% =====>>"%LOG%"
@@ -41,14 +41,14 @@ echo        this takes about 2.5-3.5 hours
 "%PY%" -u "%CL%" scan:start=250,stop=800,step=0.1,nrec=1,grating=0,gr_switch=575,bg_sub=0,save_bins=0,hv_manual=%HV% --timeout 18000 >>"%LOG%" 2>&1
 
 echo building the line check
-"%PY%" -u "%~dp0tools\baseline_lines.py" >>"%LOG%" 2>&1
+"%PY%" -u "%~dp0..\..\tools\baseline_lines.py" >>"%LOG%" 2>&1
 
 echo ===== baseline done %TIME% =====>>"%LOG%"
 echo.
 echo ===========================================================
 echo  Baseline line check:
 echo ===========================================================
-type "%~dp0baseline_lines_summary.txt"
+type "%~dp0..\..\baseline_lines_summary.txt"
 echo.
 echo  Full log: %LOG%
 pause >nul

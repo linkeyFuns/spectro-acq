@@ -17,15 +17,15 @@ rem    - fibre clamped; nobody touches it during a run
 rem
 rem  Log: uv_probe.log   Summary: uv_probe_summary.txt
 rem ===========================================================
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 chcp 65001 >nul
-set "PY=%~dp0py32\python.exe"
-set "CL=%~dp0py32\sp_client.py"
-set "LOG=%~dp0uv_probe.log"
+set "PY=%~dp0..\..\py32\python.exe"
+set "CL=%~dp0..\..\py32\sp_client.py"
+set "LOG=%~dp0..\..\uv_probe.log"
 set "HV=-1005"
 
 echo ===== probe start %TIME% =====>>"%LOG%"
@@ -41,7 +41,7 @@ if errorlevel 2 (
 ping -n 71 127.0.0.1 >nul
 "%PY%" -u "%CL%" check --timeout 90 >>"%LOG%" 2>&1
 
-"%PY%" -u "%~dp0tools\wlcal_autoupdate.py" off >>"%LOG%" 2>&1
+"%PY%" -u "%~dp0..\..\tools\wlcal_autoupdate.py" off >>"%LOG%" 2>&1
 if errorlevel 1 (
   echo [STOP] Cannot freeze the wlcal auto-update.  See uv_probe.log
   pause
@@ -57,9 +57,9 @@ echo 435.84 nm
 echo 546.07 nm
 "%PY%" -u "%CL%" wlcal:546.07,1.0,0.1,hv_manual=%HV% --timeout 600 >>"%LOG%" 2>&1
 
-del /q "%~dp0uv_probe_summary.txt" 2>nul
-"%PY%" -u "%~dp0tools\uv_probe_report.py" --minutes 15 >>"%LOG%" 2>&1
-"%PY%" -u "%~dp0tools\wlcal_autoupdate.py" on >>"%LOG%" 2>&1
+del /q "%~dp0..\..\uv_probe_summary.txt" 2>nul
+"%PY%" -u "%~dp0..\..\tools\uv_probe_report.py" --minutes 15 >>"%LOG%" 2>&1
+"%PY%" -u "%~dp0..\..\tools\wlcal_autoupdate.py" on >>"%LOG%" 2>&1
 if errorlevel 1 echo [WARN] auto_update restore failed - see log
 
 echo ===== probe done %TIME% =====>>"%LOG%"
@@ -67,7 +67,7 @@ echo.
 echo ===========================================================
 echo  UV probe result:
 echo ===========================================================
-type "%~dp0uv_probe_summary.txt"
+type "%~dp0..\..\uv_probe_summary.txt"
 echo.
 echo  Full log: %LOG%
 pause >nul

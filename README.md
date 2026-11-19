@@ -42,23 +42,27 @@
 ## 目录速查
 
 ```
-sp_gui.py            图形界面（3212 行，tkinter）
+sp_gui.py            图形界面（tkinter；渲染逻辑在 sp_uistate.py）
 sp_style.py          界面样式唯一来源（字号 5 档 / 颜色常量）—— sp_gui 里禁裸颜色与字号
 sp_optics.py         人工登记项（SDK 读不到的，如出口手动狭缝的螺旋刻度原值）
+sp_std.py            标准配置 + SR430 档位表（bin 宽）的唯一来源
 sp_config.py         配置打包/解包（导出导入光学条件 + 两份暗本底基线；不含 tkinter,可离线测)
 sp_log.py            统一日志落盘（32/64 位共用）—— 写 <根>\日志\<tag>_YYYYMMDD.log，保留 180 天
-sp_gui.bat           开发机起界面
-SELFTEST.bat         开发机一键自检（6 项）
+RUN.bat              所有 RUN_*.bat 的统一入口（按编号选；ASCII + CRLF）
+RUN_SPECTRO_GUI.bat  开发机起界面（保留的 3 个高频脚本之一）
+SELFTEST.bat         开发机一键自检
 VERSION              版本号（第一行机读）
 README.md            本文件（维护者视角）
 CHANGELOG.md         人读版变更史（改 VERSION 必须同步追加）
 CONTRIBUTING.md      改代码前必读：架构约束 / 自检清单 / 15 条铁律 / 行尾纪律
 THIRD_PARTY_NOTICES.md  第三方组件与再分发边界（Andor DLL / NI-488.2 / 内嵌 Python）
 py32\                32 位后端：sp_worker.py(核心) / sp_bins.py / spectro_daemon.py / sp_paths.py ...
-tools\               测试与工具：scan_dry_run.py(主回归,40 组) / gui_smoke_test.py /
+tools\               测试与工具：scan_dry_run.py(主回归,88 组) / gui_smoke_test.py /
                      check_gui_style.py / log_verify.py / check_curve_text.py /
                      build_dist.py / check_dist_drift.py / plot_spectrum.py /
                      audit_silent_except.py(静默异常审计) / check_eol.py(行尾守卫，见下)
+tools\runs\          18 个实验预设脚本（波长扫描/暗本底/等离子体/硬件验证），由 RUN.bat 调用；
+                     也可直接双击（内部已按"仓库根"定位 py32\ 与 tools\）
 tools\onetime\       仍被 `.bat` 引用的 2 个一次性脚本（make_ni_junction.py /
                      restore_desktop_com.py，被 repair-ni-paths.bat 调用，不可删）。
                      其余 67 个一次性脚本已归档到 docs\archive\onetime\

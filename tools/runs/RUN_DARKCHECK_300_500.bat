@@ -19,7 +19,7 @@ rem
 rem  Range 300-500 nm, step 10 nm, 21 points, about 1 minute.
 rem  Note: 300-400 nm has no dark baseline; this is a diagnostic scan.
 rem ===========================================================
-cd /d "%~dp0."
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
@@ -43,14 +43,14 @@ echo ===========================================================
 echo.
 pause
 
-"%~dp0py32\python.exe" -u "%~dp0py32\sp_client.py" --timeout 20 status
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\py32\sp_client.py" --timeout 20 status
 if errorlevel 2 (
   echo [STOP] Cannot reach the daemon. Start START_SPECTRO_DAEMON.bat first.
   pause
   exit /b 2
 )
 
-"%~dp0py32\python.exe" -u "%~dp0py32\sp_client.py" --timeout 600 "scan:start=%START%,stop=%STOP%,step=%STEP%,nrec=1,bwth=%BWTH%,grating=0,gr_switch=0,hv_manual=%HV%,bg_sub=none,save_bins=0,note=%NOTE%"
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\py32\sp_client.py" --timeout 600 "scan:start=%START%,stop=%STOP%,step=%STEP%,nrec=1,bwth=%BWTH%,grating=0,gr_switch=0,hv_manual=%HV%,bg_sub=none,save_bins=0,note=%NOTE%"
 set "RC=%ERRORLEVEL%"
 echo.
 if "%RC%"=="0" echo [done] dark check finished. Send the CSV path for analysis.

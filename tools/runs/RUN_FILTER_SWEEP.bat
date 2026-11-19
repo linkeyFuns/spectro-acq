@@ -24,15 +24,15 @@ rem  NOTE: wlcal auto-writes its offset into the calibration file even
 rem  when the peak is pure noise.  This sweep therefore switches
 rem  auto_update OFF first and back ON at the end.
 rem ===========================================================
-cd /d "%~dp0"
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 chcp 65001 >nul
-set "PY=%~dp0py32\python.exe"
-set "CL=%~dp0py32\sp_client.py"
-set "LOG=%~dp0filter_sweep.log"
+set "PY=%~dp0..\..\py32\python.exe"
+set "CL=%~dp0..\..\py32\sp_client.py"
+set "LOG=%~dp0..\..\filter_sweep.log"
 set "HV=-1005"
 
 echo ===== sweep start %TIME% =====>>"%LOG%"
@@ -49,7 +49,7 @@ if errorlevel 2 (
 )
 
 echo [pre] freeze wlcal auto-update (keep the calibration table untouched)
-"%PY%" -u "%~dp0tools\wlcal_autoupdate.py" off >>"%LOG%" 2>&1
+"%PY%" -u "%~dp0..\..\tools\wlcal_autoupdate.py" off >>"%LOG%" 2>&1
 if errorlevel 1 (
   echo.
   echo [STOP] Cannot freeze the wlcal auto-update.  See filter_sweep.log
@@ -88,9 +88,9 @@ ping -n 9 127.0.0.1 >nul
 
 echo [4/4] restore BWTH=14 and build the summary table
 "%PY%" -u "%CL%" sr430:set:BWTH=14 --timeout 90 >>"%LOG%" 2>&1
-del /q "%~dp0filter_sweep_summary.txt" "%~dp0filter_sweep_summary.csv" 2>nul
-"%PY%" -u "%~dp0tools\filter_sweep_report.py" --hours 2 >>"%LOG%" 2>&1
-"%PY%" -u "%~dp0tools\wlcal_autoupdate.py" on >>"%LOG%" 2>&1
+del /q "%~dp0..\..\filter_sweep_summary.txt" "%~dp0..\..\filter_sweep_summary.csv" 2>nul
+"%PY%" -u "%~dp0..\..\tools\filter_sweep_report.py" --hours 2 >>"%LOG%" 2>&1
+"%PY%" -u "%~dp0..\..\tools\wlcal_autoupdate.py" on >>"%LOG%" 2>&1
 if errorlevel 1 echo [WARN] auto_update restore failed - see log
 
 
@@ -99,7 +99,7 @@ echo.
 echo ===========================================================
 echo  Done. Summary:
 echo ===========================================================
-type "%~dp0filter_sweep_summary.txt"
+type "%~dp0..\..\filter_sweep_summary.txt"
 echo.
 echo  Full log : %LOG%
 echo  Raw data : SNAP_DIR\wlcal_*.csv

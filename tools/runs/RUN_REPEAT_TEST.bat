@@ -26,7 +26,7 @@ rem  instrument.
 rem
 rem  Requires the daemon running and the PMT HV at the working point.
 rem ===========================================================
-cd /d "%~dp0."
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
@@ -52,13 +52,13 @@ if "%CHOICE%"=="2" goto PINGPONG
 
 echo  [mode 1] fixed wavelength %WL% nm, %N% repeats
 echo.
-"%~dp0py32\python.exe" -u "%~dp0tools\repeat_test.py" %N% --wl=%WL%
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\tools\repeat_test.py" %N% --wl=%WL%
 goto END
 
 :PINGPONG
 echo  [mode 2] ping-pong %WL% ^<-^> %WL2% nm, %N% rounds
 echo.
-"%~dp0py32\python.exe" -u "%~dp0tools\repeat_test.py" %N% --wl=%WL% --pingpong=%WL2%
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\tools\repeat_test.py" %N% --wl=%WL% --pingpong=%WL2%
 
 :END
 echo.

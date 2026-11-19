@@ -17,7 +17,7 @@ rem              daemon/flipper alone.
 rem  Exit code: 0 ok / 10 data check failed / 11 partial shutdown
 rem              12 watchdog failed / 13 daemon unreachable
 rem ===========================================================
-cd /d "%~dp0."
+cd /d "%~dp0..\.."
 set "PYTHONPATH="
 set "PYTHONHOME="
 set "PYTHONUTF8=1"
@@ -30,7 +30,7 @@ echo  Press Ctrl+C to abort - no hardware action will be taken.
 echo ===========================================================
 echo.
 
-"%~dp0py32\python.exe" -u "%~dp0py32\scan_guard.py" %*
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\py32\scan_guard.py" %*
 set "RC=%ERRORLEVEL%"
 
 echo.
