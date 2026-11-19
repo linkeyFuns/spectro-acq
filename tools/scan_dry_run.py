@@ -10533,8 +10533,16 @@ def main():
     # ★ 2026-11-12：这条校的是**队内计划文档**的口径，发布包不带它。
     #   以前无条件 open —— 包内跑 SELFTEST 直接 FileNotFoundError 崩掉，
     #   整个自检判 FAIL（工控机 21:52 实测）。缺文件时按 79/80 的惯例跳过。
-    _vp_path90 = os.path.join(_real_base, u'明日验证计划_20261030.md')
-    if not os.path.isfile(_vp_path90):
+    # ★ 2026-11-19（P0 归档）：队内计划文档已移入 docs/reports/2026-10/，
+    #   先查新位置、再退回根目录（老开发树与发布包都能跑）。
+    _vp_path90 = None
+    for _cand in (os.path.join(_real_base, u'docs', u'reports', u'2026-10',
+                               u'明日验证计划_20261030.md'),
+                  os.path.join(_real_base, u'明日验证计划_20261030.md')):
+        if os.path.isfile(_cand):
+            _vp_path90 = _cand
+            break
+    if _vp_path90 is None:
         print('   — 跳过：明日验证计划_20261030.md 不存在'
               '（发布包不带队内计划文档，属正常）')
     else:
