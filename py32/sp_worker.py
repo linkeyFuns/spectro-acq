@@ -340,6 +340,15 @@ DEFAULT_BWTH = sp_std.DEFAULT_BWTH
 #   起因：弱光（2101 cps）时不封顶会选到 BWTH=18（窗口 5.37 s），
 #   实测 7.5 s/点、151 点 18.9 分钟；封顶 14 后 2.44 s/点、6.1 分钟。
 MAX_AUTO_BWTH = 14
+# ★★ 2026-11-19：BWTH 设定的整轮尝试次数（写一轮 = CLRS + 写 + 回读）。
+#   起因（现场铁证 2026-11-12 12:45:18）：
+#       「BWTH 设置失败：请求 14，回读 None → 扫描中止」
+#   同一分钟的真实情况是 GPIB 掉了：MCSS?=None、写 SCAN?/MCSS? 失败累计
+#   160 次、BINB? 回退 ASCII、探针拿不到读数，12:45:52 探活判"已掉线"。
+#   原实现只回读一次、一次 None 就中止整个扫描，还把「读不到」和「写不进」
+#   写成同一句"设置失败" —— 现场必然理解成"14 这个档位有问题"（2026-11-17
+#   fun 就是这么记的）。现在读不到与读到错档分别重试、分别报因。
+BWTH_SET_TRIES = 3
 # ★ 2026-10-24（P0）：单点累加次数上限。耗时与 nrec 成正比，而 read_records
 #   整段独占 io_lock —— 曾出现 `scan:nrec=100000` 让一个点跑几小时、期间
 #   中止/终止都进不来。100 次已 ≈ 2 分钟/点，再大没有实际测量意义。
@@ -821,6 +830,10 @@ class Worker:
         self.bwth = DEFAULT_BWTH
         self.t_bin = BIN_WIDTH[self.bwth]
         self.rec_window = NBINS * self.t_bin
+        # ★ 2026-11-19：最近一次 set_bwth 的失败原因（None = 成功）。
+        #   'comm' = 回读查询没应答（GPIB）；'mismatch' = 回读到别的档位（真没写进）。
+        #   调用方据此选文案 —— 两者的处置完全不同，不能混成一句"设置失败"。
+        self.bwth_last_err = None
         # ★ 2026-11-03：判"空缓冲"的地板参照 —— **当前采集窗**下最近一次非空的总计数。
         #   窗口一变就作废（0.0105 s 的窗和 0.3355 s 的窗不可比），所以连着窗宽一起存。
         self._win_ref_total = None
@@ -1055,22 +1068,24 @@ class Worker:
             self._in_devclr = False
 
     def _rewrite_bwth_after_clear(self):
-        """设备清除后核对 BWTH：被打回默认就按当前任务档位写回并回读。"""
+        """设备清除后核对 BWTH：被打回默认就按当前任务档位写回并回读。
+
+        ★ 2026-11-19：写回这一步改走 `set_bwth()`（自带重试）—— 设备清除
+          刚做完时首次查询常常还拿不到应答（11-16 20:29 实录「写回 BWTH=14
+          → 回读 None」连发两条）。这里读不到不能当成"档位错"报警，只留痕。
+        """
         want = int(getattr(self, 'bwth', DEFAULT_BWTH))
         got = self.fv('BWTH?')
         try:
-            ok = (got is not None and int(got) == want)
+            if got is not None and int(got) == want:
+                return
         except (TypeError, ValueError):
-            ok = False
-        if ok:
-            return
-        self.wr('CLRS')
-        time.sleep(0.15)
-        self.wr('BWTH %d' % want)
-        time.sleep(0.15)
-        got2 = self.fv('BWTH?')
+            pass
+        got2 = self.set_bwth(want)
         emit({'t': 'log',
-              'msg': u'设备清除后写回 BWTH=%d → 回读 %s' % (want, got2)})
+              'msg': u'设备清除后写回 BWTH=%d → 回读 %s%s'
+                     % (want, got2,
+                        u'' if got2 == want else u'（仍没确认，下一点读档时会再核）')})
 
     def qy(self, c, timeout=None):
         """查询：写一条，读一条。
@@ -2312,20 +2327,76 @@ class Worker:
         return self._read_bina()
 
     def set_bwth(self, n):
-        """设 bin 宽度档位并回读校验。
+        """设 bin 宽度档位并回读校验。返回回读到的档位（int）或 None。
 
         ⚠️ 手册规定：BWTH / BREC / ACMD **只能在 CLEAR 状态修改** ⇒ 必须先 CLRS。
-        返回回读到的档位（int）或 None。
+
+        ★★ 2026-11-19：把「读不到」与「写不进」分开重试（见 BWTH_SET_TRIES 的
+          现场依据）。每一轮都是 CLRS → `BWTH n` → `BWTH?`：
+            · 回读 None        = 查询没应答（GPIB 通信失败）⇒ 排空后重来；
+            · 回读 ≠ 请求值    = 写入确实没生效（多半不在 CLEAR 态）⇒ 重来；
+            · 回读 == 请求值   = 成功。
+          仍失败的最后一轮原因记进 `self.bwth_last_err`，由 `_apply_bwth`
+          翻成给人看的话（**不再**把两种原因写成同一句"设置失败"）。
         """
-        self.wr('CLRS')
-        time.sleep(0.15)
-        self.wr('BWTH %d' % n)
-        time.sleep(0.15)
-        got = self.fv('BWTH?')
-        try:
-            return int(got)
-        except (TypeError, ValueError):
-            return None
+        want = max(0, min(19, int(n)))
+        self.bwth_last_err = None
+        got = None
+        tries = max(1, int(BWTH_SET_TRIES))
+        for i in range(tries):
+            self.wr('CLRS')
+            time.sleep(0.15)          # 手册：采集类参数只在 CLEAR 态收
+            self.wr('BWTH %d' % want)
+            time.sleep(0.15)
+            try:
+                got = int(self.fv('BWTH?'))
+            except (TypeError, ValueError):
+                got = None
+            if got == want:
+                self.bwth_last_err = None
+                return got
+            self.bwth_last_err = 'comm' if got is None else 'mismatch'
+            if i + 1 < tries:
+                # 迟到的应答会顶到下一条查询上（问 A 答 B）⇒ 每轮前先排空。
+                try:
+                    self.drain_gpib()
+                except Exception:                    # noqa: BLE001
+                    pass
+                time.sleep(0.15 * (i + 1))
+        return got
+
+    def _apply_bwth(self, want, what):
+        """设档 + 核对 + 失败按**真实原因**报一条 issue。成功返回 True。
+
+        ★★ 2026-11-19：扫描 / 时间扫描 / 暗本底 / 快检四条路径原来是四段
+          一模一样的 `set_bwth` + `emit` 代码（暗本底那处连请求值都没打），
+          文案却各写一套。收成一处，并让文案指名道姓：
+            · 读不到 ⇒ 查 SR430 电源 / GPIB 线，重连后再试；
+            · 读到错档 ⇒ 才是"参数写不进去"，该查 CLEAR 态（仪器被面板操作占住）。
+        """
+        want = max(0, min(19, int(want)))
+        got = self.set_bwth(want)
+        if got == want:
+            self.bwth = want
+            self.t_bin = BIN_WIDTH[want]
+            self.rec_window = NBINS * self.t_bin
+            return True
+        _why = getattr(self, 'bwth_last_err', None)
+        if _why == 'comm' or got is None:
+            emit({'t': 'issue', 'code': 'bwth_readback_none', 'severity': 'err',
+                  'msg': u'BWTH 设定失败：请求 %d，连续 %d 轮回读都拿不到应答'
+                         u'（GPIB 通信失败，**不是**这个档位写不进去）→ %s中止'
+                         u'（不用错误窗口算 cps）。'
+                         u'请先查 SR430 电源与 GPIB 线（必要时拔插 GPIB-USB-HS），'
+                         u'重连后再试。'
+                         % (want, BWTH_SET_TRIES, what)})
+        else:
+            emit({'t': 'issue', 'code': 'bwth_mismatch', 'severity': 'err',
+                  'msg': u'BWTH 没写进去：请求 %d，%d 轮重写后回读仍是 %s'
+                         u'（设备多半不在 CLEAR 态，或面板操作占住了）→ %s中止'
+                         u'（不用错误窗口算 cps）。'
+                         % (want, BWTH_SET_TRIES, got, what)})
+        return False
 
     #: 采集类参数：SR430 手册规定只能在 CLEAR 态修改（否则写入被静默忽略）。
     _ACQ_KEYS = ('BWTH', 'BREC', 'ACMD')
@@ -4882,12 +4953,9 @@ class Worker:
 
         # 档位：与后面要用来扣的扫描保持一致（窗口不同 cps 不可比）
         want = DEFAULT_BWTH if int(bwth) < 0 else max(0, min(19, int(bwth)))
-        if self.set_bwth(want) != want:
-            emit({'t': 'issue', 'msg': 'BWTH 设置失败 → 中止'})
+        # ★ 2026-11-19：统一走 _apply_bwth（自带重试 + 按原因报错 + 同步窗口）
+        if not self._apply_bwth(want, u'暗本底扫描'):
             return
-        self.bwth = want
-        self.t_bin = BIN_WIDTH[want]
-        self.rec_window = NBINS * self.t_bin
 
         emit({'t': 'log', 'msg': '══' * 29})
         emit({'t': 'log', 'msg': '逐波长暗本底基线：%.1f → %.1f nm，步长 %.2f nm，%d 点'
@@ -6223,14 +6291,8 @@ class Worker:
                 time.sleep(self._settle_wait({'settle': 0}))
             want_bwth, _ = self._probe_bwth(u'汞灯快检', seq0=seq0, term0=term0)
         want_bwth = max(0, min(19, want_bwth))
-        got_bwth = self.set_bwth(want_bwth)
-        if got_bwth != want_bwth:
-            emit({'t': 'issue', 'msg': 'BWTH 设置失败：请求 %d，回读 %s → 快检中止'
-                                       '（避免用错误窗口算 cps）' % (want_bwth, got_bwth)})
+        if not self._apply_bwth(want_bwth, u'汞灯快检'):
             return
-        self.bwth = want_bwth
-        self.t_bin = BIN_WIDTH[want_bwth]
-        self.rec_window = NBINS * self.t_bin
 
         # ---- 时间预估（与 do_scan 同口径）----
         _pts = len(lines) * n_per
@@ -7308,14 +7370,8 @@ class Worker:
             want_bwth, _probe_cps = self._probe_bwth(u'波长扫描',
                                                      seq0=seq0, term0=term0)
         want_bwth = max(0, min(19, want_bwth))
-        got_bwth = self.set_bwth(want_bwth)
-        if got_bwth != want_bwth:
-            emit({'t': 'issue', 'msg': 'BWTH 设置失败：请求 %d，回读 %s → 扫描中止'
-                                       '（避免用错误窗口算 cps）' % (want_bwth, got_bwth)})
+        if not self._apply_bwth(want_bwth, u'波长扫描'):
             return
-        self.bwth = want_bwth
-        self.t_bin = BIN_WIDTH[want_bwth]
-        self.rec_window = NBINS * self.t_bin
         emit({'t': 'log', 'msg': '采集窗口：BWTH=%d（bin %.5g s）→ 窗口 %.5g s；'
                                  '读数方式 %s；此档位下 50000 cps 约得 %d counts（噪声 %.2f%%）'
                     % (want_bwth, self.t_bin, self.rec_window, SCAN_READ_MODE,
@@ -8663,14 +8719,8 @@ class Worker:
             want_bwth, _probe_cps = self._probe_bwth(u'时间扫描',
                                                      seq0=seq0, term0=term0)
         want_bwth = max(0, min(19, want_bwth))
-        got_bwth = self.set_bwth(want_bwth)
-        if got_bwth != want_bwth:
-            emit({'t': 'issue', 'msg': 'BWTH 设置失败：请求 %d，回读 %s → 中止'
-                                       '（避免用错误窗口算 cps）' % (want_bwth, got_bwth)})
+        if not self._apply_bwth(want_bwth, u'时间扫描'):
             return
-        self.bwth = want_bwth
-        self.t_bin = BIN_WIDTH[want_bwth]
-        self.rec_window = NBINS * self.t_bin
         self._report_trigger_limit(want_bwth, nrec, trig_hz, u'时间扫描')
         # ★ 2026-11-03：期望计数 = 探针光强 × 本次窗口（判空缓冲用，见 _probe_bwth）
         _exp_cnt = (_probe_cps * self.rec_window) if _probe_cps else None

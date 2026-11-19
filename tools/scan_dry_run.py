@@ -10544,6 +10544,69 @@ def main():
               and u'TRSL=1（外部 TTL 上升沿）' not in _vp90, '')
 
     # ================================================================
+    # ================================================================
+    print('[91] BWTH 设定重试与失败原因区分（2026-11-19）')
+    # 现场依据（2026-11-12 12:45:18）：「BWTH 设置失败：请求 14，回读 None
+    # → 扫描中止」。同一分钟 MCSS?=None、写 SCAN?/MCSS? 失败累计 160 次、
+    # 12:45:52 判掉线 —— 根因是 GPIB 掉应答，不是 14 档写不进去。
+    # 锁三条：① 回读失败要重试（链路恢复就继续，不再一次 None 就中止）；
+    #         ② 「读不到」与「读到错档」的 code/文案必须分开；
+    #         ③ 一轮成功不许无谓重试（每点时序不能变慢）。
+    class _BwStub(sp_worker.Worker):
+        def __init__(self, answers, final=None):
+            sp_worker.Worker.__init__(self)
+            self.cmds = []
+            self.answers = list(answers)
+            self.final = final
+            self.gpib_ok = True
+
+        def wr(self, c):
+            self.cmds.append(c)
+            return True
+
+        def fv(self, c):
+            return self.answers.pop(0) if self.answers else self.final
+
+        def drain_gpib(self, maxn=40):
+            self.cmds.append('<drain>')
+            return 0
+
+    _ev91 = []
+    _emit91 = sp_worker.emit
+    sp_worker.emit = _ev91.append
+    try:
+        _w91a = _BwStub([None, None, 14.0])
+        check('91a ★ 回读前两次 None、第三次恢复 → 判成功（不再一次就中止扫描）',
+              _w91a.set_bwth(14) == 14 and _w91a.bwth_last_err is None,
+              str(_w91a.cmds))
+
+        _w91b = _BwStub([], final=16.0)
+        _ok91b = (_w91b.set_bwth(14) == 16
+                  and _w91b.bwth_last_err == 'mismatch')
+        _ev91[:] = []
+        _ok91b = _ok91b and (_w91b._apply_bwth(14, u'波长扫描') is False)
+        _c91b = [e.get('code') for e in _ev91 if e.get('t') == 'issue']
+        check('91b 回读恒为 16 → 判「没写进去」（code=bwth_mismatch，不是档位问题）',
+              _ok91b and _c91b == ['bwth_mismatch'], str(_c91b))
+
+        _w91c = _BwStub([], final=None)
+        _ok91c = (_w91c.set_bwth(14) is None
+                  and _w91c.bwth_last_err == 'comm')
+        _ev91[:] = []
+        _ok91c = _ok91c and (_w91c._apply_bwth(14, u'波长扫描') is False)
+        _i91c = [e for e in _ev91 if e.get('t') == 'issue']
+        check('91c ★ 一直无应答 → 报「GPIB 通信失败」（code=bwth_readback_none）',
+              _ok91c and [e.get('code') for e in _i91c] == ['bwth_readback_none']
+              and bool(_i91c) and u'GPIB' in _i91c[0]['msg'],
+              (_i91c[0]['msg'][:160] if _i91c else ''))
+
+        _w91d = _BwStub([14.0])
+        check('91d 一次回读就成功 → 只写一轮（不许无谓重试拖慢每点）',
+              _w91d.set_bwth(14) == 14 and _w91d.cmds.count('CLRS') == 1,
+              str(_w91d.cmds))
+    finally:
+        sp_worker.emit = _emit91
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
