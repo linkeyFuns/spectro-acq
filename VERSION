@@ -1,10 +1,19 @@
-1.23.0-rc30
+1.23.0-rc31
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.23.0-rc31（2026-11-20 · I2 bit6 降级 + I4 监测间隔提示）
+  · I2：A 档 bit6 由 err → warn，文案改为"数据不缺 / 别调小 BWTH /
+    登记频率要写实测值"；「采集窗 BWTH」加 tooltip `scan.bwth.help`。
+  · I4：`mon_start` 输出 A 档间隔提示（0.6 s 读数开销 + max(1/f, Tbusy)）；
+    实测 10 Hz/BWTH14 报 0.94 s/点，与现场 1 点/秒吻合。
+  · 修 `mon_start` / `read_once` 的模式陈旧：新增 `_refresh_mode_if_idle()`，
+    任务内保持快照、任务外按 `sp_optics.acq_mode()` 刷新。
+    现场 20:08：不刷新时监测提示判成 B、读数却走 A，两处不一致。
+
 1.23.0-rc30（2026-11-20 · 任务外读数按登记模式执行）
   · `read_once` 在 `mode_locked=False` 时用 `sp_optics.acq_mode()` 刷新
     `trig_mode/hv_mode`。此前 `once` / 光路监测沿用 daemon 启动时的默认 B：

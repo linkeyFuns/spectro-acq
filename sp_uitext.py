@@ -270,6 +270,15 @@ TEXT = {
         tier='L3', kind='note', life='durable', page='scan',
         help=u'nrec = 每点累加条数。信号弱可加大（单点更久、噪声更低）；'
              u'它按倍数拉长整张图的时间。'),
+
+    # ★ 2026-11-20（I2）：模式 A 下最容易走反的一步就是"为消 bit6 调小 BWTH"。
+    'scan.bwth.help': dict(
+        tier='L3', kind='note', life='durable', page='scan',
+        help=u'采集窗：档位决定每个 bin 多宽，窗口 = 1024 × 该宽度。'
+             u'窗口越长，单点计数越多、噪声越低，但每点更慢；'
+             u'-1 = 按光强自动选（封顶 14）。'
+             u'模式 A（外部触发）下不要为了消掉 Rate Error(bit6) 调小它 —— '
+             u'窗口越小，信噪比越低，而数据本来就不缺条。'),
 }
 
 

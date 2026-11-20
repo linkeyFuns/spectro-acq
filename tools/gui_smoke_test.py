@@ -4782,10 +4782,11 @@ def main():
               '后端记录间隔走 sp_std.nrec_gap_s（不再固定 sleep 0.2 s）')
         # ★ 2026-11-20：任务外（once / 监测）必须按**登记模式**执行。
         #   现场实测过：修之前 `once` 用的是 daemon 启动时的默认 B，
-        #   A 档下仍写 AUX1 ±5 V 并按 B 档文案解释 bit6。
-        chk22("if not getattr(self, 'mode_locked', False):" in _wksrc
-              and 'self.trig_mode, self.hv_mode = sp_optics.acq_mode()' in _wksrc,
-              '任务外读数按登记模式刷新（不再沿用 daemon 启动时的默认 B）')
+        #   A 档下仍写 AUX1 ±5 V 并按 B 档文案解释 bit6；监测的 A 档间隔提示
+        #   同样被整段跳过。判据收在 `_refresh_mode_if_idle()` 一处。
+        chk22('self.trig_mode, self.hv_mode = sp_optics.acq_mode()' in _wksrc
+              and _wksrc.count('self._refresh_mode_if_idle()') >= 2,
+              '任务外读数/监测按登记模式刷新（不再沿用启动时的默认 B）')
     except Exception as _e:                          # noqa: BLE001
         print('   ✗ 22) 执行异常：%s' % _e)
         _s22[0] = False

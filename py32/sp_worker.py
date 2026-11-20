@@ -442,6 +442,11 @@ CHAIN_EXT_TRIG_WAIT_S = 30.0
 #   抢不到锁就先用上一次的缓存值 + busy=True（= 快照可能滞后），
 #   绝不能排在命令队列队尾等到任务结束 —— 那时拿到的已经是几十分钟前的旧值。
 AUX_STAT_WAIT_S = 0.15
+# 模式 A 下"不移动波长的一次读数"的固定开销（秒）：准备(CLRS+SSCN) + 收尾
+# + 1024 bin 读回。用于监测的间隔提示（`_mon_a_mode_hint`）。
+# 2026-11-20 实测：A 档 10 Hz / BWTH14 监测为 1 点/秒，单条周期 0.336 s
+# ⇒ 固定 ≈ 0.66；取 0.60（与界面 TSCAN_FIX_TRIGA_S 同口径）。
+MON_A_FIX_S = 0.60
 
 # --- SR430 参数表：统一取自共享模块 sp_optics ---
 # 界面（64 位）与后端（32 位）共用同一份定义，避免两侧白名单/值域不一致。
@@ -2589,14 +2594,24 @@ class Worker:
             self._rate_err_warned = True
             _bw = getattr(self, 'bwth', DEFAULT_BWTH)
             if getattr(self, 'trig_mode', 'B') == 'A':
-                # 模式 A：频率确实由外部源决定，"上限"这个说法才成立
+                # ★★ 2026-11-20（I2）：A 档的 bit6 从 err 降为 warn，并说清
+                #   "数据不缺" —— 这在物理上成立：每条记录都采满整个窗口，
+                #   RSCN 只按**被接受**的触发计数，丢掉的触发只是没被用上，
+                #   不会产生半条记录。原来标 err 会让人以为数据坏了，
+                #   进而去调小 BWTH（那是把信噪比调低），方向正好反了。
                 _fmax = max_trigger_hz(_bw)
                 emit({'t': 'issue',
-                      'code': 'rate_error_ext_trig', 'severity': 'err',
-                      'msg': (u'%s：SR430 ERRS? bit6 = Rate Error（触发过快）'
-                              u'→ 上一条记录未收尾时又来了外部触发，部分触发被丢弃。'
-                              u'BWTH=%s 下外部触发上限约 %.3g Hz；本任务数据按'
-                              u'已接受触发累加，但有效触发率低于设定。'
+                      'code': 'rate_error_ext_trig', 'severity': 'warn',
+                      'msg': (u'%s：外部触发比采集窗快 —— SR430 置了 Rate Error'
+                              u'（ERRS bit6），部分触发被丢弃。'
+                              u'BWTH=%s 的上限约 %.3g Hz。\n'
+                              u'   ★ 数据不缺：每条记录仍采满整个窗口，nrec 按实际'
+                              u'接受条数累加，只是到位时间比按登记频率算的长。\n'
+                              u'   ★ 不要为了消掉这条去调小 BWTH —— 窗口越小，'
+                              u'单点计数越少、噪声越大。\n'
+                              u'   ★ 若本条 nrec>1，说明登记的频率低于实际：请把'
+                              u'工作模式页的频率改成实测值，否则启动前的频率校验'
+                              u'会按偏低的频率放行。'
                               % (where, _bw,
                                  _fmax if _fmax else float('nan')))})
             else:
@@ -2741,11 +2756,7 @@ class Worker:
         #     ② bit6 提示会按 B 档文案出（"（模式 B）属良性"），把 A 档的频率
         #        不匹配说成良性。
         #   任务内不动：那里用 `_task_mode_begin` 拍的快照，改了就破坏一致性。
-        if not getattr(self, 'mode_locked', False):
-            try:
-                self.trig_mode, self.hv_mode = sp_optics.acq_mode()
-            except Exception:                # noqa: BLE001 读不到就沿用旧值
-                pass
+        self._refresh_mode_if_idle()
         _tg = getattr(self, 'trig_mode', sp_optics.TRIG_DEFAULT) or sp_optics.TRIG_DEFAULT
         _er = None
         with self.io_lock:
@@ -9572,6 +9583,46 @@ class Worker:
                          % ('无回应' if rv is None else int(rv))})
 
     # ---------- 监测 ----------
+    def _refresh_mode_if_idle(self):
+        """任务外把 `trig_mode/hv_mode` 刷成**登记值**；任务内保持快照。
+
+        ★★ 2026-11-20 现场两连击：`read_once` 与 `mon_start` 都只认
+          `self.trig_mode`，而它只在 daemon 启动时初始化一次、之后由
+          `_task_mode_begin` 在任务里改写。于是 A 档下：
+            · `once` 仍写 AUX1 ±5 V（回环线插回就与外部源抢线）；
+            · 监测的"模式 A 间隔提示"整段被跳过（判成 B）。
+          判据只有一处：不在任务里（`mode_locked=False`）就以登记值为准。
+        """
+        if getattr(self, 'mode_locked', False):
+            return
+        try:
+            self.trig_mode, self.hv_mode = sp_optics.acq_mode()
+        except Exception:                        # noqa: BLE001 读不到就沿用旧值
+            pass
+
+    def _mon_a_mode_hint(self):
+        """模式 A 下监测的间隔提示；不是 A 档返回 None。
+
+        ★ 2026-11-20（I4）：A 档每点至少等一个触发周期，源断了每点还要等 3 s
+          才判失败 —— 没有这句提示，现场会以为卡死。
+        ★ 只报 1/f 会误导：实测 10 Hz 下监测是 1 点/秒，因为每点还有约 0.6 s
+          的读数开销（准备 + 收尾 + 1024 bin 读回，不移动波长）。
+          所以给的是"0.6 + max(1/f, Tbusy)"这个合成值。
+        """
+        if (getattr(self, 'trig_mode', 'B') or 'B').strip().upper() != 'A':
+            return None
+        _tb = sp_std.tbusy_s(getattr(self, 'bwth', DEFAULT_BWTH)) or 0.0
+        _hz = self._nrec_gap_hz()
+        _wait_fail = EXT_TRIG_WAIT_S + self.rec_window
+        if _hz > 0:
+            _per = MON_A_FIX_S + max(1.0 / _hz, _tb)
+            return (u'监测 · 模式 A：每点约 %.2f s（读数开销 %.1f s + '
+                    u'max(1/f, Tbusy) = %.3f s）。源断了每点要等 %.1f s 才判失败。'
+                    % (_per, MON_A_FIX_S, max(1.0 / _hz, _tb), _wait_fail))
+        return (u'监测 · 模式 A：触发频率未登记，每点间隔 = 1/f（再加约 %.1f s '
+                u'读数开销）；源断了每点要等 %.1f s 才判失败。'
+                % (MON_A_FIX_S, _wait_fail))
+
     def mon_start(self):
         if self.mon['on']:
             emit({'t': 'log', 'msg': '监测已在运行'})
@@ -9609,6 +9660,11 @@ class Worker:
         self.mon['drops'] = 0
         self.mon['retries'] = 0
         self.mon['t0'] = time.time()
+        # ★★ 2026-11-20（I4）：见 `_mon_a_mode_hint()`。
+        self._refresh_mode_if_idle()
+        _hint = self._mon_a_mode_hint()
+        if _hint:
+            emit({'t': 'log', 'msg': _hint})
         self.mon['on'] = True
 
         def loop():

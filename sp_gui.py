@@ -1720,6 +1720,10 @@ class App:
             self._scan_inputs.append(_e)
             if label.startswith(u'累加'):
                 _e_nrec = _e          # 供下方 tooltip 用（说明归到这一格）
+            if label.startswith(u'采集窗'):
+                # ★ 2026-11-20（I2）：A 档"窗口越大越划算"写在窗口这一格的 tooltip 里，
+                #   不塞进控件行（行内只剩"最多 N 段"那种短标签，长度检查会卡）。
+                self._tip(_e, 'scan.bwth.help')
             var.trace_add('write', lambda *a: self._scan_refresh_estimate())
         # ★ 2026-10-08（P2-14）：这里以前把 save_bins **写死成 0** ——
         #   后端早就支持把每点的 1024 个 bin（=1024 个时间切片）全部存下来，
