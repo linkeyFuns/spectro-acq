@@ -14,6 +14,8 @@
     按 `--hz` 自动选矩阵：>2.98 Hz 用高频组 H1–H4（BWTH 11/11/10/9）。
   · 新增 `tools/nrec_gap_sweep.py`：对每个 `SP_NREC_GAP_S` 自动停/起 daemon，
     同点比 total 倍率（应 ≈nrec），判断压小 gap 是否丢条。
+  · S4 报告补 §9：10 Hz 复验（同条件 3.14×）、跨档一致性 ±2%、gap 扫描；
+    默认 gap 保持 0.2（只测了强线 2 点，弱线未验）。
     已进 `build_dist.TOOLS_PY`。
   · 修 `RUN.bat`：rc25 收敛入口时 21 行条件被写成 `if "1"=="  "`
     （`%N%` 丢失），菜单全部失效。恢复 `if "%N%"=="N"` 并加第 29 项。
