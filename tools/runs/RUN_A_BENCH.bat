@@ -13,10 +13,14 @@ echo   Mode A bench - it will:
 echo     1) read current SR430 state
 echo     2) switch to TRLV=+1.5 V / rising edge + mode A
 echo     3) run availability checks (asks you twice to toggle the source)
-echo     4) run P1-P4 performance groups
+echo     4) run performance groups (auto: STD at 1 Hz, HF above 3 Hz)
 echo     5) restore mode B (TRLV=-0.2 / falling edge)
 echo.
+set "HZ=1"
+set /p "HZ=Trigger frequency in Hz [1]: "
+if "%HZ%"=="" set "HZ=1"
+echo.
 pause
-"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\tools\trigA_bench.py" %*
+"%~dp0..\..\py32\python.exe" -u "%~dp0..\..\tools\trigA_bench.py" --hz %HZ% %*
 echo.
 pause

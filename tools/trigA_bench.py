@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.join(BASE, 'py32'))
 
 import sp_paths    # noqa: E402  路径唯一来源
 import sp_proto    # noqa: E402  通道唯一来源
+import sp_std      # noqa: E402  档位表唯一来源
 
 try:
     import sp_lock
@@ -265,8 +266,28 @@ def main():
     if len(wls) < 2:
         raise SystemExit('至少需要 2 个波长点')
 
-    groups = [('P1', 14, 1, 5, 0), ('P2', 14, 5, 3, 0),
-              ('P3', 12, 1, 5, 0), ('P4', 9, 10, 2, 1)]
+    # ---- 按触发频率选矩阵 ----
+    #   nrec>1 时要求触发周期 > Tbusy，否则第 2 条起被 SR430 静默丢弃
+    #   （rc26 起后端会直接拒绝启动，不是事后告警）。
+    #   BWTH14 上限 2.98 Hz ⇒ 1 Hz 用标准组；10 Hz 必须换窄档。
+    def _tbusy(bwth):
+        return 1024 * sp_std.BIN_WIDTH[bwth] + 1024 * 250e-9 + 150e-6
+
+    _f14 = 1.0 / _tbusy(14)
+    if args.hz > _f14:
+        _matrix = 'HF'
+        groups = [('H1', 11, 5, 5, 0),   # 5 条累加，验证 10 Hz 下不丢
+                  ('H2', 11, 1, 5, 0),   # 单条吞吐
+                  ('H3', 10, 10, 3, 0),  # 10 条累加
+                  ('H4', 9, 10, 3, 1)]   # 时间轴 + λ×t
+        print('  触发 %.1f Hz > BWTH14 上限 %.2f Hz → 用高频组 H1–H4'
+              '（BWTH 11/11/10/9）' % (args.hz, _f14))
+        print('  窄档的采集窗更短：cps 已按窗口归一、可比，但单点计数少、'
+              '统计噪声更大')
+    else:
+        _matrix = 'STD'
+        groups = [('P1', 14, 1, 5, 0), ('P2', 14, 5, 3, 0),
+                  ('P3', 12, 1, 5, 0), ('P4', 9, 10, 2, 1)]
     if args.quick:
         groups = groups[:2]
 
@@ -485,6 +506,7 @@ def main():
             f.write(u'| 波长区间 | %g–%g nm / 步长 %g |\n'
                     % (args.start, args.stop, args.step))
             f.write(u'| 触发频率（登记） | %g Hz |\n' % args.hz)
+            f.write(u'| 性能矩阵 | %s |\n' % _matrix)
             f.write(u'| 触发电平 / 沿 | %g V / %s |\n'
                     % (args.trig_level, u'上升沿' if args.slope == 0 else u'下降沿'))
             for k in ('TRLV', 'TRSL', 'BWTH', 'RSCN', 'AUX1', 'AUX2'):
@@ -511,6 +533,10 @@ def main():
             f.write(u'- s/点 = CSV elapsed_s 相邻差（不含首点准备开销）。\n')
             f.write(u'- 「波动%」= 该组各点 cps 的标准差/均值。**跨峰扫描时它主要'
                     u'反映波长差，不是重复性**；要看重复性，请在峰顶同一波长连测。\n')
+            f.write(u'- 不同 BWTH 的 cps 已按各自采集窗归一，可直接比较；但窄档的'
+                    u'单点计数少，统计噪声更大。\n')
+            f.write(u'- 触发频率是**人工登记值**，程序读不到外部源实际频率；'
+                    u'高频组要求源真的设在 %g Hz。\n' % args.hz)
             f.write(u'- A 档在 %g Hz 下每点至少要等 1/%g = %.2f s；'
                     u'想提速只能提高触发频率或减小 nrec。\n'
                     % (args.hz, args.hz, 1.0 / max(args.hz, 0.01)))
