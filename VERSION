@@ -12,6 +12,8 @@
     `sr430:read` 按 `sr430cfg` 事件解析（按 field/log 解析会得到空参数）。
     可用性② 同时看 log 诊断（issue 只有"读数失败"）；可用性① 前先设波长。
     按 `--hz` 自动选矩阵：>2.98 Hz 用高频组 H1–H4（BWTH 11/11/10/9）。
+  · 新增 `tools/nrec_gap_sweep.py`：对每个 `SP_NREC_GAP_S` 自动停/起 daemon，
+    同点比 total 倍率（应 ≈nrec），判断压小 gap 是否丢条。
     已进 `build_dist.TOOLS_PY`。
   · 修 `RUN.bat`：rc25 收敛入口时 21 行条件被写成 `if "1"=="  "`
     （`%N%` 丢失），菜单全部失效。恢复 `if "%N%"=="N"` 并加第 29 项。
