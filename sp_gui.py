@@ -397,8 +397,8 @@ SCAN_FIX_TRIGA_S = 1.07
 # 模式 A 的时间扫描每点固定成本（秒）：不移动波长，没有定位与 settle，
 # 只剩 准备 + 收尾(PAUS+等 MCSS 空闲) + 二进制读数。
 # ★ 2026-11-20 反推：A 档 10 Hz / BWTH14 的 tscan 实测 0.9~1.0 s/点，
-#   单条周期 max(0.1, 0.336+0.05) = 0.386 ⇒ 固定 ≈ 0.51~0.61，取 0.50。
-TSCAN_FIX_TRIGA_S = 0.50
+#   单条周期 max(0.1, 0.336) = 0.336 ⇒ 固定 ≈ 0.56~0.66，取 0.60。
+TSCAN_FIX_TRIGA_S = 0.60
 # 时间扫描每点固定成本（秒）：波长不动，省掉机械定位与 settle，
 # 只剩 触发准备/等待 + 二进制读数。
 # ★ 同样由实测反推：BWTH=14 / nrec=1 / interval=0 实测约 1.16 s/点，
@@ -2974,12 +2974,13 @@ class App:
             fix = SCAN_FIX_TRIGA_S if fixed_a is None else fixed_a
             _tb = sp_std.tbusy_s(_bw) or 0.0
             if trig_hz and float(trig_hz) > 0:
-                # ★★ 2026-11-20：单条周期 = max(1/f, Tbusy + 重武装余量)。
+                # ★★ 2026-11-20：单条周期 = max(1/f, Tbusy)。
                 #   以前把「记录之间的 0.2 s 死等」也算进每条，那是 B 档的口径；
                 #   A 档 1/f 本身就在等，仪器在 BUSY 期间丢触发是硬件行为，
                 #   不需要软件再补 —— 补多少由 sp_std.nrec_gap_s() 一处决定。
-                per = max(1.0 / float(trig_hz),
-                          _tb + sp_std.TRIGA_REARM_MARGIN_S)
+                #   实测（365 nm 弱线 / 10 Hz / nrec=10）：BWTH11 与 BWTH12 都是
+                #   约 1/f 一条，两组 nrec_got=10、丢条 0，所以不再加安全余量。
+                per = max(1.0 / float(trig_hz), _tb)
                 return fix + nr * per
             return fix + nr * (b + SCAN_POLL_OVERHEAD_S)
         fix = SCAN_FIX_S if fixed is None else fixed
