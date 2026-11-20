@@ -8861,8 +8861,9 @@ def main():
           and any(e.get('t') == 'log' and u'0.5' in (e.get('msg') or '')
                   for e in _e74b), repr(_e74b[-1:]))
     _e74c = _trig74(0.0)
-    check('74g 模式 A 未登记触发频率 → 明确说无法判断',
-          any(e.get('t') == 'log' and u'未登记' in (e.get('msg') or '')
+    check('74g 模式 A 未登记频率 + nrec=10 → 报 trig_hz_unregistered 并拒绝',
+          any(e.get('t') == 'issue'
+              and e.get('code') == 'trig_hz_unregistered'
               for e in _e74c), repr(_e74c[-1:]))
     _e74d = _trig74(5.0, trig='B')
     check('74h 模式 B 不使用外部触发 → 不按外部频率上限误报',
@@ -8912,6 +8913,14 @@ def main():
           _trig74r(5.0, 10, trig='B') is True, '')
     check('74m G4 对照：模式 A + nrec=10 + 0.5 Hz（< 上限）→ 允许',
           _trig74r(0.5, 10) is True, '')
+
+    # ★ 2026-11-20（缺口 1）：A 档 + nrec>1 + 频率未登记 → 判不了 Tbusy，必须拒。
+    check('74n ★ A 档 + nrec=10 + 频率未登记 → 返回 False（判不了就不启动）',
+          _trig74r(0.0, 10) is False, '')
+    check('74o A 档 + nrec=1 + 频率未登记 → 允许（单条不受 Tbusy 限制）',
+          _trig74r(0.0, 1) is True, '')
+    check('74p 模式 B + nrec=10 + 频率未登记 → 允许（B 不受外部频率限制）',
+          _trig74r(0.0, 10, trig='B') is True, '')
 
     print('[75] 外部触发频率登记（工作模式页 / 配置导入）')
     _hz_old = sp_optics.get_trig_hz()

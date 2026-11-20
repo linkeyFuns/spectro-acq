@@ -2517,9 +2517,24 @@ class Worker:
             emit({'t': 'log', 'msg': base + u'；模式 B 每点只发一条触发，不受外部频率限制'})
             return True
         if not trig_hz or trig_hz <= 0:
+            # ★★ 2026-11-20（可用性审查缺口 1）：A 档 + nrec>1 时，频率是
+            #   判断 Tbusy 的唯一依据。未登记就允许启动 = 明知判不了还跑，
+            #   第 2 条起可能被静默丢弃。与 rc26 的"已登记且超限"同一逻辑：
+            #   判不了就不启动，别用"应该没事"赌数据。
+            #   nrec=1 不拦：一条记录不需要 Tbusy，只需提醒下限（<0.34 Hz
+            #   会让每点都等到 EXT_TRIG_WAIT_S 超时）。
+            if int(nrec) > 1:
+                emit({'t': 'issue',
+                      'code': 'trig_hz_unregistered', 'severity': 'err',
+                      'msg': base + (u'；模式 A 下 nrec=%d 需要触发频率才能判 '
+                                     u'Tbusy，但频率未登记 → 本次不启动。'
+                                     u'请到「工作模式」页登记实际频率，'
+                                     u'或把 nrec 改成 1。') % int(nrec)})
+                return False
             emit({'t': 'log',
                   'msg': base + u'；模式 A 未登记触发频率（trig_hz=0），'
-                                 u'无法判断是否超限，请确认外部频率低于此值'})
+                                 u'nrec=1 不受 Tbusy 限制；但频率低于 0.34 Hz '
+                                 u'时每点会等到超时，请确认'})
             return True
         if trig_hz <= fmax:
             emit({'t': 'log',
