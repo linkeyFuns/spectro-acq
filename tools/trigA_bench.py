@@ -249,6 +249,8 @@ def main():
     ap.add_argument('--quick', action='store_true')
     ap.add_argument('--with-b', action='store_true')
     ap.add_argument('--no-restore', action='store_true')
+    ap.add_argument('--park', type=float, default=None,
+                    help='可用性①前把波长停在这里（默认 = --start）')
     ap.add_argument('--port', type=int, default=sp_proto.PORT)
     args = ap.parse_args()
 
@@ -348,6 +350,14 @@ def main():
 
         # ---- 可用性① 触发到达 ----
         hr('2. 可用性①：触发是否真的到达（连续 3 次 once）')
+        # ★ 2026-11-20 现场：不设波长时 once 落在上一次扫描的残留位置（546.4，
+        #   405 cps），会被误读成"信号很弱"。先停到 park（默认起点）。
+        _park = args.park if args.park is not None else args.start
+        if s0.get('sham'):
+            print('    先把波长停到 %.4f nm（避免用上次残留位置判断有没有信号）'
+                  % _park)
+            conn.run('optics:wl=%g' % _park, timeout=90)
+            time.sleep(0.8)
         ok1, cps_a = 0, []
         for i in range(3):
             e = conn.run('once', timeout=40)
@@ -371,16 +381,18 @@ def main():
         ask('请关闭函数发生器输出（或拔掉 TRIGGER 线）')
         e2 = conn.run('once', timeout=40)
         s2 = samples(e2)
-        i2 = issues(e2)
-        msg2 = '；'.join((x.get('msg') or '')[:120] for x in i2)
-        good2 = (not s2) and any(('没等到触发' in (x.get('msg') or '')
-                                or '触发未被接受' in (x.get('msg') or ''))
-                                for x in i2)
+        # ★ 2026-11-20 现场：诊断文案是 **log**（"[触发诊断] … 触发未被接受"），
+        #   issue 里只有一句"读数失败"。原来只查 issue，把"仪器行为正确"
+        #   判成了未通过。两条流都看。
+        msgs2 = [(x.get('msg') or '') for x in e2
+                 if x.get('t') in ('issue', 'log')]
+        good2 = (not s2) and any(('没等到触发' in m or '触发未被接受' in m)
+                                 for m in msgs2)
         avail['2'] = good2
         print('    结果：%s（sample 事件 %d 个）' % ('通过' if good2 else '未通过',
                                                     len(s2)))
-        if msg2:
-            print('    诊断：' + msg2)
+        if msgs2:
+            print('    诊断：' + '；'.join(m[:120] for m in msgs2[-3:]))
         ask('请重新打开函数发生器输出')
 
         # ---- 可用性③ AUX1 归零 ----
@@ -484,7 +496,7 @@ def main():
             f.write(u'| ③ | 采完 AUX1 = 0 V | %s |\n' % na[avail.get('3')])
             f.write(u'| ④ | A/B 量级一致 | %s |\n' % na[avail.get('4')])
             f.write(u'\n## 性能\n\n')
-            f.write(u'| 组 | BWTH | nrec | 点数 | s/点 | 成功 | 失败 | cps 均值 | CV% |\n')
+            f.write(u'| 组 | BWTH | nrec | 点数 | s/点 | 成功 | 失败 | cps 均值 | 波动% |\n')
             f.write(u'|---|---|---|---|---|---|---|---|---|\n')
             meta = {g[0]: g for g in groups}
             for r in report:
@@ -497,6 +509,8 @@ def main():
                            ('%.1f' % r[5]) if r[5] is not None else '—'))
             f.write(u'\n## 备注\n\n')
             f.write(u'- s/点 = CSV elapsed_s 相邻差（不含首点准备开销）。\n')
+            f.write(u'- 「波动%」= 该组各点 cps 的标准差/均值。**跨峰扫描时它主要'
+                    u'反映波长差，不是重复性**；要看重复性，请在峰顶同一波长连测。\n')
             f.write(u'- A 档在 %g Hz 下每点至少要等 1/%g = %.2f s；'
                     u'想提速只能提高触发频率或减小 nrec。\n'
                     % (args.hz, args.hz, 1.0 / max(args.hz, 0.01)))
