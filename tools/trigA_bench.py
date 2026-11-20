@@ -236,6 +236,29 @@ def main():
     st0 = {}
 
     try:
+        # ---- 0.0 连接：daemon 启动后**不会自动连仪器** ----
+        #   ★ 2026-11-20 现场：只启 daemon、不点「连接」，脚本第 0 步就报
+        #   "SR430 没回应"，看起来像仪器没接上。这里补上自动 connect。
+        def _status():
+            evs = conn.run('status', timeout=30)
+            xs = [e for e in evs if e.get('t') == 'status']
+            return xs[-1] if xs else {}
+
+        s0 = _status()
+        if not s0.get('sr430'):
+            print('  SR430 未连接 → 自动执行 connect'
+                  '（单色仪冷态可达 65 s，请稍等）…')
+            conn.run('connect', timeout=240)
+            s0 = _status()
+        if not s0.get('sr430'):
+            raise SystemExit(
+                'SR430 仍连不上：%s\n'
+                '  查：GPIB-USB-HS 是否插好（设备管理器有 NI GPIB-USB-HS）、'
+                '仪器是否上电、GPIB 地址是否为 8' % (s0.get('sr430_err') or '未知原因'))
+        if not s0.get('sham'):
+            print('  [!] 单色仪未连接（%s）—— 单次读数仍可做，扫描会失败'
+                  % (s0.get('sham_err') or '未知'))
+
         hr('0. 当前状态（只读）')
         evs = conn.run('sr430:read', timeout=60)
         st0 = fields(evs)
@@ -303,6 +326,9 @@ def main():
         avail['1'] = (ok1 == 3)
         print('    结果：%d/3 成功%s'
               % (ok1, ('，cps %s' % ['%.0f' % v for v in cps_a]) if cps_a else ''))
+        if cps_a and max(cps_a) < 10:
+            print('  [!] 三次都接近 0 计数：查出口摆镜是否在侧出（port=1）、'
+                  '高压、光源；这一步不通过，后面的性能数据没有意义')
 
         # ---- 可用性② 无触发判失败 ----
         hr('3. 可用性②：没有触发时必须判失败（不能出 cps=0）')

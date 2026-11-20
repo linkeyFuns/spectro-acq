@@ -8,6 +8,7 @@
 1.23.0-rc27（2026-11-20 · 模式 A 一键验证 + RUN.bat 菜单修复）
   · 新增 `tools/trigA_bench.py`：状态核对 → 切 A 档 → 可用性四条 →
     P1–P4 性能矩阵 → Markdown 报告 → 收工恢复 B 档。不碰 AUX2。
+    启动时未连接会自动 `connect`（现场 11-20 只启 daemon 未点连接会误报）。
     已进 `build_dist.TOOLS_PY`。
   · 修 `RUN.bat`：rc25 收敛入口时 21 行条件被写成 `if "1"=="  "`
     （`%N%` 丢失），菜单全部失效。恢复 `if "%N%"=="N"` 并加第 29 项。
