@@ -80,6 +80,13 @@ TRIG_OVERHEAD_S = 150e-6
 #: 后端可用环境变量 SP_NREC_GAP_S 覆盖（只在 daemon 启动时读）；界面估时按
 #: 这个默认值算 —— 真调小了界面会略微高估，方向安全（不会谎报"快好了"）。
 NREC_GAP_DEFAULT_S = 0.2
+#: 模式 A 的重武装余量（秒）。
+#: ★★ A 档不需要像 B 档那样睡满 0.2 s —— 外部触发周期 1/f 本身就在等，
+#:   仪器在 BUSY 期间丢掉的触发是硬件行为，不需要软件再补时间。
+#:   只需补齐「Tbusy 超出 1/f 的那部分」+ 这点建立余量，见 nrec_gap_s()。
+#:   2026-11-20 实测依据：10 Hz / BWTH11 / nrec5（H1）每条记录多花 0.265 s，
+#:   其中 0.2 s 全是 `time.sleep` 的死等，实际只需要 Tbusy 0.042 + 余量。
+TRIGA_REARM_MARGIN_S = 0.05
 
 
 def tbusy_s(bwth, nbins=NBINS):
@@ -95,6 +102,35 @@ def max_trigger_hz(bwth, nbins=NBINS):
     """该 bin 宽度下的最高触发频率（Hz）；档位非法返回 None。"""
     t = tbusy_s(bwth, nbins)
     return (1.0 / t) if t else None
+
+
+def nrec_gap_s(bwth, trig_mode, trig_hz=0.0, base_gap=None):
+    """`nrec>1` 时两条记录之间**还要额外等**多久（秒）。
+
+    ★★ 唯一实现（2026-11-20）：后端 `read_records` 的开销、界面估时、
+      用例的判据全部调这里，避免"后端已经不等了、界面还在按 0.2 s 估"。
+
+    B 档（内部 AUX1）：固定 base_gap。软件要发脉冲、要轮询，仪器重武装的时间
+      没人替它等 —— 实测 50 ms 会丢第 3 条（2026-11-05），所以不能压。
+
+    A 档（外部 TTL）：**1/f 本身就在等**。仪器在 BUSY 期间到达的触发是硬件
+      丢弃的（ERRS bit6），不需要软件补时间；只有 1/f 短于 Tbusy 时才要补差额。
+      返回 `max(0, Tbusy + 余量 − 1/f)`。
+
+    频率未登记（trig_hz<=0）时退回 base_gap：判不了周期就不猜。
+    """
+    if base_gap is None:
+        base_gap = NREC_GAP_DEFAULT_S
+    if (trig_mode or '').strip().upper() != 'A':
+        return float(base_gap)
+    try:
+        f = float(trig_hz or 0.0)
+    except (TypeError, ValueError):
+        f = 0.0
+    if not (f > 0):
+        return float(base_gap)
+    tb = tbusy_s(bwth) or 0.0
+    return max(0.0, tb + TRIGA_REARM_MARGIN_S - 1.0 / f)
 
 
 def disc_v_str(nd: int = 3) -> str:

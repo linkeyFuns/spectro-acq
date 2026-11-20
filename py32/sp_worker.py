@@ -5345,6 +5345,9 @@ class Worker:
         self.trig_mode, self.hv_mode = t, h
         self.mode_locked = True
         self.mode_bad = list(bad)
+        # ★ 2026-11-20：记录间隔的提示每任务只说一次（A 档改成自适应后，
+        #   现场需要一条"这一次到底等了多久"的凭据，但不能每点刷屏）。
+        self._gap_note_done = False
         # ★ 2026-10-20：标定表 / 基线也在这里拍一次（与模式快照同一处、同一原则）。
         #   放在"模式看不懂就返回 False"之后 ⇒ 任务真的会跑才拍。
         try:
@@ -9343,6 +9346,23 @@ class Worker:
                 return PointResult(counts, n_got, sr, tries, sat_tries)
             counts, n_got = _again
 
+    def _nrec_gap_hz(self):
+        """本次任务登记的触发频率（Hz）；任务内没登记就读光学条件里的登记值。
+
+        ★ 与 `do_scan` 取 trig_hz 的口径一致（参数优先、登记值兜底）。
+          读不到一律返回 0.0 —— 让 `sp_std.nrec_gap_s()` 退回保守的固定间隔。
+        """
+        try:
+            _h = float(getattr(self, '_task_trig_hz', 0.0) or 0.0)
+        except (TypeError, ValueError):
+            _h = 0.0
+        if _h > 0:
+            return _h
+        try:
+            return float(sp_optics.get_trig_hz() or 0.0)
+        except Exception:                        # noqa: BLE001 读不到就按未登记
+            return 0.0
+
     def read_records(self, nrec, term0=None):
         """采 nrec 条记录并累加。返回 (累加后的 1024 bin 列表, 实际成功条数)；全失败返回 None。
 
@@ -9405,8 +9425,26 @@ class Worker:
                     if term0 is not None and self.terminated(term0):
                         break
                     # ★ 2026-11-05：RSCN>1 记录之间的重武装余量（见常量注释）。
+                    # ★★ 2026-11-20：A 档不再固定睡 0.2 s。外部触发周期 1/f
+                    #   本身就在等，仪器在 BUSY 期间丢触发是硬件行为，不需要
+                    #   软件再补时间；只有 1/f 短于 Tbusy 时才补差额。
+                    #   判据唯一实现在 sp_std.nrec_gap_s()（界面估时同源）。
                     if k > 0:
-                        time.sleep(NREC_RECORD_GAP_S)
+                        _g = sp_std.nrec_gap_s(self.bwth, _tg,
+                                               self._nrec_gap_hz(),
+                                               NREC_RECORD_GAP_S)
+                        if not getattr(self, '_gap_note_done', True):
+                            self._gap_note_done = True
+                            emit({'t': 'log',
+                                  'msg': (u'多条累加记录间隔 = %.3f s'
+                                          u'（%s 档，%s，Tbusy=%.3f s）'
+                                          % (_g, u'A 外部' if _tg == 'A' else u'B 内部',
+                                             (u'触发 %.6g Hz' % self._nrec_gap_hz())
+                                             if self._nrec_gap_hz() > 0
+                                             else u'触发频率未登记',
+                                             sp_std.tbusy_s(self.bwth) or 0.0))})
+                        if _g > 0:
+                            time.sleep(_g)
                     if _tg == 'A':
                         # 外部触发：只等边沿，不碰 AUX1（免得抢线）
                         sc = self._wait_records(k + 1, extra=EXT_TRIG_WAIT_S,

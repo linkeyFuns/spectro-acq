@@ -386,20 +386,19 @@ DEFAULT_BWTH = sp_std.DEFAULT_BWTH
 #   只在界面显示"约 N 分钟"用，真实进度以后端 tick 为准。
 SCAN_FIX_S = 0.82
 SCAN_POLL_OVERHEAD_S = 0.5  # 采集窗之外的轮询/收尾余量
-# 模式 A 的每点固定成本（秒）：CLRS + SSCN + 收尾 + 二进制读数 + 机械定位/settle。
-# ★ 2026-11-20 真机反推（10 Hz / A 档，S4 报告 §9）：
-#   H2（BWTH11/nrec1）1.17 s − 单条周期 0.24 s = 0.93
-#   P1（BWTH14/nrec1，1 Hz）2.02 s − 1.00 s = 1.02
-#   取 0.95：两处都在 ±0.07 s 内。比 B 档的 0.82 高，因为 A 档每点要多等
-#   一次 MCSS 空闲确认（B 档的等待被窗口本身盖住了）。
-SCAN_FIX_TRIGA_S = 0.95
-# 模式 A 的时间扫描每点固定成本（秒）：不移动波长，只剩 收尾(PAUS+等 MCSS 空闲)
-# + 二进制读数 + 命令往返。
+# 模式 A 的每点固定成本（秒）：CLRS + SSCN + 收尾 + 二进制读数 + 机械定位/settle
+# + 触发后的 MCSS 收尾确认。
+# ★ 2026-11-20 真机反推（10 Hz / A 档）：
+#   今天 360-370 扫描（BWTH14/nrec1）实测 1.50 s，单条周期 max(0.1, 0.336+0.05)=0.386
+#   ⇒ 固定 = 1.11；H2（BWTH11/nrec1）1.17 − 0.10 = 1.07；P1（1 Hz）2.02 − 1.00 = 1.02。
+#   取 1.07，三处都在 ±0.05 s 内。比 B 档的 0.82 高：A 档每点要多等一次
+#   MCSS 空闲确认，而那段时间不在外部触发周期里。
+SCAN_FIX_TRIGA_S = 1.07
+# 模式 A 的时间扫描每点固定成本（秒）：不移动波长，没有定位与 settle，
+# 只剩 准备 + 收尾(PAUS+等 MCSS 空闲) + 二进制读数。
 # ★ 2026-11-20 反推：A 档 10 Hz / BWTH14 的 tscan 实测 0.9~1.0 s/点，
-#   单条周期 max(1/10, Tbusy 0.336 + 0.2) = 0.536 ⇒ 固定 ≈ 0.35~0.46，取 0.35。
-#   比 B 档的 TSCAN_FIX_S=0.12 高：B 档的 0.5 s 轮询余量在采集窗里一起等掉了，
-#   A 档要单独等 MCSS 收尾，那段时间不在触发周期内。
-TSCAN_FIX_TRIGA_S = 0.35
+#   单条周期 max(0.1, 0.336+0.05) = 0.386 ⇒ 固定 ≈ 0.51~0.61，取 0.50。
+TSCAN_FIX_TRIGA_S = 0.50
 # 时间扫描每点固定成本（秒）：波长不动，省掉机械定位与 settle，
 # 只剩 触发准备/等待 + 二进制读数。
 # ★ 同样由实测反推：BWTH=14 / nrec=1 / interval=0 实测约 1.16 s/点，
@@ -2975,7 +2974,12 @@ class App:
             fix = SCAN_FIX_TRIGA_S if fixed_a is None else fixed_a
             _tb = sp_std.tbusy_s(_bw) or 0.0
             if trig_hz and float(trig_hz) > 0:
-                per = max(1.0 / float(trig_hz), _tb + _gap)
+                # ★★ 2026-11-20：单条周期 = max(1/f, Tbusy + 重武装余量)。
+                #   以前把「记录之间的 0.2 s 死等」也算进每条，那是 B 档的口径；
+                #   A 档 1/f 本身就在等，仪器在 BUSY 期间丢触发是硬件行为，
+                #   不需要软件再补 —— 补多少由 sp_std.nrec_gap_s() 一处决定。
+                per = max(1.0 / float(trig_hz),
+                          _tb + sp_std.TRIGA_REARM_MARGIN_S)
                 return fix + nr * per
             return fix + nr * (b + SCAN_POLL_OVERHEAD_S)
         fix = SCAN_FIX_S if fixed is None else fixed

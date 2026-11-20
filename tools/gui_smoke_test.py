@@ -4684,14 +4684,15 @@ def main():
     try:
         _P = sp_gui.App._point_seconds
         # (nrec, bwth, mode, hz, 实测 s/点, 允许偏差)
+        # ★ 2026-11-20：H1/H3/H4 那三组是**旧口径（每条固定睡 0.2 s）**下测的，
+        #   自适应间隔上线后它们不再是目标值 —— 留在这里会变成"越改越错"的
+        #   反向指标。改用下面「新模型必须比旧式快」的守卫来盯这件事。
         _cases = [
             (1, 14, 'B', 0.0, 1.66, 0.05),     # B 档锚点（2026-10-20 实测）
             (1, 14, 'A', 1.0, 2.02, 0.15),     # P1
             (5, 14, 'A', 1.0, 5.95, 0.25),     # P2
-            (5, 11, 'A', 10.0, 2.23, 0.20),    # H1
-            (1, 11, 'A', 10.0, 1.17, 0.12),    # H2
-            (10, 10, 'A', 10.0, 3.45, 0.40),   # H3
-            (10, 9, 'A', 10.0, 3.50, 0.45),    # H4（含 save_bins 写盘）
+            (1, 11, 'A', 10.0, 1.17, 0.15),    # H2（nrec=1，无记录间隔参与）
+            (1, 14, 'A', 10.0, 1.50, 0.15),    # 今天 15:57 的 101 点扫描
         ]
         _bad = []
         for _nr, _bw, _tg, _hz, _real, _tol in _cases:
@@ -4699,13 +4700,37 @@ def main():
             if abs(_est - _real) > _tol:
                 _bad.append('%s/%d/%d 估 %.2f 实测 %.2f'
                             % (_tg, _bw, _nr, _est, _real))
-        chk22(not _bad, '七组真机实测全部落在容差内（超差：%s）'
+        chk22(not _bad, '五组真机实测全部落在容差内（超差：%s）'
                         % ('；'.join(_bad) or '无'))
 
         # 反向守卫：A 档 nrec>1 曾被高估 40~95%，不能回潮
         chk22(_P(None, 5, 14, 'A', 1.0) < 6.2,
               'A/1Hz/BWTH14/nrec5 不再高估（旧式 8.3 s，今 %.2f s）'
               % _P(None, 5, 14, 'A', 1.0))
+
+        # ★ 2026-11-20：记录间隔改成"按 Tbusy 与 1/f 补差额"后，10 Hz 下
+        #   nrec>1 必须明显快于旧口径（旧：每条固定 0.2 s 死等）。
+        _h1_new = _P(None, 5, 11, 'A', 10.0)
+        _h4_new = _P(None, 10, 9, 'A', 10.0)
+        chk22(_h1_new <= 1.75, 'H1（10Hz/BWTH11/nrec5）从旧 2.23 s 降到 %.2f s'
+                               % _h1_new)
+        chk22(_h4_new <= 2.40, 'H4（10Hz/BWTH9/nrec10）从旧 3.50 s 降到 %.2f s'
+                               % _h4_new)
+        chk22(abs(_P(None, 10, 9, 'B', 0.0) - 7.72) < 0.3,
+              '模式 B 的 nrec=10 不受影响（仍 %.2f s，仍是固定 0.2 s 间隔）'
+              % _P(None, 10, 9, 'B', 0.0))
+
+        # 间隔的判据只有一处（sp_std.nrec_gap_s）：B 固定、A 补差额、未登记退回
+        import sp_std as _std
+        _g = _std.nrec_gap_s
+        chk22(abs(_g(9, 'B', 10.0) - 0.2) < 1e-9, 'B 档间隔恒为 0.2 s（与频率无关）')
+        chk22(_g(9, 'A', 10.0) == 0.0,
+              'A 档 10 Hz + BWTH9：1/f 已够 ⇒ 间隔 0（不必再睡）')
+        chk22(abs(_g(14, 'A', 10.0) - 0.286) < 0.005,
+              'A 档 10 Hz + BWTH14：Tbusy 0.336 > 1/f ⇒ 补 0.286 s')
+        chk22(_g(14, 'A', 1.0) == 0.0, 'A 档 1 Hz：1/f 远大于 Tbusy ⇒ 间隔 0')
+        chk22(abs(_g(14, 'A', 0.0) - 0.2) < 1e-9,
+              'A 档频率未登记：判不了周期 ⇒ 退回 0.2 s')
 
         # 模式 B 不受影响：nrec=1 仍等于 10-20 实测锚点
         chk22(abs(_P(None, 1, 14, 'B', 0.0) - 1.66) < 0.02,
@@ -4748,6 +4773,11 @@ def main():
         chk22('tbusy_s = sp_std.tbusy_s' in _wksrc
               and 'def tbusy_s(' not in _wksrc,
               'Tbusy 的实现只有一份（sp_std），后端只是别名')
+        # ★ 2026-11-20：记录间隔也必须走后端同一处 —— 若有人把它改回
+        #   `time.sleep(NREC_RECORD_GAP_S)`，A 档就又会每条白睡 0.2 s。
+        chk22('sp_std.nrec_gap_s(' in _wksrc
+              and 'time.sleep(NREC_RECORD_GAP_S)' not in _wksrc,
+              '后端记录间隔走 sp_std.nrec_gap_s（不再固定 sleep 0.2 s）')
     except Exception as _e:                          # noqa: BLE001
         print('   ✗ 22) 执行异常：%s' % _e)
         _s22[0] = False
