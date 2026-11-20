@@ -2734,6 +2734,18 @@ class Worker:
         """
         # ★ 2026-10-20：采集时序按**触发方式**分支（原来只有模式 B 一条路，
         #   登记成 A 也照走自触发 —— 数据头写"触发=A"而数据是 B 时序采的）。
+        # ★★ 2026-11-20 现场暴露：任务外（`once` / 光路监测）用的是
+        #   **daemon 启动时的默认 B**，不是登记模式。后果两条：
+        #     ① A 档点「单次读数」仍会写 AUX1 ±5 V —— 回环线一旦插回就与外部源
+        #        抢线（今天能采到纯属回环线已拔）；
+        #     ② bit6 提示会按 B 档文案出（"（模式 B）属良性"），把 A 档的频率
+        #        不匹配说成良性。
+        #   任务内不动：那里用 `_task_mode_begin` 拍的快照，改了就破坏一致性。
+        if not getattr(self, 'mode_locked', False):
+            try:
+                self.trig_mode, self.hv_mode = sp_optics.acq_mode()
+            except Exception:                # noqa: BLE001 读不到就沿用旧值
+                pass
         _tg = getattr(self, 'trig_mode', sp_optics.TRIG_DEFAULT) or sp_optics.TRIG_DEFAULT
         _er = None
         with self.io_lock:
