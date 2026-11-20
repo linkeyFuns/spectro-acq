@@ -26,6 +26,7 @@ import datetime
 import io
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -127,6 +128,43 @@ class Conn:
 
 def fields(evs):
     return {e.get('name'): e.get('value') for e in evs if e.get('t') == 'field'}
+
+
+# `sr430:read` 发的是 log（一张给人看的中文表），不是 field 事件。
+# ★ 2026-11-20 现场：脚本原来用 fields() 去取，永远为空 ⇒ 误报
+#   "SR430 没回应"，而同一时刻 sp_client sr430:read 明明正常。
+_SR430_KEYS = (('TRLV', u'触发电平'), ('TRSL', u'触发沿'),
+               ('BWTH', u'Bin 宽度档'), ('RSCN', u'每轮记录数'),
+               ('AUX1', 'AUX1'), ('AUX2', 'AUX2'))
+_NUM = re.compile(r'[-+]?\d+(?:\.\d+)?')
+
+
+def sr430_snapshot(conn, timeout=60):
+    """跑一次 sr430:read，取 {TRLV/TRSL/BWTH/RSCN/AUX1/AUX2}。
+
+    ★ 2026-11-20：`sr430:read` 发的是 **`sr430cfg` 事件**（`vals` 字典），
+      不是 field、也不是一堆 log。脚本最初两版都猜错了事件类型，
+      表现是"参数全空 → 误报 SR430 没回应"。这里以 sr430cfg 为准，
+      只在老 daemon（没有该事件）时退回解析日志表。
+    """
+    evs = conn.run('sr430:read', timeout=timeout)
+    keys = ('TRLV', 'TRSL', 'BWTH', 'RSCN', 'AUX1', 'AUX2')
+    for e in evs:
+        if e.get('t') == 'sr430cfg':
+            vals = e.get('vals') or {}
+            return {k: vals[k] for k in keys if vals.get(k) is not None}, evs
+    out = {}
+    for e in evs:                              # 兜底：老 daemon 的日志表
+        if e.get('t') != 'log':
+            continue
+        line = (e.get('msg') or '').strip()
+        for key, pat in _SR430_KEYS:
+            if line.startswith(pat):
+                m = _NUM.search(line[len(pat):])
+                if m:
+                    out[key] = m.group(0)
+                break
+    return out, evs
 
 
 def samples(evs):
@@ -260,10 +298,8 @@ def main():
                   % (s0.get('sham_err') or '未知'))
 
         hr('0. 当前状态（只读）')
-        evs = conn.run('sr430:read', timeout=60)
-        st0 = fields(evs)
-        for k in ('TRLV', 'TRSL', 'BWTH', 'RSCN', 'AUX1', 'AUX2',
-                  'SCAN', 'MCSS', 'ERRS'):
+        st0, _ev0 = sr430_snapshot(conn)
+        for k in ('TRLV', 'TRSL', 'BWTH', 'RSCN', 'AUX1', 'AUX2'):
             if k in st0:
                 print('    %-5s = %s' % (k, st0[k]))
         try:
@@ -304,7 +340,7 @@ def main():
         conn.run('sr430:set:TRLV=%g,TRSL=%d' % (args.trig_level, args.slope),
                  timeout=60)
         conn.run('mode:trig=A,hv=local,trig_hz=%g' % args.hz, timeout=60)
-        st = fields(conn.run('sr430:read', timeout=60))
+        st, _ev1 = sr430_snapshot(conn)
         print('    TRLV=%s TRSL=%s（应为 %g / %d）'
               % (st.get('TRLV'), st.get('TRSL'), args.trig_level, args.slope))
         if str(st.get('TRSL')) not in (str(args.slope), str(float(args.slope))):
@@ -349,7 +385,7 @@ def main():
 
         # ---- 可用性③ AUX1 归零 ----
         hr('4. 可用性③：采完 AUX1 必须回 0 V')
-        st3 = fields(conn.run('sr430:read', timeout=60))
+        st3, _ev3 = sr430_snapshot(conn)
         aux1 = st3.get('AUX1')
         try:
             good3 = abs(float(aux1)) < 0.005
