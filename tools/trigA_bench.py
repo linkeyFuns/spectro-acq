@@ -476,6 +476,12 @@ def main():
             note = ''
             if any('trig_rate_over_limit' == x.get('code') for x in issues(e)):
                 note = '被 G4 拒绝'
+            # ★ 2026-11-20 现场：H1 第一点因源晚开超时一次、重试后成功，
+            #   报告只写「5/5 成功 0 失败」会把这段掩盖掉。重试次数进备注。
+            _retry = sum(1 for x in e if x.get('t') == 'log'
+                         and u'立即重试' in (x.get('msg') or ''))
+            if _retry:
+                note = (u'重试 %d' % _retry) + ((u'；' + note) if note else '')
             report.append((name, per, n_ok, n_bad,
                            stt['mean'] if stt else None,
                            stt['cv'] if stt else None, note))
