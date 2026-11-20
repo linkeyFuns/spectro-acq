@@ -36,6 +36,7 @@ echo    25. Grating / filter / chain check
 echo    26. Filter-wheel UV sweep
 echo    27. UV probe
 echo    28. Scan guard (watchdog + safe shutdown)
+echo    29. Mode A bench (external TTL, availability + perf)
 echo   ------------------------------------------------------------
 echo     0. exit
 echo.
@@ -43,27 +44,28 @@ set "N="
 set /p "N=Enter number: "
 if not defined N goto menu
 if "%N%"=="0" goto :eof
-if "1"=="  " (call "%~dp0RUN_SPECTRO_GUI.bat" & goto menu)
-if "2"=="  " (call "%~dp0RUN_SPECTRO_GUI_DEBUG.bat" & goto menu)
-if "3"=="  " (call "%~dp0RUN_SCAN_SELFTEST.bat" & goto menu)
-if "4"=="  " (call "%~dp0tools\runs\RUN_SPECTRO_CONSOLE.bat" & goto menu)
-if "11"==" " (call "%~dp0tools\runs\RUN_BASELINE_250_800.bat" & goto menu)
-if "12"==" " (call "%~dp0tools\runs\RUN_SCAN_600_700_step05.bat" & goto menu)
-if "13"==" " (call "%~dp0tools\runs\RUN_SCAN_600_700_step1.bat" & goto menu)
-if "14"==" " (call "%~dp0tools\runs\RUN_SCAN_600_700_step2.bat" & goto menu)
-if "15"==" " (call "%~dp0tools\runs\RUN_SCAN_600_700_step5.bat" & goto menu)
-if "16"==" " (call "%~dp0tools\runs\RUN_PLASMA_SURVEY_STD.bat" & goto menu)
-if "17"==" " (call "%~dp0tools\runs\RUN_PLASMA_WEAKLINE_STD.bat" & goto menu)
-if "18"==" " (call "%~dp0tools\runs\RUN_DARKSCAN_STD.bat" & goto menu)
-if "19"==" " (call "%~dp0tools\runs\RUN_DARKCHECK_300_500.bat" & goto menu)
-if "21"==" " (call "%~dp0tools\runs\RUN_SCAN_SPEEDTEST.bat" & goto menu)
-if "22"==" " (call "%~dp0tools\runs\RUN_NREC_VERIFY.bat" & goto menu)
-if "23"==" " (call "%~dp0tools\runs\RUN_REPEAT_TEST.bat" & goto menu)
-if "24"==" " (call "%~dp0tools\runs\RUN_AUX1_TEST.bat" & goto menu)
-if "25"==" " (call "%~dp0tools\runs\RUN_GRATING_FILTER_CHECK.bat" & goto menu)
-if "26"==" " (call "%~dp0tools\runs\RUN_FILTER_SWEEP.bat" & goto menu)
-if "27"==" " (call "%~dp0tools\runs\RUN_UV_PROBE.bat" & goto menu)
-if "28"==" " (call "%~dp0tools\runs\RUN_SCAN_GUARD.bat" & goto menu)
+if "%N%"=="1" (call "%~dp0RUN_SPECTRO_GUI.bat" & goto menu)
+if "%N%"=="2" (call "%~dp0RUN_SPECTRO_GUI_DEBUG.bat" & goto menu)
+if "%N%"=="3" (call "%~dp0RUN_SCAN_SELFTEST.bat" & goto menu)
+if "%N%"=="4" (call "%~dp0tools\runs\RUN_SPECTRO_CONSOLE.bat" & goto menu)
+if "%N%"=="11" (call "%~dp0tools\runs\RUN_BASELINE_250_800.bat" & goto menu)
+if "%N%"=="12" (call "%~dp0tools\runs\RUN_SCAN_600_700_step05.bat" & goto menu)
+if "%N%"=="13" (call "%~dp0tools\runs\RUN_SCAN_600_700_step1.bat" & goto menu)
+if "%N%"=="14" (call "%~dp0tools\runs\RUN_SCAN_600_700_step2.bat" & goto menu)
+if "%N%"=="15" (call "%~dp0tools\runs\RUN_SCAN_600_700_step5.bat" & goto menu)
+if "%N%"=="16" (call "%~dp0tools\runs\RUN_PLASMA_SURVEY_STD.bat" & goto menu)
+if "%N%"=="17" (call "%~dp0tools\runs\RUN_PLASMA_WEAKLINE_STD.bat" & goto menu)
+if "%N%"=="18" (call "%~dp0tools\runs\RUN_DARKSCAN_STD.bat" & goto menu)
+if "%N%"=="19" (call "%~dp0tools\runs\RUN_DARKCHECK_300_500.bat" & goto menu)
+if "%N%"=="21" (call "%~dp0tools\runs\RUN_SCAN_SPEEDTEST.bat" & goto menu)
+if "%N%"=="22" (call "%~dp0tools\runs\RUN_NREC_VERIFY.bat" & goto menu)
+if "%N%"=="23" (call "%~dp0tools\runs\RUN_REPEAT_TEST.bat" & goto menu)
+if "%N%"=="24" (call "%~dp0tools\runs\RUN_AUX1_TEST.bat" & goto menu)
+if "%N%"=="25" (call "%~dp0tools\runs\RUN_GRATING_FILTER_CHECK.bat" & goto menu)
+if "%N%"=="26" (call "%~dp0tools\runs\RUN_FILTER_SWEEP.bat" & goto menu)
+if "%N%"=="27" (call "%~dp0tools\runs\RUN_UV_PROBE.bat" & goto menu)
+if "%N%"=="28" (call "%~dp0tools\runs\RUN_SCAN_GUARD.bat" & goto menu)
+if "%N%"=="29" (call "%~dp0tools\runs\RUN_A_BENCH.bat" & goto menu)
 echo.
 echo   Unknown choice: %N%
 %SystemRoot%\System32\ping.exe -n 3 127.0.0.1 >nul

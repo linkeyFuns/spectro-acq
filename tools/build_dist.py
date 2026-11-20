@@ -72,6 +72,7 @@ TOOLS_PY = [
     'check_pct_format.py',      # 裸 % 静态检查（★ 2026-10-23 真机静默故障的根因）
     'audit_silent_except.py',   # 把所有 except: pass 列出来（不给结论，供人判断）
     'deploy_check.py',          # 装机后自检：版本号/关键文件/现场数据（不碰仪器）
+    'trigA_bench.py',           # 模式 A 一键验证：可用性四条 + 性能矩阵（不碰高压）
 ]
 
 # ---- 开发残留黑名单：绝不打进发布包 ----
