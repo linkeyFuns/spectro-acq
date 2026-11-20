@@ -4668,7 +4668,91 @@ def main():
         except Exception:                            # noqa: BLE001
             pass
 
-    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok and _p8_ok and _p9_ok and _s21[0]
+    # ================================================================
+    # 22) 耗时模型与真机实测对账（★ 2026-11-20，A 档 S4 §9）
+    #   这一节存在的理由：模型错不会报错，只会让人盯着"剩 ~18:00"干等。
+    #   2026-11-20 之前 A 档 nrec>1 高估 40~95%，就是没有这类对账。
+    # ================================================================
+    print('\n22) 耗时模型与真机实测对账（A/B 分模型）…')
+    _s22 = [True]
+
+    def chk22(cond, what):
+        print('   %s %s' % ('✅' if cond else '✗', what))
+        if not cond:
+            _s22[0] = False
+
+    try:
+        _P = sp_gui.App._point_seconds
+        # (nrec, bwth, mode, hz, 实测 s/点, 允许偏差)
+        _cases = [
+            (1, 14, 'B', 0.0, 1.66, 0.05),     # B 档锚点（2026-10-20 实测）
+            (1, 14, 'A', 1.0, 2.02, 0.15),     # P1
+            (5, 14, 'A', 1.0, 5.95, 0.25),     # P2
+            (5, 11, 'A', 10.0, 2.23, 0.20),    # H1
+            (1, 11, 'A', 10.0, 1.17, 0.12),    # H2
+            (10, 10, 'A', 10.0, 3.45, 0.40),   # H3
+            (10, 9, 'A', 10.0, 3.50, 0.45),    # H4（含 save_bins 写盘）
+        ]
+        _bad = []
+        for _nr, _bw, _tg, _hz, _real, _tol in _cases:
+            _est = _P(None, _nr, _bw, _tg, _hz)
+            if abs(_est - _real) > _tol:
+                _bad.append('%s/%d/%d 估 %.2f 实测 %.2f'
+                            % (_tg, _bw, _nr, _est, _real))
+        chk22(not _bad, '七组真机实测全部落在容差内（超差：%s）'
+                        % ('；'.join(_bad) or '无'))
+
+        # 反向守卫：A 档 nrec>1 曾被高估 40~95%，不能回潮
+        chk22(_P(None, 5, 14, 'A', 1.0) < 6.2,
+              'A/1Hz/BWTH14/nrec5 不再高估（旧式 8.3 s，今 %.2f s）'
+              % _P(None, 5, 14, 'A', 1.0))
+
+        # 模式 B 不受影响：nrec=1 仍等于 10-20 实测锚点
+        chk22(abs(_P(None, 1, 14, 'B', 0.0) - 1.66) < 0.02,
+              '模式 B 每点仍 = 1.66 s（未把 A 的模型套到 B 上）')
+
+        # 时间扫描两个模式各用自己的固定成本
+        class _Stub(object):
+            _point_seconds = sp_gui.App._point_seconds
+
+        _ta = sp_gui.App._tscan_estimate(_Stub(), 1, 14, 0.0, 'A', 10.0)
+        _tb = sp_gui.App._tscan_estimate(_Stub(), 1, 14, 0.0, 'B', 0.0)
+        chk22(0.78 <= _ta <= 1.02, 'tscan A/10Hz/BWTH14 = %.2f s（实测 0.90~1.00）'
+                                  % _ta)
+        chk22(abs(_tb - 0.96) < 0.05, 'tscan B/BWTH14 = %.2f s（实测 0.96）' % _tb)
+
+        # 剩余时间的融合：前几点信估算、8 点后信实测
+        class _Pr(object):
+            _prog_pause_t0 = None
+            _prog_done = 0
+            _prog_total = 20
+            _prog_est_s = 33.2
+
+        _pr = _Pr()
+        chk22(abs(sp_gui.App._prog_remain(_pr, 0.0) - 33.2) < 0.01,
+              '0 点时剩余 = 启动估算（不拿第 1 点外推）')
+        _pr._prog_done = 4
+        _r4 = sp_gui.App._prog_remain(_pr, 6.0)
+        chk22(24.0 <= _r4 <= 27.2, '4 点时剩余 %.1f 落在「实测 24.0」与「估算 27.2」之间'
+                                  % _r4)
+        _pr._prog_done = 16
+        _r16 = sp_gui.App._prog_remain(_pr, 24.0)
+        chk22(abs(_r16 - 6.0) < 0.6, '16 点时剩余收敛到实测外推（%.2f ≈ 6.00）' % _r16)
+        _pr._prog_pause_t0 = 1.0
+        chk22(sp_gui.App._prog_remain(_pr, 24.0) is None, '暂停中不给剩余（会误导）')
+
+        # 唯一来源：后端不能再抄一份公式（只查源码，不 import 32 位后端 ——
+        # 它 import 时就会碰 ctypes/GPIB，64 位解释器跑不了）
+        _wksrc = open(os.path.join(ROOT, 'py32', 'sp_worker.py'),
+                      'r', encoding='utf-8').read()
+        chk22('tbusy_s = sp_std.tbusy_s' in _wksrc
+              and 'def tbusy_s(' not in _wksrc,
+              'Tbusy 的实现只有一份（sp_std），后端只是别名')
+    except Exception as _e:                          # noqa: BLE001
+        print('   ✗ 22) 执行异常：%s' % _e)
+        _s22[0] = False
+
+    ok = ok and scan_ok and _s10[0] and _s10e[0] and _s10f[0] and _s10g[0] and _s10h[0] and _s10i[0] and _s10i2[0] and _s10i3[0] and _s10j[0] and _s10k[0] and _s10l[0] and _p0_ok and _p1_ok and _p2_ok and _p2c_ok and _p3_ok and _p4_ok and _p5_ok and _p7_ok and _p8_ok and _p9_ok and _s21[0] and _s22[0]
     root.destroy()
     print('\n%s' % ('✅ 冒烟测试全部通过' if ok else '✗ 有检查未通过'))
     return 0 if ok else 1

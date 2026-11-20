@@ -66,6 +66,36 @@ BIN_WIDTH_LIST = tuple(BIN_WIDTH[i] for i in range(20))
 #: 各档采集窗口（秒）= NBINS × bin 宽；窗口既是等待判据又是 cps 的分母
 BWTH_WINDOW = tuple(NBINS * BIN_WIDTH[i] for i in range(20))
 
+# ==== 触发时序：Tbusy 与记录间隔 ====
+# ★★ 唯一来源（2026-11-20 从 py32/sp_worker.py 收到这里）。
+#   后端用它判"触发频率是否装得下 nrec"（_report_trigger_limit），
+#   界面用它算"还剩多久"（sp_gui._point_seconds）—— 两边必须同一个数，
+#   否则会出现"后端拒绝启动、界面却说只要 2 分钟"。
+# Tbusy = N×Tbin + N×250 ns + 150 µs：一次触发从开始到可再次触发的忙时。
+# 触发在 SYNC/BUSY 为高期间到达会被 SR430 **静默丢弃**，不报任何错。
+TRIG_ACCUM_PER_BIN_S = 250e-9
+TRIG_OVERHEAD_S = 150e-6
+#: nrec>1 时两条记录之间的重武装余量（秒）。
+#: 0.2 有真机依据：50 ms 时 60 点里 24 点只采到 2 条（丢第 3 条）。
+#: 后端可用环境变量 SP_NREC_GAP_S 覆盖（只在 daemon 启动时读）；界面估时按
+#: 这个默认值算 —— 真调小了界面会略微高估，方向安全（不会谎报"快好了"）。
+NREC_GAP_DEFAULT_S = 0.2
+
+
+def tbusy_s(bwth, nbins=NBINS):
+    """一次触发从开始到可再次触发的忙时（秒）；档位非法返回 None。"""
+    try:
+        t_bin = BIN_WIDTH[int(bwth)]
+    except (KeyError, TypeError, ValueError):
+        return None
+    return nbins * t_bin + nbins * TRIG_ACCUM_PER_BIN_S + TRIG_OVERHEAD_S
+
+
+def max_trigger_hz(bwth, nbins=NBINS):
+    """该 bin 宽度下的最高触发频率（Hz）；档位非法返回 None。"""
+    t = tbusy_s(bwth, nbins)
+    return (1.0 / t) if t else None
+
 
 def disc_v_str(nd: int = 3) -> str:
     """DCLV 的定长字符串（默认 '-0.010'）。

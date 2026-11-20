@@ -386,6 +386,20 @@ DEFAULT_BWTH = sp_std.DEFAULT_BWTH
 #   只在界面显示"约 N 分钟"用，真实进度以后端 tick 为准。
 SCAN_FIX_S = 0.82
 SCAN_POLL_OVERHEAD_S = 0.5  # 采集窗之外的轮询/收尾余量
+# 模式 A 的每点固定成本（秒）：CLRS + SSCN + 收尾 + 二进制读数 + 机械定位/settle。
+# ★ 2026-11-20 真机反推（10 Hz / A 档，S4 报告 §9）：
+#   H2（BWTH11/nrec1）1.17 s − 单条周期 0.24 s = 0.93
+#   P1（BWTH14/nrec1，1 Hz）2.02 s − 1.00 s = 1.02
+#   取 0.95：两处都在 ±0.07 s 内。比 B 档的 0.82 高，因为 A 档每点要多等
+#   一次 MCSS 空闲确认（B 档的等待被窗口本身盖住了）。
+SCAN_FIX_TRIGA_S = 0.95
+# 模式 A 的时间扫描每点固定成本（秒）：不移动波长，只剩 收尾(PAUS+等 MCSS 空闲)
+# + 二进制读数 + 命令往返。
+# ★ 2026-11-20 反推：A 档 10 Hz / BWTH14 的 tscan 实测 0.9~1.0 s/点，
+#   单条周期 max(1/10, Tbusy 0.336 + 0.2) = 0.536 ⇒ 固定 ≈ 0.35~0.46，取 0.35。
+#   比 B 档的 TSCAN_FIX_S=0.12 高：B 档的 0.5 s 轮询余量在采集窗里一起等掉了，
+#   A 档要单独等 MCSS 收尾，那段时间不在触发周期内。
+TSCAN_FIX_TRIGA_S = 0.35
 # 时间扫描每点固定成本（秒）：波长不动，省掉机械定位与 settle，
 # 只剩 触发准备/等待 + 二进制读数。
 # ★ 同样由实测反推：BWTH=14 / nrec=1 / interval=0 实测约 1.16 s/点，
@@ -2617,15 +2631,29 @@ class App:
         return max(0.0, now - self._prog_t0 - paused)
 
     def _prog_remain(self, el):
-        """剩余秒数：优先用启动估算；没有估算就按已完成点的平均速率外推。"""
+        """剩余秒数：启动估算与实测速率**加权融合**，随点数推进收敛到实测。
+
+        ★★ 2026-11-20：以前是"有估算就只用估算，没估算才按速率外推"，
+          两头都不准：
+            · 估算有模型误差（A 档 nrec>1 曾高估 40~95%）会一直错到底；
+            · 速率外推在第 1 点就下结论，而第 1 点含预热/换光栅/首次定位，
+              实测比稳态点慢一倍以上 ⇒ 刚开跑就报"还剩 40 分钟"。
+          现在 w = done/8：前几点信估算，8 点之后基本信实测。
+        """
         if self._prog_pause_t0 is not None:
             return None                         # 暂停中不给"剩余"（会误导）
-        if self._prog_est_s > 0:
-            return max(0.0, self._prog_est_s - el)
         done, total = self._prog_done, self._prog_total
+        est = self._prog_est_s
+        rate_rem = None
         if done > 0 and total > done:
-            return max(0.0, el * (total - done) / float(done))
-        return None
+            rate_rem = el * (total - done) / float(done)
+        est_rem = max(0.0, est - el) if est > 0 else None
+        if rate_rem is None:
+            return est_rem
+        if est_rem is None:
+            return rate_rem
+        w = min(1.0, done / 8.0)
+        return (1.0 - w) * est_rem + w * rate_rem
 
     def _prog_render(self):
         """按当前事实重排进度文字（幂等；只在文字真的变化时写控件）。"""
@@ -2916,37 +2944,91 @@ class App:
                     gr_switch=gr_switch, trig_mode=trig_mode,
                     trig_hz=trig_hz, multi=multi, segs=segs), None
 
+    def _point_seconds(self, nrec, bwth, trig_mode=None, trig_hz=0.0,
+                       fixed=None, fixed_a=None):
+        """**一个点**要多久（秒）—— 界面所有"还剩多久"的唯一算式。
+
+        ★★ 2026-11-20：A 档的模型重写。旧算式是
+              n × (固定 + nrec×(max(窗, 1/f) + 0.5))
+          两处高估，实测偏差随 nrec 放大：
+             1 Hz / BWTH14 / nrec5   报 8.3 s，实测 5.95（+40%）
+              10 Hz / BWTH11 / nrec5  报 3.8 s，实测 2.23（+71%）
+              10 Hz / BWTH9  / nrec10 报 6.8 s，实测 3.50（+95%）
+          原因：
+            ① `1/f` 已经把采集窗和轮询一起盖住了，再 `+0.5` 是重复计；
+            ② 记录之间的 0.2 s 重武装余量（`sp_std.NREC_GAP_DEFAULT_S`）
+               根本没算，而 1/f 很小时它才是主导项。
+          真机反推的单条周期是 **max(1/f, Tbusy + 0.2)**：
+            1 Hz 时整周期就是 1 s（0.34 s 的窗在里面）；
+            10 Hz 时由 Tbusy+0.2 = 0.24 s 主导（触发再快也压不动）。
+        ★ 模式 B 每点多一条 AUX1 脉冲 + 等 MCSS，实测 BWTH14/nrec1 = 1.66 s，
+          所以固定成本仍用 0.82；nrec>1 时每条**额外**记录 = 窗口 + 0.5 + 0.2。
+        ★ 模式 A 但频率未登记：判不了周期，只能按"窗 + 轮询"给下限
+          （后端在 nrec>1 时会直接拒绝启动，所以这里只影响 nrec=1）。
+        """
+        _bw = int(bwth) if int(bwth) >= 0 else DEFAULT_BWTH
+        _bw = max(0, min(len(BWTH_WINDOW) - 1, _bw))
+        b = BWTH_WINDOW[_bw]
+        nr = max(1, int(nrec))
+        _gap = sp_std.NREC_GAP_DEFAULT_S
+        if (trig_mode or '').strip().upper() == 'A':
+            fix = SCAN_FIX_TRIGA_S if fixed_a is None else fixed_a
+            _tb = sp_std.tbusy_s(_bw) or 0.0
+            if trig_hz and float(trig_hz) > 0:
+                per = max(1.0 / float(trig_hz), _tb + _gap)
+                return fix + nr * per
+            return fix + nr * (b + SCAN_POLL_OVERHEAD_S)
+        fix = SCAN_FIX_S if fixed is None else fixed
+        _one = b + SCAN_POLL_OVERHEAD_S
+        return fix + _one + (nr - 1) * (_one + _gap)
+
+    def _trig_ctx(self):
+        """当前登记的（触发方式, 外部触发频率）—— 估时用，读不到就当 B / 0。
+
+        ★ 与 `_scan_params` 同源（工作模式页的 var_trig / var_trig_hz），
+          但**不报错**：估时拿不到值只该降级，不该挡住操作。
+        """
+        try:
+            _v = getattr(self, 'var_trig', None)
+            mode = ((_v.get() if _v is not None else 'B') or 'B').strip().upper()
+        except (tk.TclError, AttributeError):
+            mode = 'B'
+        if mode not in ('A', 'B'):
+            mode = 'B'
+        try:
+            _h = getattr(self, 'var_trig_hz', None)
+            raw = (_h.get() if _h is not None
+                   else (sp_optics.get_trig_hz() if sp_optics else 0.0))
+            hz = float(str(raw).strip() or 0)
+        except (ValueError, OverflowError, tk.TclError, AttributeError):
+            hz = 0.0
+        if not math.isfinite(hz) or hz < 0:
+            hz = 0.0
+        return mode, hz
+
     def _scan_estimate(self, n, nrec, bwth, bg_sub=2, gr_switch=0.0,
                        trig_mode=None, trig_hz=0.0, segs=None):
         """估算总耗时（秒）。
 
-        ★ 不硬编码总时间：按 `固定成本 + nrec × (采集窗 + 轮询余量)` 算出来。
-          固定成本 1.64 s 是**实测反推值**（nrec=1 / BWTH=14 实测 2.48 s/点，
-          窗口 0.3355 s ⇒ 固定 = 2.48 − 0.3355 − 0.5）；BWTH=-1 时按默认档估。
-        ★ 2026-10-07：BGTH=-1 走自动选档且**封顶 14**（后端 MAX_AUTO_BWTH），
-          所以这里也按 DEFAULT_BWTH 估才不会高估。
+        ★ 不硬编码总时间：每点成本全部由 `_point_seconds` 现算（A/B 分模型）。
+        ★ BWTH=-1 时按默认档估（后端自动选档封顶 14，`MAX_AUTO_BWTH`）。
         ★ bg_sub=1（现场重采 5 点暗本底）额外加 5 × (窗口 + 0.9) s，
           2（读已存基线）与 0 不加时间。
-        ★ 2026-10-10：gr_switch>0（按波长自动换光栅）**至少**多一次机械切换
-          （56~62 s）；这里保守地加一次 —— 若当前已在目标片上则不会切，属高估。
-        ★ 2026-11-03：模式 A + 已登记触发频率时，单条记录的等待时间不能小于
-          外部触发周期 1/f；否则 1 Hz 源按 0.34 s 窗口估算会低估 3 倍。
+        ★ gr_switch>0（按波长自动换光栅）**至少**多一次机械切换（56~62 s）；
+          这里保守地加一次 —— 若当前已在目标片上则不会切，属高估。
         ★ 2026-11-07：分段扫描按**每段自己的**点数/nrec 累加；段间再多一份
           固定成本（大跳步的定位 + settle）。
         """
         b = BWTH_WINDOW[bwth if bwth >= 0 else DEFAULT_BWTH]
-        per_rec = b
-        if (trig_mode or '').strip().upper() == 'A' and trig_hz and trig_hz > 0:
-            per_rec = max(b, 1.0 / float(trig_hz))
         if segs:
             sec = 0.0
             for _i, _x in enumerate(segs):
                 _nr = int(_x.get('nrec') or nrec)
-                sec += _x['n'] * (SCAN_FIX_S + _nr * (per_rec + SCAN_POLL_OVERHEAD_S))
+                sec += _x['n'] * self._point_seconds(_nr, bwth, trig_mode, trig_hz)
                 if _i:
                     sec += SCAN_FIX_S       # 段间定位/稳定（按一次固定成本估）
         else:
-            sec = n * (SCAN_FIX_S + nrec * (per_rec + SCAN_POLL_OVERHEAD_S))
+            sec = n * self._point_seconds(nrec, bwth, trig_mode, trig_hz)
         if bg_sub == 1:
             sec += 5 * (b + 0.9)
         if gr_switch and gr_switch > 0:
@@ -4088,17 +4170,14 @@ class App:
     def _tscan_estimate(self, nrec, bwth, interval, trig_mode=None, trig_hz=0.0):
         """估算每点耗时（秒）。
 
-        ★ 与 _scan_estimate 同构：**实测锚 + 按窗口缩放**，不硬编码总时间。
-          锚点：BWTH=14 / nrec=1 / interval=0 实测约 1.16 s/点；
-          窗口 0.3355 s ⇒ 固定 = 1.16 − (0.3355 + 0.5) = 0.32（见 TSCAN_FIX_S）。
-          时间扫描不移动单色仪，固定成本比波长扫描的 1.64 s 小得多。
-        ★ 2026-11-03：模式 A 已登记触发频率时，单条记录至少等 1/f。
+        ★ 与 `_scan_estimate` 共用 `_point_seconds`（A/B 分模型），只把固定成本
+          换成 TSCAN_FIX_S：时间扫描不移动单色仪，省掉机械定位与 settle。
+          锚点 BWTH=14 / nrec=1 / interval=0 实测约 0.96 s/点。
+        ★ interval 是**点与点之间的人工间隔**，直接相加。
         """
-        b = BWTH_WINDOW[bwth if bwth >= 0 else DEFAULT_BWTH]
-        per_rec = b
-        if (trig_mode or '').strip().upper() == 'A' and trig_hz and trig_hz > 0:
-            per_rec = max(b, 1.0 / float(trig_hz))
-        return TSCAN_FIX_S + nrec * (per_rec + SCAN_POLL_OVERHEAD_S) + interval
+        return (self._point_seconds(nrec, bwth, trig_mode, trig_hz,
+                                    fixed=TSCAN_FIX_S,
+                                    fixed_a=TSCAN_FIX_TRIGA_S) + interval)
 
     def _tscan_refresh_estimate(self):
         """参数变化 → 更新「每点耗时 · 预计总时长 · 预计点数」。"""
@@ -7635,7 +7714,9 @@ class App:
                 messagebox.showwarning('参数有误', '每点条数 1~%d' % MAX_NREC_GUI,
                                        parent=win)
                 return
-            _per = max(1.0, _nr * (self.rec_window + 1.0) + 0.3)
+            # ★ 2026-11-20：改用与扫描同一个模型（A 档要按外部触发周期等）。
+            _tg_d, _hz_d = self._trig_ctx()
+            _per = self._point_seconds(_nr, self.cur_bwth, _tg_d, _hz_d)
             self.aux_task = u'鉴别器阈值扫描'
             self._apply_busy_ui()
             self._prog_start('discscan', _n * _per)
@@ -10046,14 +10127,18 @@ class App:
         if busy:
             self._log('仪器正忙（%s）—— 等它结束再做波长标定' % who, 'warn')
             return
+        # ★ 2026-11-20：耗时按模型现算。命令是 wlcal:253.65,2.0,0.1
+        #   ⇒ 点数 = 2×2.0/0.1 + 1 = 41（原来写死"约 2 分钟"）。
+        _tg_d, _hz_d = self._trig_ctx()
+        _est_d = 41 * self._point_seconds(1, self.cur_bwth, _tg_d, _hz_d)
         if not messagebox.askokcancel(
                 '波长标定',
-                '将用 Hg 灯 253.65 nm 谱线做波长标定，约 2 分钟。\n\n'
+                '将用 Hg 灯 253.65 nm 谱线做波长标定，约 %s。\n\n'
                 '开始前请确认：\n'
                 '· Hg 灯已稳定点亮，光纤对准灯\n'
                 '· 室内荧光灯已关闭（它有 253.7 nm 线，会干扰）\n'
                 '· 高压已在 −1000 V、狭缝 10 µm、光栅 1\n\n'
-                '继续？'):
+                '继续？' % _fmt_dur(_est_d)):
             return
         # ★ 2026-10-19：Local 手动增压时登记本次面板实际高压（与波长扫描/暗本底
         #   共用同一个弹框 _ask_hv_manual；Remote 模式它直接放行、不弹窗）。
@@ -10061,7 +10146,7 @@ class App:
         ok, hvm = self._ask_hv_manual('本次波长标定')
         if not ok:
             return
-        self._prog_start('wlcal', 0.0)
+        self._prog_start('wlcal', _est_d)
         self.aux_task = '波长标定'
         cmd = 'wlcal:253.65,2.0,0.1'
         if hvm:
@@ -10131,6 +10216,21 @@ class App:
                 u'· 验的是光栅 2 闪耀区（850 nm）+ PMT 长波响应，\n'
                 u'  强度只能与同灯同时段比（R928 在此只剩 1~3%% 灵敏度）；\n'
                 u'· 红外段鬼峰多，另见的强峰先查阶次再当谱线。\n' % _n)
+        # ★ 2026-11-20：耗时按模型现算（原来写死"3~7 分钟"）。
+        #   每条线 ±0.80 nm / 步长 0.05 nm ⇒ 33 点（与 hgcheck_cmd 的默认一致）；
+        #   跨 575 nm 分界的那一次换光栅另加 62 s。
+        _n_per = int(round(2 * 0.8 / 0.05)) + 1
+        _tg_d, _hz_d = self._trig_ctx()
+        _est_h = (_n * _n_per
+                  * self._point_seconds(1, self.cur_bwth, _tg_d, _hz_d))
+        try:
+            _cross = sp_optics.GRATING_CROSS_NM
+            _wl_h = [float(x) for x in _p['lines']]
+            _sw = sum(1 for i in range(1, len(_wl_h))
+                      if (_wl_h[i] > _cross) != (_wl_h[i - 1] > _cross))
+            _est_h += _sw * GRATING_SWITCH_S
+        except Exception:                   # noqa: BLE001  线表异常只影响估时
+            pass
         if not messagebox.askokcancel(
                 u'汞灯特征峰快检',
                 u'将逐条扫描 %d 条特征线（%s），给出每条线的\n'
@@ -10141,12 +10241,14 @@ class App:
                 u'· 入口缝 10 µm、出口摆镜位 1、光栅按波长自动换\n'
                 u'· 高压已在 −1000 V 左右（不够也能跑，但强度不可作定量）\n'
                 u'%s\n'
-                u'预计 3~7 分钟（%s）。继续？' % (_n, _preset, _ar_note, _gr)):
+                u'预计约 %s（共 %d 点，%s）。继续？'
+                % (_n, _preset, _ar_note, _fmt_dur(_est_h),
+                   _n * _n_per, _gr)):
             return
         ok, hvm = self._ask_hv_manual(u'本次特征峰快检')
         if not ok:
             return
-        self._prog_start('hgcheck', 0.0)
+        self._prog_start('hgcheck', _est_h)
         self.aux_task = u'汞灯特征峰快检'
         # ★ 2026-10-23：lines 之间用**分号**。逗号会被 parse_kv 当 kv 分隔符
         #   吃掉后面的线（真机实测：命令写 8 条只扫 1 条，且无任何报错）。
@@ -10252,17 +10354,25 @@ class App:
         if busy:
             self._log('仪器正忙（%s）—— 等它结束再测暗本底基线' % who, 'warn')
             return
+        # ★ 2026-11-20：耗时按模型现算（原来写死"约 70 秒"，那是 10-20 提速前的
+        #   2.4 s/点口径；现在同档实测约 0.96 s/点，写死会让人白等一倍）。
+        _tg_d, _hz_d = self._trig_ctx()
+        _per_d = self._point_seconds(1, self.cur_bwth, _tg_d, _hz_d,
+                                     fixed=TSCAN_FIX_S,
+                                     fixed_a=TSCAN_FIX_TRIGA_S)
+        _est_d = 30 * _per_d
         if not messagebox.askokcancel(
                 '暗本底基线',
-                '将采 30 点（约 70 秒）暗本底。\n\n开始前请遮光：关灯、遮住光纤收光端。\n'
-                '建议高压保持工作点 −1000 V，这样基线可与实测数据直接相减。\n\n继续？'):
+                '将采 30 点（约 %s）暗本底。\n\n开始前请遮光：关灯、遮住光纤收光端。\n'
+                '建议高压保持工作点 −1000 V，这样基线可与实测数据直接相减。\n\n继续？'
+                % _fmt_dur(_est_d)):
             return
         # ★ 2026-10-10：Local 手动增压时登记本次实际高压 —— 基线也要跟着登记，
         #   否则 Local 下"基线与本次数据可不可相减"根本判不了（两边都是假数）。
         _ok_hv, _hvman = self._ask_hv_manual('本次暗本底采集')
         if not _ok_hv:
             return
-        self._prog_start('darkbase', 0.0)
+        self._prog_start('darkbase', _est_d)
         self.aux_task = '暗本底基线'
         self.send('darkbase:n=30,hv_manual=%g' % _hvman)
 
@@ -10287,22 +10397,27 @@ class App:
         if busy:
             self._log('仪器正忙（%s）—— 等它结束再测暗本底扫描基线' % who, 'warn')
             return
+        # ★ 2026-11-20：改用统一模型（原来写死 2.4 s/点）。A 档下每点还要等
+        #   外部触发，301 点会从 6 分钟变 10 分钟，写死会让人以为卡住了。
+        _tg_d, _hz_d = self._trig_ctx()
+        _est_d = p['n'] * self._point_seconds(p['nrec'], p['bwth'], _tg_d, _hz_d)
         if not messagebox.askokcancel(
                 '暗本底扫描基线',
                 '将按当前扫描范围遮光逐波长测暗本底：\n\n'
-                '  %.0f → %.0f nm，步长 %.2f nm，共 %d 点，约 %.0f 秒\n'
+                '  %.0f → %.0f nm，步长 %.2f nm，共 %d 点，约 %s\n'
                 '  档位 BWTH=%d（与正式扫描同档才能相减）\n\n'
                 '开始前请遮光：关灯、遮住光纤收光端、关放电电源。\n'
                 '★ 高压保持工作点 −1000 V 不变，否则基线与实测不可比。\n\n'
                 '过程可暂停 / 中止。继续？'
                 % (p['start'], p['stop'], p['step'], p['n'],
-                   p['n'] * 2.4, p['bwth'] if p['bwth'] >= 0 else DEFAULT_BWTH)):
+                   _fmt_dur(_est_d),
+                   p['bwth'] if p['bwth'] >= 0 else DEFAULT_BWTH)):
             return
         # ★ 2026-10-10：Local 手动增压登记 —— 放在"清曲线 / 置任务态"之前，取消时不留痕迹
         _ok_hv, _hvman = self._ask_hv_manual('本次暗本底扫描')
         if not _ok_hv:
             return
-        self._prog_start('darkscan', 0.0)
+        self._prog_start('darkscan', _est_d)
         # 曲线先清空，否则会和上一次扫描的谱混在一起（基线要能单独看）
         self._curve_reset(p['start'], p['stop'])
         self.peak = 0.0

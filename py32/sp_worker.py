@@ -256,7 +256,9 @@ SCAN_WAIT_EXTRA_S = float(os.environ.get('SP_SCAN_WAIT_EXTRA_S', '2.0'))
 #   真机证据（313.15 nm 弱线）：50 ms 仍频繁丢第 3 条（60 点里 24 点只采到
 #   2 条）；改 0.2 s 后两次 30 点各 0 丢失，CV 16.8% vs nrec=1 的 32.2%。
 #   只影响 nrec>1；nrec=1 的时序不变。可用 SP_NREC_GAP_S 覆盖。
-NREC_RECORD_GAP_S = float(os.environ.get('SP_NREC_GAP_S', '0.2'))
+#   ★ 默认值 0.2 的唯一字面量在 sp_std（界面估时要参考同一个数）。
+NREC_RECORD_GAP_S = float(os.environ.get('SP_NREC_GAP_S',
+                                         str(sp_std.NREC_GAP_DEFAULT_S)))
 SCAN_FIX_FAST_S = 0.50      # 提速后的固定等待合计（CLRS 0.15 + SSCN 0.20 + 门控 0.03 +
                             # 收尾 0.02；2026-10-20 由 0.70 下调，实测见 CHANGELOG）
 SCAN_READ_MODE = os.environ.get('SP_READ_MODE', 'binb')   # 'binb' | 'bina'
@@ -314,23 +316,12 @@ BIN_WIDTH = sp_std.BIN_WIDTH
 # ---- 触发忙时 / 最高触发频率（SR430 手册公式）----
 # Tbusy = N×Tbin + N×250 ns + 150 µs
 # 触发在 SYNC/BUSY 为高期间到达会被**静默丢弃**，不报错。
-TRIG_ACCUM_PER_BIN_S = 250e-9
-TRIG_OVERHEAD_S = 150e-6
-
-
-def tbusy_s(bwth, nbins=NBINS):
-    """一次触发从开始到可再次触发的忙时（秒）；档位非法返回 None。"""
-    try:
-        t_bin = BIN_WIDTH[int(bwth)]
-    except (KeyError, TypeError, ValueError):
-        return None
-    return nbins * t_bin + nbins * TRIG_ACCUM_PER_BIN_S + TRIG_OVERHEAD_S
-
-
-def max_trigger_hz(bwth, nbins=NBINS):
-    """该 bin 宽度下的最高触发频率（Hz）；档位非法返回 None。"""
-    t = tbusy_s(bwth, nbins)
-    return (1.0 / t) if t else None
+# ★★ 2026-11-20：实现搬到 sp_std（界面要用同一个数算"还剩多久"），
+#   这里只做别名 —— 保持 `sp_worker.tbusy_s(...)` 的调用方（离线用例）不变。
+TRIG_ACCUM_PER_BIN_S = sp_std.TRIG_ACCUM_PER_BIN_S
+TRIG_OVERHEAD_S = sp_std.TRIG_OVERHEAD_S
+tbusy_s = sp_std.tbusy_s
+max_trigger_hz = sp_std.max_trigger_hz
 # ★ 默认窗口档位：按 **50000 cps** 工作点预算（fun 2026-09-26 指定）
 #   BWTH=14 ⇒ 窗口 335.5 ms ⇒ 50000 cps 下约 16777 counts ⇒ 相对噪声 0.77%
 #   想更快可设 13（窗口 167.8 ms，约 8389 counts，噪声 1.09%）
