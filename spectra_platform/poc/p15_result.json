@@ -1,0 +1,170 @@
+{
+ "all_passed": true,
+ "total": 31,
+ "passed": 31,
+ "checks": [
+  {
+   "name": "A1 L1 在 500 nm 附近只找到一条峰",
+   "ok": true,
+   "detail": "n=1"
+  },
+  {
+   "name": "A0 这条峰给出了面积与 FWHM（前置条件）",
+   "ok": true,
+   "detail": "area=890.074285 fwhm=0.17485676352856672 status=ok"
+  },
+  {
+   "name": "A2 面积等于解析值 (wt+wb)/2×峰高",
+   "ok": true,
+   "detail": "area=890.1 真值=900.0 偏差-1.10%"
+  },
+  {
+   "name": "A3 面积不确定度覆盖实际偏差",
+   "ok": true,
+   "detail": "偏差 -9.9，3σ=15.7"
+  },
+  {
+   "name": "A4 FWHM 等于解析值 (wt+wb)/2",
+   "ok": true,
+   "detail": "fwhm=0.17485676352856672 真值=0.180"
+  },
+  {
+   "name": "A5 质心等于真峰位",
+   "ok": true,
+   "detail": "center=500.00026 真值=500.000"
+  },
+  {
+   "name": "A6 对称峰的左右半宽比≈1",
+   "ok": true,
+   "detail": "asym=0.9813"
+  },
+  {
+   "name": "A7 细步长下 FWHM 不确定度 = 半步长",
+   "ok": true,
+   "detail": "fwhm_u=0.005（步长 0.01 ⇒ 0.005）",
+   "record_only": true
+  },
+  {
+   "name": "A8 索引值与直接跑配方逐值相同",
+   "ok": true,
+   "detail": "area 890.074285/890.074285  fwhm 0.17485676352856672/0.17485676352856672"
+  },
+  {
+   "name": "B1 三档强度各找到一条峰",
+   "ok": true,
+   "detail": "n=3"
+  },
+  {
+   "name": "B2 面积绝对偏差（这个步长的物理上限）",
+   "ok": true,
+   "detail": "L1 -27.1%  L2 -26.6%  L3 -26.4%",
+   "record_only": true
+  },
+  {
+   "name": "B3 FWHM 绝对偏差",
+   "ok": true,
+   "detail": "0.149  0.150  0.148 vs 解析 0.18",
+   "record_only": true
+  },
+  {
+   "name": "B4 面积对强度线性（L3/L1 = 3）",
+   "ok": true,
+   "detail": "比值=3.0269 偏差+0.90%"
+  },
+  {
+   "name": "B5 三档强度的 FWHM 一致（差 <1 个步长）",
+   "ok": true,
+   "detail": "0.149/0.150/0.148 极差 0.002"
+  },
+  {
+   "name": "B6 峰位平移 0.05/0.10 nm 引起的面积变化",
+   "ok": true,
+   "detail": "683.9/1008.1/2011.9（极差 194.2%）——这是采样混叠，不是算子误差",
+   "record_only": true
+  },
+  {
+   "name": "C1 峰翼触窗时面积与 FWHM 都是 None",
+   "ok": true,
+   "detail": "area=None fwhm=None status=truncated"
+  },
+  {
+   "name": "C2 触窗的状态不是 ok",
+   "ok": true,
+   "detail": "truncated"
+  },
+  {
+   "name": "C3 窗口内有邻峰时不给面积",
+   "ok": true,
+   "detail": "2 条中 2 条面积=None（status: truncated,truncated）"
+  },
+  {
+   "name": "C4 弱峰只给面积、不给 FWHM",
+   "ok": true,
+   "detail": "预期 snr≈3.95，实测 snr=3.23 area=14.30492 fwhm=None status=ok"
+  },
+  {
+   "name": "D1 峰表记录 fit_model=moments",
+   "ok": true,
+   "detail": "fit=moments recipe=standard_moments"
+  },
+  {
+   "name": "D2 trend --y area 出 2 个点",
+   "ok": true,
+   "detail": "points=3 excluded=0"
+  },
+  {
+   "name": "D2 trend --y fwhm 出 2 个点",
+   "ok": true,
+   "detail": "points=3 excluded=0"
+  },
+  {
+   "name": "D2 trend --y center_mom 出 2 个点",
+   "ok": true,
+   "detail": "points=3 excluded=0"
+  },
+  {
+   "name": "D3 质心比网格峰位更接近真值",
+   "ok": true,
+   "detail": "网格峰位最大偏差 499.000，质心 499.0000"
+  },
+  {
+   "name": "D4 两种峰位的量化步长",
+   "ok": true,
+   "detail": "网格峰位受步长 0.1 限制，质心按 0.02 量级给出",
+   "record_only": true
+  },
+  {
+   "name": "D5 报告头说明\"不假设峰形\"",
+   "ok": true,
+   "detail": "找到\"矩量法/不假设峰形\"字样"
+  },
+  {
+   "name": "E1 真实谱建峰结果",
+   "ok": true,
+   "detail": "对象 519，峰 4632（moments 4632），给面积 345，给 FWHM 120",
+   "record_only": true
+  },
+  {
+   "name": "E2 真实谱上有峰拿到面积",
+   "ok": true,
+   "detail": "345/4632 = 7%"
+  },
+  {
+   "name": "E3 质心落在自身积分窗口内",
+   "ok": true,
+   "detail": "越界 0 条"
+  },
+  {
+   "name": "E3b 质心偏离超过 1×FWHM 的峰（不对称或双线）",
+   "ok": true,
+   "detail": "0/120 条",
+   "record_only": true
+  },
+  {
+   "name": "E4 左右半宽比失衡（>2 或 <0.5）的峰",
+   "ok": true,
+   "detail": "37 条（双线或扫描拖尾；这些峰的 FWHM 不是单一物理宽度）",
+   "record_only": true
+  }
+ ]
+}

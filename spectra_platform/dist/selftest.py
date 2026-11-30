@@ -40,14 +40,20 @@ BACKGROUND_CPS = 100.0
 def make_wide_xlsx(path):
     """造一份"元信息行 + 列名行 + 三列强度"的宽表。
 
-    xlsx 适配器只用 zipfile + ElementTree 读三份部件（workbook / sharedStrings /
-    sheet1），所以这里也只写这三份——真实 xlsx 的样式与主题部件与解析无关。
+    xlsx 适配器走 openpyxl 读，所以文件必须是**结构合法的 OPC 包**：
+    `[Content_Types].xml` + 两级 `_rels` + 带 `r:id` 的 `sheet`。只写
+    workbook / sharedStrings / sheet1 三份时，旧的自解 XML 读法能凑合，
+    但那不是 Excel 认得的文件——夹具不能把"当时的实现读得懂"当成格式契约。
 
     形态刻意选成"列名上方压一行元信息"：手工汇总表几乎都长这样，而写死
     header_row=0 会把 `sequence` 当成第一列的列名，其后所有列随之错位。
     """
     import zipfile
     ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    rns = ('http://schemas.openxmlformats.org/officeDocument/2006/'
+           'relationships')
+    pkg = 'http://schemas.openxmlformats.org/package/2006/relationships'
+    ctns = 'http://schemas.openxmlformats.org/package/2006/content-types'
     xs = [400.0 + 0.2 * i for i in range(101)]
     cols = {
         'A': [100.0 + 50.0 * math.exp(-((v - 405.0) / 0.6) ** 2) for v in xs],
@@ -80,10 +86,35 @@ def make_wide_xlsx(path):
              '<sheetData>%s</sheetData></worksheet>') % (ns, ''.join(body))
     sst = ('<?xml version="1.0" encoding="UTF-8"?><sst xmlns="%s">%s</sst>'
            % (ns, ''.join('<si><t>%s</t></si>' % s for s in strings)))
-    wb = ('<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="%s">'
-          '<sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>' % ns)
+    wb = ('<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="%s" '
+          'xmlns:r="%s"><sheets><sheet name="Sheet1" sheetId="1" '
+          'r:id="rId1"/></sheets></workbook>') % (ns, rns)
+    ct = ('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="%s">'
+          '<Default Extension="rels" ContentType="application/'
+          'vnd.openxmlformats-package.relationships+xml"/>'
+          '<Default Extension="xml" ContentType="application/xml"/>'
+          '<Override PartName="/xl/workbook.xml" ContentType="application/'
+          'vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+          '<Override PartName="/xl/worksheets/sheet1.xml" ContentType='
+          '"application/vnd.openxmlformats-officedocument.spreadsheetml.'
+          'worksheet+xml"/>'
+          '<Override PartName="/xl/sharedStrings.xml" ContentType='
+          '"application/vnd.openxmlformats-officedocument.spreadsheetml.'
+          'sharedStrings+xml"/></Types>') % ctns
+    pkg_rels = ('<?xml version="1.0" encoding="UTF-8"?><Relationships '
+                'xmlns="%s"><Relationship Id="rId1" Type="%s/officeDocument" '
+                'Target="xl/workbook.xml"/></Relationships>') % (pkg, rns)
+    wb_rels = ('<?xml version="1.0" encoding="UTF-8"?><Relationships '
+               'xmlns="%s"><Relationship Id="rId1" Type="%s/worksheet" '
+               'Target="worksheets/sheet1.xml"/>'
+               '<Relationship Id="rId2" Type="%s/sharedStrings" '
+               'Target="sharedStrings.xml"/></Relationships>'
+               ) % (pkg, rns, rns)
     with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('[Content_Types].xml', ct)
+        z.writestr('_rels/.rels', pkg_rels)
         z.writestr('xl/workbook.xml', wb)
+        z.writestr('xl/_rels/workbook.xml.rels', wb_rels)
         z.writestr('xl/sharedStrings.xml', sst)
         z.writestr('xl/worksheets/sheet1.xml', sheet)
     return path
@@ -507,6 +538,60 @@ def main(argv=None):
                       and 'standard_single' in open(os.path.join(
                           tout, 'trend_height_500.0nm_report.md'),
                           encoding='utf-8').read()))
+
+    # ---- 矩量法（P15）----
+    # 与上一段同一批数据，换成不假设峰形的算子。判据链：峰位必须落在真值
+    # 500 nm 的 ±0.05 nm 内（采样网格本身是 0.05，只有质心能做到这么准），
+    # 面积必须随功率单调上升（线性才对得上真值）。
+    mdb = os.path.join(tdir, 'moments.db')
+    proc = subprocess.run(cli + ['index', 'build', tdata, '--db', mdb],
+                          cwd=ROOT, capture_output=True, text=True)
+    proc = subprocess.run(cli + ['index', 'peaks', '--db', mdb,
+                                 '--recipe', 'standard_moments'],
+                          cwd=ROOT, capture_output=True, text=True)
+    try:
+        mstat = json.loads(proc.stdout)
+    except ValueError:
+        mstat = {}
+    rows.append(check('cli index peaks runs the moments recipe',
+                      proc.returncode == 0 and mstat.get('moments', 0) >= 3,
+                      'moments=%s rc=%d' % (mstat.get('moments'),
+                                            proc.returncode)))
+    mout = os.path.join(tdir, 'mom_out')
+    proc = subprocess.run(cli + ['trend', '--db', mdb, '--x-key', 'power',
+                                 '--peak', '500', '--tol', '1.0',
+                                 '--y', 'center_mom', '--out', mout],
+                          cwd=ROOT, capture_output=True, text=True)
+    mrows = []
+    mcsv = os.path.join(mout, 'trend_center_mom_500.0nm.csv')
+    if os.path.isfile(mcsv):
+        import csv as _csv
+        with open(mcsv, encoding='utf-8-sig') as f:
+            mrows = list(_csv.DictReader(f))
+    centers = [float(r['y']) for r in mrows] if mrows else []
+    rows.append(check('moments centroid lands on the true peak (not the grid '
+                      'point)',
+                      len(centers) == 3
+                      and all(abs(c - 500.0) < 0.05 for c in centers),
+                      'center=%s' % ['%.3f' % c for c in centers]))
+    proc = subprocess.run(cli + ['trend', '--db', mdb, '--x-key', 'power',
+                                 '--peak', '500', '--tol', '1.0',
+                                 '--y', 'area', '--out', mout],
+                          cwd=ROOT, capture_output=True, text=True)
+    arows = []
+    acsv = os.path.join(mout, 'trend_area_500.0nm.csv')
+    if os.path.isfile(acsv):
+        import csv as _csv
+        with open(acsv, encoding='utf-8-sig') as f:
+            arows = list(_csv.DictReader(f))
+    areas = [float(r['y']) for r in arows] if arows else []
+    rows.append(check('moments area rises with power',
+                      len(areas) == 3 and areas[0] < areas[1] < areas[2],
+                      'area=%s' % ['%.0f' % a for a in areas]))
+    mrep = os.path.join(mout, 'trend_area_500.0nm_report.md')
+    rows.append(check('moments report states it does not assume a peak shape',
+                      os.path.isfile(mrep)
+                      and u'不假设峰形' in open(mrep, encoding='utf-8').read()))
 
     # ---- 补录与备份恢复（P4 第二阶段）----
     # 这一段必须走命令行而不是直接调 API：包外自检的目的是验证"用户拿到包能不能用"。

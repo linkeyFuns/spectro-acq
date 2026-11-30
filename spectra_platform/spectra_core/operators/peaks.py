@@ -163,6 +163,273 @@ class FindPeaks(Operator):
         return out
 
 
+MOM_WINDOW_NM = 0.8        # 矩量积分半窗（约为本机 FWHM 0.3 nm 的 2.7 倍）
+MOM_EDGE_FRAC = 0.02       # 窗口边缘残余 > 峰高 2% ⇒ 峰翼被截，面积不可信
+MOM_MIN_SNR = 5.0          # 半高宽只在这个信噪比以上才给：低于它半高位置由噪声决定
+
+
+def _half_span(xwin, net, half, center_i):
+    """从峰顶向两侧找半高边界。返回 (左, 右)。
+
+    起点取**顶部区域的加权质心**而不是单点最大值：欠采样/削顶时峰顶是
+    一片平台，带噪声时"哪个点最大"是随机的，从随机点出发会让左右半宽比
+    假性失衡（实测一条完全对称的梯形峰算出 asym=1.59）。
+
+    两侧各自**就近**找交叉，不从窗口边缘扫描：窗口边缘若有一条低于检出
+    阈值的邻近结构（未进峰表，multi 检测不到），从边缘扫描会把它当成
+    本峰的半高边界——实测 405.46 nm 的质心因此飞到 431.35 nm。
+    """
+    xl = xr = None
+    k = center_i
+    while k - 1 >= 0:
+        if net[k - 1] < half <= net[k]:
+            t = (half - net[k - 1]) / (net[k] - net[k - 1])
+            xl = xwin[k - 1] + t * (xwin[k] - xwin[k - 1])
+            break
+        k -= 1
+    k = center_i
+    while k + 1 < len(net):
+        if net[k + 1] < half <= net[k]:
+            t = (half - net[k]) / (net[k + 1] - net[k])
+            xr = xwin[k] + t * (xwin[k + 1] - xwin[k])
+            break
+        k += 1
+    return xl, xr
+
+
+class PeakMoments(Operator):
+    """用矩量法取面积 / 半高宽，不假设任何峰形函数。
+
+    为什么需要它（实测，见 docs/术语与口径手册.md §11.4）：
+    本机 0.1 nm 步长下，狭缝卷积出的峰只剩 2~3 个平台点加两步阶跃，
+    斜坡宽度（≈0.02 nm）比步长还窄。任何 5~6 参数的解析峰形在这个尺度上
+    都不可辨识——同一份宽扫谱实测 χ²/dof：gaussian 194~475、梯形 103~1408、
+    Voigt 更差（63/75 条参数顶边界）。这不是"模型选错"，是采样定理的边界。
+
+    矩量法只做三件对形状不敏感的事：
+      - 面积：窗口内净信号的**梯形积分**。光子数守恒，与峰形无关。
+      - 半高宽：峰顶两侧跨半高的线性插值。只有一个可调量，3~5 点峰仍可解；
+        合成数据实测单次精度 0.035 nm（0.35 步长）——这是 0.1 nm 步长的上限。
+      - 不对称度：左右半宽比，作为"这个 FWHM 是否被双线/肩峰污染"的质量指标。
+
+    它不替换 peaks.fit：峰宽 ≫ 步长且信噪比高时，拟合给的不确定度更小。
+    两者并存，由配方选。
+    """
+
+    id = 'peaks.moments'
+    version = '1'
+    requires = ('peak_table', 'baseline_subtracted')
+    produces = ('peak_moments',)
+    params = {'window_nm': MOM_WINDOW_NM, 'edge_frac_max': MOM_EDGE_FRAC,
+              'min_snr': MOM_MIN_SNR, 'resid_pts': 5}
+
+    def apply(self, obj, window_nm=MOM_WINDOW_NM, edge_frac_max=MOM_EDGE_FRAC,
+              min_snr=MOM_MIN_SNR, resid_pts=5):
+        peaks = obj.extensions.get('peaks') or []
+        if not peaks:
+            raise OperatorError(
+                'NO_PEAKS', u'没有峰表：peaks.moments 必须接在 peaks.find 之后')
+        if not obj.axes or not obj.measures:
+            raise OperatorError('NO_DATA', u'对象没有轴或强度，无法算矩量')
+        out = derive(obj, self.id, {'window_nm': window_nm,
+                                    'edge_frac_max': edge_frac_max,
+                                    'min_snr': min_snr})
+        out.axes = [Axis(**{**a.__dict__, 'values': list(a.values)})
+                    for a in obj.axes]
+        out.measures = [Measure(**{**m.__dict__, 'values': list(m.values),
+                                   'sigma': list(m.sigma) if m.sigma else None})
+                        for m in obj.measures]
+
+        ax = obj.axes[0]
+        xs = ax.values
+        n = len(xs)
+        step = _axis_step(ax)
+        cols = {m.name: m for m in obj.measures}
+        k_win = max(2, int(round(window_nm / step))) if step else 4
+
+        n_ok, n_cut, n_weak, n_uneven = 0, 0, 0, 0
+        # 轴必须等间距。面积是 Σ net×step、半高插值也按等步长写的；
+        # 标定用的离散点集合（hgcheck 常每段只扫几条线，点间跨几 nm）
+        # 在这套算式下会给出荒谬结果——实测一条 net=253 cps 的峰算出
+        # area=48492 cps·nm、质心被甩到 26 nm 外。宁可不给，不给假数。
+        _ds = [xs[j + 1] - xs[j] for j in range(len(xs) - 1)]
+        _med = statistics.median(_ds) if _ds else 0.0
+        uneven = bool(_ds) and (
+            _med <= 0
+            or any(abs(d - _med) > max(1e-9, 0.01 * abs(_med)) for d in _ds))
+
+        for p in peaks:
+            me = cols.get(p.get('measure'))
+            i0 = p.get('index')
+            if me is None or i0 is None:
+                p['mom_status'] = 'no_measure'
+                continue
+            if uneven:
+                p['mom_status'] = 'uneven_axis'
+                p['area'], p['area_u'] = None, None
+                p['fwhm'], p['fwhm_u'] = None, None
+                n_uneven += 1
+                continue
+            lo, hi = max(0, i0 - k_win), min(n, i0 + k_win + 1)
+            if hi - lo < 6:
+                p['mom_status'] = 'too_narrow'
+                continue
+            y = me.values[lo:hi]
+            # 缺测点不插值：插值会把一个洞变成一段假信号，面积随之虚增。
+            if any(v is None for v in y):
+                p['mom_status'] = 'has_missing'
+                continue
+            # 残余基线取窗口两端各 resid_pts 点的中位数。配方已扣底，这里只
+            # 收拾扣不干净的余量；用两端而不是全窗中位数，是因为峰占满窗时
+            # 全窗中位数会爬到半腰。
+            r = max(1, min(int(resid_pts), (hi - lo) // 4))
+            resid = statistics.median(y[:r] + y[-r:])
+            net = [v - resid for v in y]
+            pk = max(net)
+            if pk <= 0:
+                p['mom_status'] = 'no_signal'
+                continue
+
+            # 窗口里还藏着别的峰时，面积会把邻居一起加进来——宁可标不可用。
+            # 判据取 peaks.find 的峰表，而不是"窗口内的局部极大"：等值平台
+            # （削顶或欠采样）上每个点都满足局部极大，会把一条峰数成十几个，
+            # 于是所有削顶峰都被误判成"多峰"而丢掉面积。
+            multi = any(
+                q is not p and q.get('measure') == p.get('measure')
+                and q.get('lam') is not None
+                and abs(q['lam'] - (p.get('lam') or 0.0)) <= float(window_nm)
+                for q in peaks)
+
+            half = pk / 2.0
+            xwin = xs[lo:hi]
+            # 顶部 10% 的加权质心作为"峰顶在哪"的稳健估计：噪声不会把它
+            # 像单点最大值那样推来推去，平台峰也自然落在平台中央。
+            top = [(j, net[j]) for j in range(len(net)) if net[j] >= 0.9 * pk]
+            sw_t = sum(w for _j, w in top)
+            c_top = (sum(xwin[j] * w for j, w in top) / sw_t) if sw_t > 0 \
+                else xwin[net.index(pk)]
+            c_i = min(range(len(net)), key=lambda j: abs(xwin[j] - c_top))
+
+            sig = me.sigma[lo:hi] if me.sigma else None
+            sig_med = statistics.median([float(v) for v in sig if v]) if sig else 0.0
+            # **峰区** = 从峰顶向两侧扩到净信号落到阈值以下，面积/质心/半高
+            # 都只在这段上算，不整窗积分。阈值取 min(20% 峰高, 3σ)：
+            # 强峰用 3σ（把整个翼包进来），弱峰用 20%（不把噪声当峰体）。
+            # 这一条是必需的：窗口边缘常有一条低于检出阈值的邻近结构，
+            # 它不入峰表，multi 查不到，整窗积分会把它算进面积、把质心
+            # 拖出几十纳米（实测 405 nm 的峰质心落在 431 nm）。
+            thr = min(0.2 * pk, 3.0 * sig_med) if sig_med else 0.2 * pk
+            a0 = a1 = c_i
+            while a0 - 1 >= 0 and net[a0 - 1] > thr:
+                a0 -= 1
+            while a1 + 1 < len(net) and net[a1 + 1] > thr:
+                a1 += 1
+            seg = net[a0:a1 + 1]
+            xseg = xwin[a0:a1 + 1]
+            edge_hit = (a0 == 0) or (a1 == len(net) - 1)
+
+            # 面积：梯形法。矩形法（sum×step）在 3 点峰上会因曲率系统性偏小。
+            area = 0.0
+            for a in range(len(seg) - 1):
+                area += 0.5 * (seg[a] + seg[a + 1]) * step
+            area_u = None
+            if sig and all(sig):
+                var = 0.0
+                for a in range(len(seg)):
+                    w = step if 0 < a < len(seg) - 1 else 0.5 * step
+                    var += (w * float(sig[a0 + a])) ** 2
+                area_u = math.sqrt(var)
+
+            xl, xr = _half_span(xseg, seg, half, c_i - a0)
+            fwhm = (xr - xl) if (xl is not None and xr is not None) else None
+            # 对称度：左右半宽比。削顶让顶部变平、两侧同时变宽，比值仍≈1；
+            # 双线/肩峰才明显偏离，此时 FWHM 不是单一物理宽度。
+            asym = None
+            if fwhm and fwhm > 0 and xr > c_top:
+                asym = (c_top - xl) / (xr - c_top)
+
+            edge_frac = max(0.0, net[0], net[-1]) / pk
+            snr = p.get('snr') or 0.0
+            p['mom_edge_frac'] = round(edge_frac, 4)
+
+            # 峰区触到窗口边界，或窗口内另有一条入表的峰：面积与半高宽
+            # 同时不可信（翼被截既丢面积也压不准半高）。数值一律置 None，
+            # 不留给下游"看着像数"的机会。
+            if edge_hit or multi:
+                p['mom_status'] = 'truncated' if edge_frac > float(edge_frac_max) \
+                    else 'multi'
+                p['area'], p['area_u'] = None, None
+                p['fwhm'], p['fwhm_u'] = None, None
+                n_cut += 1
+            else:
+                p['area'] = area
+                p['area_u'] = area_u
+                if snr and snr < float(min_snr):
+                    # 面积仍可用（光子数不因信噪比低而偏），半高宽不行。
+                    p['fwhm'], p['fwhm_u'] = None, None
+                    p['mom_status'] = 'ok'
+                    p['mom_weak'] = True
+                    n_weak += 1
+                else:
+                    p['fwhm'] = fwhm
+                    # 半高宽的精度由步长量化决定，不是由拟合协方差决定。
+                    # 合成实测单次 std 0.035 nm < 半步长 0.05 ⇒ 报半步长（保守）。
+                    p['fwhm_u'] = (step / 2.0) if fwhm else None
+                    if fwhm:
+                        p['mom_status'] = 'ok'
+                        n_ok += 1
+                    else:
+                        # 峰只有 1 个点高于半高（比步长还窄）：半高交叉不存在。
+                        # 状态必须说出来，否则"给了 FWHM"与"给不出"看起来一样。
+                        p['mom_status'] = 'no_width'
+                        n_cut += 1
+            # 质心只在本峰完整可见时给。峰翼触窗或窗口内有另一条峰时，
+            # 质心代表的是"窗口内可见那部分的质心"，不是峰位——这类峰的
+            # 质心会正好落在窗口边缘（实测偏差恒等于窗口半宽 0.8 nm）。
+            if not (edge_hit or multi):
+                # 面积加权一阶矩。精度约 0.02 nm（0.2 步），比网格峰值的
+                # 半步长量化好一个量级——峰位漂移这类问题才看得见。
+                sw = sum(seg)
+                if sw > 0.5 * pk:
+                    p['mom_center'] = sum(seg[a] * xseg[a]
+                                          for a in range(len(seg))) / sw
+                    if sig and all(sig):
+                        p['mom_center_u'] = math.sqrt(
+                            sum(((float(sig[a0 + a]) if sig[a0 + a] else 0.0)
+                                 * (xseg[a] - p['mom_center'])) ** 2
+                                for a in range(len(seg)))) / sw
+            p['mom_asym'] = None if asym is None else round(asym, 4)
+
+        out.extensions['peaks'] = peaks
+        out.extensions['moments_params'] = {
+            'window_nm': window_nm, 'edge_frac_max': edge_frac_max,
+            'min_snr': min_snr, 'axis_step': step}
+        out.diag('PEAK_MOMENTS', 'info', 'peaks',
+                 'ok=%d cut=%d weak=%d uneven=%d'
+                 % (n_ok, n_cut, n_weak, n_uneven),
+                 u'矩量法：%d 条峰给出面积与半高宽（不依赖峰形模型）；'
+                 u'%d 条峰翼触窗或窗口内有邻峰，未给面积；%d 条信噪比不足，只给面积；'
+                 u'%d 条峰所在轴不等间距（离散点集合），未计算。'
+                 u'半高宽精度按半步长 %.3f nm 计（当前步长的上限）'
+                 % (n_ok, n_cut, n_weak, n_uneven, (step or 0) / 2.0))
+        if n_uneven:
+            out.diag('MOMENTS_UNEVEN_AXIS', 'maintenance', 'peaks',
+                     'n=%d' % n_uneven,
+                     u'%d 条峰所在谱的波长轴不等间距（标定用的离散点集合）：'
+                     u'面积与半高宽在这类数据上没有意义，已跳过。'
+                     u'要它们就必须按连续扫描重采' % n_uneven)
+        strong = [p for p in peaks if p.get('mom_asym') is not None]
+        off = [p for p in strong if abs(p['mom_asym'] - 1.0) > 0.5]
+        if off:
+            out.diag('PEAK_ASYMMETRIC', 'maintenance', 'peaks',
+                     'n=%d: %s' % (len(off),
+                                   ','.join('%.2f' % p['lam'] for p in off[:8])),
+                     u'%d 条峰的左右半宽比偏离 1 超过 50%%：单线假设可能不成立'
+                     u'（双线/肩峰，或扫描方向的拖尾）。这些峰的 FWHM 不是'
+                     u'单一物理宽度' % len(off))
+        return out
+
+
 class IdentifyLines(Operator):
     """按参考谱线表指认；组内混叠合并 + 最强线重定中心。"""
 
@@ -335,4 +602,5 @@ class BandHeads(Operator):
 
 
 def build_operators():
-    return {op.id: op for op in (FindPeaks(), IdentifyLines(), BandHeads())}
+    return {op.id: op for op in (FindPeaks(), PeakMoments(), IdentifyLines(),
+                                 BandHeads())}
