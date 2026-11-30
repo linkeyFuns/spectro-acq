@@ -894,6 +894,18 @@ def main(argv=None):
                           and '--out "%~dp0..' not in bat,
                           'out -> %%LOCALAPPDATA%%' if 'LOCALAPPDATA' in bat
                           else 'writes into program dir'))
+
+        # 安装入口：包里必须有 install_app.py 与 bin\INSTALL_APP.bat。
+        # 少任何一个，用户只能自己在文件夹里翻 RUN_APP.bat——而"装到本机"
+        # 这件事的前提是有人把入口放在他找得到的地方。
+        inst_py = os.path.join(ROOT, 'install_app.py') if has_bin \
+            else os.path.join(ROOT, 'dist', 'install_app.py')
+        inst_bat = os.path.join(ROOT, 'bin', 'INSTALL_APP.bat') if has_bin \
+            else os.path.join(ROOT, 'dist', 'bin', 'INSTALL_APP.bat')
+        rows.append(check('desktop installer present',
+                          os.path.isfile(inst_py) and os.path.isfile(inst_bat),
+                          '%s + %s' % (os.path.basename(inst_py),
+                                       os.path.basename(inst_bat))))
     except Exception as exc:                            # noqa: BLE001
         rows.append(check('ui layer usable', False,
                           '%s: %s' % (type(exc).__name__, exc)))

@@ -159,8 +159,24 @@ def main(argv=None):
     ap.add_argument('--no-browser', action='store_true', help=u'不自动打开浏览器')
     ap.add_argument('--check', type=float, default=0,
                     help=u'自检用：起服务 N 秒后自动退出（0 = 一直跑）')
+    ap.add_argument('--add', nargs='+', metavar='路径', default=None,
+                    help=u'启动时直接加入这些文件/目录（可拖到启动脚本图标上）')
+    ap.add_argument('--run', action='store_true',
+                    help=u'配合 --add：加进来的文件立即开始跑')
+    ap.add_argument('--recipe', default=None,
+                    help=u'配合 --run：分析类型（默认 standard_single）')
     ap.add_argument('--verbose', action='store_true', help=u'打印每条 HTTP 请求')
-    args = ap.parse_args(argv)
+    # 把文件拖到启动脚本图标上时，Windows 传进来的是**裸路径**（没有开关名）。
+    # 所以这里不能用 parse_args：它会把第一个路径当成位置参数直接报错退出，
+    # 而 pythonw 没有控制台，用户看到的就是"双击/拖进去都没反应"。
+    # 用 parse_known_args 收下多余的参数，只认"存在的路径"，其余仍按错参处理。
+    args, extra = ap.parse_known_args(argv)
+    strays = [x for x in extra if not str(x).startswith('-')]
+    unknown = [x for x in extra if str(x).startswith('-')]
+    if unknown:
+        ap.error(u'无法识别的参数：%s' % ' '.join(unknown))
+    dropped = list(args.add or []) + strays
+    autorun = bool(args.run or strays)
 
     _install_crash_hook()
     # `--check` 是"起一秒就退"的自检模式：不抢单实例锁。否则只要用户开着
@@ -170,6 +186,12 @@ def main(argv=None):
     if lock is None:
         _say(u'已经有一个实例在运行，这次不再启动。')
         _say(u'（关掉托盘图标里的"退出"，或到任务管理器结束 pythonw.exe）')
+        # 桌面版没有控制台，只写日志等于"什么都没发生"。尤其是把文件拖到
+        # 图标上的时候：用户以为文件进去了，实际进程直接退了。
+        if sys.stdout is None:
+            _message_box(u'已经有一个实例在运行。\n\n'
+                         u'要处理新文件，请在已打开的窗口里用「文件 → 打开文件…」；\n'
+                         u'要重新开始，先右键托盘图标退出。', u'光谱后处理')
         return 3
 
     root = os.path.abspath(args.root or os.getcwd())
@@ -200,6 +222,23 @@ def main(argv=None):
     _say(u'  输出：  %s' % out)
     _say(u'  地址：  %s' % url)
     _say('')
+
+    # 拖到启动脚本图标上的文件。Windows 把真实路径直接给到命令行，所以这条路
+    # 不需要壳、不需要上传副本——产物照样写在源文件旁边，断点续跑照样按内容
+    # 哈希跳过。（**窗口内**拖放是另一回事：浏览器给的 File 对象没有路径。）
+    if dropped:
+        res = session.add(dropped)
+        _say(u'  拖入：加入 %d 个，跳过 %d 个，未找到 %d 个'
+             % (len(res['added']), len(res['skipped']), len(res['missing'])))
+        if autorun and res['added']:
+            names = [r.name for r in session.registry.recipes]
+            recipe = args.recipe or ('standard_single' if 'standard_single' in names
+                                     else (names[0] if names else 'standard_single'))
+            try:
+                session.start_run(res['added'], recipe)
+                _say(u'  已开始运行：%s（%d 个文件）' % (recipe, len(res['added'])))
+            except Exception as e:                        # noqa: BLE001
+                _say(u'  [警告] 没能自动开始：%s' % (e,))
 
     def request_stop():
         stop.set()

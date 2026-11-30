@@ -6,6 +6,8 @@ REM  For troubleshooting, use RUN_GUI.bat instead: it keeps a
 REM  console window open and prints the URL.
 REM
 REM  Optional: RUN_APP.bat --root "D:\data"
+REM  Drag files or folders onto this icon: Windows passes their real
+REM  paths, so they are queued and processed immediately.
 REM ============================================================
 setlocal
 cd /d "%~dp0.."

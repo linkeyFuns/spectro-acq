@@ -36,6 +36,7 @@ INCLUDE_DIRS = {
 INCLUDE_FILES = [
     ('dist/selftest.py', 'selftest.py'),
     ('dist/verify_manifest.py', 'verify_manifest.py'),
+    ('dist/install_app.py', 'install_app.py'),
     ('requirements.lock.txt', 'requirements.lock.txt'),
     ('VERSION', 'VERSION'),
     ('docs/快速上手.md', 'START_HERE.md'),
@@ -57,7 +58,8 @@ EVIDENCE = ['s1_acceptance_result.json', 's2_result.json',
             'p5_result.json', 'p6_result.json', 'p7_result.json',
             'p8_result.json', 'p9_result.json', 'p10_result.json',
             'p11_result.json', 'p12_result.json', 'p13_result.json',
-            'p14_result.json', 'p15_result.json', 'p16_result.json']
+            'p14_result.json', 'p15_result.json', 'p16_result.json',
+            'p17_result.json']
 
 
 def sha256(path):

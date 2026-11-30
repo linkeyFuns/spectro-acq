@@ -2,6 +2,7 @@
 REM Optional local UI (loopback only). Close this window to stop the server.
 REM Browse root defaults to your home folder; paste any path in the box to add
 REM files outside it. Override with: RUN_GUI.bat --root "D:\data"
+REM Drag files onto this icon as well; the console shows what happened.
 setlocal
 cd /d "%~dp0.."
 REM Outputs go under %LOCALAPPDATA%, never inside the program folder:
