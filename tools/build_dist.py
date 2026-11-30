@@ -962,6 +962,26 @@ RUNTIME64_ROOT = ('python.exe', 'pythonw.exe', 'python313.dll', 'python3.dll',
 RUNTIME64_SKIP = {'site-packages', 'test', 'idlelib', 'lib2to3',
                   'ensurepip', 'venv', 'turtledemo', '__pycache__'}
 
+# ---- 解释器可选组件：实测**从未被加载**的，不再进包（★ 2026-11-30）----
+# 依据：打桩启动 App + 6 个阶段全部切一遍后 dump sys.modules，下列模块
+#   一个都没出现（`ssl` / `sqlite3` / `xml` / `decimal` / `unittest` / `email` /
+#   `urllib` / `asyncio` 全部缺席）。
+# 效果：发布包 53 MB → 约 47 MB（两套解释器各裁一份）。
+# ⚠ **libcrypto-3.dll 必须保留**：hashlib 走 OpenSSL 实现（`_hashlib` 已加载，
+#   sp_paths 用它算文件指纹）。删了会回退到内置 `_sha256`，功能不变但大文件
+#   指纹明显变慢 —— 属于"看不出坏、但会变慢"的那类，不要动。
+# 复验方法：任何一次真机跑完，`py32\python.exe -c "import sys;print(sorted(sys.modules))"`
+#   里若出现下面任一项，说明有隐藏路径用到了，把它从清单里删掉。
+RUNTIME_SKIP = frozenset((
+    '_ssl.pyd', 'libssl-3.dll',            # 不联网：只有 ssl 模块需要它
+    '_sqlite3.pyd', 'sqlite3.dll',         # 不用数据库
+    'pyexpat.pyd', '_elementtree.pyd',     # 不解析 XML
+    '_decimal.pyd',                        # 用 float，不用 Decimal
+    '_testcapi.pyd', '_testlimitedcapi.pyd', '_testinternalcapi.pyd',
+    '_testsinglephase.pyd', '_ctypes_test.pyd',
+    'xxlimited.pyd', 'xxlimited_35.pyd',
+))
+
 
 def _runtime64_src():
     """找 64 位 Python 3.13（必须带 tkinter）的安装目录。"""
@@ -1003,11 +1023,18 @@ def build_runtime64():
 
     ndll = 0
     dllsrc = os.path.join(src, 'DLLs')
+    nskip = 0
     for name in sorted(os.listdir(dllsrc)):
         p = os.path.join(dllsrc, name)
         if os.path.isfile(p):
+            if name in RUNTIME_SKIP:
+                print('  - runtime64\\%s  （实测未加载，不进包）' % name)
+                nskip += 1
+                continue
             shutil.copy2(p, os.path.join(dst, name))
             ndll += 1
+    if nskip:
+        print('    （裁掉 %d 个可选组件）' % nskip)
 
     lib = os.path.join(src, 'Lib')
     nzip = 0
@@ -1315,6 +1342,9 @@ def main(argv=None):
             continue                                   # 跳过 __pycache__ 等目录
         if _skip(name):
             print('  - py32\\%s  （开发残留，不进包）' % name)
+            continue
+        if name in RUNTIME_SKIP:
+            print('  - py32\\%s  （实测未加载，不进包）' % name)
             continue
         if name.endswith('.py'):
             if name in PY32_PY:

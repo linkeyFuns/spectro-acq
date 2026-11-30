@@ -2370,12 +2370,20 @@ class App:
                     if text is not None:
                         w.set(text)
                     continue
+                # ★ 2026-11-30：三项合并成**一次** config。
+                #   原来 text / fg / state 各 config 一次 = 每个控件 3 次 Tcl 调用，
+                #   而启动耗时 91% 都在这类调用上（cProfile：1493 次 tkapp.call
+                #   占 654 ms）。合并后同样的效果，调用数降到 1/3。
+                #   ⚠ 只放**非 None** 的项：None 的语义是"这一项不动"。
+                kw = {}
                 if text is not None:
-                    w.config(text=text)
+                    kw['text'] = text
                 if fg is not None:
-                    w.config(fg=fg)
+                    kw['fg'] = fg
                 if stt is not None:
-                    w.config(state=stt)
+                    kw['state'] = stt
+                if kw:
+                    w.config(**kw)
             except Exception:                   # noqa: BLE001  控件已销毁（关窗中）
                 pass
 
