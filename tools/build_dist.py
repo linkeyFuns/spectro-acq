@@ -975,12 +975,17 @@ RUNTIME64_SKIP = {'site-packages', 'test', 'idlelib', 'lib2to3',
 RUNTIME_SKIP = frozenset((
     '_ssl.pyd', 'libssl-3.dll',            # 不联网：只有 ssl 模块需要它
     '_sqlite3.pyd', 'sqlite3.dll',         # 不用数据库
-    'pyexpat.pyd', '_elementtree.pyd',     # 不解析 XML
     '_decimal.pyd',                        # 用 float，不用 Decimal
     '_testcapi.pyd', '_testlimitedcapi.pyd', '_testinternalcapi.pyd',
     '_testsinglephase.pyd', '_ctypes_test.pyd',
     'xxlimited.pyd', 'xxlimited_35.pyd',
 ))
+# ⚠ **pyexpat.pyd / _elementtree.pyd 不能裁**（2026-11-30 实测抓到）：
+#   曲线导出会生成 SVG，用的是 `xml.etree.ElementTree` → 底层要 expat。
+#   第一次裁剪时按"启动 + 切 6 个阶段"的 sys.modules 判定它没被加载，
+#   结果**包内冒烟**报 `ImportError('No module named expat')` —— 导出路径
+#   只有真的点一次导出才走得到。
+#   ⇒ 判"能不能裁"不能只看启动时加载了什么，必须以**包内**跑一遍冒烟为准。
 
 
 def _runtime64_src():

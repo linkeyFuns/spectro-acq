@@ -54,6 +54,24 @@
   · ⚠ 仍存在：暗本底那行的状态说明（`不扣: cps_bg_sub 写 0`）在最底部被裁
     半行；核心的三档选择已完整可见，说明行可滚。
 
+1.23.0-rc32 追加（同日 · 瘦身）
+  · **启动优化**：cProfile 显示启动 1425 ms 里 1493 次 `tkapp.call` 占 654 ms
+    （91%），是 Tkinter 的跨语言开销。`_paint_region` 把 text/fg/state 三次
+    config 合并成一次 `config(**kw)`（只传非 None 项，语义不变）⇒ App 构造
+    880 ms → 683 ms（-23%，三次取中位）。
+  · **发布包裁剪**：新增 `RUNTIME_SKIP`，两套解释器各裁一份，删掉
+    `_ssl/_sqlite3/_decimal/_testcapi/xxlimited` 与 `libssl-3.dll`、`sqlite3.dll`
+    等；**保留 `libcrypto-3.dll`**（hashlib 走 OpenSSL，sp_paths 算文件指纹）。
+    53 MB → 47 MB。
+  · ⚠ **裁剪踩坑（已修）**：首次按"启动 + 切 6 个阶段"的 `sys.modules` 判定
+    `pyexpat` 没被加载，删掉后**包内冒烟**报
+    `ImportError('No module named expat')` —— 曲线导出生成 SVG 走
+    `xml.etree.ElementTree`，只有真点一次导出才走到。⇒ 判"能不能裁"必须以
+    **包内跑一遍冒烟 + 干跑**为准，不能只看启动时加载了什么。现已保留 expat。
+  · 包内验证：`runtime64\python.exe tools/gui_smoke_test.py` 通过、
+    `py32\python.exe tools/scan_dry_run.py` 88 组通过、
+    `check_dist_drift` 报"46 源码 + 66 二进制完全一致"。
+
 1.23.0-rc31（2026-11-20 · I2 bit6 降级 + I4 监测间隔提示）
   · I2：A 档 bit6 由 err → warn，文案改为"数据不缺 / 别调小 BWTH /
     登记频率要写实测值"；「采集窗 BWTH」加 tooltip `scan.bwth.help`。
