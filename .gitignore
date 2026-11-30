@@ -67,7 +67,7 @@ runtime_python.txt
 #   · 换机迁移走 GUI「统一管理」→「服务与配置」→「导出配置…」，别靠 git。
 /光学条件.json
 /波长标定.json
-/暗本底基线.json
+/暗本底基线*.json          # 含 _before_* 之类的备份（测试前留的副本不算源码）
 /暗本底扫描基线.csv
 # 本机注册表备份（NI 键 + 绝对用户路径），机器专属，非源码
 /reg_backup_*.json
