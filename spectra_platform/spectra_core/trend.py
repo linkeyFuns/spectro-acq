@@ -24,6 +24,10 @@ import re
 import time
 
 from . import plot_styles as styles_mod
+# 拟合状态的"可用/不可用"与中文短语都从算子层取，不在这一层另立一份：
+# 加一个状态只改 fitting.py，否则两处清单迟早分叉，而分叉的表现是
+# "某个状态在报告里叫不可用、在趋势里被当成数据点"。
+from .operators.fitting import STATUS_ZH, USABLE_STATUS
 
 DEFAULT_TOL_NM = 0.5
 MAX_SERIES = 8
@@ -33,7 +37,37 @@ METRICS = {
                'label': u'峰高', 'unit_from': 'measure'},
     'center': {'field': 'position', 'sigma': 'pos_u',
                'label': u'峰位', 'unit_from': 'axis'},
+    # 质心峰位：面积加权一阶矩，精度约 0.2 步长，比 position 的半步长量化
+    # 好一个量级。只有 peaks.moments 跑过才有值。**不做自动回退到 position**
+    # ——同一份数据换版本给不同数，等于让可复算性失效；要哪个由 --y 明说。
+    'center_mom': {'field': 'mom_center', 'sigma': 'mom_center_u',
+                   'label': u'峰位（质心）', 'unit_from': 'axis'},
+    # 拟合/矩量指标：宽度看轴单位，面积是"强度 × 轴"的复合单位（cps·nm）。
+    # 峰表里 fwhm/area 的来源由 fit_model 标明（gaussian/lorentzian/voigt/
+    # moments）；整列 NULL 时一律排除并说明，不当 0、不静默丢。
+    'fwhm': {'field': 'fwhm', 'sigma': 'fwhm_u',
+             'label': u'FWHM', 'unit_from': 'axis'},
+    'area': {'field': 'area', 'sigma': 'area_u',
+             'label': u'峰面积', 'unit_from': 'measure_axis'},
 }
+
+
+def _metric_unit(mdef, best):
+    """y 轴单位。峰高看强度、峰位与宽度看轴、面积是两者相乘。
+
+    复合单位不能省略：面积写成 cps 会被当成峰高，写成 nm 会被当成宽度，
+    两种误读都"看着有单位"。缺一边时如实返回另一边并留空连接符，
+    由调用方在报告里点出来。
+    """
+    src = mdef.get('unit_from') or 'measure'
+    if src == 'axis':
+        return best.get('axis_unit') or ''
+    if src == 'measure_axis':
+        u, a = best.get('unit') or '', best.get('axis_unit') or ''
+        if u and a:
+            return u + u'\u00b7' + a
+        return u or a
+    return best.get('unit') or ''
 
 
 class TrendError(ValueError):
@@ -133,6 +167,8 @@ def collect(rows, meta, x_from='cond', x_key=None, peak=None, tol=DEFAULT_TOL_NM
 
     points, excluded, notes = [], [], []
     sigma_missing = 0
+    n_no_metric = 0
+    n_fit_bad = 0
 
     def drop(name, path, reason, detail):
         excluded.append({'name': name, 'path': path,
@@ -211,9 +247,39 @@ def collect(rows, meta, x_from='cond', x_key=None, peak=None, tol=DEFAULT_TOL_NM
                      u'±%.2f nm 内没有峰（最近的峰在 %.3f nm）' % (tol, nearest))
                 continue
 
-            y = best[mdef['field']]
-            sigma = best[mdef['sigma']]
-            sigma_src = 'measured' if sigma is not None else 'none'
+            y = best.get(mdef['field'])
+            if y is None:
+                # 拟合指标在"这个峰没拟合成功"时是 NULL。既不能当 0（会画出
+                # 一条往下扎的假曲线），也不能静默丢（少掉的往往正是条件最极端、
+                # 最想知道的那几个点）。逐点带原因排除，报告里能看到去向。
+                n_no_metric += 1
+                drop(name, base['path'], 'no_metric',
+                     u'该峰没有%s（%s）'
+                     % (mdef['label'],
+                        u'拟合状态 %s' % best['fit_status']
+                        if best.get('fit_status') else u'峰表未做拟合'))
+                continue
+            # 拟合状态不是"可用"的峰，即使索引里存了宽度/面积也不当数据点。
+            # poor_fit（χ² 超标）的数**是给定这个峰形**算出来的，换 Voigt
+            # 就变一个数；multipeak 的数更是两条线混在一起的结果。
+            # 索引保留这些值（报告要列），筛在这一层做。
+            if metric in ('fwhm', 'area') and \
+                    best.get('fit_status') not in USABLE_STATUS:
+                n_fit_bad += 1
+                drop(name, base['path'], 'fit_not_ok',
+                     u'拟合状态「%s」，宽度/面积取决于模型假设，不当作数据点'
+                     % STATUS_ZH.get(best.get('fit_status'),
+                                     best.get('fit_status') or u'未拟合'))
+                continue
+            sigma = best.get(mdef['sigma'])
+            if sigma is None:
+                sigma_src = 'none'
+            elif metric in ('fwhm', 'area'):
+                # 拟合指标的不确定度是拟合的统计误差，不是"直接测量"：
+                # 它只含噪声贡献，不含模型偏差（模型偏差由 fit_status 拦在外面）。
+                sigma_src = 'fit'
+            else:
+                sigma_src = 'measured'
             if sigma is None and metric == 'height' and best.get('snr'):
                 # 旧库只有 snr 没有 sigma：σ = 峰高/信噪比 是同一个量的另一写法。
                 # 但这是**反解**出来的，不是当时记下的，必须留痕。
@@ -240,8 +306,9 @@ def collect(rows, meta, x_from='cond', x_key=None, peak=None, tol=DEFAULT_TOL_NM
                 'object_id': oid, 'path': base['path'], 'name': name,
                 'x': x, 'x_raw': raw, 'x_unit': x_unit, 'x_source': src,
                 'y': y, 'y_sigma': sigma,
-                # 峰高看强度单位、峰位看轴单位：拿 cps 当纳米是这类表最容易的错
-                'unit': best['unit'] if metric == 'height' else best['axis_unit'],
+                # 峰高看强度单位、峰位与宽度看轴单位、面积是两者相乘：
+                # 拿 cps 当纳米是这类表最容易的错，复合单位不能省。
+                'unit': _metric_unit(mdef, best),
                 'peak_nm': best['position'],
                 'shift_nm': best['position'] - peak,
                 'runner_nm': None if runner is None else runner['position'],
@@ -251,14 +318,41 @@ def collect(rows, meta, x_from='cond', x_key=None, peak=None, tol=DEFAULT_TOL_NM
             })
 
     if not points:
+        # "一个点都没成"有三种原因，补救办法完全不同，必须分开报，
+        # 否则用户会去改错东西（最常见的是去调峰位窗口）。
+        if n_fit_bad:
+            raise TrendError(
+                u'%d 个峰拟合状态不可用（模型与数据不符 / 多峰混叠），'
+                u'宽度与面积只在**假设的峰形**下成立，不当作数据点。'
+                u'先看峰形拟合报告里的 χ² 与残差形状再决定：换模型不一定更好'
+                u'（实测换 Voigt 的边界解更多），也可能是步长相对 FWHM 太粗或 '
+                u'σ 估计偏小。或先用 --y height 看同一条线'
+                % n_fit_bad, 'TREND_FIT_UNUSABLE')
+        if n_no_metric:
+            if meta.get('fit'):
+                raise TrendError(
+                    u'%d 个峰都拟合失败（模型 %s），没有一个给出%s。逐峰原因在峰表 '
+                    u'fit_status 列（undersampled / edge / flat_top / low_snr / '
+                    u'no_width）；放宽对应阈值后重跑 `index peaks`，'
+                    u'或先用 --y height 看同一条线'
+                    % (n_no_metric, meta.get('fit'), mdef['label']),
+                    'TREND_NO_FIT')
+            raise TrendError(
+                u'%d 个峰都没有%s：峰表是用 %r 建的，配方里没有 peaks.fit。'
+                u'用 `index peaks --db <库> --recipe fit_peaks` 重建'
+                % (n_no_metric, mdef['label'], meta.get('recipe') or u'某配方'),
+                'TREND_NO_FIT')
         detail = u'；'.join(u'%s：%s' % (e['name'], e['detail']) for e in excluded[:5])
         raise TrendError(u'没有一个对象能同时给出 x 与峰（%d 个被排除：%s）'
                          % (len(excluded), detail or u'原因见报告'),
                          'TREND_NO_POINTS')
 
     if sigma_missing == len(points):
-        what = (u'峰高的噪声 σ' if metric == 'height'
-                else u'峰位的半步长（pos_u）')
+        what = {'height': u'峰高的噪声 σ',
+                'center': u'峰位的半步长（pos_u）',
+                'fwhm': u'拟合宽度的不确定度（fwhm_u）',
+                'area': u'拟合面积的不确定度（area_u）'}.get(
+                    metric, u'不确定度')
         raise TrendError(
             u'峰表里没有任何%s：这张表是旧版 index peaks 建的（0.13.0 之前不存'
             u'不确定度）。重跑一次 `index peaks --db <库> --recipe %s` 即可补上'
@@ -477,6 +571,17 @@ def _md_table(rows, cols):
     return out
 
 
+def _sigma_label(metric, p):
+    """σ 的来历。拟合指标与直读指标必须分开写：fwhm_u 是拟合的统计误差，
+    标成"测量"会被读成"直接量出来的宽度误差"，两者差着一整个模型假设。
+    重复点散布更大时优先说散布——那是唯一能看见的未登记变量。"""
+    if p['n'] > 1 and (p['sem_scatter'] or 0) > (p['sem_meas'] or 0):
+        return u'重复散布'
+    if metric in ('fwhm', 'area'):
+        return u'拟合'
+    return u'测量'
+
+
 def write_report(path, ctx, series, x_key, xlabel, ylabel, extra=None):
     """报告：点表 + 被排除项 + 三件必须知道的事。
 
@@ -491,6 +596,30 @@ def write_report(path, ctx, series, x_key, xlabel, ylabel, extra=None):
     lines.append(u'- 峰表来源：配方 `%s`%s' % (
         meta.get('recipe') or u'（未记录）',
         (u'，建于 %s' % meta['built_at']) if meta.get('built_at') else u''))
+    if meta.get('fit') == 'moments' and ctx['metric'] in ('fwhm', 'area',
+                                                          'center_mom'):
+        # 这个数不是拟合来的、也不是直读的：面积是窗口内净信号梯形积分，
+        # 半高宽是跨半高线性插值。两者都不假设峰形，但精度由步长决定，
+        # 读者必须知道这一点，否则会把 0.05 nm 的量化当统计误差。
+        n_cut = sum(1 for e in ctx['excluded']
+                    if e['reason'] in ('fit_not_ok', 'no_metric'))
+        lines.append(u'- y 来源：矩量法（`peaks.moments`，不假设峰形）。'
+                     u'面积=窗口内净信号梯形积分，半高宽=跨半高线性插值；'
+                     u'半高宽精度按半步长计，不随信噪比变小%s'
+                     % ((u'；另有 %d 个峰因峰翼触窗/窗口内多峰被排除（见下）'
+                         % n_cut) if n_cut else u''))
+    elif meta.get('fit') and ctx['metric'] in ('fwhm', 'area'):
+        # y 是拟合值，不是直读值。这句话必须写在表前：读者要知道"这个数
+        # 换了峰形会变"，也要知道有多少峰因为模型不符被挡在外面。
+        n_bad = sum(1 for e in ctx['excluded'] if e['reason'] == 'fit_not_ok')
+        lines.append(u'- y 来源：峰形拟合（模型 `%s`），只取拟合可用的峰%s'
+                     % (meta['fit'],
+                        (u'；另有 %d 个峰因模型不符/混叠被排除（见下）' % n_bad)
+                        if n_bad else u''))
+    if ctx['metric'] == 'center_mom':
+        lines.append(u'- 峰位口径：**面积加权质心**，不是网格峰值位置。'
+                     u'质心精度约 0.2 步长，比峰值位置的半步长量化更细；'
+                     u'两者不可混用（要网格峰值改用 `--y center`）')
     lines.append(u'- 库内对象 %s 个，其中有峰表 %s 个；本图用到 %d 条谱、%d 个条件点'
                  % (meta.get('objects'), meta.get('with_peaks'),
                     sum(p['n'] for s in series for p in s['points']),
@@ -515,9 +644,7 @@ def write_report(path, ctx, series, x_key, xlabel, ylabel, extra=None):
             rows.append({
                 'x': p['x'], 'y': p['y'], 'y_sigma': p['y_sigma'], 'n': p['n'],
                 'peak_nm': p['peak_nm'], 'flags': ';'.join(p['flags']),
-                'sigma_src': (u'测量' if (p['n'] == 1 or
-                                          (p['sem_meas'] or 0) >= (p['sem_scatter'] or 0))
-                              else u'重复散布'),
+                'sigma_src': _sigma_label(ctx['metric'], p),
             })
         lines += _md_table(rows, cols)
         lines.append(u'')

@@ -290,7 +290,18 @@ _DDL = [
         sigma REAL,
         pos_u REAL,
         snr REAL,
-        label TEXT)''',
+        label TEXT,
+        fwhm REAL,
+        fwhm_u REAL,
+        area REAL,
+        area_u REAL,
+        center_u REAL,
+        fit_status TEXT,
+        fit_model TEXT,
+        chi2_red REAL,
+        mom_center REAL,
+        mom_center_u REAL,
+        mom_asym REAL)''',
     '''CREATE TABLE IF NOT EXISTS files (
         abs_path TEXT PRIMARY KEY,
         rel_path TEXT,
@@ -384,14 +395,24 @@ class Index:
         cols = {r['name'] for r in self.db.execute('PRAGMA table_info(conflicts)')}
         if 'kind' not in cols:
             self.db.execute("ALTER TABLE conflicts ADD COLUMN kind TEXT DEFAULT ''")
-        # 峰表加不确定度列（0.14.0）。旧库就地加列，旧行留 NULL：
-        # "这一行的 σ 不知道"必须与"σ=0"分开，NULL 正是这个意思。
+        # 峰表加指标列：0.14.0 加不确定度，0.16.0 加拟合宽度/面积。
+        # 旧库就地加列，旧行留 NULL——"这一行的值不知道"必须与"值是 0"分开，
         # 趋势命令遇到全表 NULL 会明确要求重跑 index peaks，而不是画无误差棒的点。
+        # 拟合列不一定有值（配方里没有 peaks.fit 时整列 NULL），fit_status
+        # 逐峰记着原因（ok / undersampled / edge / flat_top / low_snr / no_width）。
         pcols = {r['name'] for r in self.db.execute('PRAGMA table_info(peaks)')}
-        if 'sigma' not in pcols:
-            self.db.execute('ALTER TABLE peaks ADD COLUMN sigma REAL')
-        if 'pos_u' not in pcols:
-            self.db.execute('ALTER TABLE peaks ADD COLUMN pos_u REAL')
+        for col, typ in (('sigma', 'REAL'), ('pos_u', 'REAL'),
+                         ('fwhm', 'REAL'), ('fwhm_u', 'REAL'),
+                         ('area', 'REAL'), ('area_u', 'REAL'),
+                         ('center_u', 'REAL'), ('fit_status', 'TEXT'),
+                         ('fit_model', 'TEXT'), ('chi2_red', 'REAL'),
+                         # 矩量法列（0.17.0）：与拟合列并存而不是复用。
+                         # 同一份数据两条路给出的数不同，混在一列里就再也
+                         # 分不清某个值是拟合的还是积分的。
+                         ('mom_center', 'REAL'), ('mom_center_u', 'REAL'),
+                         ('mom_asym', 'REAL')):
+            if col not in pcols:
+                self.db.execute('ALTER TABLE peaks ADD COLUMN %s %s' % (col, typ))
         # 单列 object_id 索引被复合索引取代（单列是复合前缀，留着只是白占空间）
         for stale in ('ix_cond_obj', 'ix_axes_obj', 'ix_cap_obj', 'ix_diag_obj'):
             self.db.execute('DROP INDEX IF EXISTS %s' % stale)
@@ -784,6 +805,17 @@ class Index:
             raise RuntimeError(u'配方不存在：%s' % recipe)
         if not any(s['op'] == 'peaks.find' for s in recipe.steps):
             raise RuntimeError(u'配方 %s 不含找峰步骤，无法建峰位索引' % recipe.name)
+        # 配方里有没有拟合步骤决定这张表能不能支持 --y fwhm|area。
+        # 记进 meta 而不是让下游猜：整列 NULL 时 trend 要能说清"是没有拟合
+        # 这一步"还是"拟合了但全部失败"，两种情况的补救办法不一样。
+        fit_model = ''
+        for s in recipe.steps:
+            if s['op'] == 'peaks.fit':
+                fit_model = (s.get('params') or {}).get('model') or 'gaussian'
+            elif s['op'] == 'peaks.moments':
+                # 矩量法不拟合峰形，宽度/面积由积分与半高插值给出。
+                # 记成 'moments' 而不是空串：下游报告要能说清这个数的来历。
+                fit_model = 'moments'
         if overwrite:
             ids = [r['object_id'] for r in rows]
             for i in range(0, len(ids), 500):
@@ -791,7 +823,7 @@ class Index:
                 self.db.execute(
                     'DELETE FROM peaks WHERE object_id IN (%s)'
                     % ','.join('?' * len(chunk)), chunk)
-        n_obj, n_peak, skipped = 0, 0, 0
+        n_obj, n_peak, skipped, n_fit, n_merged, n_mom = 0, 0, 0, 0, 0, 0
         for r in rows:
             try:
                 objs = pipeline.import_paths(r['abs_path'])
@@ -801,16 +833,76 @@ class Index:
                     continue
                 out = recipe.run(obj, registry)
                 peaks = out.extensions.get('peaks') or []
+                fits = out.extensions.get('fits') or []
             except Exception:                                  # noqa: BLE001
                 skipped += 1
                 continue
+            # 拟合结果按 (曲线名, 峰位) 配回找峰结果。
+            # 不能按下标配：宽度不可定的峰会被 _fit_one 返回但 status 非 ok，
+            # 它仍在 fits 里占位（这是有意的，要知道为什么没宽度）；而
+            # peaks.find 与 peaks.fit 遍历同一条 peaks 表，条数一致但**顺序**
+            # 由配方保证，不该依赖。位置是这两份数据唯一的共同键。
+            # 精度不同：peaks.find 记 4 位小数，拟合记 6 位——按 4 位对齐。
+            fmap = {}
+            merged_of = {}
+            for f in fits:
+                lam = f.get('lam_obs')
+                if lam is None:
+                    continue
+                fmap[(f.get('measure'), round(float(lam), 4))] = f
+                # peaks.fit 是**按归组**出结果的：间距小于 1×FWHM 的候选峰
+                # （噪声把一条宽峰顶打成几个局部极大）只留最强的当代表，
+                # 其余挂在这个代表的 merged_lam 里，不单独出记录。
+                # 反查出来标 merged —— 否则它们看起来像"没拟合过"，
+                # 而真相是"不构成独立的一条线"，两件事的补救办法不同。
+                for m in (f.get('merged_lam') or []):
+                    merged_of[(f.get('measure'), round(float(m), 4))] = f
             if peaks:
+                rows_ins = []
+                for p in peaks:
+                    key = (p.get('measure'), round(p.get('lam') or 0.0, 4))
+                    # 峰记录自带宽度/面积（peaks.moments）时直接取。
+                    # 矩量法不产生 fits 表，也没有归组丢失，配回逻辑对它无意义；
+                    # 硬走 fmap 会得到整列 NULL，看起来像"没跑过"。
+                    # 判据用 mom_status 是否存在，而不是"数值是否非空"：
+                    # 被矩量法排除的峰（触窗/多峰）也要把原因写进 fit_status，
+                    # 否则下游只能看到 status=NULL 与"没跑过拟合"混在一起。
+                    if p.get('mom_status'):
+                        f = {'fwhm': p.get('fwhm'),
+                             'fwhm_u': p.get('fwhm_u'),
+                             'area': p.get('area'),
+                             'area_u': p.get('area_u'),
+                             'center_u': None,
+                             'status': p.get('mom_status'),
+                             'model': 'moments', 'chi2_red': None}
+                        n_mom += 1
+                    else:
+                        f = fmap.get(key)
+                        if f is None:
+                            host = merged_of.get(key)
+                            if host is not None:
+                                f = {'status': 'merged',
+                                     'model': host.get('model')}
+                                n_merged += 1
+                            else:
+                                f = {}
+                        else:
+                            n_fit += 1
+                    rows_ins.append((
+                        r['object_id'], p.get('lam'), p.get('net'),
+                        p.get('sigma'), p.get('pos_u'), p.get('snr'),
+                        p.get('measure'),
+                        f.get('fwhm'), f.get('fwhm_u'), f.get('area'),
+                        f.get('area_u'), f.get('center_u'),
+                        f.get('status'), f.get('model'), f.get('chi2_red'),
+                        p.get('mom_center'), p.get('mom_center_u'),
+                        p.get('mom_asym')))
                 self.db.executemany(
-                    'INSERT INTO peaks(object_id,position,height,sigma,pos_u,snr,label) '
-                    'VALUES(?,?,?,?,?,?,?)',
-                    [(r['object_id'], p.get('lam'), p.get('net'), p.get('sigma'),
-                      p.get('pos_u'), p.get('snr'), p.get('measure'))
-                     for p in peaks])
+                    'INSERT INTO peaks(object_id,position,height,sigma,pos_u,'
+                    'snr,label,fwhm,fwhm_u,area,area_u,center_u,'
+                    'fit_status,fit_model,chi2_red,'
+                    'mom_center,mom_center_u,mom_asym) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', rows_ins)
                 n_obj += 1
                 n_peak += len(peaks)
         self.db.commit()
@@ -820,8 +912,11 @@ class Index:
         self.set_meta('peaks_recipe', recipe.name)
         self.set_meta('peaks_axis', axis_quantity or '')
         self.set_meta('peaks_built_at', time.strftime('%Y-%m-%d %H:%M:%S'))
+        self.set_meta('peaks_fit', fit_model)
         self.db.commit()
-        return {'objects': n_obj, 'peaks': n_peak, 'skipped': skipped}
+        return {'objects': n_obj, 'peaks': n_peak, 'skipped': skipped,
+                'fits': n_fit, 'merged': n_merged, 'moments': n_mom,
+                'fit_model': fit_model}
 
     def peak_rows(self):
         """峰表全量 + 每个峰所属对象的路径/条件，供趋势曲线使用。
@@ -837,6 +932,7 @@ class Index:
             'recipe': self.meta('peaks_recipe'),
             'axis': self.meta('peaks_axis'),
             'built_at': self.meta('peaks_built_at'),
+            'fit': self.meta('peaks_fit'),
         }
         objs = {r['id']: dict(r) for r in self.db.execute(
             'SELECT id, path, fidelity, axis_quantity, axis_unit, state '
@@ -868,7 +964,10 @@ class Index:
             chunk = ids[i:i + 500]
             ph = ','.join('?' * len(chunk))
             for r in self.db.execute(
-                    'SELECT object_id, position, height, sigma, pos_u, snr, label '
+                    'SELECT object_id, position, height, sigma, pos_u, snr, label, '
+                    'fwhm, fwhm_u, area, area_u, center_u, '
+                    'fit_status, fit_model, chi2_red, '
+                    'mom_center, mom_center_u, mom_asym '
                     'FROM peaks WHERE object_id IN (%s) '
                     'ORDER BY object_id, label, position' % ph, chunk):
                 peaks.setdefault(r['object_id'], []).append(dict(r))
@@ -892,6 +991,21 @@ class Index:
                     'sigma': p['sigma'],
                     'pos_u': p['pos_u'],
                     'snr': p['snr'],
+                    # 拟合列可能整列 NULL（配方没有 peaks.fit）。NULL 不是 0：
+                    # 下游要能区分"没拟合"与"拟合出 0 宽度"。
+                    'fwhm': p['fwhm'],
+                    'fwhm_u': p['fwhm_u'],
+                    'area': p['area'],
+                    'area_u': p['area_u'],
+                    'center_u': p['center_u'],
+                    'fit_status': p['fit_status'],
+                    'fit_model': p['fit_model'],
+                    'chi2_red': p['chi2_red'],
+                    # 矩量法列：只有 peaks.moments 跑过才有值。与拟合列分开，
+                    # 是因为同一个峰两条路给的宽度/面积本来就不同。
+                    'mom_center': p['mom_center'],
+                    'mom_center_u': p['mom_center_u'],
+                    'mom_asym': p['mom_asym'],
                     'conds': conds.get(oid, {}),
                     'cond_sources': sources.get(oid, {}),
                 })
@@ -996,6 +1110,11 @@ class Index:
             'SELECT sigma_origin, COUNT(*) n FROM objects GROUP BY sigma_origin')}
         roles = {r['role']: r['n'] for r in self.db.execute(
             'SELECT role, COUNT(*) n FROM files GROUP BY role')}
+        # 拟合状态分布：一眼看出"这张峰表能不能给宽度"。
+        # 没有拟合（整列 NULL）时这个字典是空的，不是全 0。
+        pfit = {r['fit_status']: r['n'] for r in self.db.execute(
+            'SELECT fit_status, COUNT(*) n FROM peaks '
+            'WHERE fit_status IS NOT NULL GROUP BY fit_status')}
         return {
             'db': self.path,
             'db_bytes': os.path.getsize(self.path) if os.path.isfile(self.path) else 0,
@@ -1010,6 +1129,7 @@ class Index:
                                    "WHERE source='manual'"),
             'annotations': q('SELECT COUNT(*) FROM annotations'),
             'peaks': q('SELECT COUNT(*) FROM peaks'),
+            'peaks_fit': pfit,
             'conflicts': q('SELECT COUNT(*) FROM conflicts'),
         }
 

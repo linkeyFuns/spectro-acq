@@ -1,0 +1,162 @@
+{
+ "all_passed": true,
+ "total": 31,
+ "passed": 31,
+ "checks": [
+  {
+   "name": "A1 拟合成功的峰带齐四列",
+   "ok": true,
+   "detail": "峰 14 行，其中 ok 7 行"
+  },
+  {
+   "name": "A2 fit_status 全部有值（None 等于\"不知道跑没跑过\"）",
+   "ok": true,
+   "detail": "缺失 0 行"
+  },
+  {
+   "name": "A3 拟合模型记进每一行",
+   "ok": true,
+   "detail": "模型集合 ['gaussian']"
+  },
+  {
+   "name": "A4 meta 记住这批峰来自拟合配方",
+   "ok": true,
+   "detail": "gaussian"
+  },
+  {
+   "name": "A5 拟合宽度与解析真值一致（3σ）",
+   "ok": true,
+   "detail": "6 条谱，最差 1.50σ"
+  },
+  {
+   "name": "A6 拟合面积与解析真值一致（3σ）",
+   "ok": true,
+   "detail": "6 条谱，最差 1.87σ"
+  },
+  {
+   "name": "A7 χ²/dof 落在合理区间（0.5~2.0）",
+   "ok": true,
+   "detail": "范围 [0.91, 0.92, 0.98, 1.04, 1.07, 1.12]"
+  },
+  {
+   "name": "A8 峰位不确定度 center_u 有值",
+   "ok": true,
+   "detail": "缺失 0 行"
+  },
+  {
+   "name": "A9 index stats 报出拟合状态分布",
+   "ok": true,
+   "detail": "{'merged': 2, 'ok': 7, 'undersampled': 5}（合计 14 / 峰 14）"
+  },
+  {
+   "name": "B1 标准配方建的表：拟合列全 NULL",
+   "ok": true,
+   "detail": "14 行，非空 0 行"
+  },
+  {
+   "name": "B2 标准配方建的表：meta 里没有拟合模型",
+   "ok": true,
+   "detail": "''"
+  },
+  {
+   "name": "B3 对未拟合的峰表要 --y fwhm 被拒且指向 fit_peaks",
+   "ok": true,
+   "detail": "TREND_NO_FIT｜6 个峰都没有FWHM：峰表是用 'standard_single' 建的，配方里没有 peaks.fit。用 `ind"
+  },
+  {
+   "name": "B4 非 ok 的峰宽度/面积为 NULL（不硬给数）",
+   "ok": true,
+   "detail": "非 ok 7 行，其中有宽度 0 行"
+  },
+  {
+   "name": "B5 非 ok 的峰状态是已知原因，不是 None",
+   "ok": true,
+   "detail": "状态集合 ['merged', 'undersampled']"
+  },
+  {
+   "name": "B6 洛伦兹峰用高斯拟合 → 非 ok，但索引仍存下宽度",
+   "ok": true,
+   "detail": "2 条非 ok，状态 ['multipeak', 'poor_fit']，χ²=[174.9, 42.9]"
+  },
+  {
+   "name": "B7 模型不符的峰不进趋势（排除或报 TREND_FIT_UNUSABLE）",
+   "ok": true,
+   "detail": "TREND_FIT_UNUSABLE｜1 个峰拟合状态不可用（模型与数据不符 / 多峰混叠），宽度与面积只在**假设的峰形**下成立，不当作数"
+  },
+  {
+   "name": "C1 fwhm 趋势点数 = 有宽度的谱数",
+   "ok": true,
+   "detail": "点 6 / 可用 6 / 排除 0"
+  },
+  {
+   "name": "C2 宽度是 nm，不是强度单位",
+   "ok": true,
+   "detail": "单位集合 ['nm']"
+  },
+  {
+   "name": "C3 面积单位是复合单位 cps·nm",
+   "ok": true,
+   "detail": "单位集合 ['cps·nm']"
+  },
+  {
+   "name": "C4 趋势 y / y_sigma 与峰表逐值相同",
+   "ok": true,
+   "detail": "6 点全部一致"
+  },
+  {
+   "name": "C5 宽度随功率单调不减",
+   "ok": true,
+   "detail": "[0.18, 0.2106, 0.2206, 0.2515, 0.2696, 0.2854]"
+  },
+  {
+   "name": "C6 每个点都有不确定度（无 no_sigma 标记）",
+   "ok": true,
+   "detail": "缺 σ 0 点"
+  },
+  {
+   "name": "D1 旧库自动补 8 个拟合列",
+   "ok": true,
+   "detail": "新增 ['area', 'area_u', 'center_u', 'chi2_red', 'fit_model', 'fit_status', 'fwhm', 'fwhm_u']"
+  },
+  {
+   "name": "D2 旧行原值不动、新列为 NULL",
+   "ok": true,
+   "detail": "position=500.0 height=10.0 fwhm=None"
+  },
+  {
+   "name": "E1 --y 的 help 列出四个指标",
+   "ok": true,
+   "detail": "退出码 0"
+  },
+  {
+   "name": "E2 非法 --y 被挡住且退出码非 0",
+   "ok": true,
+   "detail": "退出码 2"
+  },
+  {
+   "name": "F1 直算与索引各有一条 500 nm 的 ok 峰",
+   "ok": true,
+   "detail": "直算 1 条，索引 2 条，最近 0.0000 nm"
+  },
+  {
+   "name": "F2 fwhm 逐值相同（<1e-9）",
+   "ok": true,
+   "detail": "直算 0.220612000000 / 索引 0.220612000000"
+  },
+  {
+   "name": "F3 area 逐值相同（<1e-9）",
+   "ok": true,
+   "detail": "直算 47.943827000000 / 索引 47.943827000000"
+  },
+  {
+   "name": "F4 fwhm_u 逐值相同（<1e-9）",
+   "ok": true,
+   "detail": "直算 0.004878000000 / 索引 0.004878000000"
+  },
+  {
+   "name": "F5 峰位配对没错位（拟合中心与实测极大差 < 半步长）",
+   "ok": true,
+   "detail": "center 499.996022 / position 500.000000，差 0.003978 nm（半步长 0.010）"
+  }
+ ]
+}

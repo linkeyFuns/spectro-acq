@@ -618,6 +618,9 @@ def main(argv=None):
     fd.add_argument('--files', default=None, help=u'写出路径清单（供 batch @file 使用）')
     fd.add_argument('--quiet', action='store_true')
 
+    # 指标清单从 trend.METRICS 取，不在这里另抄一份：加一个指标只改一处，
+    # 否则 --y 的 choices 与趋势层认的指标会分叉，而分叉表现为"参数能用但没数"。
+    from .trend import METRICS as _TREND_METRICS
     tr = sub.add_parser('trend', help=u'趋势曲线：同一峰沿一个条件的变化（需先 index peaks）')
     tr.add_argument('--db', default=DEFAULT_DB)
     tr.add_argument('--x-from', default='cond', choices=['cond', 'measure'],
@@ -626,7 +629,10 @@ def main(argv=None):
     tr.add_argument('--peak', type=float, required=True, help=u'目标峰位（nm）')
     tr.add_argument('--tol', type=float, default=0.5, help=u'峰位匹配窗口 ±nm（默认 0.5）')
     tr.add_argument('--y', dest='metric', default='height',
-                    choices=['height', 'center'], help=u'纵轴：峰高（默认）或峰位')
+                    choices=list(_TREND_METRICS),
+                    help=u'纵轴：' + u' / '.join(
+                        u'%s（%s）' % (k, _TREND_METRICS[k]['label'])
+                        for k in _TREND_METRICS))
     tr.add_argument('--measure', default=None, help=u'只取某条曲线的峰（曲线名）')
     tr.add_argument('--series', default=None, help=u'再按某条件分组，一条曲线一组')
     tr.add_argument('--x-tol', type=float, default=0.0,
