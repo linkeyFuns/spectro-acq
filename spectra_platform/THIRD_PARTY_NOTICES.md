@@ -42,6 +42,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 | numpy | BSD-3-Clause |
 | scipy | BSD-3-Clause |
 | matplotlib | PSF-based（matplotlib license，BSD 兼容） |
+| openpyxl | MIT |
+| et-xmlfile | MIT |
 | pillow | HPND |
 | contourpy | BSD-3-Clause |
 | cycler | BSD-3-Clause |

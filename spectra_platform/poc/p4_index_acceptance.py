@@ -57,20 +57,37 @@ def main():
         # ---------------- A 全量建库 ----------------
         before = snapshot()
         digest_before = digest_of(before)
+        # 期望值一律从磁盘独立复算，不写死数字。
+        # 原来这三条断言把 2721/2222/499 钉死，结果验的不再是索引能力，
+        # 而是"这一批实验有没有再往目录里写文件"——11-20 之后现场继续跑，
+        # 三个数字就一起失效了。判据要能被证伪，但不能被无关变量左右。
+        n_disk = len(before)
+        n_content = len({v[1] for v in before.values()})
         t0 = time.time()
         idx = Index(db)
         stat = idx.build([SNAP], incremental=False, rules_path=RULES)
         build_s = time.time() - t0
-        add('A1 2721 文件全部登记、零错误',
-            stat['seen'] == 2721 and stat['errors'] == 0,
-            'seen=%d files=%d objects=%d errors=%d %.1fs'
-            % (stat['seen'], stat['files'], stat['objects'], stat['errors'], build_s))
+        add('A1 磁盘文件全部登记、零错误',
+            stat['seen'] == n_disk and stat['files'] == n_disk
+            and stat['errors'] == 0,
+            'seen=%d files=%d 磁盘=%d errors=%d %.1fs'
+            % (stat['seen'], stat['files'], n_disk, stat['errors'], build_s))
+        # "零拒绝"不是"没有 F4"：F4 正是要收进来的那一档（先存后解、可挂解析器
+        # 升级）。所以验的是 F4 对象确实落在 objects 表、且 files 表里以
+        # role='unparsed' 登记了它们，而不是查 unparsed 计数为 0。
+        n_unparsed_role = idx.db.execute(
+            "SELECT COUNT(*) FROM files WHERE role='unparsed'").fetchone()[0]
         add('A2 零拒绝：F4 也进库（可检索、可升级）',
-            stat['fidelity'].get('F4', 0) > 0 and stat['objects'] == 2222,
-            'F4=%d objects=%d' % (stat['fidelity'].get('F4', 0), stat['objects']))
+            stat['fidelity'].get('F4', 0) > 0
+            and stat['errors'] == 0 and n_unparsed_role > 0,
+            'F4 对象=%d；其中 %d 个文件按 unparsed 首次登记（其余是'
+            '与已有内容重复，files 表记 duplicate）；errors=%d'
+            % (stat['fidelity'].get('F4', 0), n_unparsed_role,
+               stat['errors']))
         add('A3 同内容多路径合并为同一对象',
-            stat['files'] - stat['objects'] == 499,
-            'files-objects=%d（重复物理路径）' % (stat['files'] - stat['objects']))
+            stat['objects'] == n_content,
+            'objects=%d 内容去重=%d 重复路径=%d'
+            % (stat['objects'], n_content, n_disk - n_content))
         add('A4 条件入库（不是"有列头没内容"）',
             stat['conditions'] > 20000,
             'conditions=%d' % stat['conditions'])

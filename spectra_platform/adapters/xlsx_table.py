@@ -1,16 +1,13 @@
 # -*- coding: utf-8 -*-
-"""外部表格适配器：xlsx（标准库 zipfile + XML，不引入 openpyxl）。
+"""外部表格适配器：xlsx（openpyxl 只读，不再自解 XML 与 sharedStrings）。
 
 新增这一种格式只做两件事：本文件 + templates/ 下一个 JSON 模板。
 spectra_core/ 未做任何修改（core_fingerprint 可验证）。
 
-只读：整个解析过程只用 zipfile 读取，不写工作簿。
+只读：load_workbook(read_only=True, data_only=True)，不写工作簿。
 """
 import os
-import re
 import sys
-import zipfile
-import xml.etree.ElementTree as ET
 
 _PLATFORM = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _PLATFORM not in sys.path:
@@ -19,60 +16,63 @@ if _PLATFORM not in sys.path:
 from spectra_core.table_parts import (_dedup_names, find_header_row,   # noqa: E402
                                       generate_axis)
 
-NS = {'m': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
-_M = '{%s}' % NS['m']
+NEED_MSG = (u'读取 xlsx 需要 openpyxl：运行 bin\\INSTALL_OFFLINE.bat 装离线依赖，'
+            u'或把工作表导出成 CSV')
 
 
-def _col_index(ref):
-    letters = re.match(r'[A-Z]+', ref or '').group(0) if ref else 'A'
-    n = 0
-    for ch in letters:
-        n = n * 26 + (ord(ch) - 64)
-    return n - 1
+def _load(path):
+    """打开工作簿（只读、取公式缓存值）。失败一律转 ValueError 供 detect 统一捕获。
+
+    依赖缺失**不**回退到自解 XML：同一格式两套解析器，必然在 sharedStrings、
+    日期、合并单元格上分叉，而分叉出来的是数字，看起来完全正常。
+    """
+    try:
+        import openpyxl
+    except ImportError:
+        raise ValueError(NEED_MSG)
+    try:
+        return openpyxl.load_workbook(path, read_only=True, data_only=True)
+    except Exception as e:
+        raise ValueError(u'工作簿无法打开：%s' % (e,))
 
 
-def _shared_strings(z):
-    if 'xl/sharedStrings.xml' not in z.namelist():
-        return []
-    root = ET.fromstring(z.read('xl/sharedStrings.xml'))
-    return [''.join(t.text or '' for t in si.iter(_M + 't'))
-            for si in root.findall('m:si', NS)]
-
-
-def sheet_names(z):
-    wb = ET.fromstring(z.read('xl/workbook.xml'))
-    return [s.get('name') for s in wb.iter(_M + 'sheet')]
+def sheet_names(path):
+    """工作表名列表。参数是路径（旧版收 ZipFile，已随自解 XML 一并移除）。"""
+    wb = _load(path)
+    try:
+        return list(wb.sheetnames)
+    finally:
+        wb.close()
 
 
 def read_sheet(path, sheet_name=None):
-    """返回 (rows, sheet)；rows 为 [[cell_text, ...], ...]。"""
-    with zipfile.ZipFile(path) as z:
-        names = sheet_names(z)
-        idx = 0
-        if sheet_name and sheet_name in names:
-            idx = names.index(sheet_name)
-        files = sorted(n for n in z.namelist()
-                       if re.match(r'xl/worksheets/sheet\d+\.xml$', n))
-        if idx >= len(files):
-            raise ValueError('工作表索引越界：%s' % sheet_name)
-        shared = _shared_strings(z)
-        root = ET.fromstring(z.read(files[idx]))
-    rows = []
-    for r in root.findall('.//m:row', NS):
-        cells = {}
-        for c in r.findall('m:c', NS):
-            v = c.find('m:v', NS)
-            if v is None or v.text is None:
-                continue
-            txt = v.text
-            if c.get('t') == 's':
-                txt = shared[int(txt)]
-            cells[_col_index(c.get('r'))] = txt
-        if not cells:
-            continue
-        width = max(cells) + 1
-        rows.append([cells.get(i) for i in range(width)])
-    return rows, (names[idx] if idx < len(names) else None)
+    """返回 (rows, sheet)；rows 为 [[cell_text, ...], ...]。
+
+    契约与旧自解版本一致：整行无内容则跳过；行尾空单元格截掉；中间空单元格
+    保留 None（未知≠0，由调用方判断）。
+
+    与旧版的三处差异都是修正，不是新口径：
+      1. 工作表按 `wb.sheetnames` 的**工作簿顺序**取，不再按 sheetN.xml 的
+         文件名编号——Excel 改过 sheet 顺序时，旧版会静默读错表。
+      2. 日期单元格给 ISO 文本，不再是 Excel 序列号（旧版把 45283 当数字）。
+      3. 公式取缓存值（旧版读 `<v>` 时，共享公式的从属单元格常为空）。
+    """
+    wb = _load(path)
+    try:
+        names = list(wb.sheetnames)
+        if not names:
+            raise ValueError(u'工作簿没有工作表：%s' % path)
+        ws = wb[sheet_name] if sheet_name and sheet_name in names else wb[names[0]]
+        rows = []
+        for tup in ws.iter_rows(values_only=True):
+            cells = [None if (v is None or v == '') else str(v) for v in tup]
+            while cells and cells[-1] is None:
+                cells.pop()
+            if cells:
+                rows.append(cells)
+        return rows, ws.title
+    finally:
+        wb.close()
 
 
 def _num(s):
@@ -93,9 +93,8 @@ def detect(ctx, templates):
         return []
     try:
         rows, sheet0 = read_sheet(ctx['path'])
-        with zipfile.ZipFile(ctx['path']) as z:
-            sheets = sheet_names(z)
-    except (zipfile.BadZipFile, KeyError, ET.ParseError, ValueError) as e:
+        sheets = sheet_names(ctx['path'])
+    except (ValueError, KeyError, OSError) as e:
         return [{'code': 'XLSX_UNREADABLE', 'evidence': repr(e), 'confidence': 0}]
 
     # 列名行按内容定位，不再假定第 0 行：手工汇总表常在列名上方压

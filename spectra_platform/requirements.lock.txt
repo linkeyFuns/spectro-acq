@@ -9,10 +9,12 @@
 #       --find-links <发布包>/wheelhouse -r requirements.lock.txt
 contourpy==1.4.0
 cycler==0.12.1
+et_xmlfile==2.0.0
 fonttools==4.68.0
 kiwisolver==1.5.1
 matplotlib==3.11.1
 numpy==2.5.3
+openpyxl==3.1.5
 packaging==26.3
 pillow==13.0.0
 pyparsing==3.3.3

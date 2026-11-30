@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
-"""S1 验收：黄金样本 G01-G09 只读导入 + 前后哈希断言。
+"""S1 验收：黄金样本 G01-G09 只读导入 + 本次运行前后哈希一致。
 
-对应评估 §8 S1 验收标准：A 组前 9 条期望全中；原始哈希一致。
+对应评估 §8 S1 验收标准：A 组前 9 条期望全中；导入过程不改动任何原始文件。
+哈希口径是"本次运行前 vs 运行后"，不是"与某个历史快照一致"——现场实验
+仍在往同一目录写数据，历史快照只反映"目录被写过"，不反映"谁写的"。
 期望值取自《黄金样本集 v1》（含 21:25 定案后的 G02/G03 F0）。
 """
 import json
@@ -80,11 +82,13 @@ def _sigma_max_rel_err(obj, cols):
 
 
 def main():
-    with open(os.path.join(HERE, 'poc2_snapshot_before.json'),
-              'r', encoding='utf-8') as f:
-        baseline = json.load(f)
-    d_before = baseline['digest']
-    before = baseline['files']
+    # 快照必须在本次运行里取两次，才能证明"导入过程是只读的"。
+    # 原来跟 poc2_snapshot_before.json 比：那是 11-20 的目录指纹，而现场实验
+    # 还在往同一目录写新文件，比出来必然 False —— 报的是"目录被外部进程写过"，
+    # 不是"本次导入动了数据"，后者才是这条断言要验的东西。
+    # 跨时点的数据完整性由 index check 负责（D1/D2 三类），它的基线长期维护。
+    before = snapshot()
+    d_before = digest_of(before)
 
     pipe = Pipeline(registry=Registry())
     rows = []
@@ -117,6 +121,7 @@ def main():
         'status': 'ok',
         'poc': 'S1 acceptance (G01-G09)',
         'hash': {'digest_before': d_before, 'digest_after': d_after,
+                 'scope': 'this-run', 'files': len(before),
                  'identical': d_before == d_after and not changed,
                  'changed_files': changed},
         'registry': pipe.registry.summary(),
