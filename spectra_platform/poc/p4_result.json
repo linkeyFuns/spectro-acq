@@ -5,7 +5,7 @@
   {
    "check": "A1 磁盘文件全部登记、零错误",
    "ok": true,
-   "detail": "seen=2853 files=2853 磁盘=2853 errors=0 9.3s"
+   "detail": "seen=2853 files=2853 磁盘=2853 errors=0 7.8s"
   },
   {
    "check": "A2 零拒绝：F4 也进库（可检索、可升级）",
@@ -103,7 +103,7 @@
   "objects": 2349,
   "conditions": 30197,
   "peaks": 4625,
-  "build_s": 9.27,
+  "build_s": 7.84,
   "db_bytes": 11522048
  }
 }
