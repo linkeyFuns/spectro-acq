@@ -403,10 +403,17 @@ def plot_cal(out_dir=None):
     print(u'[ok] 图: %s（+ .pdf）' % p2)
 
     # ---------- 图 3：最新宽扫（单联对数轴，与上两张同风格）----------
-    cands = [c for c in sorted(glob.glob(os.path.join(SNAP_DIR, 'spectrum_*.csv')))
-             if not sp_paths.is_derived(c)]
-    if cands:
-        wls, cps, csub, pk, tot, nrec, sig_f, meta = load(cands[-1])
+    # ★ 2026-12-01：**必须按 mtime，不能按文件名字典序**。
+    #   文件名以起止波长开头（`spectrum_200-1000nm_..._20261022112443.csv`），
+    #   字典序排的是"起始波长"不是"时间"。实测 606 个主数据文件里：
+    #     字典序最后 = spectrum_806-814nm_..._20261029（10-29 的窄扫）
+    #     真正最新   = spectrum_364.8-365.8nm_..._20261120（11-20 的窄扫）
+    #   ⇒ 报告里的"最新宽扫"会拿 22 天前的数据顶上。
+    #   同一坑 2026-10-24 已在 `latest_spectrum()` 修过（改成 max(key=mtime)），
+    #   这里是漏改的第二处 —— 现在直接复用那个函数，不再留第二份实现。
+    _latest = latest_spectrum()
+    if _latest:
+        wls, cps, csub, pk, tot, nrec, sig_f, meta = load(_latest)
         if len(wls) >= 2:
             i_pk = int(np.argmax(cps))
             _stp = float(np.median(np.diff(wls)))
