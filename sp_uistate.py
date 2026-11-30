@@ -67,6 +67,11 @@ from sp_style import (C_OK, C_WARN, C_BAD, C_SUB, C_TEXT, C_TEXT2, C_IDLE,
 # ★ 2026-11-10：界面说明文字的**唯一来源**（分层 + 生命周期，见交接书§2）。
 #   本模块只引用 ID，不写字面量 —— 否则同一条文案会在这里和 sp_gui 各存一份。
 import sp_uitext as T
+# ★ 2026-11-30：阶段灯从字符（●○⚠—）换成图标字体字形。
+#   放在这一层而不是 sp_gui：灯显示什么是**显示口径**，归约点就在这里。
+#   字体不可用时 lamp_char() 原样返回字符 —— 本模块的契约不变，仍是不 import
+#   tkinter 的纯函数（sp_icons 只在 available() 里延迟 import tkinter）。
+import sp_icons
 
 try:                                    # noqa: SIM105  导入失败时降级（见 _wp_state）
     import sp_optics
@@ -1641,7 +1646,11 @@ def render_stage_region(st):
     for key, fn in _STAGE_FN:
         kind, txt = fn(st)
         lamp, fg = _STAGE_LAMP[kind]
-        out['lbl_stg_%s' % key] = (lamp, fg, None)
+        # ★ 2026-11-30：**按 kind 取图标**（ok=对勾 / bad=叉 / warn=三角 / idle=空心圆）。
+        #   不能按字符取：_STAGE_LAMP 里 ok 与 bad 都是 ●，只差颜色，
+        #   按字符映射会把红灯画成"红色对勾"（语义反了，目视对比图抓到过）。
+        #   字体不可用时 lamp_char 原样返回 symbol，调用方与测试都不需要分支。
+        out['lbl_stg_%s' % key] = (sp_icons.lamp_char(kind, lamp), fg, None)
         # ★ 2026-10-23（UI/UX S4）：阶段灯 bad ⇒ **序号徽标也变红** ——
         #   顶栏 4 盏状态灯删掉后，"服务断开 / 仪器没连"这类坏状态需要一个
         #   一眼可见的落点（原来靠顶栏 12pt 红字，现在靠阶段列）。

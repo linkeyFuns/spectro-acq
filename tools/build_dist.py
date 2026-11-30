@@ -42,6 +42,7 @@ ROOT_PY = [
     'sp_std.py',              # 标准测量配置唯一来源（2026-11-05；GUI/后端/自检共用）
     'sp_stats.py',            # 时序统计唯一实现（2026-11-05；扫描/监测/预检共用）
     'sp_proto.py',            # 本机通道 HOST/PORT/协议版本（2026-11-05；GUI/后端/脚本共用）
+    'sp_icons.py',            # 界面图标唯一来源（2026-11-30；字体子集加载 + 降级）
 ]
 
 # ---- 32 位侧：只拷这些运行时脚本（其余是一次性诊断，不进包）----
@@ -1291,6 +1292,17 @@ def main(argv=None):
         raise SystemExit('[FAIL] 缺 VERSION（数据头与界面版本号都要读它）：%s' % _vsrc)
     shutil.copy2(_vsrc, os.path.join(DIST, 'VERSION'))
     print('  + VERSION  (%s)' % _read_version())
+
+    # ★ 2026-11-30：界面图标字体（Lucide 子集，13 个字形 / 约 5 KB）。
+    #   漏拷的后果和少一个 .py **不一样**：sp_icons 会静默降级成纯文字 ——
+    #   界面照常能用、不报错、不红字，只是阶段列没了图标。正因为"看不出坏"，
+    #   更得写进构建清单，而不是靠人记得拷。
+    _icon = os.path.join(BASE, 'assets', 'icons', 'lucide-subset.ttf')
+    if not os.path.isfile(_icon):
+        raise SystemExit('[FAIL] 缺图标字体：%s' % _icon)
+    os.makedirs(os.path.join(DIST, 'assets', 'icons'), exist_ok=True)
+    shutil.copy2(_icon, os.path.join(DIST, 'assets', 'icons', 'lucide-subset.ttf'))
+    print('  + assets\\icons\\lucide-subset.ttf  (%d B)' % os.path.getsize(_icon))
 
     # ---------- 2) 32 位侧 ----------
     d32 = os.path.join(DIST, 'py32')

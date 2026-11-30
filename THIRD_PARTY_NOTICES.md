@@ -12,6 +12,7 @@
 | **Andor ShamrockCIF DLL** | `dll\ShamrockCIF.dll`、`dll\atshamrock.dll` | © Andor Technology（文件日期 2014-07-16） | 随本软件交付给**同一台仪器的使用者**；**不得单独再分发**、不得用于其他产品 |
 | **OpenSSL** | `py32\libssl-3.dll`、`py32\libcrypto-3.dll` | Apache-2.0 | 作为 Python 运行时的组成部分 |
 | **SQLite / libffi / libexpat / bz2 / lzma 等** | `py32\` 下同名 `.dll` / `.pyd` | 各自的开源许可（随 Python 官方发行版） | 同上 |
+| **Lucide 图标字体**（子集） | `assets\icons\lucide-subset.ttf` | ISC License，© Lucide Contributors（lucide.dev） | 13 个字形，从 `lucide-static` v1.84.0 的 `font/lucide.ttf` 子集化而来；ISC 允许再分发，保留本行声明即可。字体只在进程内私有加载，不装进系统字体目录 |
 
 ---
 

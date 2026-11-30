@@ -143,6 +143,11 @@ from sp_style import (  # noqa: E402
     sem, sem_font, sem_fg, marked,
 )
 
+# ★ 2026-11-30：界面图标（Lucide 字体子集）。**必须在建 Tk 之前 import** ——
+#   Tk 的字体族枚举有缓存，晚加载会看不到新字体、私用区字符画成方框。
+#   降级策略（SP_ICONS=0 / 文件缺失 / 加载失败）见 sp_icons.py 头部。
+import sp_icons  # noqa: E402
+
 # ★ 2026-11-10：界面说明文字的**唯一来源**。新文案先登记到 sp_uitext.TEXT，
 #   这里只引用 ID（`_ui_text('hv.section.help')` / `_tip(w, 'hv.section.help')`），
 #   不再各写一份字面量。分层/寿命判据见 sp_uitext.py 头部。
@@ -211,6 +216,11 @@ def _is_within(path, base):
 # ⚠ 加阶段/页签时先问"它在现场流程的哪一步"；答不上来说明它该拆或该并。
 # ⚠ 测试 / 导出两个阶段在建页后插入（P4 / P5）。在那之前**不摆空阶段** ——
 #   导航可以少一行，但不能点进去什么都没有。
+# ★ 2026-11-30（UI 减法）：第 3 字段"阶段提示"只在**能补充页签行没说的信息**时才有值。
+#   原来 acquire / maintain 两个阶段把子页名照抄了一遍（"波长扫描 / 时间扫描 /
+#   光路监测"、"维护 / 说明"）—— 而内容区顶部就是同一组页签按钮，属于
+#   同一事实两处显示；左栏只有 110 px 宽，这段照抄还要换行 2~3 行。
+#   ⇒ 这两处置空，`_switch_stage` 见到空串就 pack_forget，不留空白档。
 STAGES = (
     ('instruments', u'仪器模块', u'检测与配置各台仪器',
      (('连接与高压', 'tab_conn'), ('单色仪与光路', 'tab_opt'),
@@ -219,12 +229,12 @@ STAGES = (
      (('工作模式', 'tab_mode'),)),
     ('health', u'测试', u'单元 / 集成 / 系统 / 验收（只提示，不拦）',
      (('测试', 'tab_health'),)),
-    ('acquire', u'采集任务', u'波长扫描 / 时间扫描 / 光路监测',
+    ('acquire', u'采集任务', u'',
      (('波长扫描', 'tab_scan'), ('时间扫描', 'tab_tscan'),
       ('光路监测', 'tab_mon'))),
     ('export', u'导出数据', u'按数据类型导出曲线图 / 数据 / 摘要',
      (('导出', 'tab_export'),)),
-    ('maintain', u'维护与说明', u'维护 / 说明',
+    ('maintain', u'维护与说明', u'',
      # ★ 2026-11-10（fun）：维护在前、说明在后 —— 维护是"动手"，说明是"查"；
      #   现场顺序先动手后查资料。说明页仍是「打开说明」的落点，见
      #   `_open_help_for_current()`（按页面名定位，不再写死 index 0）。
@@ -1050,6 +1060,9 @@ class App:
         self.stage_rail = rail
         self._stage_rows = []
         _num = u'①②③④⑤⑥⑦'
+        # ★ 2026-11-30：图标可用性只判一次（available() 内部有缓存）。
+        #   不可用时**连 Label 都不建** —— 空 Label 照样占宽度，会白挤 14 px。
+        _icon_ok = sp_icons.available()
         for i, (key, name, _hint, _pages) in enumerate(STAGES):
             row = tk.Frame(rail, bg=C_BG)
             row.pack(fill='x', pady=(0, 2))
@@ -1057,19 +1070,40 @@ class App:
             bar.pack(side='left', fill='y')
             idx = tk.Label(row, text=_num[i], bg=C_BG, fg=C_MUTED,
                            font=F_BODY_B, anchor='w')
-            idx.pack(side='left', padx=(6, 3))
+            idx.pack(side='left', padx=(4, 2))
             # ★ 2026-10-23（UI/UX S4）：序号徽标进渲染表 —— 阶段灯 bad 时序号也变红
             #   （顶栏 4 盏状态灯删掉后的显著性补偿）。命名 lbl_idx_<阶段键>。
             setattr(self, 'lbl_idx_%s' % key, idx)
+            # ★ 2026-11-30：阶段图标（序号之后、名称之前）。
+            #   颜色跟随名称（见 _switch_stage），**不进渲染表** —— 渲染表管的是
+            #   "随事实变化"的东西，图标只随"选中哪个阶段"变，那是本函数的职责。
+            _ic = None
+            if _icon_ok:
+                _ic = tk.Label(row, text=sp_icons.stage_char(key, ''),
+                               bg=C_BG, fg=C_TEXT2, font=sp_icons.font(),
+                               anchor='w')
+                _ic.pack(side='left', padx=(0, 3))
+                setattr(self, 'lbl_ico_%s' % key, _ic)
             lbl = tk.Label(row, text=name, bg=C_BG, fg=C_TEXT2,
                            font=F_BODY, anchor='w')
             lbl.pack(side='left')
-            lamp = tk.Label(row, text=u'○', bg=C_BG, fg=C_IDLE, font=F_BODY)
-            lamp.pack(side='right', padx=(4, 8))
+            # ★ 2026-11-30：灯的字体要跟图标一致，否则渲染表写进来的图标字符
+            #   在正文字体里没有字形（显示成方框）。不可用时仍走 F_BODY 显示 ●○。
+            #   ⚠ 先算到变量再传 —— check_gui_style 第 ① 条把内联的字体元组
+            #     一律判成裸字体，写成三元式会触发失败。
+            _lamp_font = sp_icons.font() if _icon_ok else F_BODY
+            lamp = tk.Label(row, text=u'○', bg=C_BG, fg=C_IDLE, font=_lamp_font)
+            lamp.pack(side='right', padx=(2, 5))
             setattr(self, 'lbl_stg_%s' % key, lamp)
             self._stage_rows.append(dict(frame=row, bar=bar, idx=idx,
-                                         name=lbl, lamp=lamp))
-            for _w in (row, bar, idx, lbl, lamp):
+                                         name=lbl, lamp=lamp, icon=_ic))
+            # ⚠ 图标也必须绑点击 —— 漏了就是"点图标没反应"的死区（比不显示更糟）。
+            # ⚠ 上面三处 padx 是**算过的**：加图标后最宽一行（⑥ 维护与说明）
+            #   一度占到 150/160 px（94%），不同 Windows 版本的 YaHei 字宽略有
+            #   差异就会把灯挤出行外。压到 (4,2)/(0,3)/(2,5) 后回到约 141/160。
+            #   要再动这三处，先跑 gui_smoke_test 2b 节看实测占用。
+            _click = [row, bar, idx, lbl, lamp] + ([_ic] if _ic is not None else [])
+            for _w in _click:
                 _w.configure(cursor='hand2')
                 _w.bind('<Button-1>', lambda _e, i=i: self._switch_stage(i))
         # 当前阶段说明 + 状态明细放在**阶段行下方**：内容区只剩 636 px 宽、
@@ -1180,8 +1214,26 @@ class App:
             row['idx'].configure(bg=_bg)
             row['name'].configure(bg=_bg, fg=C_TEXT if active else C_TEXT2,
                                   font=F_BODY_B if active else F_BODY)
+            # ★ 2026-11-30：图标与名称同色同底 —— 两者都在本函数里写，
+            #   不进渲染表（那理由见 idx 的注释：两套颜色写同一控件会互相覆盖）。
+            if row.get('icon') is not None:
+                row['icon'].configure(bg=_bg,
+                                      fg=C_TEXT if active else C_TEXT2)
             row['lamp'].configure(bg=_bg)
-        self.lbl_stage_hint.configure(text=STAGES[idx][2])
+        # ★ 2026-11-30（UI 减法）：提示为空串时**不留空白档** ——
+        #   pack_forget 后左栏直接少 2~3 行（acquire/maintain 原来各占 3 行/2 行）。
+        #   恢复必须带 before=detail：pack 的顺序按调用序，不带 before 会被排到
+        #   最后（跑到说明文字下面去），而这两个控件的相对位置是有意义的。
+        _hint = STAGES[idx][2]
+        if _hint:
+            self.lbl_stage_hint.configure(text=_hint)
+            if self.lbl_stage_hint.winfo_manager() != 'pack':
+                self.lbl_stage_hint.pack(fill='x', padx=7, pady=(10, 0),
+                                         before=self.lbl_stage_detail)
+        else:
+            self.lbl_stage_hint.configure(text='')
+            if self.lbl_stage_hint.winfo_manager() == 'pack':
+                self.lbl_stage_hint.pack_forget()
         self._active_stage_key = STAGES[idx][0]
         self._select_page(0)
         # 序号徽标的常态色随"选中哪个阶段"变 ⇒ 清缓存让渲染表重判（含 bad 变红）

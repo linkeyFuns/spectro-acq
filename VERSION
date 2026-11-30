@@ -1,10 +1,32 @@
-1.23.0-rc31
+1.23.0-rc32
 
 线：1.0.0 正式版前的现场验证候选版
 建立于：2026-10-08
 
 变更史
 ------
+1.23.0-rc32（2026-11-30 · 界面：阶段图标 + 两处提示去重）
+  · 新增 `sp_icons.py`（界面图标唯一来源）+ `assets/icons/lucide-subset.ttf`
+    （Lucide 子集，ISC，13 字形 5 048 B）。ctypes `AddFontResourceExW(FR_PRIVATE)`
+    私有加载，运行时零依赖；`SP_ICONS=0` / 缺文件 / 加载失败 / 字体族枚举不到
+    ⇒ 静默降级为纯文字。**必须在建 Tk 之前 import**：惰性加载会因 Tk 字体族
+    缓存而永远降级（冒烟测试当场抓到）。
+  · 阶段列 6 行加图标（plug/settings-2/activity/scan-line/download/wrench）；
+    灯在 `render_stage_region` 里按 **kind** 过 `sp_icons.lamp_char(kind, symbol)`
+    映射（ok=对勾 / bad=叉 / warn=三角 / idle=空心圆 / none=短横）。
+    ⚠ 不能按字符映射：`_STAGE_LAMP` 里 ok 与 bad **同为 ●**、只差颜色，按字符
+    映射会把红灯画成"红色对勾"（语义反了；2026-11-30 目视对比图抓到，
+    冒烟断言当时是全绿的 —— 它只比字符，不比语义）。
+  · 行宽实测（`gui_smoke_test` 2b）：10 pt → 最宽行 141/160 px（88%）；
+    12 pt → 147/160 px（92%，触发接近上限警告）⇒ 定 10 pt，同时把
+    idx/icon/lamp 三处 padx 从 (6,3)/(0,4)/(4,8) 压到 (4,2)/(0,3)/(2,5)。
+  · `STAGES` 的「阶段提示」：acquire / maintain 两处原样照抄子页名
+    （内容区顶部就是同一组页签），清空；`_switch_stage` 遇空串 `pack_forget`，
+    恢复用 `pack(before=lbl_stage_detail)` 保序。
+  · `sp_style.F_ICON_SIZE = 10`（不新增字号档：`FONT_SIZES` 仍 5 档，
+    冒烟第 2 节不会误判）；`build_dist.ROOT_PY` 与字体拷贝清单同步，
+    `THIRD_PARTY_NOTICES.md` 记 ISC 声明。
+
 1.23.0-rc31（2026-11-20 · I2 bit6 降级 + I4 监测间隔提示）
   · I2：A 档 bit6 由 err → warn，文案改为"数据不缺 / 别调小 BWTH /
     登记频率要写实测值"；「采集窗 BWTH」加 tooltip `scan.bwth.help`。

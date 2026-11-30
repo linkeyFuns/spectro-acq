@@ -29,6 +29,8 @@ import tkinter as tk                # noqa: E402
 
 import sp_style                     # noqa: E402
 import sp_uitext                   # noqa: E402  说明文字唯一来源（tooltip 断言用）
+import sp_icons                    # noqa: E402  图标字号/灯字形（断言用 lamp_char，
+                                   # 这样字体可用与降级两种环境都能通过）
 
 # ★ 2026-10-20：允许档位从 sp_style.FONT_SIZES 导入（唯一来源，不再抄一份）
 ALLOWED_SIZE = set(sp_style.FONT_SIZES) if hasattr(sp_style, 'FONT_SIZES') \
@@ -518,7 +520,7 @@ def main():
         app._stage_region_state = {}
         app._render_stage_region()
         _l = app._stage_region_state
-        _chk2f(_l.get('lbl_stg_instruments') == ('○', _us2.C_IDLE, None),
+        _chk2f(_l.get('lbl_stg_instruments') == (sp_icons.lamp_char('idle', '○'), _us2.C_IDLE, None),
                '未连过 ⇒ 仪器灯 ○ 灰（不写"未连接"）')
         # ② 已连接：仪器灯 ● 绿
         app._stat_sr430 = True
@@ -527,23 +529,23 @@ def main():
         app._set_link_state(True)
         app._render_stage_region()
         _l = app._stage_region_state
-        _chk2f(_l.get('lbl_stg_instruments') == ('●', _us2.C_OK, None),
+        _chk2f(_l.get('lbl_stg_instruments') == (sp_icons.lamp_char('ok', '●'), _us2.C_OK, None),
                'SR430 + 单色仪都连上 ⇒ 仪器灯 ● 绿')
         # ③ 断开：仪器灯 ● 红
         app._set_link_state(False, 'socket EOF')
         app._render_stage_region()
         _l = app._stage_region_state
-        _chk2f(_l.get('lbl_stg_instruments') == ('●', _us2.C_BAD, None),
+        _chk2f(_l.get('lbl_stg_instruments') == (sp_icons.lamp_char('bad', '●'), _us2.C_BAD, None),
                '服务断开 ⇒ 仪器灯 ● 红')
         # ④ 有数据：导出灯照实绿（导出是本地操作，不依赖服务）
         app._data_avail['scan'] = True
         app._active_stage_key = 'export'
         app._render_stage_region()
         _l = app._stage_region_state
-        _chk2f(_l.get('lbl_stg_export') == ('●', _us2.C_OK, None)
+        _chk2f(_l.get('lbl_stg_export') == (sp_icons.lamp_char('ok', '●'), _us2.C_OK, None)
                and u'可导出' in (_l.get('lbl_stage_detail') or (u'',))[0],
                '有扫描数据 ⇒ 导出灯 ● 绿，明细写"可导出"')
-        _chk2f(_l.get('lbl_stg_instruments') == ('●', _us2.C_BAD, None),
+        _chk2f(_l.get('lbl_stg_instruments') == (sp_icons.lamp_char('bad', '●'), _us2.C_BAD, None),
                '服务断开时仪器灯仍红（不被数据灯带绿）')
         # ⑤ 幂等：同一快照再渲染 0 次 configure
         _writes = []
@@ -1806,7 +1808,7 @@ def main():
         '顶栏已无 4 盏状态灯（连接事实归阶段①灯一个出口）')
     # ⚠ 阶段灯只写符号（●○⚠），断开的原因写在 lbl_stage_detail（当前阶段才是仪器阶段时）
     _ins_fg = app.lbl_stg_instruments.cget('fg')
-    chk(app.lbl_stg_instruments.cget('text') == u'●'
+    chk(app.lbl_stg_instruments.cget('text') == sp_icons.lamp_char('bad', u'●')
         and _ins_fg == _us6k.C_BAD,
         '阶段①灯转红（断开）：%s / %s'
         % (app.lbl_stg_instruments.cget('text'), _ins_fg))
@@ -2476,7 +2478,7 @@ def main():
         # ④ 单色仪 USB 假死单独一档 —— 改由**阶段①灯**表达（顶栏灯已删）
         _tw = _rg(_us.UiState(link_on=True, sham_on=False, sham_err='timeout',
                               active_stage='instruments'))
-        chk10(_tw['lbl_stg_instruments'][0] == u'●'
+        chk10(_tw['lbl_stg_instruments'][0] == sp_icons.lamp_char('bad', u'●')
               and _tw['lbl_stg_instruments'][1] == _us.C_BAD
               and u'USB 假死' in _tw['lbl_stage_detail'][0],
               '单色仪未连且原因 timeout → 阶段①灯红 + 明细写"USB 假死（重插 USB）"')
@@ -3135,37 +3137,37 @@ def main():
         _rsg = _us.render_stage_region
         # ① 启动未连过：仪器灯 ○ 灰，明细说"还没连过"
         _g = _rsg(_us.UiState(active_stage='instruments'))
-        chk10k(_g['lbl_stg_instruments'] == ('○', _us.C_IDLE, None)
+        chk10k(_g['lbl_stg_instruments'] == (sp_icons.lamp_char('idle', '○'), _us.C_IDLE, None)
                and u'还没连过' in _g['lbl_stage_detail'][0],
                '未连过 ⇒ 仪器灯 ○ 灰 + "还没连过"')
         # ② 两机都连上：● 绿
         _g = _rsg(_us.UiState(link_on=True, sr430_on=True, sham_on=True,
                               active_stage='instruments'))
-        chk10k(_g['lbl_stg_instruments'] == ('●', _us.C_OK, None)
+        chk10k(_g['lbl_stg_instruments'] == (sp_icons.lamp_char('ok', '●'), _us.C_OK, None)
                and u'均已连接' in _g['lbl_stage_detail'][0],
                'SR430 + 单色仪都连上 ⇒ ● 绿')
         # ③ 单色仪 USB 假死：● 红 + 重插提示
         _g = _rsg(_us.UiState(link_on=True, sr430_on=True, sham_on=False,
                               sham_err='timeout'))
-        chk10k(_g['lbl_stg_instruments'] == ('●', _us.C_BAD, None)
+        chk10k(_g['lbl_stg_instruments'] == (sp_icons.lamp_char('bad', '●'), _us.C_BAD, None)
                and u'USB 假死' in _g['lbl_stage_detail'][0],
                '单色仪 timeout ⇒ ● 红 + "USB 假死"')
         # ④ 工作模式三态
         _g = _rsg(_us.UiState(active_stage='workmode'))
-        chk10k(_g['lbl_stg_workmode'] == ('○', _us.C_IDLE, None),
+        chk10k(_g['lbl_stg_workmode'] == (sp_icons.lamp_char('idle', '○'), _us.C_IDLE, None),
                '工作模式未登记 ⇒ ○ 灰')
         _g = _rsg(_us.UiState(active_stage='workmode',
                               reg_ts='2026-10-23 10:00'))
-        chk10k(_g['lbl_stg_workmode'] == ('●', _us.C_OK, None)
+        chk10k(_g['lbl_stg_workmode'] == (sp_icons.lamp_char('ok', '●'), _us.C_OK, None)
                and u'已登记' in _g['lbl_stage_detail'][0],
                '工作模式已登记 ⇒ ● 绿')
         _g = _rsg(_us.UiState(active_stage='workmode', hv_mode='local'))
-        chk10k(_g['lbl_stg_workmode'] == ('⚠', _us.C_WARN, None),
+        chk10k(_g['lbl_stg_workmode'] == (sp_icons.lamp_char('warn', '⚠'), _us.C_WARN, None),
                'Local 未登记实际高压 ⇒ ⚠ 橙')
         # ⑤ 采集：进行中 > 有数据 > 暂无
         _g = _rsg(_us.UiState(link_on=True, scan_active=True,
                               active_stage='acquire'))
-        chk10k(_g['lbl_stg_acquire'] == ('●', _us.C_OK, None)
+        chk10k(_g['lbl_stg_acquire'] == (sp_icons.lamp_char('ok', '●'), _us.C_OK, None)
                and u'进行中' in _g['lbl_stage_detail'][0],
                '采集进行中 ⇒ ● 绿 + "进行中"')
         _g = _rsg(_us.UiState(link_on=True, active_stage='acquire',
@@ -3174,18 +3176,18 @@ def main():
                and u'波长扫描' in _g['lbl_stage_detail'][0],
                '有数据 ⇒ 明细列出数据类型')
         _g = _rsg(_us.UiState(link_on=True, active_stage='acquire'))
-        chk10k(_g['lbl_stg_acquire'] == ('○', _us.C_IDLE, None),
+        chk10k(_g['lbl_stg_acquire'] == (sp_icons.lamp_char('idle', '○'), _us.C_IDLE, None),
                '没跑过也没有数据 ⇒ ○ 灰')
         # ⑥ 断开 + 有数据：仪器红、导出绿（导出不依赖服务）
         _g = _rsg(_us.UiState(link_on=False, link_note='socket EOF',
                               data_avail={'scan': True},
                               active_stage='export'))
-        chk10k(_g['lbl_stg_instruments'] == ('●', _us.C_BAD, None)
-               and _g['lbl_stg_export'] == ('●', _us.C_OK, None),
+        chk10k(_g['lbl_stg_instruments'] == (sp_icons.lamp_char('bad', '●'), _us.C_BAD, None)
+               and _g['lbl_stg_export'] == (sp_icons.lamp_char('ok', '●'), _us.C_OK, None),
                '断开 + 有数据 ⇒ 仪器红 / 导出绿')
         # ⑦ 维护阶段不装灯
         _g = _rsg(_us.UiState(active_stage='maintain'))
-        chk10k(_g['lbl_stg_maintain'] == ('—', _us.C_IDLE, None)
+        chk10k(_g['lbl_stg_maintain'] == (sp_icons.lamp_char('none', '—'), _us.C_IDLE, None)
                and u'常驻' in _g['lbl_stage_detail'][0],
                '维护阶段 ⇒ — 灰 + "常驻"')
         # ⑧ 明细跟随当前阶段
@@ -3292,19 +3294,19 @@ def main():
         # ⑥ 阶段灯：未跑灰 / 全通过绿 / 有异常橙
         _g0 = _us.render_stage_region(_us.UiState(wl_cal_state=_cal,
                                                   bg_sub='none'))
-        chk10l(_g0['lbl_stg_health'] == ('○', _us.C_IDLE, None),
+        chk10l(_g0['lbl_stg_health'] == (sp_icons.lamp_char('idle', '○'), _us.C_IDLE, None),
                '测试没跑过 ⇒ 阶段灯 ○ 灰')
         _g1 = _us.render_stage_region(_us.UiState(
             health_items=[_ci(u'鉴别器阈值', u'-0.002', True)],
             health_ts={'check': '2026-10-23 15:00:00'},
             wl_cal_state=_cal, bg_sub='none'))
-        chk10l(_g1['lbl_stg_health'] == ('●', _us.C_OK, None),
+        chk10l(_g1['lbl_stg_health'] == (sp_icons.lamp_char('ok', '●'), _us.C_OK, None),
                '测试跑过且全通过 ⇒ 阶段灯 ● 绿')
         _g2 = _us.render_stage_region(_us.UiState(
             health_chain={'ok': False, 'n': 2},
             health_ts={'chain': '2026-10-23 15:01:00'},
             wl_cal_state=_cal, bg_sub='none'))
-        chk10l(_g2['lbl_stg_health'] == ('⚠', _us.C_WARN, None),
+        chk10l(_g2['lbl_stg_health'] == (sp_icons.lamp_char('warn', '⚠'), _us.C_WARN, None),
                '集成测试有异常 ⇒ 阶段灯 ⚠ 橙（不阻断）')
         # ⑦ 跑前两层队列：check → chain 串行
         _old_send = app.send
@@ -3327,7 +3329,7 @@ def main():
             app._health_ts['chain'] = '2026-10-23 15:02:00'
             app._render_stage_region()
             chk10l(app._stage_region_state.get('lbl_stg_health')
-                   == ('⚠', _us.C_WARN, None),
+                   == (sp_icons.lamp_char('warn', '⚠'), _us.C_WARN, None),
                    'App 阶段灯：链路异常 ⇒ 测试灯 ⚠ 橙')
             app._health_chain = {'ok': True, 'n': 0}
             app._render_stage_region()

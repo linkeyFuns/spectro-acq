@@ -13,7 +13,15 @@
 /drivers/
 /设备说明书/
 /_图纸/
-/assets/
+/assets/*
+# ★ 2026-11-30：assets/ 里**唯一入库的东西**是界面图标字体 —— 它不是"素材"，
+#   是运行时必需文件（sp_icons.py 没有它就连图标都画不出，build_dist 缺它直接 FAIL），
+#   而且只有 5 KB。其余（figs / ppt_media / 现场照片）仍按"体积大、非源码"忽略。
+#   ⚠ 写法有讲究：必须先 `/assets/*`（排除内容但不排除目录本身），再放行子目录，
+#     否则 `!/assets/icons/x.ttf` 不生效 —— Git 不会重新包含被排除目录里的文件。
+!/assets/icons/
+/assets/icons/*
+!/assets/icons/lucide-subset.ttf
 /ppt_media/
 /_ppt_media/
 /设备实物照片/
