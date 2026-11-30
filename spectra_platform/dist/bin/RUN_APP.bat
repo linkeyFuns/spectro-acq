@@ -9,16 +9,21 @@ REM  Optional: RUN_APP.bat --root "D:\data"
 REM ============================================================
 setlocal
 cd /d "%~dp0.."
+REM Outputs go under %LOCALAPPDATA%, never inside the program folder:
+REM an install under Program Files is read-only, and the failure would
+REM show up as a PermissionError on the very first run.
+set "OUTDIR=%LOCALAPPDATA%\SpectraPlatform\out"
+if not defined LOCALAPPDATA set "OUTDIR=%~dp0..\_ui_out"
 
 if exist "env\Scripts\pythonw.exe" goto haveenv
 where pythonw >nul 2>nul
 if errorlevel 1 goto noenv
 
-start "" pythonw -m spectra_ui --app --tray --root "%USERPROFILE%" --out "%~dp0..\_ui_out" %*
+start "" pythonw -m spectra_ui --app --tray --root "%USERPROFILE%" --out "%OUTDIR%" %*
 exit /b 0
 
 :haveenv
-start "" "env\Scripts\pythonw.exe" -m spectra_ui --app --tray --root "%USERPROFILE%" --out "%~dp0..\_ui_out" %*
+start "" "env\Scripts\pythonw.exe" -m spectra_ui --app --tray --root "%USERPROFILE%" --out "%OUTDIR%" %*
 exit /b 0
 
 :noenv

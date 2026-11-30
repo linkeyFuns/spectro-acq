@@ -163,7 +163,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     _install_crash_hook()
-    lock = _single_instance()
+    # `--check` 是"起一秒就退"的自检模式：不抢单实例锁。否则只要用户开着
+    # 界面，包内自检就会以 rc=3 失败——失败原因（已有实例）和自检内容毫无
+    # 关系，而且看起来像"桌面版起不来"。
+    lock = True if args.check > 0 else _single_instance()
     if lock is None:
         _say(u'已经有一个实例在运行，这次不再启动。')
         _say(u'（关掉托盘图标里的"退出"，或到任务管理器结束 pythonw.exe）')
@@ -176,9 +179,10 @@ def main(argv=None):
     out = os.path.abspath(args.out or os.path.join(root, '_ui_out'))
 
     session = Session(root, outdir=out)
+    stop = threading.Event()          # 菜单「退出」与托盘「退出」共用同一个开关
     try:
         httpd, token = make_server(session, host=args.host, port=args.port,
-                                   verbose=args.verbose)
+                                   verbose=args.verbose, on_quit=stop.set)
     except OSError as e:
         _say(u'[错误] 端口无法绑定：%s' % e)
         _say(u'       若为 WSAEACCES(10013)，说明该端口落在系统保留段内。'
@@ -195,9 +199,7 @@ def main(argv=None):
     _say(u'  根目录：%s' % root)
     _say(u'  输出：  %s' % out)
     _say(u'  地址：  %s' % url)
-    _say(u'')
-
-    stop = threading.Event()
+    _say('')
 
     def request_stop():
         stop.set()

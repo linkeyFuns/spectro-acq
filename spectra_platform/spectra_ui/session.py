@@ -122,8 +122,11 @@ class Session:
 
     def _bump(self, level, text):
         self._seq += 1
+        # `t` 只给人看（时:分:秒），`ts` 给程序比先后用。少了后者就没法回答
+        # "这条警告是这次运行的，还是十分钟前加文件时留下的"——而「问题」页签
+        # 的计数全靠这个区分，混在一起会出现"运行成功但亮着 1 个问题"。
         self._log.append({'t': time.strftime('%H:%M:%S'), 'level': level,
-                          'text': text, 'seq': self._seq})
+                          'text': text, 'seq': self._seq, 'ts': time.time()})
         if len(self._log) > MAX_LOG:
             del self._log[:len(self._log) - MAX_LOG]
 
@@ -133,6 +136,15 @@ class Session:
                 return f.readline().strip()
         except OSError:
             return '?'
+
+    def log_entries(self):
+        """日志全量（上限 `MAX_LOG`）。
+
+        快照里只带最后 40 条：它每 2.5 秒被拉一次，带 200 条纯属白花流量。
+        抽屉里的「日志」页签按需来要这一份，不在轮询链路上。
+        """
+        with self._lock:
+            return list(self._log)
 
     def about(self):
         """「关于」面板要的内容。

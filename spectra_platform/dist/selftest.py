@@ -13,15 +13,16 @@
 退出码：0 = 全部通过；1 = 有失败项
 """
 import argparse
+import ctypes
 import hashlib
 import json
 import math
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -774,6 +775,68 @@ def main(argv=None):
         rows.append(check('ui serves the window icon',
                           code == 200 and body[:4] == b'\x00\x00\x01\x00',
                           'HTTP %d %d bytes' % (code, len(body))))
+
+        code, body = ui_get('/api/log')
+        try:
+            ui_log = json.loads(body.decode('utf-8'))
+        except ValueError:
+            ui_log = {}
+        rows.append(check('ui log endpoint responds',
+                          code == 200 and isinstance(ui_log.get('entries'), list),
+                          'HTTP %d %d entries'
+                          % (code, len(ui_log.get('entries') or []))))
+
+        # 版面结构：菜单栏 + 底部抽屉。这两样是"桌面版"与"网页"的分界，
+        # 少了任何一样都不是回归测试能看出来、而用户一眼就能看出来的那种。
+        with open(os.path.join(ui_static, 'index.html'), 'r',
+                  encoding='utf-8') as f:
+            ui_html = f.read()
+        ui_panes = set(re.findall(r'id="dpane-([a-z]+)"', ui_html))
+        rows.append(check('ui page has menubar and drawer',
+                          ui_html.count('class="menu-btn"') == 3
+                          and ui_panes == set(['out', 'log', 'prob'])
+                          and 'id="pane-result"' not in ui_html,
+                          'menus=3 panes=%s' % ','.join(sorted(ui_panes))))
+
+        # app.js 里每一个 $('#id') 都必须在页面里存在。
+        # 这条是补一次真实的翻车：改版面时删掉了右栏的 #job，renderJob 拿
+        # null 抛异常 → 整个 render() 中断，中间区和抽屉永远是空的，而页面上
+        # 只有一个 6px 红点。静态对账能立刻指出是哪个 id。
+        with open(os.path.join(ui_static, 'app.js'), 'r',
+                  encoding='utf-8') as f:
+            ui_js = f.read()
+        ui_js = re.sub(r'/\*.*?\*/', '', ui_js, flags=re.S)
+        ui_js = re.sub(r'(?m)^\s*//.*$', '', ui_js)
+        ui_ids = set(re.findall(r'id="([A-Za-z0-9_-]+)"', ui_html))
+        ui_used = set(re.findall(r"\$\('#([A-Za-z0-9_-]+)'", ui_js))
+        ui_dynamic = set(['bye', 'csvbox', 'reveal', 'rowbody'])
+        ui_missing = sorted(i for i in ui_used
+                            if i not in ui_ids and i not in ui_dynamic
+                            and not i.endswith('-'))
+        rows.append(check('ui js element ids all exist in page',
+                          not ui_missing, ','.join(ui_missing) or 'clean'))
+
+        # 菜单上写 Ctrl+O、实际绑 Alt+O：标注和实现各写一份，谁都不会报错，
+        # 只有用户按下去才发现"按不出来"。这条把页面上的 <kbd> 与快捷键表对起来。
+        ui_kbds = sorted(set(re.findall(r'<kbd>([^<]+)</kbd>', ui_html)))
+        ui_ktab = ' '.join(re.findall(r"\['[^']+', '([^']+)'\]", ui_js))
+        ui_lying = [k for k in ui_kbds if k not in ui_ktab]
+        rows.append(check('ui menu key hints match shortcut table',
+                          bool(ui_kbds) and not ui_lying,
+                          ','.join(ui_lying) or '%d hints' % len(ui_kbds)))
+
+        # 原生对话框的结构体尺寸：写错字段不会报错，只会"点了没反应"，
+        # 所以这里只验尺寸，不真弹窗口（自检不能打扰用户）。
+        try:
+            from spectra_ui import winpick as _wp
+            _wp._check_sizes()
+            rows.append(check('ui native dialog struct layout matches SDK',
+                              True, 'OPENFILENAMEW=%d' % ctypes.sizeof(
+                                  _wp._OPENFILENAMEW)))
+        except Exception as exc:                        # noqa: BLE001
+            rows.append(check('ui native dialog struct layout matches SDK',
+                              False, '%s: %s' % (type(exc).__name__, exc)))
+
         ui_srv.shutdown()
         ui_srv.server_close()
 
@@ -815,6 +878,22 @@ def main(argv=None):
                           (not has_bin) or os.path.isfile(
                               os.path.join(ROOT, 'bin', 'RUN_APP.bat')),
                           'bin/RUN_APP.bat' if has_bin else 'dev tree (no bin/)'))
+
+        # 启动脚本曾经把 --out 指到 %~dp0..\_ui_out，也就是**程序目录里面**。
+        # 绿色包解压到用户目录时看不出问题；一旦装到 Program Files，第一次
+        # 运行就会 PermissionError，而用户看到的是"双击没反应"。
+        # 开发树里没有 bin/，就看即将打进包的 dist/bin/ 原件。
+        bat_path = os.path.join(ROOT, 'bin', 'RUN_APP.bat') if has_bin \
+            else os.path.join(ROOT, 'dist', 'bin', 'RUN_APP.bat')
+        bat = ''
+        if os.path.isfile(bat_path):
+            with open(bat_path, 'r', encoding='ascii', errors='replace') as f:
+                bat = f.read()
+        rows.append(check('desktop launcher writes outside program dir',
+                          'LOCALAPPDATA' in bat
+                          and '--out "%~dp0..' not in bat,
+                          'out -> %%LOCALAPPDATA%%' if 'LOCALAPPDATA' in bat
+                          else 'writes into program dir'))
     except Exception as exc:                            # noqa: BLE001
         rows.append(check('ui layer usable', False,
                           '%s: %s' % (type(exc).__name__, exc)))

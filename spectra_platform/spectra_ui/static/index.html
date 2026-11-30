@@ -17,8 +17,44 @@
     <span class="off" title="服务已断开"></span>
   </div>
 
+  <nav class="menu" id="menu">
+    <div class="menu-item">
+      <button class="menu-btn" data-menu="file">文件</button>
+      <div class="menu-pop">
+        <button data-act="open"><span>打开文件…</span><kbd>Alt+O</kbd></button>
+        <button data-act="opendir"><span>打开文件夹…</span><kbd>Alt+Shift+O</kbd></button>
+        <button data-act="paste"><span>粘贴路径</span><kbd>Alt+P</kbd></button>
+        <div class="sep"></div>
+        <button data-act="browse"><span>页内浏览（备用）</span></button>
+        <button data-act="clear"><span>清空清单</span></button>
+        <div class="sep"></div>
+        <button data-act="outdir"><span>打开输出目录</span></button>
+        <button data-act="quit"><span>退出</span><kbd>Alt+Q</kbd></button>
+      </div>
+    </div>
+    <div class="menu-item">
+      <button class="menu-btn" data-menu="view">视图</button>
+      <div class="menu-pop">
+        <button data-act="theme"><span>切换主题</span></button>
+        <button data-act="drawer"><span>显示/隐藏底部面板</span><kbd>Alt+J</kbd></button>
+        <div class="sep"></div>
+        <button data-act="tab-out"><span>底部：输出</span><kbd>Alt+1</kbd></button>
+        <button data-act="tab-log"><span>底部：日志</span><kbd>Alt+2</kbd></button>
+        <button data-act="tab-prob"><span>底部：问题</span><kbd>Alt+3</kbd></button>
+      </div>
+    </div>
+    <div class="menu-item">
+      <button class="menu-btn" data-menu="help">帮助</button>
+      <div class="menu-pop">
+        <button data-act="keys"><span>快捷键</span><kbd>F1</kbd></button>
+        <button data-act="manual"><span>使用手册</span></button>
+        <button data-act="about"><span>关于</span></button>
+      </div>
+    </div>
+  </nav>
+
   <div class="actions">
-    <div class="field"><label for="recipe">配方</label><select id="recipe"></select></div>
+    <div class="field"><label for="recipe">分析类型</label><select id="recipe"></select></div>
     <div class="field"><label for="style">样式</label><select id="style"></select></div>
     <div class="field"><label for="workers">并发</label>
       <select id="workers"><option value="1">1</option><option value="2">2</option><option value="4">4</option></select>
@@ -39,14 +75,15 @@
     <div class="pane-head">
       <h2>文件</h2>
       <span class="count" id="fcount">0</span>
+      <button class="icon sm" id="browse" title="在页面内浏览目录（备用）"><span data-icon="folder-open"></span></button>
     </div>
-    <div class="adder">
+    <div class="adder" id="adder" hidden>
       <input id="pathbox" placeholder="粘贴路径，回车加入" spellcheck="false" autocomplete="off">
       <button class="icon sm" id="add" title="加入"><span data-icon="plus"></span></button>
     </div>
     <div class="list" id="files"></div>
     <div class="pane-foot">
-      <button class="btn ghost sm" id="browse"><span data-icon="folder-open"></span>浏览</button>
+      <button class="btn ghost sm" id="open"><span data-icon="folder-open"></span>打开…</button>
       <button class="btn ghost sm" id="clear"><span data-icon="trash-2"></span>清空</button>
     </div>
   </aside>
@@ -58,15 +95,29 @@
     <div class="view-body" id="view"></div>
   </section>
 
-  <aside class="pane" id="pane-result">
-    <div class="pane-head">
-      <h2>运行账</h2>
-      <span class="count" id="job">—</span>
+  <section class="drawer" id="drawer">
+    <div class="drawer-grip" id="drawer-grip" title="拖动调整高度"></div>
+    <div class="drawer-head">
+      <div class="seg">
+        <button data-pane="out" class="on">输出</button>
+        <button data-pane="log">日志</button>
+        <button data-pane="prob">问题<span class="pill" id="n-prob" hidden>0</span></button>
+      </div>
+      <span class="job" id="job">—</span>
+      <div class="logline" id="logline">还没有运行记录</div>
+      <button class="icon sm" id="drawer-toggle" title="折叠/展开（Alt+J）">
+        <span data-icon="chevron-right" class="flip"></span>
+      </button>
     </div>
-    <div class="summary" id="summary"></div>
-    <div class="list" id="ledger"></div>
-    <div class="logline" id="logline">还没有运行记录</div>
-  </aside>
+    <div class="drawer-body">
+      <div class="dpane" id="dpane-out">
+        <div class="summary" id="summary"></div>
+        <div class="ledger" id="ledger"></div>
+      </div>
+      <div class="dpane" id="dpane-log" hidden><div class="log-list" id="logbody"></div></div>
+      <div class="dpane" id="dpane-prob" hidden><div class="prob-list" id="problems"></div></div>
+    </div>
+  </section>
 </main>
 
 <div class="modal" id="modal" hidden>
@@ -97,6 +148,20 @@
     <div class="about" id="about-body"></div>
     <div class="sheet-foot">
       <span class="hint">第三方组件与许可见包内 THIRD_PARTY_NOTICES.md</span>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="keys" hidden>
+  <div class="mask" data-close="1"></div>
+  <div class="sheet narrow">
+    <div class="sheet-head">
+      <h2>快捷键</h2>
+      <button class="icon sm" id="keys-close" title="关闭"><span data-icon="x"></span></button>
+    </div>
+    <div class="about" id="keys-body"></div>
+    <div class="sheet-foot">
+      <span class="hint">鼠标停在按钮上也能看到对应的键位提示</span>
     </div>
   </div>
 </div>

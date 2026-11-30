@@ -193,6 +193,41 @@ def _about(h, qs):
     h._json(h.session.about())
 
 
+def _log(h, qs):
+    """日志全量。抽屉的「日志」页签按需拉，不进 2.5 秒轮询链。"""
+    h._json({'entries': h.session.log_entries()})
+
+
+def _pick(h, qs):
+    """弹系统原生对话框，返回真实路径。
+
+    这一条把"选文件"从"在网页里模拟一个文件管理器"换回"用系统对话框"。
+    `session.add` 本来就认目录（递归展开），所以选文件夹只需要把目录交回去。
+
+    三种无结果必须分开报（cancelled / unsupported / error）：界面能否正确
+    回退到页内浏览，全看这三个字段分不分得清。
+    """
+    from . import winpick
+    body = h._body()
+    h._json(winpick.pick(
+        kind=(body.get('kind') or 'file'),
+        multi=body.get('multi', True) is not False,
+        title=body.get('title') or None,
+        initial=body.get('initial') or None))
+
+
+def _quit(h, qs):
+    """退出程序（菜单「文件 → 退出」）。
+
+    先把响应写回去再停服务：反过来的话浏览器只能看到连接被断开，而界面上
+    没有任何一行字告诉用户"程序已经退出了"。
+    """
+    fn = getattr(h.server, 'on_quit', None)
+    h._json({'stopping': fn is not None})
+    if fn is not None:
+        fn()
+
+
 def _browse(h, qs):
     target = (qs.get('dir') or [None])[0]
     show_all = (qs.get('all') or ['0'])[0] in ('1', 'true', 'yes')
@@ -275,6 +310,49 @@ def _reveal(h, qs):
     h._json({'opened': target})
 
 
+def _open_path(session, what):
+    """把"打开某个东西"翻成 `(路径, 是不是目录)`。
+
+    只认白名单里的几个名字，不接受前端传任意路径——`/api/reveal` 已经有
+    "只许输出目录内"的限制，这里再开一个能打开任意文件的口子就没意义了。
+    """
+    if what == 'outdir':
+        return session.outdir, True
+    if what == 'root':
+        return session.root, True
+    if what == 'manual':
+        here = os.path.dirname(STATIC_DIR)
+        for name in ('START_HERE.md', os.path.join('docs', '快速上手.md')):
+            p = os.path.join(os.path.dirname(here), name)
+            if os.path.isfile(p):
+                return p, False
+        raise FileNotFoundError('手册文件不在包里（开发树里是 docs/快速上手.md）')
+    if what == 'log':
+        from . import userdata
+        return userdata.log_path(), False
+    if what == 'appdir':
+        from . import userdata
+        return userdata.app_dir(), True
+    raise ValueError('不认识的打开目标：%s' % what)
+
+
+def _open(h, qs):
+    body = h._body()
+    path, is_dir = _open_path(h.session, body.get('what'))
+    try:
+        if is_dir:
+            os.makedirs(path, exist_ok=True)
+        elif not os.path.exists(path):
+            raise FileNotFoundError('文件不存在：%s' % path)
+        if hasattr(os, 'startfile'):
+            os.startfile(path)                    # noqa: S606  (Windows 本地应用)
+        else:
+            subprocess.Popen(['xdg-open', path])
+    except OSError as e:
+        raise ValueError('打不开：%s' % e)
+    h._json({'opened': path})
+
+
 def _add(h, qs):
     body = h._body()
     items = body.get('paths')
@@ -321,6 +399,7 @@ ROUTES = {
     ('GET', '/app.js'): _static('app.js'),
     ('GET', '/api/state'): _state,
     ('GET', '/api/about'): _about,
+    ('GET', '/api/log'): _log,
     ('GET', '/api/browse'): _browse,
     ('GET', '/api/objects'): _objects,
     ('GET', '/api/preview'): _preview,
@@ -333,6 +412,9 @@ ROUTES = {
     ('POST', '/api/run'): _run,
     ('POST', '/api/cancel'): _cancel,
     ('POST', '/api/reveal'): _reveal,
+    ('POST', '/api/pick'): _pick,
+    ('POST', '/api/open'): _open,
+    ('POST', '/api/quit'): _quit,
 }
 
 
@@ -340,7 +422,7 @@ class _Server(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def make_server(session, host='127.0.0.1', port=0, verbose=False):
+def make_server(session, host='127.0.0.1', port=0, verbose=False, on_quit=None):
     if host not in ('127.0.0.1', 'localhost', '::1'):
         raise ValueError('只允许绑定回环地址；远程访问不在设计范围内')
     token = secrets.token_urlsafe(18)
@@ -348,6 +430,7 @@ def make_server(session, host='127.0.0.1', port=0, verbose=False):
         'session': session, 'token': token, 'routes': ROUTES, 'verbose': verbose,
     })
     httpd = _Server((host, int(port)), cls)
+    httpd.on_quit = on_quit
     return httpd, token
 
 

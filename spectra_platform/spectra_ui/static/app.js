@@ -15,6 +15,10 @@
     timer: null, viewSeq: 0, viewSig: '', browseDir: null, fileInfo: null,
     rowCache: null,
     tab0: new URLSearchParams(location.search).get('tab') || null,
+    pane: 'out',          // 底部抽屉：out / log / prob
+    issues: [],           // 问题页签的条目（renderProblems 生成，点击时按下标查）
+    logEntries: null,     // /api/log 的缓存：只在日志页签打开时才去要
+    drawerH: 0,
   };
 
   // ------------------------------------------------------------------ 工具
@@ -121,6 +125,8 @@
     renderFiles(snap);
     renderJob(snap);
     renderResult(snap);
+    renderProblems(snap);
+    if (S.pane === 'log') refreshLog(false);
     renderView(snap);
   }
 
@@ -169,7 +175,7 @@
       <div class="empty" style="min-height:180px">
         ${icon('file-text')}
         <b>还没有文件</b>
-        <p>把路径粘到上面的输入框，或点「浏览」进目录里挑。</p>
+        <p>点下面的「打开…」用系统对话框选文件，或按 <kbd>Alt</kbd>+<kbd>P</kbd> 粘贴路径。</p>
       </div>`;
     if (patch($('#files'), html)) {
       $$('#files input[type=checkbox]').forEach((cb) => {
@@ -220,6 +226,7 @@
     } else {
       jt.textContent = '—';
     }
+    jt.hidden = (jt.textContent === '—');    // 空闲时不要留一个孤零零的破折号
 
     const last = snap.log && snap.log.length ? snap.log[snap.log.length - 1] : null;
     const ll = $('#logline');
@@ -238,10 +245,10 @@
     if (!run) {
       patch($('#summary'), '');
       patch($('#ledger'), `
-        <div class="empty" style="min-height:200px">
+        <div class="empty">
           ${icon('table-2')}
           <b>还没有结果</b>
-          <p>勾选文件、选好配方，点右上角「运行」。</p>
+          <p>勾选文件、选好分析类型，点右上角「运行」。</p>
         </div>`);
       return;
     }
@@ -267,6 +274,152 @@
     patch($('#ledger'), html);
   }
 
+  // ------------------------------------------------------------------ 底部抽屉
+
+  const PANES = ['out', 'log', 'prob'];
+
+  function openDrawer() {
+    if ($('#drawer').classList.contains('collapsed')) toggleDrawer(false);
+  }
+
+  function toggleDrawer(force) {
+    const d = $('#drawer');
+    const now = d.classList.contains('collapsed');
+    const want = (force == null) ? !now : !!force;
+    d.classList.toggle('collapsed', want);
+    try { localStorage.setItem('spectra.drawer', want ? '0' : '1'); } catch (e) { /* 隐私模式 */ }
+  }
+
+  function setPane(name) {
+    if (PANES.indexOf(name) < 0) return;
+    S.pane = name;
+    $$('.drawer-head .seg button').forEach((b) => {
+      b.classList.toggle('on', b.dataset.pane === name);
+    });
+    PANES.forEach((p) => { const el = $('#dpane-' + p); if (el) el.hidden = (p !== name); });
+    if (name === 'log') refreshLog(true);
+    if (name === 'prob') renderProblems(S.snap);
+  }
+
+  async function refreshLog(force) {
+    if (!force && S.logEntries) return;
+    try {
+      const d = await api('/api/log');
+      S.logEntries = d.entries || [];
+    } catch (e) {
+      S.logEntries = [];
+    }
+    renderLog();
+  }
+
+  function renderLog() {
+    const box = $('#logbody');
+    const sc = $('#dpane-log');
+    if (!box) return;
+    const es = S.logEntries || [];
+    if (!es.length) {
+      patch(box, `<div class="empty" style="min-height:110px">${icon('scan-line')}<b>还没有日志</b></div>`);
+      return;
+    }
+    const atBottom = sc ? (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 24) : true;
+    const html = es.map((e) => `<div class="ln ${esc(e.level || '')}">` +
+      `<span class="t">${esc(e.t)}</span><span class="txt">${esc(e.text)}</span></div>`).join('');
+    if (patch(box, html) && atBottom && sc) sc.scrollTop = sc.scrollHeight;
+  }
+
+  // 「问题」= 失败/被拦下的结果行 + 解析不了的文件 + **本次运行以来**的
+  // err/warn 日志。这三样以前散在三个地方：账本里得逐条翻、坏文件只在左侧
+  // 一个红点、日志得往下滚。桌面程序该有一个"哪里不对"的单一出口。
+  //
+  // 日志要按时间截断：会话日志留 200 条，十分钟前加文件失败留下的"路径不存在"
+  // 会一直挂着。徽标是"有没有事"的信号，按旧日志亮红点等于误报——而误报几次
+  // 之后，用户就不看这个数字了。
+  function collectIssues(snap) {
+    const out = [];
+    const seen = new Set();
+    const add = (o) => {
+      const k = (o.name || '') + '|' + (o.code || '') + '|' + (o.msg || '');
+      if (seen.has(k)) return;
+      seen.add(k);
+      out.push(o);
+    };
+    const job = (snap && snap.job) || {};
+    const cutoff = job.started || 0;
+    ((snap && snap.run && snap.run.rows) || []).forEach((r, i) => {
+      if (['failed', 'blocked', 'unsupported'].indexOf(r.status) < 0) return;
+      add({
+        level: r.status === 'failed' ? 'err' : 'warn',
+        name: r.name + (r.label ? ' · ' + r.label : ''),
+        code: r.status, msg: r.message || '', row: i,
+      });
+    });
+    ((snap && snap.paths) || []).forEach((p) => {
+      if (p.state !== 'error') return;
+      add({ level: 'err', name: p.name, code: 'parse',
+        msg: p.error || '解析失败', path: p.path });
+    });
+    ((snap && snap.log) || []).forEach((l) => {
+      if (l.level !== 'err' && l.level !== 'warn') return;
+      if (cutoff && (l.ts || 0) < cutoff) return;
+      add({ level: l.level, name: '', code: l.level,
+        msg: l.t + '  ' + l.text, log: true });
+    });
+    return out;
+  }
+
+  function renderProblems(snap) {
+    const list = collectIssues(snap);
+    S.issues = list;
+    const pill = $('#n-prob');
+    if (pill) {
+      pill.hidden = !list.length;
+      pill.textContent = list.length;
+    }
+    const box = $('#problems');
+    if (!box || S.pane !== 'prob') return;
+    if (!list.length) {
+      patch(box, `<div class="empty">${icon('circle-check')}<b>没有问题</b>` +
+        `<p>失败的文件、被拦下的任务、日志里的警告都会出现在这里。</p></div>`);
+      return;
+    }
+    patch(box, list.map((o, i) => `
+      <div class="pb ${o.level}" data-i="${i}" title="点一下跳到对应位置">
+        <span class="dot ${o.level === 'err' ? 'err' : 'warn'}"></span>
+        <div class="txt"><b>${esc(o.name || '运行日志')}</b><span>${esc(o.msg)}</span></div>
+        <span class="code">${esc(o.code)}</span>
+      </div>`).join(''));
+  }
+
+  function bindGrip() {
+    // 抽屉高度可拖。固定高度在"日志很长"和"只有一张图"之间永远选不对，
+    // 而拖动是桌面面板最不需要解释的交互。
+    const grip = $('#drawer-grip');
+    if (!grip) return;
+    let drag = false, y0 = 0, h0 = 0;
+    grip.addEventListener('mousedown', (e) => {
+      if ($('#drawer').classList.contains('collapsed')) return;
+      drag = true;
+      y0 = e.clientY;
+      h0 = $('#drawer').getBoundingClientRect().height;
+      document.body.style.cursor = 'ns-resize';
+      document.body.style.userSelect = 'none';
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!drag) return;
+      const h = Math.max(96, Math.min(window.innerHeight - 240, h0 - (e.clientY - y0)));
+      S.drawerH = h;
+      document.documentElement.style.setProperty('--drawer-h', h + 'px');
+    });
+    window.addEventListener('mouseup', () => {
+      if (!drag) return;
+      drag = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try { localStorage.setItem('spectra.drawerH', String(Math.round(S.drawerH))); } catch (e) { /* 忽略 */ }
+    });
+  }
+
   // ------------------------------------------------------------------ 中间视图
 
   function renderView(snap) {
@@ -287,7 +440,7 @@
       <div class="empty">
         ${icon('image')}
         <b>这里显示谱图</b>
-        <p>左侧点一个文件看原始数据（带 ±1σ 带）；运行后在右侧点结果行，看图、看峰表、看诊断。</p>
+        <p>左侧点一个文件看原始数据（带 ±1σ 带）；运行后在底部「输出」里点结果行，看图、看峰表、看诊断。</p>
       </div>`;
   }
 
@@ -560,8 +713,16 @@
         kv('启动日志', d.log) +
         kv('输出目录', d.outdir) +
         '</dl>' +
+        '<div class="objs" style="margin-top:12px">' +
+        '<button data-open="appdir">打开数据目录</button>' +
+        '<button data-open="outdir">打开输出目录</button>' +
+        '<button data-open="log">打开启动日志</button>' +
+        '</div>' +
         '<h3>最近的启动记录</h3>' +
         `<pre>${esc(tail || '（还没有记录）')}</pre>`;
+      $$('#about-body [data-open]').forEach((b) => {
+        b.onclick = () => openTarget(b.dataset.open);
+      });
     } catch (e) {
       box.innerHTML = `<p class="hint">读取失败：${esc(e.message)}</p>`;
     }
@@ -621,7 +782,124 @@
     patch($('#browser'), rows.join(''));
   }
 
+  // ------------------------------------------------------------------ 系统对话框 / 退出
+
+  // 选文件走系统对话框，而不是页内那个自己画的目录列表。
+  //
+  // 三种"没拿到路径"必须分开处理：取消是正常操作（什么都不做），不支持是
+  // 平台限制（回退页内浏览），出错要说出来（提示 + 回退）。混成一句
+  // "没选到文件"，用户就只能猜自己是不是点错了。
+  async function pickFiles(kind) {
+    let r;
+    try {
+      r = await post('/api/pick', {
+        kind: kind === 'dir' ? 'dir' : 'file',
+        multi: true,
+        initial: (S.snap && S.snap.root) || S.browseDir || null,
+      });
+    } catch (e) {
+      toast('系统对话框打不开：' + e.message, 'err');
+      openBrowse(S.browseDir || null);
+      return;
+    }
+    if (r.error) {
+      toast(r.error, 'err');
+      openBrowse(S.browseDir || null);
+      return;
+    }
+    if (r.unsupported) {
+      openBrowse(S.browseDir || null);
+      return;
+    }
+    if (r.cancelled || !(r.paths || []).length) return;
+    await addPaths(r.paths);
+    if (kind === 'dir') toast('已加入该文件夹里的文件（子目录一并展开）', 'ok');
+  }
+
+  async function openTarget(what) {
+    try {
+      await post('/api/open', { what });
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  }
+
+  async function quitApp() {
+    if (S.snap && S.snap.busy
+        && !confirm('任务正在运行，退出会中断它。仍然退出？')) return;
+    try { await post('/api/quit'); } catch (e) { /* 服务已经停了也算成功 */ }
+    showBye();
+    setTimeout(() => { try { window.close(); } catch (e) { /* 不是脚本开的窗口 */ } }, 260);
+  }
+
+  function showBye() {
+    // 服务停了以后页面只剩"连不上"，必须自己贴一张说明：
+    // 否则用户看到的是转圈或白屏，会以为程序崩了。
+    if ($('#bye')) return;
+    const el = document.createElement('div');
+    el.className = 'bye';
+    el.id = 'bye';
+    el.innerHTML = `${icon('circle-check')}<b>程序已退出</b><p>这个窗口可以直接关掉。</p>`;
+    document.body.appendChild(el);
+    if (S.timer) clearTimeout(S.timer);
+  }
+
+  const KEYS = [
+    ['打开文件…', 'Alt+O'],
+    ['打开文件夹…', 'Alt+Shift+O'],
+    ['粘贴路径', 'Alt+P'],
+    ['运行选中的文件', 'Ctrl+Enter'],
+    ['显示 / 隐藏底部面板', 'Alt+J'],
+    ['底部：输出 / 日志 / 问题', 'Alt+1 / Alt+2 / Alt+3'],
+    ['本页', 'F1'],
+    ['关闭弹窗', 'Esc'],
+    ['退出程序', 'Alt+Q'],
+  ];
+
+  function showKeys() {
+    $('#keys-body').innerHTML = '<table>' + KEYS.map(([k, v]) =>
+      `<tr><td>${esc(k)}</td><td><kbd>${esc(v)}</kbd></td></tr>`).join('') + '</table>';
+    $('#keys').hidden = false;
+  }
+
+  function closeModals() {
+    ['#modal', '#about', '#keys'].forEach((s) => {
+      const el = $(s);
+      if (el) el.hidden = true;
+    });
+  }
+
+  function closeMenus() {
+    $$('.menu-item').forEach((m) => m.classList.remove('open'));
+  }
+
+  function showAdder() {
+    $('#adder').hidden = false;
+    const inp = $('#pathbox');
+    inp.focus();
+    inp.select();
+  }
+
   // ------------------------------------------------------------------ 绑定
+
+  // 菜单与快捷键的唯一动作表。新增菜单项只改这里 + index.html 的一行。
+  const ACTIONS = {
+    open: () => pickFiles('file'),
+    opendir: () => pickFiles('dir'),
+    paste: showAdder,
+    browse: () => openBrowse(S.browseDir || null),
+    clear: () => { const b = $('#clear'); if (b) b.click(); },
+    outdir: () => openTarget('outdir'),
+    quit: quitApp,
+    theme: () => { const b = $('#theme'); if (b) b.click(); },
+    drawer: () => toggleDrawer(),
+    'tab-out': () => { openDrawer(); setPane('out'); },
+    'tab-log': () => { openDrawer(); setPane('log'); },
+    'tab-prob': () => { openDrawer(); setPane('prob'); },
+    keys: showKeys,
+    manual: () => openTarget('manual'),
+    about: openAbout,
+  };
 
   function bind() {
     paintIcons();
@@ -645,11 +923,38 @@
       catch (e) { toast(e.message, 'err'); }
     };
     $('#browse').onclick = () => openBrowse(S.browseDir || null);
+    $('#open').onclick = () => pickFiles('file');
     $('#ver').onclick = openAbout;
-    $('#about-close').onclick = () => { $('#about').hidden = true; };
-    $('#modal-close').onclick = () => { $('#modal').hidden = true; };
-    $$('[data-close]').forEach((el) => { el.onclick = () => { $('#modal').hidden = true; $('#about').hidden = true; }; });
+    $('#about-close').onclick = closeModals;
+    $('#keys-close').onclick = closeModals;
+    $('#modal-close').onclick = closeModals;
+    $$('[data-close]').forEach((el) => { el.onclick = closeModals; });
     $('#showall').onchange = () => loadBrowse(S.browseDir);
+
+    $('#drawer-toggle').onclick = () => toggleDrawer();
+    $$('.drawer-head .seg button').forEach((b) => {
+      b.onclick = () => { openDrawer(); setPane(b.dataset.pane); };
+    });
+    bindGrip();
+
+    $('#problems').onclick = (e) => {
+      const pb = e.target.closest('.pb[data-i]');
+      if (!pb) return;
+      const it = S.issues[Number(pb.dataset.i)];
+      if (!it) return;
+      if (it.row != null) {
+        S.rowIdx = it.row; S.tab = 'plot'; S.csvPath = null;
+      } else if (it.path) {
+        S.sel = it.path; S.rowIdx = null; S.objIdx = 0;
+      } else {
+        setPane('log');
+        return;
+      }
+      S.viewSig = '';
+      renderResult(S.snap);
+      renderFiles(S.snap);
+      renderView(S.snap);
+    };
 
     $('#crumb').onclick = (e) => {
       const b = e.target.closest('button[data-dir]');
@@ -693,9 +998,59 @@
       applyTheme(THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length]);
     };
 
+    // 菜单：点击展开、点条目执行、点外面收起。
+    // 键位统一放在 ACTIONS 里，快捷键表只描述它——两处各写一份必然分叉，
+    // 而分叉的表现是"菜单里有、按了没反应"。
+    $('#menu').addEventListener('click', (e) => {
+      const btn = e.target.closest('.menu-btn');
+      if (btn) {
+        const item = btn.parentElement;
+        const wasOpen = item.classList.contains('open');
+        closeMenus();
+        item.classList.toggle('open', !wasOpen);
+        return;
+      }
+      const act = e.target.closest('[data-act]');
+      if (!act) return;
+      closeMenus();
+      const fn = ACTIONS[act.dataset.act];
+      if (fn) fn();
+    });
+    document.addEventListener('mousedown', (e) => {
+      if (!e.target.closest('.menu')) closeMenus();
+    });
+
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { $('#modal').hidden = true; $('#about').hidden = true; }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); if (!$('#run').disabled) doRun(); }
+      const tag = (e.target.tagName || '').toLowerCase();
+      const typing = (tag === 'input' || tag === 'textarea' || tag === 'select');
+      const alt = e.altKey;
+      const ctrl = e.ctrlKey || e.metaKey;
+      const key = (e.key || '').toLowerCase();
+
+      if (e.key === 'Escape') {
+        closeMenus();
+        closeModals();
+        if (typing && !$('#adder').hidden) $('#adder').hidden = true;
+        return;
+      }
+      if (e.key === 'F1') { e.preventDefault(); showKeys(); return; }
+      if (ctrl && e.key === 'Enter') {
+        e.preventDefault();
+        if (!$('#run').disabled) doRun();
+        return;
+      }
+      if (!alt) return;
+      // Alt+字母：不绑 Ctrl+字母是有原因的——Ctrl+O/Ctrl+J/Ctrl+L 都被浏览器
+      // 自己吃掉了（打开文件/下载/地址栏），页面拦不住，按下去要么没反应，
+      // 要么把 CSV 拖进浏览器里显示。菜单上写着却按不出来，比不写更糟。
+      if (key === 'o' && !e.shiftKey) { e.preventDefault(); pickFiles('file'); }
+      else if (key === 'o') { e.preventDefault(); pickFiles('dir'); }
+      else if (key === 'p') { e.preventDefault(); showAdder(); }
+      else if (key === 'j') { e.preventDefault(); toggleDrawer(); }
+      else if (key === 'q') { e.preventDefault(); quitApp(); }
+      else if (key === '1') { e.preventDefault(); openDrawer(); setPane('out'); }
+      else if (key === '2') { e.preventDefault(); openDrawer(); setPane('log'); }
+      else if (key === '3') { e.preventDefault(); openDrawer(); setPane('prob'); }
     });
 
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -709,13 +1064,45 @@
     const forced = new URLSearchParams(location.search).get('theme');
     return THEMES.indexOf(forced) >= 0 ? forced : (localStorage.getItem('spectra.theme') || 'auto');
   })(), !new URLSearchParams(location.search).get('theme'));
+
+  // 抽屉的折叠状态与高度按用户上次的选择恢复：每次启动都被重置的面板，
+  // 用户会认为"记不住"，然后不再去调它。
+  try {
+    if (localStorage.getItem('spectra.drawer') === '0') {
+      $('#drawer').classList.add('collapsed');
+    }
+    const dh = Number(localStorage.getItem('spectra.drawerH'));
+    if (dh >= 96) document.documentElement.style.setProperty('--drawer-h', dh + 'px');
+  } catch (e) { /* 隐私模式：忽略 */ }
+
   bind();
+  // 深链：?pane=log / ?pane=prob 直接落到对应面板。和 ?tab= 同一套理由——
+  // 无头截图与排障需要一个能直达某个状态的入口。
+  setPane((PANES.indexOf(new URLSearchParams(location.search).get('pane')) >= 0)
+    ? new URLSearchParams(location.search).get('pane') : 'out');
+
+  // 渲染抛异常必须说出来。以前它和"服务连不上"共用同一个 catch：界面停在
+  // 上一次的样子、只有标题旁一个 6px 红点，看着像卡了，实际是某个 `$('#id')`
+  // 拿到了 null（改版时删掉一个元素就会这样）。这类错误只发生一次、但会让
+  // 整个界面永远停在旧数据上，属于"不报错但结果错"，必须可见。
+  let renderErrShown = false;
+  function reportRenderError(e) {
+    if (!renderErrShown) {
+      renderErrShown = true;
+      toast('界面渲染出错：' + ((e && e.message) || e), 'err');
+    }
+    if (window.console) console.error('[render]', e);   // noqa: no-console
+  }
 
   (async function loop() {
     try {
       const snap = await api('/api/state');
       document.body.classList.remove('down');
-      render(snap);
+      try {
+        render(snap);
+      } catch (e) {
+        reportRenderError(e);
+      }
       S.timer = setTimeout(loop, snap.busy ? 700 : 2500);
     } catch (e) {
       document.body.classList.add('down');
