@@ -284,8 +284,12 @@ HELP_SECTIONS = (
         u'扫描前建议先在测试阶段做进光预检；测基线在连接与高压页。',
         u'信号弱可加大 nrec（单点更久、噪声更低）。',
         u'分段模式：按波长升序执行，段间不重叠，空隙不连线；最多 16 段，nrec 留空 = 用全局值。',
-        u'光栅策略「按波长自动换」：分界处切一次光栅并插 1 个重叠点；切换约 1 分钟；两段效率口径不同，分界处可能有台阶。',
+        # ★ 2026-11-30：与扫描页「分界 nm」输入框的 tooltip **同源**（不再各存一份）
+        sp_uitext.help('scan.grcross.help')
+        + u'两段效率口径不同，分界处可能有台阶。',
         u'时间扫描：内部触发只用于秒级以上慢过程，不能测寿命。',
+        # ★ 2026-11-30：备注为什么必须填 —— 与输入框 tooltip 同源（防漏填）
+        sp_uitext.help('scan.fname.help'),
     )),
     (u'数据与导出', (
         # ★ 2026-11-10：与「导出全套」按钮的 tooltip 同源（不再各存一份）
@@ -300,6 +304,9 @@ HELP_SECTIONS = (
         u'DCLV：SR430 鉴别器阈值。',
         u'摆镜：1 = 侧出到 PMT；0 = 直通，光到不了 PMT。',
         u'出口缝：手动件，程序读不到，只能登记旋钮刻度；刻度无固定换算，不要当缝宽 µm 用。',
+        # ★ 2026-11-30：AUX1/AUX2 的用途与"为什么 AUX1 不能手改"（与控件 tooltip 同源）
+        sp_uitext.help('sr430.aux1.help'),
+        u'AUX2：PMT 高压控制口；Remote 下由程序写并回读，Local 下由面板电位器控。',
     )),
     (u'维护与迁移', (
         u'换机器 / 重装系统前先导出配置（光学条件 + 两份暗本底基线），否则基线要重测。',
@@ -1851,9 +1858,11 @@ class App:
         _e_gc.pack(side='left')
         self._scan_inputs.append(_e_gc)
         self.var_grcross.trace_add('write', lambda *a: self._scan_refresh_estimate())
-        # ⑥ note：这句是"分界怎么用"的说明（不是数据），字号与其它说明一致
-        tk.Label(r2g, text='nm（≤ 用光栅 1 / > 用光栅 2）', bg=C_BG,
-                 fg=sem_fg('note'), font=sem_font('note')).pack(side='left', padx=(4, 0))
+        # ★ 2026-11-30：分界规则（≤ 用光栅 1 / > 用光栅 2）是**定义**，
+        #   按 §十三 属于 L3 ⇒ 收进 sp_uitext 挂 tooltip；控件行只留单位。
+        tk.Label(r2g, text='nm', bg=C_BG, fg=sem_fg('note'),
+                 font=sem_font('note')).pack(side='left', padx=(4, 0))
+        self._tip(_e_gc, 'scan.grcross.help')
 
         # 光栅匹配提示：光栅**选择**在「单色仪与光路」模块（转塔是它的物理归属），
         # 这里只做匹配检查 —— 不匹配就黄字提醒"该去换片了"，不代替用户切。
@@ -1889,9 +1898,12 @@ class App:
                            font=F_BODY)
         _e_note.pack(side='left')
         self._scan_inputs.append(_e_note)
-        tk.Label(r2n, text='进文件名·建议填实验条件', bg=C_BG,
+        # ★ 2026-11-30：压到 L1 预算内（≤6 字）——「进文件名」是**后果**，必须肉眼
+        #   可见（2026-11-12 fun 提过：这行藏起来会漏填备注）；"填什么"进 tooltip。
+        tk.Label(r2n, text='进文件名', bg=C_BG,
                  fg=sem_fg('note'), font=sem_font('note')).pack(
             side='left', padx=(4, 0))
+        self._tip(_e_note, 'scan.fname.help')
 
         # ★ 2026-11-10：nrec 那句说明改成输入框 tooltip（交接书 §3 P1 点名的一条），
         #   参数区末尾不再留说明行 —— 曲线多一格高度。
@@ -7641,12 +7653,19 @@ class App:
                  font=F_BODY_B).pack(side='left', padx=(6, 4))
         tk.Label(r1, text='触发同步输出 → 已接 trigger in', bg=C_BG,
                  font=F_BODY).pack(side='left')
-        tk.Entry(r1, textvariable=self.var_aux1, width=10, justify='center',
-                 state='readonly', readonlybackground=C_DISABLED,
-                 font=F_BODY).pack(side='left', padx=(10, 4))
+        _e_aux1 = tk.Entry(r1, textvariable=self.var_aux1, width=10, justify='center',
+                           state='readonly', readonlybackground=C_DISABLED,
+                           font=F_BODY)
+        _e_aux1.pack(side='left', padx=(10, 4))
+        # ★ 2026-11-30：`V · 只读 · 采集时序内部使用`（10 个汉字）原是控件行常驻文字，
+        #   按 §十三 它是**定义**（durable），不是"这一格填什么"⇒ 收进 sp_uitext 挂
+        #   到这一格上，控件行只留单位。
+        #   ⚠ 刷新分支（下方 _lb.config）原来也写了同一句字面量 —— 两处都改，
+        #     否则一收到 auxstat 就被字面量盖回去（这类"同一句话两份"是本仓库老坑）。
+        self._tip(_e_aux1, 'sr430.aux1.help')
         self.lbl_aux1_note = tk.Label(
-            r1, text='V · 只读 · 采集时序内部使用',
-            bg=C_BG, fg=sem_fg('note'), font=sem_font('note'), anchor='w')
+            r1, text='V', bg=C_BG, fg=sem_fg('note'), font=sem_font('note'),
+            anchor='w')
         self.lbl_aux1_note.pack(side='left')
         # ★ rc65：AUX 只读诊断（不写任何电平；异常时本行转红并给短因）
         self.btn_auxdiag = self._btn(
@@ -8165,8 +8184,7 @@ class App:
                     _lb.config(text=u'V · ⚠ %s' % _row1['short'],
                                fg=C_WARN, font=F_BODY_B)
                 else:
-                    _lb.config(text=u'V · 只读 · 采集时序内部使用',
-                               fg=sem_fg('note'), font=sem_font('note'))
+                    _lb.config(text=u'V', fg=sem_fg('note'), font=sem_font('note'))
             except tk.TclError:
                 pass
         self._render_aux_dialog()

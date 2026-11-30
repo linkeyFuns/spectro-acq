@@ -4410,8 +4410,9 @@ def main():
                  'vals': {'AUX1': '0.000000', 'AUX2': '-7.240000',
                           'MCSS': '0', 'SCAN': '0', 'LOCL': '0'}})
     chk(app.lbl_aux1_note.cget('fg') != sp_style.C_ERR
-        and u'只读' in app.lbl_aux1_note.cget('text'),
-        '恢复正常电平 → AUX1 行回到说明灰字')
+        and app.lbl_aux1_note.cget('text') == u'V'
+        and u'只读' in sp_uitext.help('sr430.aux1.help'),
+        '恢复正常电平 → AUX1 行只留单位 V（"只读"说明已收进 tooltip）')
     _aux_sent = []
     app.send = _aux_sent.append
     app.do_aux_diag()
