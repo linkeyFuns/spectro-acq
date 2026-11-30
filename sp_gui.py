@@ -1691,6 +1691,11 @@ class App:
 
         # ---- 框架①：扫描参数（★ 2026-09-27 简化：只要「范围 + 步长」两个输入）----
         pf = self._section(top, '扫描参数')
+        # ★ 2026-11-30：折叠容器**先建好**（不 pack 就不占位）——
+        #   「扫描方式」要挂进它，而那段代码在这个位置之前就写了。
+        #   原来 fr_more 建在参数行之后，扫描方式只能留在常驻区，结果 678 高度下
+        #   参数区（130 px）装不下 5 行（需 152 px），「暗本底」被整行裁掉。
+        self.fr_more = tk.Frame(pf, bg=C_BG)
 
         self.var_start = tk.StringVar(value='600')
         self.var_stop = tk.StringVar(value='700')
@@ -1721,7 +1726,10 @@ class App:
         # ★ 2026-11-07（fun）：扫描方式 —— 单段（原行为）/ 分段（一次采集精扫多个峰）。
         #   分段时上面的「起始/终止/步长」隐藏，改由下方段表逐行填写；
         #   全局 nrec 保留为**默认值**（段行 nrec 留空 = 用它）。
-        rm = self._row(pf, pady=(4, 0))
+        # ★ 2026-11-30：**移进「更多参数」折叠框**。常驻区只留"每次必看"的
+        #   起始/终止/步长、nrec/BWTH、暗本底；分段扫描是进阶用法（默认单段），
+        #   常驻会挤掉暗本底那行 —— 而暗本底选错 = 扣错本底，代价比它高。
+        rm = self._row(self.fr_more, pady=(0, 0))
         tk.Label(rm, text='扫描方式', bg=C_BG, fg=C_TEXT,
                  font=F_BODY).pack(side='left', padx=(6, 2))
         self.var_segmode = tk.BooleanVar(value=False)
@@ -1804,11 +1812,10 @@ class App:
         self.var_more = tk.BooleanVar(value=False)
         r_more = self._row(pf, pady=(3, 0))
         self.chk_more = tk.Checkbutton(
-            r_more, text='更多参数（光栅策略）', variable=self.var_more,
+            r_more, text='更多参数（扫描方式 / 光栅策略）', variable=self.var_more,
             command=self._scan_more_toggled, bg=C_BG, fg=C_TEXT,
             activebackground=C_BG, selectcolor=C_CARD, font=F_BTN)
         self.chk_more.pack(side='left', padx=(6, 0))
-        self.fr_more = tk.Frame(pf, bg=C_BG)
         self._scan_more_anchor = r_more
 
         # ★ 2026-10-07 暗本底与扫描分离：暗本底不再每次扫描都重采。
@@ -1886,24 +1893,10 @@ class App:
                                       font=sem_font('note'), justify='left')
         self.lbl_step_time.pack(anchor='w')
 
-        # ★ 2026-11-12（fun）：备注**不再藏进折叠框** —— 它是每次采集都要填的实验
-        #   条件（工况/光源/样品状态…），默认收起会让用户根本看不到、漏填。
-        #   拎到常驻参数区末尾（启动区正上方），与"估算/开始"同一视区，启动前最后一步。
-        #   光栅策略这类真·进阶参数继续留在折叠框（fr_more），减少 clutter。
-        r2n = self._row(pf, pady=(2, 0))
-        tk.Label(r2n, text='备注', bg=C_BG, fg=C_TEXT,
-                 font=F_BODY).pack(side='left', padx=(6, 2))
-        self.var_scan_note = tk.StringVar(value='')
-        _e_note = tk.Entry(r2n, textvariable=self.var_scan_note, width=20,
-                           font=F_BODY)
-        _e_note.pack(side='left')
-        self._scan_inputs.append(_e_note)
-        # ★ 2026-11-30：压到 L1 预算内（≤6 字）——「进文件名」是**后果**，必须肉眼
-        #   可见（2026-11-12 fun 提过：这行藏起来会漏填备注）；"填什么"进 tooltip。
-        tk.Label(r2n, text='进文件名', bg=C_BG,
-                 fg=sem_fg('note'), font=sem_font('note')).pack(
-            side='left', padx=(4, 0))
-        self._tip(_e_note, 'scan.fname.help')
+        # ★ 2026-11-30：备注行**已上移到「启动与状态」卡片顶部**（见下方 f_run）。
+        #   原因：参数区在 1280×678 下可视 130 px、内容需约 156 px，备注整行落在
+        #   滚动视口之外、默认看不见 —— 与 2026-11-12 定的"别藏起来，会漏填"直接
+        #   冲突。滚动区只留"改了要重算/重扫"的参数，备注跟启动按钮同区。
 
         # ★ 2026-11-10：nrec 那句说明改成输入框 tooltip（交接书 §3 P1 点名的一条），
         #   参数区末尾不再留说明行 —— 曲线多一格高度。
@@ -1914,7 +1907,24 @@ class App:
         # ★ rc47：整块再压缩成两行 —— 按钮 + 估算同一行、状态一行；
         #   进光预检提示并进参数区末尾的说明。启动区每省 1 px，曲线就多 1 px。
         f_run = self._section(box, '启动与状态')
-        r3 = self._row(f_run, pady=(6, 0))
+        # ★ 2026-11-30：备注移到这里（原在参数区末尾，678 高度下被滚出视口）。
+        #   语义本来是"启动前最后一步"，跟「开始扫描」放同一个卡片最贴切；
+        #   参数区只留"改了要重算/重扫"的东西。
+        r2n = self._row(f_run, pady=(6, 0))
+        tk.Label(r2n, text='备注', bg=C_BG, fg=C_TEXT,
+                 font=F_BODY).pack(side='left', padx=(6, 2))
+        self.var_scan_note = tk.StringVar(value='')
+        _e_note = tk.Entry(r2n, textvariable=self.var_scan_note, width=20,
+                           font=F_BODY)
+        _e_note.pack(side='left')
+        self._scan_inputs.append(_e_note)
+        # ⑥ note：只写**后果**（≤6 字，L1 预算内）——"填什么"进 tooltip
+        tk.Label(r2n, text='进文件名', bg=C_BG,
+                 fg=sem_fg('note'), font=sem_font('note')).pack(
+            side='left', padx=(4, 0))
+        self._tip(_e_note, 'scan.fname.help')
+
+        r3 = self._row(f_run, pady=(4, 0))
         self.btn_scan = self._btn(r3, '▶ 开始扫描', self.do_scan_start,
                                   primary=True)
         self._reg_busy_btn(self.btn_scan, gate=self._need_both)      # 开始键：任何任务忙/缺设备就置灰
@@ -3495,17 +3505,23 @@ class App:
                                   before=self._scan_r2)
             else:
                 self.fr_segs.pack_forget()
+                # ★ 2026-11-30：锚点从 `_scan_rm` 改成 `_scan_r2` —— 扫描方式
+                #   已移进 `fr_more`（另一个父容器），`pack(before=` 跨容器会抛
+                #   TclError，而这里外层是 `except: pass` ⇒ 会**静默**导致
+                #   分段切回单段后起始/终止/步长整行不回来。r1 本来就在 r2 之前。
                 self._scan_r1.pack(fill='x', padx=SEC_PAD_X, pady=(6, 0),
-                                   before=self._scan_rm)
+                                   before=self._scan_r2)
         except Exception:                # noqa: BLE001  控件尚未建好/已销毁
             pass
         self._scan_refresh_estimate()
 
     def _scan_more_toggled(self):
-        """显示 / 收起「光栅策略」；默认收起，常用参数先看到。
+        """显示 / 收起「更多参数（扫描方式 / 光栅策略）」；默认收起。
 
-        ★ 2026-11-12：备注已移到常驻参数区（见 _build_tab_scan 的 r2n），
-        不再进折叠框 —— 它是每次采集都要填的实验条件，默认收起会漏填。
+        ★ 2026-11-12：备注不进折叠框（每次采集都要填，收起会漏填）——
+          它现在在「启动与状态」卡片顶部，永远可见。
+        ★ 2026-11-30：扫描方式进了折叠框 —— 常驻区放不下 5 行（678 高度下
+          可视 130 px），而暗本底比它更该露在外面（选错 = 扣错本底）。
         """
         try:
             if self.var_more.get():
