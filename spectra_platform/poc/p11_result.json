@@ -31,7 +31,7 @@
   {
    "name": "首页带 token 可打开",
    "ok": true,
-   "detail": "HTTP 200，3428 字节"
+   "detail": "HTTP 200，3944 字节"
   },
   {
    "name": "首页注入了随机 token",
