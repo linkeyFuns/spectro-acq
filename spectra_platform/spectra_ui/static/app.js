@@ -540,6 +540,33 @@
 
   // ------------------------------------------------------------------ 目录浏览
 
+  // ------------------------------------------------------------------ 关于
+
+  // 桌面版没有控制台，"程序为什么没起来/为什么闪退"的唯一线索是启动日志。
+  // 把日志尾部放进关于面板，比让用户去 %LOCALAPPDATA% 翻目录现实得多。
+  async function openAbout() {
+    const box = $('#about-body');
+    box.innerHTML = '<p class="hint">读取中…</p>';
+    $('#about').hidden = false;
+    try {
+      const d = await api('/api/about');
+      const kv = (k, v) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`;
+      const tail = (d.log_tail || []).join('\n');
+      box.innerHTML =
+        '<dl class="kv">' +
+        kv('版本', d.version) +
+        kv('运行环境', `Python ${d.python} · ${d.os}`) +
+        kv('数据目录', d.app_dir) +
+        kv('启动日志', d.log) +
+        kv('输出目录', d.outdir) +
+        '</dl>' +
+        '<h3>最近的启动记录</h3>' +
+        `<pre>${esc(tail || '（还没有记录）')}</pre>`;
+    } catch (e) {
+      box.innerHTML = `<p class="hint">读取失败：${esc(e.message)}</p>`;
+    }
+  }
+
   async function openBrowse(dir) {
     $('#modal').hidden = false;
     await loadBrowse(dir || null);
@@ -618,8 +645,10 @@
       catch (e) { toast(e.message, 'err'); }
     };
     $('#browse').onclick = () => openBrowse(S.browseDir || null);
+    $('#ver').onclick = openAbout;
+    $('#about-close').onclick = () => { $('#about').hidden = true; };
     $('#modal-close').onclick = () => { $('#modal').hidden = true; };
-    $$('[data-close]').forEach((el) => { el.onclick = () => { $('#modal').hidden = true; }; });
+    $$('[data-close]').forEach((el) => { el.onclick = () => { $('#modal').hidden = true; $('#about').hidden = true; }; });
     $('#showall').onchange = () => loadBrowse(S.browseDir);
 
     $('#crumb').onclick = (e) => {
@@ -665,7 +694,7 @@
     };
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') $('#modal').hidden = true;
+      if (e.key === 'Escape') { $('#modal').hidden = true; $('#about').hidden = true; }
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); if (!$('#run').disabled) doRun(); }
     });
 

@@ -759,8 +759,62 @@ def main(argv=None):
         code, body = ui_get('/')
         rows.append(check('ui page injects token', b'__TOKEN__' not in body,
                           '%d bytes' % len(body)))
+
+        code, body = ui_get('/api/about')
+        try:
+            ui_about = json.loads(body.decode('utf-8'))
+        except ValueError:
+            ui_about = {}
+        rows.append(check('ui about endpoint responds',
+                          code == 200 and ui_about.get('version')
+                          and 'log' in ui_about, 'HTTP %d v%s'
+                          % (code, ui_about.get('version'))))
+
+        code, body = ui_get('/favicon.ico')
+        rows.append(check('ui serves the window icon',
+                          code == 200 and body[:4] == b'\x00\x00\x01\x00',
+                          'HTTP %d %d bytes' % (code, len(body))))
         ui_srv.shutdown()
         ui_srv.server_close()
+
+        # 桌面版是 pythonw 起的，那里 sys.stdout 是 None。旧代码里一句
+        # sys.stdout.flush() 会让进程在开窗之前就死掉，而用户看到的是
+        # "双击没反应"、任务管理器里也没有进程。这条判据**强制复现**那个
+        # 环境，不依赖真的用 pythonw 启动（重定向过的 pythonw 也有 stdout，
+        # 反而测不出来）。
+        rc_file = os.path.join(out, 'nostdout_rc.txt')
+        if os.path.exists(rc_file):
+            os.remove(rc_file)
+        snippet = (
+            'import sys\n'
+            'sys.path.insert(0, %r)\n'
+            'sys.stdout = None\n'
+            'sys.stderr = None\n'
+            'from spectra_ui.__main__ import main\n'
+            'rc = main(["--check", "1", "--no-browser", "--root", %r,'
+            ' "--out", %r])\n'
+            'open(%r, "w").write(str(rc))\n'
+            % (ROOT, out, os.path.join(out, 'ui_out2'), rc_file))
+        proc = subprocess.run([sys.executable, '-c', snippet], cwd=ROOT,
+                              capture_output=True, text=True)
+        got = ''
+        if os.path.isfile(rc_file):
+            with open(rc_file, 'r', encoding='utf-8') as f:
+                got = f.read().strip()
+        rows.append(check('ui starts with no console (stdout is None)',
+                          proc.returncode == 0 and got == '0',
+                          'rc=%s pid=%s' % (got or 'n/a', proc.returncode)))
+
+        icon = os.path.join(ui_dir, 'assets', 'app.ico')
+        rows.append(check('desktop icon present',
+                          os.path.isfile(icon) and os.path.getsize(icon) > 1000,
+                          '%d bytes' % (os.path.getsize(icon)
+                                        if os.path.isfile(icon) else 0)))
+        has_bin = os.path.isdir(os.path.join(ROOT, 'bin'))
+        rows.append(check('desktop launcher present',
+                          (not has_bin) or os.path.isfile(
+                              os.path.join(ROOT, 'bin', 'RUN_APP.bat')),
+                          'bin/RUN_APP.bat' if has_bin else 'dev tree (no bin/)'))
     except Exception as exc:                            # noqa: BLE001
         rows.append(check('ui layer usable', False,
                           '%s: %s' % (type(exc).__name__, exc)))

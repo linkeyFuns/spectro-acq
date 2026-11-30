@@ -34,6 +34,7 @@ MIME = {
     '.css': 'text/css; charset=utf-8',
     '.js': 'application/javascript; charset=utf-8',
     '.png': 'image/png',
+    '.ico': 'image/x-icon',
     '.pdf': 'application/pdf',
     '.csv': 'text/csv; charset=utf-8',
     '.md': 'text/markdown; charset=utf-8',
@@ -171,8 +172,25 @@ def _static(name):
     return handler
 
 
+def _favicon(h, qs):
+    """浏览器窗口的图标。
+
+    没有这一条时，`--app` 打开的窗口在任务栏上显示的是 Edge 的图标——
+    用户一眼就能看出"这是套了个壳的网页"。给了 favicon，Edge 会用它当
+    窗口/任务栏图标，配合 exe 的 .ico 才是同一套视觉身份。
+    """
+    path = os.path.join(os.path.dirname(STATIC_DIR), 'assets', 'app.ico')
+    if not os.path.isfile(path):
+        raise FileNotFoundError('app.ico 缺失（发布包不完整）')
+    h._file(path)
+
+
 def _state(h, qs):
     h._json(h.session.snapshot())
+
+
+def _about(h, qs):
+    h._json(h.session.about())
 
 
 def _browse(h, qs):
@@ -297,10 +315,12 @@ def _cancel(h, qs):
 
 ROUTES = {
     ('GET', '/'): _index,
+    ('GET', '/favicon.ico'): _favicon,
     ('GET', '/app.css'): _static('app.css'),
     ('GET', '/icons.js'): _static('icons.js'),
     ('GET', '/app.js'): _static('app.js'),
     ('GET', '/api/state'): _state,
+    ('GET', '/api/about'): _about,
     ('GET', '/api/browse'): _browse,
     ('GET', '/api/objects'): _objects,
     ('GET', '/api/preview'): _preview,

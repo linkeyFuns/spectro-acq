@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>光谱后处理</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="/favicon.ico?t=__TOKEN__">
 <link rel="stylesheet" href="/app.css?t=__TOKEN__">
 </head>
 <body>
@@ -13,7 +13,7 @@
   <div class="brand">
     <span class="logo" data-icon="activity"></span>
     <span class="title">光谱后处理</span>
-    <span class="ver" id="ver">v__VERSION__</span>
+    <button class="ver" id="ver" title="关于本程序">v__VERSION__</button>
     <span class="off" title="服务已断开"></span>
   </div>
 
@@ -86,6 +86,20 @@
 </div>
 
 <div class="toasts" id="toasts"></div>
+
+<div class="modal" id="about" hidden>
+  <div class="mask" data-close="1"></div>
+  <div class="sheet">
+    <div class="sheet-head">
+      <h2>关于</h2>
+      <button class="icon sm" id="about-close" title="关闭"><span data-icon="x"></span></button>
+    </div>
+    <div class="about" id="about-body"></div>
+    <div class="sheet-foot">
+      <span class="hint">第三方组件与许可见包内 THIRD_PARTY_NOTICES.md</span>
+    </div>
+  </div>
+</div>
 
 <script>window.__UI_TOKEN__ = "__TOKEN__";</script>
 <script src="/icons.js?t=__TOKEN__"></script>

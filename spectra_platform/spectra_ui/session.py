@@ -14,7 +14,9 @@ import hashlib
 import json
 import math
 import os
+import platform
 import statistics
+import sys
 import threading
 import time
 
@@ -131,6 +133,26 @@ class Session:
                 return f.readline().strip()
         except OSError:
             return '?'
+
+    def about(self):
+        """「关于」面板要的内容。
+
+        包含**日志文件的最后几十行**：桌面版没有控制台，用户能提供的最有用
+        的东西就是这个文件；把入口做进界面，比让他去 `%LOCALAPPDATA%` 翻
+        目录现实得多。
+        """
+        from . import userdata
+        return {
+            'version': self.version(),
+            'python': platform.python_version(),
+            'os': '%s %s' % (platform.system(), platform.release()),
+            'executable': sys.executable or '',
+            'root': self.root,
+            'outdir': self.outdir,
+            'app_dir': userdata.app_dir(),
+            'log': userdata.log_path(),
+            'log_tail': userdata.tail_log(60),
+        }
 
     # ---------------------------------------------------------------- 文件清单
 
