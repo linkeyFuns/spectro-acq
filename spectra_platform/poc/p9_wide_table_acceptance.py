@@ -97,14 +97,46 @@ def make_xlsx(path, rows):
         if cells:
             body.append('<row r="%d">%s</row>' % (ri, ''.join(cells)))
     NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    PKG = 'http://schemas.openxmlformats.org/package/2006/relationships'
+    CT = 'http://schemas.openxmlformats.org/package/2006/content-types'
     sheet = ('<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="%s">'
              '<sheetData>%s</sheetData></worksheet>') % (NS, ''.join(body))
     sst = ('<?xml version="1.0" encoding="UTF-8"?><sst xmlns="%s">%s</sst>'
            % (NS, ''.join('<si><t>%s</t></si>' % _esc(s) for s in strings)))
-    wb = ('<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="%s">'
-          '<sheets><sheet name="Sheet1" sheetId="1"/></sheets></workbook>' % NS)
+    # 必须写成**结构合法的 OPC 包**（[Content_Types] + 两级 rels + r:id）。
+    # 早期只写 workbook/sharedStrings/worksheet 三件，自解 XML 的读法能凑合，
+    # 但那不是合法 xlsx：Excel、openpyxl、LibreOffice 都打不开。夹具不能
+    # 因为"被测实现当时读得懂"就把非法结构当成格式契约。
+    wb = ('<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="%s" '
+          'xmlns:r="%s"><sheets><sheet name="Sheet1" sheetId="1" '
+          'r:id="rId1"/></sheets></workbook>') % (NS, RNS)
+    ct = ('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="%s">'
+          '<Default Extension="rels" ContentType="application/'
+          'vnd.openxmlformats-package.relationships+xml"/>'
+          '<Default Extension="xml" ContentType="application/xml"/>'
+          '<Override PartName="/xl/workbook.xml" ContentType="application/'
+          'vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+          '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="'
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.'
+          'worksheet+xml"/>'
+          '<Override PartName="/xl/sharedStrings.xml" ContentType="'
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.'
+          'sharedStrings+xml"/></Types>') % CT
+    pkg_rels = ('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns='
+                '"%s"><Relationship Id="rId1" Type="%s/officeDocument" '
+                'Target="xl/workbook.xml"/></Relationships>') % (PKG, RNS)
+    wb_rels = ('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns='
+               '"%s"><Relationship Id="rId1" Type="%s/worksheet" '
+               'Target="worksheets/sheet1.xml"/>'
+               '<Relationship Id="rId2" Type="%s/sharedStrings" '
+               'Target="sharedStrings.xml"/></Relationships>'
+               ) % (PKG, RNS, RNS)
     with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('[Content_Types].xml', ct)
+        z.writestr('_rels/.rels', pkg_rels)
         z.writestr('xl/workbook.xml', wb)
+        z.writestr('xl/_rels/workbook.xml.rels', wb_rels)
         z.writestr('xl/sharedStrings.xml', sst)
         z.writestr('xl/worksheets/sheet1.xml', sheet)
     return path
