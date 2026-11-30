@@ -2,8 +2,10 @@
  "status": "ok",
  "poc": "S1 acceptance (G01-G09)",
  "hash": {
-  "digest_before": "6d8c8da8b00ab16ff3702958e28953f1e4726c82393b7926a24208c6b694a7f5",
-  "digest_after": "6d8c8da8b00ab16ff3702958e28953f1e4726c82393b7926a24208c6b694a7f5",
+  "digest_before": "a0727f28f06adc8630ec1d4f82530dc3ba908c64c3a638e08ca9c74c03549642",
+  "digest_after": "a0727f28f06adc8630ec1d4f82530dc3ba908c64c3a638e08ca9c74c03549642",
+  "scope": "this-run",
+  "files": 2853,
   "identical": true,
   "changed_files": []
  },
@@ -42,6 +44,7 @@
    "fit_peaks",
    "integrate_full",
    "standard_despike",
+   "standard_moments",
    "standard_single"
   ],
   "adapters": [

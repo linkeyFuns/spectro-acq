@@ -11,7 +11,7 @@
   {
    "name": "A2 没有插件目录时平台照常可用（不是错误）",
    "ok": true,
-   "detail": "operators=12 builtin=12 errors=0"
+   "detail": "operators=13 builtin=13 errors=0"
   },
   {
    "name": "A3 坏插件被记录，同目录的好插件照常加载",
@@ -122,11 +122,11 @@
   "__init__.py": "89f9684eb147d2bdbc80c0c506f79774b611dc1d7eae7f0df0677b3be2288bfd",
   "annotate.py": "1e0927cd443a4c0cc5ab73e83f7dbe38b394ea11c958019de747f82b1b78eb61",
   "batch.py": "6e1ae44ebbf4ffaad5650e0b1ca8cef5a94bb2aef38a21448c2e1bc86d843d76",
-  "cli.py": "902145576f6a5041ba06efdc254ca3a2884b77a86f01d9b681cb4533328546ac",
+  "cli.py": "8d44ca83f7ef1e02128794ab2984e13545bee06daf1a46fbbe3c7a06a9947846",
   "darks.py": "c45b595a1e22bed3c4b4e3ad6559fda407deab7a5769c50f5fb2e9e665e16d2e",
   "fitting.py": "b440cfd3363dcd647955b8533ff5da3e91bb1345cd1cb9ce2cdc1b12f996b9f7",
   "grid.py": "eace68a610f90e095285ad313f56f53f42ee8d533c6f7be9fb505c2ea833cb2e",
-  "index.py": "b4b630a7dac366ba3bb6f0688d0eeaf14cd29fe3db0056f2686074561b01416d",
+  "index.py": "75e024c0f4413436dc6c2afbd0b952d3c42c9831984d18f480cd19c6d6196abf",
   "model.py": "f93cb5ceda583eb35bac191505caa82c11dfb02fdcad83021952e91e2d7f70ba",
   "pipeline.py": "b520654050f78e8465f816bc2172fa80076b7eb2c00f02d5e264616044a3ada3",
   "plot_styles.py": "3cc3b096962deff30bf961af3a2badeb8c3bc24215f7dcc37293f27ebb11cad3",
@@ -138,7 +138,7 @@
   "report.py": "ee6ae92853c0cb271d4bce82971cd7d98d706c09b60a394989dff2d0184bec40",
   "store.py": "760e9f273d47b446fe46d30c98a614d96ff8bb90bb3e0a14705c6d9b8385c6e9",
   "table_parts.py": "7ed294817d6ebc59e76b3219ee345b3586ea389a964aa71cdcfc84994b31f100",
-  "trend.py": "35147e2c432b43e42e02c0069029a3e371519173cc9f061f9c2e4e012aea3075",
+  "trend.py": "b49a1ef498636ff3c857d5779650a33d7e962d63ddea1fb6a5839dfae7facfe4",
   "uncertainty.py": "eabb24739bf77c97ebd27c40d52d80bc4bb9fa0f5a55626820609c225d762baf"
  },
  "limitations": [

@@ -161,7 +161,7 @@
   {
    "name": "E2 算子目录含 clean.despike v1",
    "ok": true,
-   "detail": "n_ops=12"
+   "detail": "n_ops=13"
   },
   {
    "name": "E3 标定与偏移算子版本已升到 v2",
