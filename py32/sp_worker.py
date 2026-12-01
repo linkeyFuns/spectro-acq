@@ -498,6 +498,12 @@ def emit(obj):
 
 _LOG_ERR_ONCE = []          # 业务日志写入失败只喊一次，避免刷屏
 
+# ★ 2026-12-01：GPIB 超时档恢复失败只喊一次。
+#   为什么限流：`drain_gpib` 在探活/每条查询前都可能调用，一旦 ibtmo 坏了
+#   就是每秒一次失败 —— 逐条报会把右栏刷爆，真正的问题反而被埋掉。
+#   而且这是**持续状态**（超时档不会自己恢复），喊一次足够。
+_IBTMO_FAIL = []
+
 
 def log_to_file(msg):
     """业务流水 —— 写 `操作日志.md`（给人看的"几点几分测了什么、结果如何"）。
@@ -916,8 +922,19 @@ class Worker:
             #   "连上了但 *IDN?/AUX2?/SCAN? 大面积失败"，且重启才好。
             try:
                 g.ibtmo(ud, 11)
-            except Exception:
-                pass
+            except Exception as e:               # noqa: BLE001
+                # ★ 2026-12-01：**这里不能静默**。超时档停在 100 ms 的后果就是
+                #   上面注释写的那条：后续所有 `qy()` 都按 100 ms 判超时 ⇒
+                #   "连上了但 *IDN? / AUX2? / SCAN? 大面积失败"，且只有重启才好。
+                #   原来 `pass`，用户只看到"仪器连上了却读不出东西"，
+                #   根因在日志里一个字都没有 —— 排障要绕很久。
+                #   限流见 `_IBTMO_FAIL`；severity=err（会导致大面积读失败）。
+                if not _IBTMO_FAIL:
+                    _IBTMO_FAIL.append(1)
+                    emit({'t': 'issue', 'severity': 'err',
+                          'msg': (u'★ GPIB 超时档恢复失败（ibtmo ud,11：%r）——'
+                                  u'后续查询可能大面积超时。'
+                                  u'请断开仪器重连（或重启常驻服务）。' % (e,))})
 
     def open_gpib(self):
         try:
@@ -1319,8 +1336,14 @@ class Worker:
             try:
                 if self.g is not None and self.ud:
                     self.g.ibonl(self.ud, 0)
-            except Exception:                    # noqa: BLE001
-                pass
+            except Exception as e:               # noqa: BLE001
+                # ★ 2026-12-01：释放失败 = **句柄泄漏**（函数注释里自己写了
+                #   "反复开关会泄漏句柄"）。断开本身仍然算成功（状态在 finally
+                #   里已置为断开），所以是 warn 不是 err —— 不能因为释放失败
+                #   就把"已断开"报成故障。
+                emit({'t': 'issue', 'severity': 'warn',
+                      'msg': u'GPIB 句柄释放失败（ibonl ud,0：%r）——'
+                             u'反复开关可能累积句柄泄漏' % (e,)})
             finally:
                 self.g = None
                 self.ud = 0
@@ -9078,9 +9101,15 @@ class Worker:
         if not rows and not (aborted or terminated):
             try:
                 os.remove(csv_path)
-            except OSError:
-                pass
+            except OSError as e:
+                # ★ 2026-12-01：删不掉 ⇒ **磁盘上留着空文件，而事件里 file=None**
+                #   ⇒ 界面写"未生成数据文件"、目录里却有一个 —— 这种不一致
+                #   会让人以为程序出错。报 warn 并给路径，让用户能自己删。
+                emit({'t': 'issue', 'severity': 'warn',
+                      'msg': u'空数据文件没删掉（%r）：%s —— 请手动删除'
+                             % (e, csv_path)})
             # ★ 2026-11-11：CSV 删了就别留 meta.json 孤儿（它会指向不存在的文件）
+            #   （meta 删不掉无害，不单独报 —— 上面 CSV 那句已经让人看到问题了）
             try:
                 os.remove(os.path.splitext(csv_path)[0] + '.meta.json')
             except OSError:
@@ -10367,7 +10396,11 @@ def _c_darkbase(w, arg):
             try:
                 n = int(_arg)
             except ValueError:
-                pass
+                # ★ 2026-12-01：参数不是数字时**默默按默认 30 点执行**，
+                #   用户敲错了却毫无反馈。命令行入口要能自己说话。
+                emit({'t': 'log',
+                      'msg': u'暗本底点数参数无法解析（%r）→ 按默认 %d 点执行'
+                             % (_arg, n)})
     w.do_darkbase(n, hv_manual=_hvm)
 
 

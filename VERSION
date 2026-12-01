@@ -72,6 +72,27 @@
     `py32\python.exe tools/scan_dry_run.py` 88 组通过、
     `check_dist_drift` 报"46 源码 + 66 二进制完全一致"。
 
+1.23.0-rc32 追加（12-01 · 静默失败治理）
+  · 逐条读了 `audit_silent_except` 标出的 11 处"关键路径"（daemon 另 4 处），
+    按**失败后的实际后果**定性：1 处必须改、3 处建议改、11 处豁免。
+    结论：那个 ⚠ 标记按"函数名像关键路径"筛，命中率不高 —— 工具只能缩小范围，
+    定性必须读上下文。
+  · 改的四处：
+    ① `drain_gpib` finally 里 `ibtmo(ud,11)` 恢复失败原来是 `pass`。后果是
+       注释自己写的：NI-488.2 超时档停在 100 ms ⇒ 所有 `qy()` 按 100 ms 超时
+       ⇒ "连上了但 *IDN?/AUX2?/SCAN? 大面积失败"，且只有重启才好。
+       现 emit `issue(severity=err)` + `_IBTMO_FAIL` 限流（探活时每秒都可能失败）。
+    ② `close_gpib` 的 `ibonl(ud,0)` 失败 → emit `warn`（句柄泄漏；断开本身仍成功，
+       所以不能报 err）。
+    ③ `do_tscan` 0 点删空 CSV 失败 → emit `warn` 附路径。原来界面写"未生成数据
+       文件"、目录里却留着空文件。meta.json 删除失败仍 `pass`（孤儿无害）。
+    ④ `_c_darkbase` 的 n 参数解析失败 → emit `log`（原来默默按默认 30 点执行）。
+  · 豁免的 11 处（都有下一层兜底，逐条理由见当日记忆）：`log_to_file` 的 stderr
+    兜底、`_gpib_soiled` 的 `_gpib_dirty` 标记、`_rewrite_bwth_after_clear` 后面
+    照样重写并打 log、`do_discscan` 的 `_okr=False` 已走进 issue 分支、
+    `do_sr430_read` 的 cursor 降级为"—"、daemon 的 print/close 等。
+  · 审计口径：`sp_worker.py` 36 → 32 处。干跑 88 组仍全过。
+
 1.23.0-rc31（2026-11-20 · I2 bit6 降级 + I4 监测间隔提示）
   · I2：A 档 bit6 由 err → warn，文案改为"数据不缺 / 别调小 BWTH /
     登记频率要写实测值"；「采集窗 BWTH」加 tooltip `scan.bwth.help`。
