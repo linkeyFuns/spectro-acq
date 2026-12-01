@@ -6266,6 +6266,9 @@ class Worker:
         'step': 0.05,         # 0.05 nm：FWHM 的 1/7，宽度误差约 1%
         'nrec': 1,
         'bwth': -1,           # -1 = 按光强自动选档（与 do_scan 同口径）
+        # ★ 2026-12-01：认线/标定的 settle ≥2 s 入口。0 = 沿用按位移自动缩放
+        #   （快扫口径，0.05 nm 步长只有 0.25 s，峰位会偏低约 0.05 nm）。
+        'settle': 0.0,
         'hv_manual': 0.0,
     }
 
@@ -6316,8 +6319,9 @@ class Worker:
             span = abs(float(c['span']))
             step = abs(float(c['step']))
             nrec = max(1, int(c['nrec']))
+            c['settle'] = max(0.0, float(c['settle']))
         except (TypeError, ValueError):
-            emit({'t': 'issue', 'msg': '特征峰快检参数格式错：span/step/nrec'})
+            emit({'t': 'issue', 'msg': '特征峰快检参数格式错：span/step/nrec/settle'})
             return
         if nrec > MAX_NREC:
             emit({'t': 'issue', 'msg': '特征峰快检被拒绝：nrec=%d 超过上限 %d'
@@ -6399,7 +6403,7 @@ class Worker:
 
         # ---- 时间预估（与 do_scan 同口径）----
         _pts = len(lines) * n_per
-        _per_pt = (SCAN_MOVE_S + 0.6 + SCAN_FIX_FAST_S
+        _per_pt = (SCAN_MOVE_S + 0.6 + SCAN_FIX_FAST_S + c['settle']
                    + nrec * (self.rec_window + 0.05) + SCAN_BINB_S)
         _sw = sum(1 for i in range(1, len(lines))
                   if (lines[i] > GRATING_CROSS_NM) != (lines[i - 1] > GRATING_CROSS_NM))
@@ -6468,7 +6472,7 @@ class Worker:
                         break
                     x += step
                     continue
-                time.sleep(self._settle_wait({'settle': 0}))
+                time.sleep(self._settle_wait({'settle': c['settle']}))
                 # ★ 2026-11-04：改走与扫描同一套"本点级"读取。原来的裸
                 #   read_once() 在空缓冲时返回 0 cps 并**当成有效点**：今晚
                 #   150 点里有 102 点读到 0（线翼真实计数约 150 counts，
@@ -6533,9 +6537,9 @@ class Worker:
         try:
             _o = io.StringIO()
             _o.write(u'# %s\n' % self._meta_line(u'汞灯特征峰快检'))
-            _o.write(u'# lines=%s span=%.3f step=%.3f nrec=%d bwth=%d window=%.6f\n'
+            _o.write(u'# lines=%s span=%.3f step=%.3f nrec=%d bwth=%d settle=%.1f window=%.6f\n'
                      % (u','.join(u'%.4f' % w for w in lines), span, step,
-                        nrec, self.bwth, self.rec_window))
+                        nrec, self.bwth, c['settle'], self.rec_window))
             _o.write(u'# 入口缝=%.1fum 光栅=%d 出口摆镜=%d 出口缝刻度=%s\n'
                      % (sw.value, gr_now.value, fp.value, _exit or u'未登记'))
             _o.write(u'line_idx,wavelength_nm,cps,total_counts\n')
@@ -6550,7 +6554,8 @@ class Worker:
                                        self._hgcheck_report(results, verdict,
                                                             detail, pre, lines,
                                                             span, step, nrec,
-                                                            sw.value, _exit))
+                                                            sw.value, _exit,
+                                                            c['settle']))
         except Exception as _e:                     # noqa: BLE001
             emit({'t': 'issue', 'msg': u'快检报告写入失败：%r' % (_e,)})
             rep_path = ''
@@ -6566,7 +6571,7 @@ class Worker:
                     % (len(lines), verdict))
 
     def _hgcheck_report(self, results, verdict, detail, pre, lines,
-                        span, step, nrec, slit_um, exit_slot):
+                        span, step, nrec, slit_um, exit_slot, settle=0.0):
         """快检报告正文（贴实验记录本的纯文本，不带 Markdown 星号）。"""
         out = [u'汞灯特征峰快检报告',
                u'生成时间：%s' % time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -6586,6 +6591,7 @@ class Worker:
                        u'纯汞灯下这几条测不到属正常，不是光路故障。')
         out.append(u'扫描范围：每条线 ±%.2f nm，步长 %.3f nm（每条 %d 点）'
                    % (span, step, int(round(2 * span / step)) + 1))
+        out.append(u'settle  ：%.1f s/点（>0 强制等待；认线/标定口径 ≥2 s）' % settle)
         out.append(u'nrec    ：%d' % nrec)
         out.append(u'BWTH    ：%d（采集窗口 %.5g s）' % (self.bwth, self.rec_window))
         out.append(u'入口缝  ：%.1f µm' % slit_um)
