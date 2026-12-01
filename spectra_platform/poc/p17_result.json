@@ -46,7 +46,7 @@
   {
    "name": "C2 快捷方式写读一致（目标/参数/工作目录）",
    "ok": true,
-   "detail": "{'path': 'C:\\\\Windows\\\\System32\\\\notepad.exe', 'args': '-m spectra_ui --app --tray --root \"D:\\\\data\"', 'workdir': 'C:\\\\Users\\\\15418\\\\AppData\\\\Local\\\\Temp\\\\p17_rw3kkkzf'}"
+   "detail": "{'path': 'C:\\\\Windows\\\\System32\\\\notepad.exe', 'args': '-m spectra_ui --app --tray --root \"D:\\\\data\"', 'workdir': 'C:\\\\Users\\\\15418\\\\AppData\\\\Local\\\\Temp\\\\p17_9qp8losp'}"
   },
   {
    "name": "C3 中文文件名与中文描述",

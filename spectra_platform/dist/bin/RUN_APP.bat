@@ -10,7 +10,10 @@ REM  Drag files or folders onto this icon: Windows passes their real
 REM  paths, so they are queued and processed immediately.
 REM ============================================================
 setlocal
-cd /d "%~dp0.."
+REM Run from bin\ of a package, or from dist\bin\ of a source checkout: pick the folder that actually contains spectra_ui\.
+set "ROOT=%~dp0.."
+if not exist "%ROOT%\spectra_ui" if exist "%~dp0..\..\spectra_ui" set "ROOT=%~dp0..\.."
+cd /d "%ROOT%"
 REM Outputs go under %LOCALAPPDATA%, never inside the program folder:
 REM an install under Program Files is read-only, and the failure would
 REM show up as a PermissionError on the very first run.
