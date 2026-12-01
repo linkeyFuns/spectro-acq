@@ -46,7 +46,7 @@
   {
    "name": "C2 快捷方式写读一致（目标/参数/工作目录）",
    "ok": true,
-   "detail": "{'path': 'C:\\\\Windows\\\\System32\\\\notepad.exe', 'args': '-m spectra_ui --app --tray --root \"D:\\\\data\"', 'workdir': 'C:\\\\Users\\\\15418\\\\AppData\\\\Local\\\\Temp\\\\p17_9qp8losp'}"
+   "detail": "{'path': 'C:\\\\Windows\\\\System32\\\\notepad.exe', 'args': '-m spectra_ui --app --tray --root \"D:\\\\data\"', 'workdir': 'C:\\\\Users\\\\15418\\\\AppData\\\\Local\\\\Temp\\\\p17_idhqoxso'}"
   },
   {
    "name": "C3 中文文件名与中文描述",
@@ -84,9 +84,9 @@
    "detail": ""
   },
   {
-   "name": "D3 版本号为 0.20.0",
+   "name": "D3 版本号为 0.21.0",
    "ok": true,
-   "detail": "0.20.0"
+   "detail": "0.21.0"
   }
  ]
 }

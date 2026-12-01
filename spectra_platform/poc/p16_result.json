@@ -92,7 +92,7 @@
   {
    "name": "D3 用到的图标都有定义",
    "ok": true,
-   "detail": "16 个图标"
+   "detail": "29 个图标"
   },
   {
    "name": "D4 零外链（离线可用）",
@@ -127,7 +127,7 @@
   {
    "name": "E2 摘要与结果行在抽屉内",
    "ok": true,
-   "detail": "drawer=4005 summary=4698 ledger=4746"
+   "detail": "drawer=4712 summary=5552 ledger=5600"
   },
   {
    "name": "E3 抽屉可折叠（有把手与折叠按钮）",
