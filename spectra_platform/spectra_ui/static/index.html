@@ -21,34 +21,34 @@
     <div class="menu-item">
       <button class="menu-btn" data-menu="file">文件</button>
       <div class="menu-pop">
-        <button data-act="open"><span>打开文件…</span><kbd>Alt+O</kbd></button>
-        <button data-act="opendir"><span>打开文件夹…</span><kbd>Alt+Shift+O</kbd></button>
-        <button data-act="paste"><span>粘贴路径</span><kbd>Alt+P</kbd></button>
+        <button data-act="open"><span class="mi" data-icon="file-plus"></span><span>打开文件…</span><kbd>Alt+O</kbd></button>
+        <button data-act="opendir"><span class="mi" data-icon="folder-open"></span><span>打开文件夹…</span><kbd>Alt+Shift+O</kbd></button>
+        <button data-act="paste"><span class="mi" data-icon="clipboard-paste"></span><span>粘贴路径</span><kbd>Alt+P</kbd></button>
         <div class="sep"></div>
-        <button data-act="browse"><span>页内浏览（备用）</span></button>
-        <button data-act="clear"><span>清空清单</span></button>
+        <button data-act="browse"><span class="mi" data-icon="folder-search"></span><span>页内浏览（备用）</span></button>
+        <button data-act="clear"><span class="mi" data-icon="trash-2"></span><span>清空清单</span></button>
         <div class="sep"></div>
-        <button data-act="outdir"><span>打开输出目录</span></button>
-        <button data-act="quit"><span>退出</span><kbd>Alt+Q</kbd></button>
+        <button data-act="outdir"><span class="mi" data-icon="folder-output"></span><span>打开输出目录</span></button>
+        <button data-act="quit"><span class="mi" data-icon="log-out"></span><span>退出</span><kbd>Alt+Q</kbd></button>
       </div>
     </div>
     <div class="menu-item">
       <button class="menu-btn" data-menu="view">视图</button>
       <div class="menu-pop">
-        <button data-act="theme"><span>切换主题</span></button>
-        <button data-act="drawer"><span>显示/隐藏底部面板</span><kbd>Alt+J</kbd></button>
+        <button data-act="theme"><span class="mi" data-icon="sun-moon"></span><span>切换主题</span></button>
+        <button data-act="drawer"><span class="mi" data-icon="panel-bottom"></span><span>显示/隐藏底部面板</span><kbd>Alt+J</kbd></button>
         <div class="sep"></div>
-        <button data-act="tab-out"><span>底部：输出</span><kbd>Alt+1</kbd></button>
-        <button data-act="tab-log"><span>底部：日志</span><kbd>Alt+2</kbd></button>
-        <button data-act="tab-prob"><span>底部：问题</span><kbd>Alt+3</kbd></button>
+        <button data-act="tab-out"><span class="mi" data-icon="list-checks"></span><span>底部：输出</span><kbd>Alt+1</kbd></button>
+        <button data-act="tab-log"><span class="mi" data-icon="scroll-text"></span><span>底部：日志</span><kbd>Alt+2</kbd></button>
+        <button data-act="tab-prob"><span class="mi" data-icon="triangle-alert"></span><span>底部：问题</span><kbd>Alt+3</kbd></button>
       </div>
     </div>
     <div class="menu-item">
       <button class="menu-btn" data-menu="help">帮助</button>
       <div class="menu-pop">
-        <button data-act="keys"><span>快捷键</span><kbd>F1</kbd></button>
-        <button data-act="manual"><span>使用手册</span></button>
-        <button data-act="about"><span>关于</span></button>
+        <button data-act="keys"><span class="mi" data-icon="keyboard"></span><span>快捷键</span><kbd>F1</kbd></button>
+        <button data-act="manual"><span class="mi" data-icon="book-open"></span><span>使用手册</span></button>
+        <button data-act="about"><span class="mi" data-icon="info"></span><span>关于</span></button>
       </div>
     </div>
   </nav>
@@ -99,9 +99,9 @@
     <div class="drawer-grip" id="drawer-grip" title="拖动调整高度"></div>
     <div class="drawer-head">
       <div class="seg">
-        <button data-pane="out" class="on">输出</button>
-        <button data-pane="log">日志</button>
-        <button data-pane="prob">问题<span class="pill" id="n-prob" hidden>0</span></button>
+        <button data-pane="out" class="on"><span class="mi" data-icon="list-checks"></span>输出</button>
+        <button data-pane="log"><span class="mi" data-icon="scroll-text"></span>日志</button>
+        <button data-pane="prob"><span class="mi" data-icon="triangle-alert"></span>问题<span class="pill" id="n-prob" hidden>0</span></button>
       </div>
       <span class="job" id="job">—</span>
       <div class="logline" id="logline">还没有运行记录</div>

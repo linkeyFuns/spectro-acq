@@ -274,7 +274,7 @@ def part_d():
     check(u'D2 分发说明写了卸载、拖放与 SmartScreen',
           'Uninstall' in dist_doc and u'拖到' in dist_doc and 'SmartScreen' in dist_doc)
     ver = open(os.path.join(PLATFORM, 'VERSION'), encoding='utf-8').readline().strip()
-    check(u'D3 版本号为 0.20.0', ver == '0.20.0', ver)
+    check(u'D3 版本号为 0.21.0', ver == '0.21.0', ver)
 
 
 def main():

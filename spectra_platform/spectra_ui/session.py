@@ -26,7 +26,7 @@ from spectra_core.index import iter_files
 from spectra_core.pipeline import Pipeline
 from spectra_core.registry import Registry
 
-from . import browse
+from . import browse, labels
 
 MAX_FILES = 5000
 MAX_LOG = 200
@@ -468,11 +468,17 @@ class Session:
                 'run': run,
                 'job': self._job_view(),
                 'busy': self.busy,
+                # `label` 是给人看的（中文），`name` 是给程序用的（配方/样式
+                # 的身份）。前端只拿 label 渲染、拿 name 提交，两件事不混。
                 'recipes': [{'name': r.name,
+                             'label': labels.recipe(
+                                 r.name, getattr(r, 'description', '')),
                              'description': getattr(r, 'description', ''),
                              'steps': [s['op'] for s in r.steps]}
                             for r in self.registry.recipes],
                 'styles': [{'name': s['name'],
+                            'label': labels.style(s['name'],
+                                                  s.get('description', '')),
                             'description': s.get('description', '')}
                            for s in catalog],
                 'defaults': {'recipe': 'standard_single',

@@ -130,15 +130,27 @@
     renderView(snap);
   }
 
+  // 选项文字一律用后端下发的中文 label；`name` 只进 value，不进眼睛。
+  // 后端没有 label 的（老快照/新配方漏登记）才退回 id，并保持 title 可读。
+  let LABELS = {};
+
+  function labelOf(name) {
+    return LABELS[name] || name;
+  }
+
   function fillCatalogs(snap) {
     const rec = $('#recipe');
     const sty = $('#style');
+    LABELS = {};
+    snap.recipes.concat(snap.styles).forEach((x) => {
+      LABELS[x.name] = x.label || x.name;
+    });
     const rnames = snap.recipes.map((r) => r.name).join(',');
     if (rec.dataset.sig !== rnames) {
       const keep = rec.value;
       rec.innerHTML = snap.recipes.map((r) =>
         `<option value="${esc(r.name)}" title="${esc(r.description || r.steps.join(' → '))}">` +
-        `${esc(r.name)}</option>`).join('');
+        `${esc(r.label || r.name)}</option>`).join('');
       rec.dataset.sig = rnames;
       rec.value = snap.recipes.some((r) => r.name === keep) ? keep : (snap.defaults.recipe || 'standard_single');
     }
@@ -147,7 +159,7 @@
       const keep = sty.value;
       sty.innerHTML = snap.styles.map((s) =>
         `<option value="${esc(s.name)}" title="${esc(s.description || '')}">` +
-        `${esc(s.name)}</option>`).join('');
+        `${esc(s.label || s.name)}</option>`).join('');
       sty.dataset.sig = snames;
       sty.value = snap.styles.some((s) => s.name === keep) ? keep : (snap.defaults.style || 'nature_1col');
     }
@@ -259,7 +271,7 @@
     if (sm.objects && sm.objects !== sm.total) {
       chips.push(`<span class="chip">谱数 <b>${sm.objects}</b></span>`);
     }
-    chips.push(`<span class="chip">${esc(run.recipe)} <b>${run.elapsed_s}s</b></span>`);
+    chips.push(`<span class="chip">${esc(labelOf(run.recipe))} <b>${run.elapsed_s}s</b></span>`);
     patch($('#summary'), chips.join(''));
 
     const html = run.rows.length ? run.rows.map((r, i) => {
@@ -528,7 +540,7 @@
     head(meta.name + (meta.label ? ' · ' + meta.label : ''), meta.message || '',
       `<span class="badge ${st[0]}">${esc(st[1])}</span>` +
       (meta.fidelity ? `<span class="badge">${esc(meta.fidelity)}</span>` : '') +
-      `<span class="badge plain">${esc(run.recipe)}</span>`);
+      `<span class="badge plain" title="${esc(run.recipe)}">${esc(labelOf(run.recipe))}</span>`);
 
     const tabs = `<div class="seg">
         <button data-tab="plot" class="${S.tab === 'plot' ? 'on' : ''}">图</button>
@@ -1080,6 +1092,14 @@
   // 无头截图与排障需要一个能直达某个状态的入口。
   setPane((PANES.indexOf(new URLSearchParams(location.search).get('pane')) >= 0)
     ? new URLSearchParams(location.search).get('pane') : 'out');
+
+  // ?menu=file|view|help：进来就把那张菜单摊开。和 ?pane= 同一套理由——
+  // 无头截图要能拍到菜单本身，否则"菜单里图标有没有对齐"只能靠肉眼去点。
+  {
+    const want = new URLSearchParams(location.search).get('menu');
+    const hit = want && document.querySelector(`.menu-btn[data-menu="${want}"]`);
+    if (hit) hit.parentElement.classList.add('open');
+  }
 
   // 渲染抛异常必须说出来。以前它和"服务连不上"共用同一个 catch：界面停在
   // 上一次的样子、只有标题旁一个 6px 红点，看着像卡了，实际是某个 `$('#id')`

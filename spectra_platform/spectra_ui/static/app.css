@@ -137,6 +137,23 @@ body.down .brand .off { display: block; }
 .menu-pop button:hover { background: var(--panel-2); }
 .menu-pop button span { flex: 1; min-width: 0; }
 .menu-pop kbd { color: var(--muted); font: 10.5px var(--mono); white-space: nowrap; }
+/* 菜单与页签的图标：与 lucide 同源的线性图标，统一 15/14px、不参与 flex 伸展。
+   尺寸写死而不是用 em：菜单里字号 12.5px、页签 12px，用 em 会得到两个不同的
+   图标大小，放在一起就"不齐"。 */
+.menu-pop button span.mi {
+  flex: none; width: 15px; height: 15px;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--muted);
+}
+.menu-pop button span.mi svg { width: 15px; height: 15px; }
+.menu-pop button:hover span.mi { color: var(--fg-2); }
+.seg button { gap: 5px; }
+.seg button span.mi {
+  width: 14px; height: 14px; display: inline-flex; align-items: center;
+  color: var(--muted);
+}
+.seg button span.mi svg { width: 14px; height: 14px; }
+.seg button.on span.mi { color: var(--fg); }
 .menu-pop .sep { height: 1px; margin: 4px 6px; background: var(--line); }
 
 .actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
