@@ -825,6 +825,19 @@ def main(argv=None):
                           bool(ui_kbds) and not ui_lying,
                           ','.join(ui_lying) or '%d hints' % len(ui_kbds)))
 
+        # 下拉框里的选项必须是中文。核心用的是英文 id（配方身份哈希不能动），
+        # 显示名在 spectra_ui/labels.py 一处给出；漏登记就会露出一个英文选项。
+        from spectra_ui import labels as _labels
+        from spectra_core import plot_styles as _ps
+        _plain = [r.name for r in reg.recipes
+                  if not _labels.is_chinese(
+                      _labels.recipe(r.name, getattr(r, 'description', '')))]
+        _plain += [x['name'] for x in _ps.catalog()
+                   if not _labels.is_chinese(
+                       _labels.style(x['name'], x.get('description', '')))]
+        rows.append(check('ui every catalog entry has a chinese label',
+                          not _plain, ','.join(_plain) or 'recipes+styles'))
+
         # 原生对话框的结构体尺寸：写错字段不会报错，只会"点了没反应"，
         # 所以这里只验尺寸，不真弹窗口（自检不能打扰用户）。
         try:
