@@ -1,0 +1,44 @@
+# ============================================================
+#  行尾与二进制策略
+# ============================================================
+#  本仓库的行尾风格是**历史形成、刻意不统一**的（见 CONTRIBUTING.md §四）：
+#
+#      .bat / py32/spectro_console.py / tools/build_dist.py /
+#      光谱仪使用手册.md / tools/scan_dry_run.py     → CRLF
+#      其余 .py / .md / .json                          → LF
+#
+#  这里用 `* -text` 全域关闭 Git 的自动换行转换：仓库里存什么字节，
+#  clone 出来就是什么字节，不受各人 core.autocrlf、也不受操作系统影响。
+#
+#  为什么不用 `*.bat text eol=crlf` 这种"声明式"写法：
+#  它会让 Git 在 checkout 时重写字节，而现有索引里的文件是按原始字节
+#  提交的；一旦属性生效，git status 会凭空出现一批"未修改但显示已改"
+#  的文件，`git blame` 也会错位。项目选择的是"字节冻结"而不是"自动归一"。
+#
+#  新增文件请按 CONTRIBUTING.md §四 自行选好行尾，再跑 tools/check_eol.py。
+# ============================================================
+
+* -text
+
+# 二进制：禁止 diff/合并按文本处理（内容比较交给各自的工具）
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.bmp   binary
+*.ico   binary
+*.pdf   binary
+*.docx  binary
+*.pptx  binary
+*.xlsx  binary
+*.chm   binary
+*.zip   binary
+*.ttf   binary
+*.otf   binary
+*.woff  binary
+*.woff2 binary
+*.dll   binary
+*.exe   binary
+*.pyd   binary
+*.pyc   binary
+*.bundle binary

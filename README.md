@@ -1,7 +1,13 @@
 # HiPIMS 时间分辨发射光谱采集系统
 
+[![语法与仓库卫生](https://github.com/linkeyFuns/spectro-acq/actions/workflows/syntax.yml/badge.svg)](https://github.com/linkeyFuns/spectro-acq/actions/workflows/syntax.yml)
+
 控制 **Andor Shamrock SR-500i 单色仪 + Stanford SR430 多通道定标器 + Hamamatsu R928 PMT（配 SR-ASZ-0053 高压）**
 采集 OES 光谱的软件，用于 HiPIMS 放电的波长扫描谱与单波长时间漂移。
+
+> **仓库**：[linkeyFuns/spectro-acq](https://github.com/linkeyFuns/spectro-acq) ·
+> **当前版本**：以 `VERSION` 第一行为准（本文件不写死） ·
+> **许可**：源码公开可见，**非开源**，使用与分发受限，详见 [`LICENSE`](LICENSE)
 
 > 面向**现场操作者**的说明在发布包里的 `发布包\SpectroConsole\README.md`
 > 与《光谱仪使用手册》（`光谱仪使用手册.html`，v1.2 · 2026-10-31）。本文件面向**维护这套代码的人**。
@@ -12,11 +18,43 @@
 
 ---
 
+## 从仓库起步（新机器 / 接手的人先看这节）
+
+仓库**只提交源码与文档**。下面这些东西都**不在仓库里**，必须按目标机自备：
+
+| 缺什么 | 为什么不在库里 | 从哪来 |
+|---|---|---|
+| 32 位 Python 3.13（`py32\python.exe`、`*.dll`、`Lib\`） | 体积 ~20 MB，且可由官方发布版重建 | Python 官网 32 位嵌入式包，或直接用发布包里的现成副本 |
+| `ShamrockCIF.dll` / `atshamrock.dll` | Andor 专有，许可禁止再分发 | SR-500i 随机附带的 Shamrock SDK |
+| `Shamrock.chm`（Andor 手册） | 厂商版权物 | 同上 |
+| NI-488.2 / FTDI 驱动 | 需按目标机位数安装 | 各官网 |
+| 实验数据、暗本底基线、标定 | 是实测产物，不是源码 | 现场测，或从旧机「导出配置」导入 |
+
+```bat
+:: 1. 取代码
+git clone https://github.com/linkeyFuns/spectro-acq.git
+
+:: 2. 补齐 32 位解释器到 py32\ 后，先做环境体检（不接仪器也能跑大半）
+CHECK_ENV.bat
+
+:: 3. 跑全套自检，全绿再上机
+SELFTEST.bat
+
+:: 4. 起服务 + 起界面
+START_SPECTRO_DAEMON.bat
+RUN_SPECTRO_GUI.bat
+```
+
+**首次上机前必做**：遮光测一次暗本底基线（扫波长 → `暗本底扫描基线.csv`；固定波长 →
+`暗本底基线.json`）。程序**不带现成基线**，没测时会明确提示"本次不扣背景"。
+
+---
+
 ## 一分钟上手（开发机）
 
 | 想干什么 | 命令 / 双击 |
 |---|---|
-| 起界面（最常用） | `sp_gui.bat`（或发布包里的 `START_GUI.bat`） |
+| 起界面（最常用） | `RUN_SPECTRO_GUI.bat`（或发布包里的 `START_GUI.bat`） |
 | 跑全部自检（**不接仪器**，约 1 分钟） | `SELFTEST.bat` |
 | 后端离线干跑（68 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
 | 出谱图 | `tools\plot_spectrum.py --latest`（需隔离环境的 numpy/matplotlib） |
@@ -54,7 +92,7 @@ SELFTEST.bat         开发机一键自检
 VERSION              版本号（第一行机读）
 README.md            本文件（维护者视角）
 CHANGELOG.md         人读版变更史（改 VERSION 必须同步追加）
-CONTRIBUTING.md      改代码前必读：架构约束 / 自检清单 / 15 条铁律 / 行尾纪律
+CONTRIBUTING.md      改代码前必读：架构约束 / 自检清单 / 18 条铁律 / 行尾纪律
 THIRD_PARTY_NOTICES.md  第三方组件与再分发边界（Andor DLL / NI-488.2 / 内嵌 Python）
 py32\                32 位后端：sp_worker.py(核心) / sp_bins.py / spectro_daemon.py / sp_paths.py ...
 tools\               测试与工具：scan_dry_run.py(主回归,88 组) / gui_smoke_test.py /
@@ -82,7 +120,7 @@ _归档\               打包留档的压缩包（不入 git）
 
 ## 改代码前后必须知道的四件事
 
-> 完整的改代码规矩（架构约束 / 15 条铁律 / 测试纪律 / 提交方式）见 `CONTRIBUTING.md`。
+> 完整的改代码规矩（架构约束 / 18 条铁律 / 测试纪律 / 提交方式）见 `CONTRIBUTING.md`。
 > 这里只放最容易被忽略的四条。
 
 1. **改 `py32\sp_worker.py` 之后必须重启常驻服务**（STOP → START），
@@ -160,7 +198,7 @@ _归档\               打包留档的压缩包（不入 git）
 
 ## 版本与交付
 
-- 版本号写在 `VERSION` 第一行（现 `1.23.0-rc2`）。加功能 +次版本，修 bug +修订，
+- 版本号写在 `VERSION` 第一行（**本文件不抄具体号码，避免与 `VERSION` 走散**）。加功能 +次版本，修 bug +修订，
   现场验证通过转正式时去掉 `-rcN`。**改这个号必须同步 `CHANGELOG.md`**。
 - 打包时 `tools\build_dist.py` 会把**版本号 + git 提交 + 构建时间 + 每个 .py 的 SHA256**
   写进包内 `BUILD_INFO.txt` / `MANIFEST.sha256`。
@@ -172,7 +210,14 @@ _归档\               打包留档的压缩包（不入 git）
 
 ---
 
-## 许可
+## 许可与免责
 
-内部科研软件，未公开发行。第三方组件（含内嵌 Python 的 PSF 许可）见 `LICENSE`
-与 `THIRD_PARTY_NOTICES.md`。`py32\LICENSE.txt` 是内嵌 Python 的许可全文，**分发时不要删**。
+- **源码公开可见，但不是开源软件。** 本仓库未采用开源许可证，未授予使用、修改、
+  分发或商业利用的许可；允许在线阅读、下载与学术引用（需注明出处）。
+  完整条款见 [`LICENSE`](LICENSE)。
+- **第三方组件不在本仓库内**：内嵌 Python 解释器、Andor DLL、GPIB/FTDI 驱动、
+  厂商手册均已 `.gitignore` 排除。若另行分发含这些内容的**发布包**，
+  必须随包保留 `py32\LICENSE.txt`，且不得违反 Andor 的"不得再分发"条款。
+  逐项边界见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+- **无担保。** 本程序直接控制高压电源与光电倍增管。使用者须自行确认硬件处于安全
+  状态后操作；因误操作导致的设备损坏不在作者责任范围内。

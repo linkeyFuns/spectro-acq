@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 使用与调试手册
+    url: https://github.com/linkeyFuns/spectro-acq/blob/master/光谱仪使用手册.md
+    about: 现场操作、光路调整、故障判据先查手册；本文件是交付版 .html 的源文本。
+  - name: 改代码前必读
+    url: https://github.com/linkeyFuns/spectro-acq/blob/master/CONTRIBUTING.md
+    about: 18 条铁律、测试纪律、行尾约定。提 PR 前请先过一遍自检清单。

@@ -1,0 +1,55 @@
+name: 功能建议
+description: 新增采集模式、界面改进、文档补充
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 这个项目的取舍原则写在 `AGENTS.md` §8「明确不要做」里：
+        > 不引入 pip 依赖、不拆微服务、不为未证实的未来需求加抽象层。
+        > 建议如果落在这几条上，请先说明它解决了哪个**已经发生**的问题。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 现在的问题
+      description: 描述实际遇到的不便，而不是先给方案。有现场例子最好。
+      placeholder: |
+        每次跨光栅扫描后，两次扫描的效率口径不同，但导出表里看不出来，
+        做归一化时得手工记当时的组合方式……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的做法
+      description: 可选。如果有多个方案，请一并列出取舍。
+    validations:
+      required: false
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 影响范围
+      multiple: true
+      options:
+        - 只动界面显示
+        - 动采集流程（worker）
+        - 动数据文件格式 / CSV 头
+        - 动跨进程事件协议
+        - 动文档 / 手册
+        - 不确定
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: risk
+    attributes:
+      label: 风险自查
+      options:
+        - label: 这个改动会让已有 CSV / 基线读不出来或解释不同（需要版本兼容说明）
+          required: false
+        - label: 这个改动涉及高压、触发或光栅动作（需要现场验证）
+          required: false

@@ -1,0 +1,76 @@
+name: 语法与仓库卫生
+
+# 这个项目只在 Windows + 真实仪器上运行，Linux runner 无法跑采集回归。
+# 所以 CI 只做两件"在哪台机器上都成立"的检查：
+#   1. 所有 Python 文件能被 3.13 解析成字节码（不执行、不导入、不连仪器）
+#   2. 仓库里不该出现的东西（大于 5 MB 的入库文件）
+# 真正的采集回归是 SELFTEST.bat / tools/scan_dry_run.py，只能在目标机上跑。
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  syntax:
+    name: Python 语法检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: 编译全部 Python 文件
+        run: |
+          python - <<'PY'
+          import pathlib, py_compile, sys, tempfile
+
+          # 与 SELFTEST 相同的覆盖范围：根目录 + tools + py32 源码 + 后处理平台。
+          # py32/ 下的解释器与 DLL 不入库，这里只有 .py。
+          files = []
+          for pattern in ("*.py", "tools/*.py", "py32/*.py",
+                          "spectra_platform/*.py", "spectra_platform/**/*.py"):
+              files.extend(pathlib.Path(".").glob(pattern))
+          files = sorted(set(f for f in files if f.is_file()))
+
+          bad = []
+          with tempfile.TemporaryDirectory() as td:
+              for f in files:
+                  try:
+                      py_compile.compile(str(f), cfile=str(pathlib.Path(td) / "x.pyc"),
+                                         doraise=True)
+                  except Exception as e:
+                      bad.append((f, e))
+
+          print(f"编译文件数: {len(files)}")
+          for f, e in bad:
+              print(f"[FAIL] {f}\n       {e}")
+          sys.exit(1 if bad else 0)
+          PY
+
+  hygiene:
+    name: 入库体积守卫
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 单文件不得超过 5 MB
+        run: |
+          # 发布包、内嵌解释器、厂商手册都在 .gitignore 里；
+          # 这条是防止有人再手滑 `git add -f` 一个大文件进来。
+          LIMIT=$((5 * 1024 * 1024))
+          fail=0
+          while IFS= read -r f; do
+            size=$(stat -c%s "$f")
+            if [ "$size" -gt "$LIMIT" ]; then
+              echo "[FAIL] $(echo "scale=1; $size/1048576" | bc) MB  $f"
+              fail=1
+            fi
+          done < <(git ls-files)
+          exit $fail
