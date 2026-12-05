@@ -1,8 +1,0 @@
-# 平台专属环境（204 MB）：可由 wheelhouse + requirements.lock.txt 离线重建，不进版本控制
-env/
-
-# PoC 产物属于验证证据，保留；仅排除 Python 缓存
-__pycache__/
-*.pyc
-
-# wheelhouse（67 MB）为离线交付核心资产，随发布包分发；是否纳入版本控制由发布策略决定

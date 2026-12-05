@@ -89,6 +89,12 @@ runtime_python.txt
 /日志/
 
 # ---- 光谱后处理平台（2026-11-12 立项）----
+#   ★ 2026-12-06 起整个目录不入库：它已拆为独立仓库
+#     https://github.com/linkeyFuns/spectra-platform（MIT）
+#   两份副本会漂移，且许可证口径不同（这里是 source-available），故只留独立仓库。
+#   本机目录仍在，需要时单独开发/发版。
+/spectra_platform/
+#   以下细分规则保留（独立仓库自身若在同级目录下复用本文件时仍有效）：
 #   env/ 是平台专属虚拟环境（204 MB），wheelhouse/ 是离线 wheel 缓存（67 MB），
 #   两者都能由 requirements.lock.txt 重建，不入库；发布包 *.zip 已被通用规则忽略。
 #   poc/_drill_out 是四步回退演练的中间产物，每次重跑都会重写。
