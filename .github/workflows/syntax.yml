@@ -90,3 +90,28 @@ jobs:
 
           sys.exit(1 if bad else 0)
           PY
+
+      - name: .bat / .cmd 必须是纯 CRLF
+        run: |
+          # CONTRIBUTING.md §四：本仓库 .bat 一律 CRLF，其余一律 LF。
+          # 用 Python 脚本批量改代码时最容易把 .bat 整份翻成 LF
+          # （2026-10-23 踩过：git diff 把 700 行报成 1400 行），
+          # 这条守卫让下一次发生在 CI，而不是在现场双击一个跑不动的 bat。
+          python3 - <<'PY'
+          import subprocess, sys
+
+          raw = subprocess.check_output(["git", "ls-files", "-z"]).decode("utf-8")
+          files = [p for p in raw.split("\0") if p.lower().endswith((".bat", ".cmd"))]
+
+          bad = []
+          for p in files:
+              b = open(p, "rb").read()
+              # 必须含 CRLF，且剥掉 CRLF 后不能再有裸 LF（排除混行）
+              if b"\r\n" not in b or b.replace(b"\r\n", b"").count(b"\n"):
+                  bad.append(p)
+
+          print(f"检查 .bat/.cmd: {len(files)}")
+          for p in bad:
+              print(f"[FAIL] 非纯 CRLF: {p}")
+          sys.exit(1 if bad else 0)
+          PY

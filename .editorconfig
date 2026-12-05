@@ -1,0 +1,34 @@
+# 编辑器行为约定
+# ============================================================
+# 与 .gitattributes 的 "* -text" 配套：那边冻结字节，这边只统一"新写的内容"。
+#
+# ⚠ 故意**不设 end_of_line**。本仓库的行尾是历史形成、刻意不统一的：
+#     .bat / py32/spectro_console.py / tools/build_dist.py /
+#     光谱仪使用手册.md / tools/scan_dry_run.py  → CRLF
+#     其余 .py / .md / .json                        → LF
+#   任何一条全局 end_of_line 都会让编辑器在你保存时把整份文件翻掉，
+#   git diff 于是把 700 行报成 1400 行 —— 2026-10-23 就是这么踩的。
+#   要改行尾，按 CONTRIBUTING.md §四 显式处理，然后跑 tools/check_eol.py。
+
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+# 保守：不主动删行尾空格，避免产生与功能无关的 diff 噪声
+trim_trailing_whitespace = false
+
+[*.{bat,cmd}]
+indent_size = 2
+
+[*.{yml,yaml,json,toml,ini,cfg}]
+indent_size = 2
+
+[*.md]
+indent_size = 4
+trim_trailing_whitespace = false
+
+[Makefile]
+indent_style = tab
