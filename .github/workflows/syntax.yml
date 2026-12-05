@@ -64,13 +64,29 @@ jobs:
         run: |
           # 发布包、内嵌解释器、厂商手册都在 .gitignore 里；
           # 这条是防止有人再手滑 `git add -f` 一个大文件进来。
-          LIMIT=$((5 * 1024 * 1024))
-          fail=0
-          while IFS= read -r f; do
-            size=$(stat -c%s "$f")
-            if [ "$size" -gt "$LIMIT" ]; then
-              echo "[FAIL] $(echo "scale=1; $size/1048576" | bc) MB  $f"
-              fail=1
-            fi
-          done < <(git ls-files)
-          exit $fail
+          #
+          # 用 `git ls-files -z` + Python 而非 shell 循环：git 默认会把非 ASCII
+          # 文件名转义成 "HiPIMS\346\227\266..." 八进制串（core.quotepath），
+          # 喂给 stat 会报 No such file or directory —— 首轮 CI 就是这么挂的。
+          python3 - <<'PY'
+          import os, subprocess, sys
+
+          LIMIT = 5 * 1024 * 1024
+          raw = subprocess.check_output(["git", "ls-files", "-z"]).decode("utf-8")
+          files = [p for p in raw.split("\0") if p]
+
+          bad = []
+          for p in files:
+              try:
+                  size = os.path.getsize(p)
+              except OSError:
+                  continue          # 符号链接或软删除，不参与体积判定
+              if size > LIMIT:
+                  bad.append((size, p))
+
+          print(f"检查文件数: {len(files)}")
+          for size, p in bad:
+              print(f"[FAIL] {size / 1048576:.1f} MB  {p}")
+
+          sys.exit(1 if bad else 0)
+          PY
