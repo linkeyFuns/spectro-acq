@@ -1,0 +1,168 @@
+name: 构建发布包
+
+# 为什么分两个包
+# ----------------
+# Andor 的 ShamrockCIF.dll / atshamrock.dll 许可只允许随配套仪器使用，
+# 禁止再分发。所以：
+#   · 公开 Release  = 不含 dll\ 的包（调用方自备 DLL，附 dll\README.txt 说明）
+#   · 完整包        = 含 DLL，只作为 Actions artifact 保存
+#                     public 仓库的 artifact 需要登录且有仓库读权限才能下载，
+#                     匿名拿不到，因此不构成"公开发布"。
+#
+# 构建输入里仓库缺三样，这里逐一补齐：
+#   py32\ 解释器   ← 下载 python.org 官方 3.13.1 embeddable（PSF 许可，允许再分发）
+#   图示\ 28 张     ← _tmp_merge/figures.py 是纯字符串 SVG，零依赖，直接重建
+#   dll\ 两个 DLL   ← 从 4 段 Secret 拼回来（tools/dll_pack.py unpack）
+#
+# 为什么不直接 commit 这三样：前两样是体积/生成物，第三样是许可禁止。
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '发布标签（如 v1.23.0-rc33）。留空则只出 artifact，不建 Release'
+        required: false
+        default: ''
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Windows 构建
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # BUILD_INFO.txt 要写 git 短哈希与提交数，浅克隆拿不到完整历史
+          fetch-depth: 0
+
+      - name: 安装 64 位 Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      # build_dist.py 的 _runtime64_src() 会找 LOCALAPPDATA/ProgramFiles 下的
+      # Python313，runner 上都不是那个位置，所以用 SPECTRO_RUNTIME64 显式指定。
+      # 顺手断言它真的带 tkinter：少了 Lib/tkinter 或 DLLs/_tkinter.pyd，
+      # runtime64 组装出来会在现场 import 失败，而这里能提前拦住。
+      - name: 指定 64 位运行时并校验 tkinter
+        shell: pwsh
+        run: |
+          $prefix = (python -c "import sys; print(sys.prefix)").Trim()
+          $tk1 = Join-Path $prefix 'Lib\tkinter'
+          $tk2 = Join-Path $prefix 'DLLs\_tkinter.pyd'
+          if (-not (Test-Path $tk1)) { throw "缺 $tk1（该 Python 不带 tkinter，无法组 runtime64）" }
+          if (-not (Test-Path $tk2)) { throw "缺 $tk2（该 Python 不带 _tkinter.pyd）" }
+          Write-Output "SPECTRO_RUNTIME64=$prefix" >> $env:GITHUB_ENV
+          Write-Output "64 位运行时: $prefix"
+
+      # py32/ 只入库了 50 个 .py，解释器本体不在库里。
+      # 官方 embeddable 包的结构与现有 py32 一致（根目录放 python.exe / *.dll / *.pyd），
+      # build_dist 对 py32 是"非 .py 一律照搬"，所以直接解压进去即可。
+      - name: 补 32 位解释器（python.org embeddable）
+        shell: pwsh
+        run: |
+          $v = '3.13.1'
+          $url = "https://www.python.org/ftp/python/$v/python-$v-embed-win32.zip"
+          Write-Output "下载 $url"
+          Invoke-WebRequest -Uri $url -OutFile py32.zip
+          Expand-Archive -Path py32.zip -DestinationPath py32 -Force
+          Remove-Item py32.zip
+          foreach ($f in @('python.exe', 'python313.dll', 'python313.zip', 'LICENSE.txt')) {
+            if (-not (Test-Path (Join-Path 'py32' $f))) { throw "py32\$f 缺失，embeddable 包结构异常" }
+          }
+          # 32 位解释器必须真的能起来（runner 是 64 位 Windows，走 WoW64）
+          $out = & py32/python.exe -c "import sys; print(sys.version.split()[0], sys.maxsize > 2**32)"
+          Write-Output "py32: $out"
+
+      # 手册插图（图示/*.svg）。build_dist 第 5b 步缺它直接 FAIL。
+      - name: 重建手册插图
+        shell: pwsh
+        run: python _tmp_merge/assemble.py
+
+      # 4 段 Secret 拼回 base64 → 解出两个 DLL 到开发布局目录。
+      # 每段 30000 字符：环境变量单项上限 32767，47000 会超。
+      - name: 注入 Andor DLL（只给完整包用）
+        shell: pwsh
+        env:
+          DLL1: ${{ secrets.ANDOR_DLL_1 }}
+          DLL2: ${{ secrets.ANDOR_DLL_2 }}
+          DLL3: ${{ secrets.ANDOR_DLL_3 }}
+          DLL4: ${{ secrets.ANDOR_DLL_4 }}
+        run: |
+          $b64 = $env:DLL1 + $env:DLL2 + $env:DLL3 + $env:DLL4
+          if ($b64.Length -lt 100000) {
+            throw "Secret 拼接后只有 $($b64.Length) 字符，应为约 114456 —— 检查 4 段是否都设置"
+          }
+          [IO.File]::WriteAllText((Join-Path $PWD 'dll.b64'), $b64)
+          python tools/dll_pack.py unpack dll.b64 "LAB_work/LAB/2011andorSR430积分"
+          Remove-Item dll.b64
+
+      - name: 构建完整包（含 DLL）
+        shell: pwsh
+        run: |
+          python tools/build_dist.py
+          Compress-Archive -Path '发布包/SpectroConsole' -DestinationPath 'SpectroConsole-full.zip' -Force
+          $mb = [math]::Round((Get-Item 'SpectroConsole-full.zip').Length / 1MB, 1)
+          Write-Output "完整包 $mb MB"
+
+      - name: 构建公开包（无 DLL）
+        shell: pwsh
+        run: |
+          python tools/build_dist.py --no-dll
+          Compress-Archive -Path '发布包/SpectroConsole' -DestinationPath 'SpectroConsole-nodll.zip' -Force
+          $mb = [math]::Round((Get-Item 'SpectroConsole-nodll.zip').Length / 1MB, 1)
+          Write-Output "公开包 $mb MB"
+
+      # 完整包只进 artifact：public 仓库的 artifact 匿名不可下载，仅协作者可下。
+      - name: 保存完整包（仅协作者可下载）
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpectroConsole-full
+          path: SpectroConsole-full.zip
+          retention-days: 30
+
+      - name: 建 Release（仅 tag 或手填标签时）
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ver = (Get-Content VERSION -TotalCount 1).Trim()
+          if ($env:GITHUB_REF -like 'refs/tags/*') {
+            $tag = $env:GITHUB_REF -replace '^refs/tags/', ''
+          } else {
+            $tag = '${{ inputs.release_tag }}'.Trim()
+            if ($tag -eq '') { $tag = "v$ver" }
+          }
+          if ($tag -ne "v$ver") {
+            Write-Output "::warning::tag $tag 与 VERSION 首行 v$ver 不一致（继续发布，请自行确认）"
+          }
+          $notes = @"
+          **版本** ``$ver``  ·  **提交** ``$($env:GITHUB_SHA.Substring(0,8))``
+
+          本包**不含** Andor 厂商 DLL（``dll\ShamrockCIF.dll`` / ``dll\atshamrock.dll``）。
+          Andor 许可禁止再分发，请从随机附带的 Shamrock SDK 取这两个文件放进 ``dll\``，
+          否则只能跑界面与干跑自检、连不上单色仪。详见包内 ``dll\README.txt``。
+
+          上手顺序：``CHECK_ENV.bat`` → ``SELFTEST.bat`` → ``START_SERVICE.bat`` → ``START_GUI.bat``
+          "@
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag SpectroConsole-nodll.zip --clobber
+            Write-Output "已更新既有 Release $tag 的资产"
+          } else {
+            gh release create $tag SpectroConsole-nodll.zip --title "v$ver" --notes $notes
+            Write-Output "已创建 Release $tag"
+          }

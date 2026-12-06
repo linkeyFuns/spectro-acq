@@ -1289,6 +1289,11 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description='打包 / 只跑清单守卫')
     ap.add_argument('--check-only', action='store_true',
                     help='只跑拷贝清单守卫，不打包（供 SELFTEST 调用）')
+    # ★ 2026-12-06：CI 在公开仓库构建时用。Andor DLL 许可禁止再分发，
+    #   公开下载的包不能含 dll\；调用方自行从 Shamrock SDK 取两个 DLL 放进去。
+    #   本参数只跳过 DLL 拷贝并在 dll\ 写说明，其余内容与完整包一致。
+    ap.add_argument('--no-dll', action='store_true',
+                    help='不拷 Andor DLL，生成可在公开渠道分发的"无 DLL 版"')
     args = ap.parse_args(argv)
 
     # 打包前先跑清单守卫：漏拷一旦进了包，check_dist_drift 也查不出来
@@ -1369,12 +1374,32 @@ def main(argv=None):
     # ---------- 3) DLL ----------
     ddll = os.path.join(DIST, 'dll')
     os.makedirs(ddll)
-    for name in DLL_NAMES:
-        src = os.path.join(DLL_SRC, name)
-        if not os.path.isfile(src):
-            raise SystemExit('[FAIL] 缺 DLL：%s' % src)
-        shutil.copy2(src, os.path.join(ddll, name))
-        print('  + dll\\%s' % name)
+    if args.no_dll:
+        # 公开版：Andor 许可禁止再分发，这里只放说明，不放二进制。
+        # 现场补齐后 CHECK_ENV.bat 的 [MISSING] 会自动变成 [OK]。
+        with io.open(os.path.join(ddll, 'README.txt'), 'w',
+                     encoding='utf-8', newline='\r\n') as f:
+            f.write(u'本包**不含** Andor 厂商 DLL，这是刻意的。\r\n'
+                    u'\r\n'
+                    u'原因：ShamrockCIF.dll / atshamrock.dll 的许可只允许随\r\n'
+                    u'配套仪器（SR-500i）使用，禁止再分发。公开渠道下载的包\r\n'
+                    u'因此不能携带它们。\r\n'
+                    u'\r\n'
+                    u'补齐办法（二选一）：\r\n'
+                    u'  1. 从随机附带的 Shamrock SDK 里找到这两个文件，\r\n'
+                    u'     拷到本目录（与 CHECK_ENV.bat 同级）；\r\n'
+                    u'  2. 从同一课题组的完整发布包里拷贝 dll\\ 整个目录过来。\r\n'
+                    u'\r\n'
+                    u'补齐前：界面与干跑自检可用，但连不上单色仪（CHECK_ENV.bat\r\n'
+                    u'会报 dll\\ShamrockCIF.dll [MISSING]）。\r\n')
+        print('  + dll\\README.txt  （--no-dll：不含厂商 DLL）')
+    else:
+        for name in DLL_NAMES:
+            src = os.path.join(DLL_SRC, name)
+            if not os.path.isfile(src):
+                raise SystemExit('[FAIL] 缺 DLL：%s' % src)
+            shutil.copy2(src, os.path.join(ddll, name))
+            print('  + dll\\%s' % name)
 
     # ---------- 4) tools ----------
     os.makedirs(os.path.join(DIST, 'tools'), exist_ok=True)
