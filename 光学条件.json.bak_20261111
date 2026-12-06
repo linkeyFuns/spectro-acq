@@ -1,9 +1,0 @@
-{
- "exit_slit_manual": "10",
- "trig_mode": "B",
- "hv_mode": "local",
- "hv_manual": "-1000",
- "trig_hz": "",
- "updated": "2026-11-11 10:24",
- "note": "2026-10-29 22:20 核对一致：出口缝刻度10 / 触发B / 增压local / 实际-1000V(已开)"
-}
