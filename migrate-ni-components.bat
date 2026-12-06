@@ -33,7 +33,8 @@ taskkill /F /IM nierserver.exe >nul 2>&1 && echo    killed: nierserver.exe
 timeout /t 3 >nul
 echo.
 echo [3/5] Updating registry (170 values -> C:\National Instruments) ...
-reg import "C:\Users\15418\WorkBuddy\2026-09-09-10-02-24\fix-ni-registry.reg" >nul 2>&1
+if not exist "%~dp0fix-ni-registry.reg" echo    [INFO] fix-ni-registry.reg not shipped with the repo - copy it here first.
+reg import "%~dp0fix-ni-registry.reg" >nul 2>&1
 if %errorlevel% neq 0 (
   echo    [WARN] reg import failed. Please double-click fix-ni-registry.reg manually.
 ) else (
