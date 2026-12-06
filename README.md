@@ -218,6 +218,43 @@ _归档\               打包留档的压缩包（不入 git）
 - 现场更新 / 回滚的步骤见 `docs\contract\版本更新与回滚流程.md`
   （**先导出配置 → 停服务 → 旧目录整个改名留档 → 替换 → 自检 → 导入配置 → 空跑**）。
 
+### 在 GitHub 上构建发布包
+
+推 `v*` tag 或手动触发「构建发布包」workflow（`.github/workflows/release.yml`），
+在 Windows runner 上产出两个包：
+
+| 产物 | 含 `dll\` | 去向 | 谁能拿到 |
+|---|---|---|---|
+| `SpectroConsole-nodll.zip` | 否 | 公开 Release 资产 | 任何人 |
+| `SpectroConsole-full.zip` | 是 | Actions artifact | 仅协作者登录后（匿名不可下载） |
+
+**为什么必须分成两种**：Andor 的 `ShamrockCIF.dll` / `atshamrock.dll` 许可禁止再分发，
+公开渠道不能带。公开包里的 `dll\README.txt` 写明了从 Shamrock SDK 补齐的办法。
+
+构建时仓库里缺的三样，由 CI 现补：
+
+| 缺什么 | 补法 |
+|---|---|
+| `py32\` 32 位解释器 | 下载 python.org 的 3.13.1 embeddable（PSF 许可允许再分发） |
+| `图示\` 28 张 SVG | 跑 `_tmp_merge/assemble.py`（`figures.py` 是纯字符串 SVG，零依赖） |
+| `dll\` 两个 DLL | 4 段 Secret（`ANDOR_DLL_1..4`）拼接后用 `tools\dll_pack.py unpack` |
+
+换 DLL 或换了机器要重设 Secret：
+
+```bat
+:: 本机：读 LAB_work 里的两个 DLL，lzma+base64 后切成 4 段
+py32\python.exe tools\dll_pack.py pack --out dll.b64
+
+:: 逐段写入仓库 Secret（脚本会把命令打印出来）
+gh secret set ANDOR_DLL_1 < dll.b64.part1
+gh secret set ANDOR_DLL_2 < dll.b64.part2
+gh secret set ANDOR_DLL_3 < dll.b64.part3
+gh secret set ANDOR_DLL_4 < dll.b64.part4
+```
+
+分 4 段的原因：Secret 单条上限 48 KB，而 Windows 环境变量单项上限 32767 字符，
+每段取 30000。`dll.b64*` 是 DLL 的 base64，**设完 Secret 立刻删掉**，不要留在工作区。
+
 ---
 
 ## 许可与免责
