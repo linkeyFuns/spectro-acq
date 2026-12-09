@@ -17,7 +17,7 @@
 --------
 `docs/reference/ShamrockCIF.h` —— 原文件来自工控机
 `C:\\Program Files\\Andor SOLIS\\Drivers\\Shamrock64\\ShamrockCIF.h`，
-2026-11-10 只读拷贝，未做任何修改（SHA256 见 docs/工控机可借鉴素材清单_20261110.md）。
+2026-11-10 只读拷贝，未做任何修改（SHA256 见 docs/reports/2026-11/工控机可借鉴素材清单_20261110.md）。
 
 用法
 ----
@@ -174,7 +174,7 @@ def run_audit(header=None, worker=None, out=None):
 
     if not os.path.isfile(header):
         _p(u'✗ 找不到头文件：%s' % header)
-        _p(u'  来源见 docs/工控机可借鉴素材清单_20261110.md（工控机 Andor SOLIS 目录）')
+        _p(u'  来源见 docs/reports/2026-11/工控机可借鉴素材清单_20261110.md（工控机 Andor SOLIS 目录）')
         return 2, [u'头文件缺失']
 
     funcs, defines = parse_header(header)
