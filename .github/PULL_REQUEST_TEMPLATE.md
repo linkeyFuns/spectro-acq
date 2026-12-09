@@ -15,7 +15,7 @@ Closes #
 |  |  |
 
 <!-- 动到下面这些请单独标出来，它们都有跨版本后果： -->
-- [ ] `VERSION` 第一行 + `CHANGELOG.md`（两处必须同步）
+- [ ] `VERSION` 第一行 + `CHANGELOG.md` + `docs/archive/内部变更史.md`（三处同步）
 - [ ] 跨进程事件字段（`docs/contract/事件协议约定.md`）
 - [ ] CSV 头 / 数据文件格式
 - [ ] `sp_client.LONG_CMDS` 与 `spectro_daemon.DEDUPE_VERBS`

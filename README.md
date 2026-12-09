@@ -99,9 +99,9 @@ sp_log.py            统一日志落盘（32/64 位共用）—— 写 <根>\日
 RUN.bat              所有 RUN_*.bat 的统一入口（按编号选；ASCII + CRLF）
 RUN_SPECTRO_GUI.bat  开发机起界面（保留的 3 个高频脚本之一）
 SELFTEST.bat         开发机一键自检
-VERSION              版本号（第一行机读）
+VERSION              版本号（第一行机读；正文变更史 2026-12-09 移入 docs\archive\内部变更史.md）
 README.md            本文件（维护者视角）
-CHANGELOG.md         人读版变更史（改 VERSION 必须同步追加）
+CHANGELOG.md         人读版变更史（改 VERSION 必须同步追加；内部细节写 docs\archive\内部变更史.md）
 CONTRIBUTING.md      改代码前必读：架构约束 / 自检清单 / 18 条铁律 / 行尾纪律
 THIRD_PARTY_NOTICES.md  第三方组件与再分发边界（Andor DLL / NI-488.2 / 内嵌 Python）
 py32\                32 位后端：sp_worker.py(核心) / sp_bins.py / spectro_daemon.py / sp_paths.py ...
@@ -209,7 +209,7 @@ _归档\               打包留档的压缩包（不入 git）
 ## 版本与交付
 
 - 版本号写在 `VERSION` 第一行（**本文件不抄具体号码，避免与 `VERSION` 走散**）。加功能 +次版本，修 bug +修订，
-  现场验证通过转正式时去掉 `-rcN`。**改这个号必须同步 `CHANGELOG.md`**。
+  现场验证通过转正式时去掉 `-rcN`。**改这个号必须同步 `CHANGELOG.md`**（使用者视角）与 `docs\archive\内部变更史.md`（重构细节与踩坑）。
 - 打包时 `tools\build_dist.py` 会把**版本号 + git 提交 + 构建时间 + 每个 .py 的 SHA256**
   写进包内 `BUILD_INFO.txt` / `MANIFEST.sha256`。
 - 交付前跑 `py32\python.exe tools\check_dist_drift.py`：

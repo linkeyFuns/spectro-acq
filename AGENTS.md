@@ -20,7 +20,7 @@
 | `docs/contract/事件协议约定.md` | 跨进程事件的字段、版本规则、issue 的 code/severity |
 | `CONTRIBUTING.md` | 完整 18 条铁律 + 测试纪律 + 行尾符约定 |
 | `docs/contract/*.md` | 仪器占用、界面文字、采集模式、配置导入等硬约定 |
-| `CHANGELOG.md` / `VERSION` | 最近改了什么；两者必须同步 |
+| `CHANGELOG.md` / `VERSION` / `docs/archive/内部变更史.md` | 最近改了什么。`VERSION` 只放首行版本号；使用者能感知的写 `CHANGELOG.md`；重构细节与踩坑写内部变更史，三处同步 |
 
 ## 3. 模块地图（新增代码先找归属）
 
@@ -66,7 +66,7 @@
 7. **高压**：写高压前先过上限校验；断开不自动归零；退出/关窗不得在任务进行中归零。
 8. **新增长命令**：同时进 `sp_client.LONG_CMDS` 与 `spectro_daemon.DEDUPE_VERBS`。
 9. **新运行时模块**：同步 `tools/build_dist.py` 的三份拷贝清单，否则发布包会静静少文件。
-10. **改 `VERSION` 必须同步 `CHANGELOG.md`**；两者不同步没有脚本报警。
+10. **改 `VERSION` 第一行必须同步 `CHANGELOG.md` 与 `docs/archive/内部变更史.md`**；三处不同步没有脚本报警。
 
 ## 5. 改完必跑（不能跑要说明范围）
 
