@@ -14,6 +14,10 @@
 
 # ---- 厂商驱动、手册、图片素材（体积大，非源码）----
 /drivers/
+# Andor Shamrock SDK 的 ShamrockCIF.dll / atshamrock.dll 放这里：
+# 许可禁止再分发，且是 32 位二进制，不入库（README「从仓库起步」有补法）。
+# 2026-12-09 补：此前只靠 sp_paths._DLL_CANDIDATES 找目录，规则漏了，拷进来会让 git 变脏。
+/dll/
 # Andor Shamrock SDK 官方手册：版权归 Andor，许可明确"不得单独再分发"（LICENSE §二.2）。
 # 本机保留原文件供查阅，但不入库、不随仓库对外发布。
 /Shamrock.chm
