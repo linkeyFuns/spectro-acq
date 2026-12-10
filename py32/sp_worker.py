@@ -655,6 +655,7 @@ def long_task(fn):
             # 标定表/基线（比不拍更糟：看起来"有依据"，其实是别人的工况）。
             self.wlcal_snap = None
             self._bg_cache = {}
+            self._bg_sha = {}   # ★ P1-27：实际读进来的基线哈希
             # 下次任务重新尝试 BINB（降级只影响本任务）
             self._binb_downgraded = False
     wrapper._is_long_task = True      # 供用例 21 用 AST/属性枚举
@@ -773,6 +774,7 @@ class Worker:
         #   与 mode_locked 同一道闸门：进任务拍一次，循环内只读内存。
         self.wlcal_snap = None
         self._bg_cache = {}
+        self._bg_sha = {}   # ★ P1-27：实际读进来的基线哈希
         # ★ 必须是可重入锁（RLock），不是 Lock（2026-09-23 现场踩到死锁）：
         #   read_records() 会 `with io_lock:` 包住整段采集，
         #   而它内部又要调 fv('SCAN?')，fv() 自己也 `with io_lock:`。
@@ -4630,6 +4632,15 @@ class Worker:
         out = self._load_baseline(kind)
         if _c is not None:
             _c[kind] = out
+        # ★ 2026-12-10（审查 P1-27）：记录**实际读进来的那份文件**的哈希。
+        #   meta.json 里再 file_sha1() 一遍磁盘的话，任务中途被换基线时，
+        #   记录的哈希对应的是"新文件"，而数据用的是缓存里的"旧内容"。
+        try:
+            _bp = (os.path.join(BASE, sp_baseline.SCAN_NAME) if kind == 'scan'
+                   else os.path.join(BASE, sp_baseline.FIXED_NAME))
+            self._bg_sha[kind] = (sp_paths.file_sha1(_bp) if out is not None else '')
+        except Exception:                            # noqa: BLE001
+            pass
         return out
 
     def _load_baseline(self, kind='fixed'):
@@ -5358,6 +5369,7 @@ class Worker:
         except Exception:                        # noqa: BLE001
             self.wlcal_snap = None               # 拍不到就退回逐点现读（老行为）
         self._bg_cache = {}
+        self._bg_sha = {}   # ★ P1-27：实际读进来的基线哈希
 
         if bad:
             # 模式看不懂 ⇒ 不知道该按哪套判据跑 ⇒ 一律不启动。
@@ -5784,11 +5796,20 @@ class Worker:
             'config': {
                 'wlcal_sha': sp_paths.file_sha1(wl_cal.WLCAL_FILE) or None,
                 'wlcal_updated': _wlc_upd,
+                # ★ 2026-12-10（审查 P1-27）：优先用**任务实际加载**的那份基线哈希
+                #   （load_baseline 记在 _bg_sha 里）；只有本次任务没加载过才现读磁盘，
+                #   并在 src 里标明"未用于本次任务"。
                 'baseline_sha': {
-                    'scan': sp_paths.file_sha1(
-                        os.path.join(BASE, '暗本底扫描基线.csv')) or None,
-                    'fixed': sp_paths.file_sha1(
-                        os.path.join(BASE, '暗本底基线.json')) or None,
+                    'scan': (self._bg_sha.get('scan')
+                             or sp_paths.file_sha1(
+                                 os.path.join(BASE, sp_baseline.SCAN_NAME)) or None),
+                    'fixed': (self._bg_sha.get('fixed')
+                              or sp_paths.file_sha1(
+                                  os.path.join(BASE, sp_baseline.FIXED_NAME)) or None),
+                },
+                'baseline_used': {
+                    'scan': bool(self._bg_sha.get('scan')),
+                    'fixed': bool(self._bg_sha.get('fixed')),
                 },
             },
             'operator': (os.environ.get('USERNAME')

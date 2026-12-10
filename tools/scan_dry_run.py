@@ -10847,6 +10847,17 @@ def main():
     else:
         check('96e 现场真实基线可解析（本机无基线文件，跳过）', True)
 
+    # ================================================================
+    print('[97] 基线哈希取自实际加载内容（2026-12-10 外部审查 P1-27）')
+    # 起因：meta.json 的 baseline_sha 是 file_sha1(磁盘) 现算的，而数据用的是
+    # 任务开始时缓存的那份。任务中途换基线 ⇒ 记录的哈希与真实用量对不上。
+    _w97 = open(os.path.join(_root95, 'py32/sp_worker.py'), encoding='utf-8').read()
+    check('97a 加载基线时记录哈希（三处缓存清理都带 _bg_sha）',
+          _w97.count('self._bg_sha = {}') >= 3
+          and "self._bg_sha[kind] = (sp_paths.file_sha1(_bp) if out is not None else '')" in _w97)
+    check('97b meta 优先用任务加载的哈希，并标 baseline_used 说明是否真用了',
+          "_bg_sha.get('scan')" in _w97 and "'baseline_used'" in _w97)
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
