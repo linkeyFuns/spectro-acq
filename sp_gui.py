@@ -52,6 +52,7 @@ from tkinter import filedialog, messagebox, ttk
 import sp_optics              # 人工登记的光学条件（与界面同目录；失败即抛栈）
 import sp_proto               # 通道 HOST/PORT/协议版本单源（同目录）
 import sp_std                 # ★ 2026-11-19：SR430 档位表 / NBINS / 默认档的唯一来源
+import sp_baseline            # ★ 2026-12-10：基线解析/校验唯一实现（与后端、导入校验同源）
 
 try:
     import sp_config          # 配置打包 / 解包（纯逻辑，py32 侧也能自测）
@@ -3215,34 +3216,38 @@ class App:
             pass
 
     def _read_fixed_baseline(self):
-        """读暗本底基线.json（定波长基线）；读不到返回 None"""
+        """读定波长基线；读不到或不合格返回 None。
+
+        ★ 2026-12-10（审查 P1-09）：原来只判 `d.get('mean')` 的真值 ——
+          负数均值、字符串均值都能通过，而后端会拒；于是界面显示"有基线"、
+          采集时后端不扣。现在与后端、配置导入共用 sp_baseline.parse_fixed。
+        """
         try:
-            with open(os.path.join(BASE, '暗本底基线.json'), 'r', encoding='utf-8') as f:
+            with open(os.path.join(BASE, sp_baseline.FIXED_NAME), 'r',
+                      encoding='utf-8') as f:
                 d = json.load(f)
-            return d if d.get('mean') else None
         except (OSError, ValueError):
             return None
+        out, _rs = sp_baseline.parse_fixed(d)
+        return out
 
     def _read_scan_baseline(self):
-        """读 暗本底扫描基线.csv（逐波长基线）；读不到返回 None"""
+        """读扫描基线摘要；读不到或不合格返回 None。
+
+        ★ 2026-12-10（审查 P1-09/P1-24）：原实现只数行数与波长范围，
+          强度列非法的行也算有效点；现在走统一解析（坏行跳过、波长无序整份拒）。
+        """
         try:
-            p = os.path.join(BASE, '暗本底扫描基线.csv')
-            hdr, n, lo, hi = {}, 0, None, None
-            with open(p, 'r', encoding='utf-8') as f:
-                for line in f:
-                    if line.startswith('#'):
-                        k, _, v = line[1:].partition('=')
-                        hdr[k.strip()] = v.strip()
-                    elif not line.startswith('wavelength'):
-                        a = line.split(',')
-                        if len(a) >= 2:
-                            n += 1
-                            w = float(a[0])
-                            lo = w if lo is None else min(lo, w)
-                            hi = w if hi is None else max(hi, w)
-            return {'n': n, 'lo': lo, 'hi': hi, 'ts': hdr.get('ts', '?')} if n >= 3 else None
-        except (OSError, ValueError):
+            with open(os.path.join(BASE, sp_baseline.SCAN_NAME), 'r',
+                      encoding='utf-8') as f:
+                txt = f.read()
+        except OSError:
             return None
+        out, _rs = sp_baseline.parse_scan_text(txt)
+        if not out:
+            return None
+        return {'n': out['n'], 'lo': out['wl_min'], 'hi': out['wl_max'],
+                'ts': out.get('ts') or '?'}
 
     def _refresh_bg_note(self, bg_sub='none'):
         """暗本底模式旁的提示：两类基线各自有没有、测于何时（★ 2026-10-07 重构）。

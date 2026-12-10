@@ -10813,6 +10813,40 @@ def main():
           "_hv = float(_hv) if _hv is not None else 0.0" not in _cl95
           and "u'未知'" in _cl95)
 
+    # ================================================================
+    print('[96] 基线解析唯一实现（2026-12-10 外部审查 P1-09、P1-23、P1-24）')
+    # 起因：同一份基线四处各判一次 —— 后端严格、界面只看 mean 真值、
+    # 导入校验另一套。结果"界面说可用、后端不采用"或"导入成功、采集才发现不可用"。
+    _b96 = sp_worker.sp_baseline
+    check('96a 三个入口都引用 sp_baseline（不再是各自的规则）',
+          'sp_baseline.parse_fixed' in open(
+              os.path.join(_root95, 'py32/sp_worker.py'), encoding='utf-8').read()
+          and 'sp_baseline.parse_fixed' in open(
+              os.path.join(_root95, 'sp_config.py'), encoding='utf-8').read()
+          and 'sp_baseline.parse_fixed' in open(
+              os.path.join(_root95, 'sp_gui.py'), encoding='utf-8').read())
+    check('96b 负数/NaN 均值一律拒绝（界面的 d.get(mean) 真值判断已不存在）',
+          _b96.parse_fixed({'mean': -5})[0] is None
+          and _b96.parse_fixed({'mean': float('nan')})[0] is None
+          and "if d.get('mean')" not in open(
+              os.path.join(_root95, 'sp_gui.py'), encoding='utf-8').read())
+    _bad96 = _b96.parse_scan_text('# ts=x\nwavelength,cps\n500,1\n400,2\n450,3\n')
+    check('96c 扫描基线波长无序 → 整份拒绝（二分插值的前提）',
+          _bad96[0] is None and '非严格递增' in (_bad96[1] or [''])[-1])
+    _ok96 = _b96.parse_scan_text(
+        '# ts=2026-01-01 00:00:00  hv=-1000\nwavelength,cps\n300,10\n400,bad\n500,20\n600,30\n')
+    check('96d 个别坏行跳过、其余仍可用（不因一行脏数据整份作废）',
+          _ok96[0] is not None and _ok96[0]['n'] == 3)
+    _real96 = os.path.join(_root95, '暗本底扫描基线.csv')
+    if os.path.isfile(_real96):
+        _out96, _r96 = _b96.parse_scan_text(
+            open(_real96, encoding='utf-8').read())
+        check('96e 现场真实基线可解析（点数/范围/hv 与文件一致）',
+              _out96 is not None and _out96['n'] >= 3
+              and _out96['wl_max'] > _out96['wl_min'])
+    else:
+        check('96e 现场真实基线可解析（本机无基线文件，跳过）', True)
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)

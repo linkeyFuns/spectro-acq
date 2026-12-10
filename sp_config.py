@@ -26,6 +26,7 @@ import os
 import re
 
 import sp_optics  # 原子写唯一实现（同目录、纯标准库，见 sp_optics.atomic_write_text）
+import sp_baseline  # 基线解析/校验唯一实现（2026-12-10 审查 P1-09/P1-23）
 
 CONFIG_FILES = ('光学条件.json', '暗本底基线.json', '暗本底扫描基线.csv')
 KIND = 'spectro-console-config'
@@ -132,45 +133,29 @@ def _validate_optics(obj):
 
 
 def _validate_baseline(obj):
-    if not isinstance(obj, dict):
-        return '暗本底基线.json 不是 JSON 对象'
-    for k in ('mean', 'std', 'cv', 'min', 'max'):
-        if k in obj and obj[k] is not None and not _finite(obj[k]):
-            return '暗本底基线.json 的 %s 不是有限数值' % k
-    if 'mean' in obj and _finite(obj['mean']) and float(obj['mean']) <= 0:
-        return '暗本底基线.json 的 mean 必须 > 0'
-    if 'n' in obj:
-        try:
-            if int(obj['n']) <= 0:
-                return '暗本底基线.json 的 n 必须 > 0'
-        except (TypeError, ValueError):
-            return '暗本底基线.json 的 n 不是整数'
-    if obj.get('hv') is not None and not _finite(obj.get('hv')):
-        return '暗本底基线.json 的 hv 不是有限数值'
-    if obj.get('hv_ok') is not None and not isinstance(obj.get('hv_ok'), bool):
-        return '暗本底基线.json 的 hv_ok 必须是 true/false/null'
-    e = _safe_text(obj.get('ts', ''), 'ts', 40)
-    if e:
-        return e
-    cond = obj.get('cond')
-    if cond is not None:
-        if not isinstance(cond, dict):
-            return '暗本底基线.json 的 cond 不是对象'
-        for k, v in cond.items():
-            if isinstance(v, str):
-                e = _safe_text(v, 'cond.%s' % k)
-                if e:
-                    return e
-            elif v is not None and not isinstance(v, (int, float, bool)):
-                return '暗本底基线.json 的 cond.%s 类型不支持' % k
-    return ''
+    """定波长基线：结构性判定统一走 sp_baseline.parse_fixed。
+
+    ★ 2026-12-10（审查 P1-09/P1-23）：原来这里是一套正则式检查，与后端
+      （严格）和界面（只看 mean 真值）各不一致 —— 会出现"导入成功、采集时
+      后端不采用"。现在三处共用同一份解析。
+    """
+    out, rs = sp_baseline.parse_fixed(obj, strict_hv=True)
+    if out is None:
+        return '暗本底基线.json 不合格：%s' % '；'.join(rs)
+    # 文本字段长度/控制字符仍按原口径限制（parse 只管数值与结构）
+    for k, v in (out.get('cond') or {}).items():
+        if isinstance(v, str):
+            e = _safe_text(v, 'cond.%s' % k)
+            if e:
+                return e
+    return _safe_text(out.get('ts', ''), 'ts', 40) or ''
 
 
 def _validate_scan_csv(txt):
-    if '\x00' in txt:
-        return '暗本底扫描基线.csv 含 NUL 字节'
-    if len(txt.splitlines()) > 200000:
-        return '暗本底扫描基线.csv 行数超过 200000'
+    """扫描基线：统一解析（含波长单调性），坏行跳过但不算整份失败。"""
+    out, _rs = sp_baseline.parse_scan_text(txt)
+    if out is None:
+        return '暗本底扫描基线.csv 不合格：%s' % '；'.join(_rs)
     return ''
 
 

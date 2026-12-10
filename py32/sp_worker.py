@@ -41,6 +41,8 @@ import sp_stats  # noqa: E402  时序统计（均值/CV/漂移/斜率）的唯�
 import sp_log  # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
 # ★ 2026-12-10：高压写入的唯一安全入口 —— 与控制台共用同一实现（审查 P0-01/02）
 import sp_hv  # noqa: E402  高压判定：isfinite / Local 拦截 / AUX2 上限
+# ★ 2026-12-10（审查 P1-09）：基线解析/校验唯一实现（GUI 与导入校验共用同一份）
+import sp_baseline  # noqa: E402  暗本底基线的解析与合法性判定
 hv_guard = sp_hv.hv_guard
 DLL_DIR = sp_paths.DLL_DIR        # 三级回退：环境变量 → <根>/dll → 开发工作区旧位置
 SNAP_DIR = sp_paths.SNAP_DIR
@@ -4634,41 +4636,19 @@ class Worker:
         """真正读盘（无缓存）—— load_baseline 的内部实现。"""
         if kind == 'scan':
             return self._load_baseline_scan()
-        p = os.path.join(BASE, '暗本底基线.json')
+        p = os.path.join(BASE, sp_baseline.FIXED_NAME)
         try:
             with open(p, 'r', encoding='utf-8') as f:
                 d = json.load(f)
-            if not isinstance(d, dict):
-                return None
-            # ★ 2026-10-24（P1）：非有限/负数均值一律当"没有基线"。
-            #   JSON 允许 NaN/Infinity，旧代码 `if not d.get('mean')` 会放行，
-            #   随后 bg_at 把整条谱扣成 NaN（下游全程不报错）。
-            try:
-                mean = float(d.get('mean'))
-            except (TypeError, ValueError):
-                return None
-            if not math.isfinite(mean) or mean <= 0:
-                return None
-            out = dict(d)
-            out['mean'] = mean
-            out['kind'] = 'fixed'
-            out['age_h'] = self._age_h(d.get('ts'))
-            # True/False = 明确标过；None = 旧文件没这个字段（按"未知"处理，不冤枉）
-            out['hv_ok'] = d.get('hv_ok') if isinstance(d.get('hv_ok'), bool) else None
-            # ★ rc58：hv 被配置包写成字符串/NaN 时，以前 abs(hv_base) 会抛异常，
-            #   扫描永远起不来。这里统一归一：不是有限数就当"没记高压"。
-            _hv = d.get('hv')
-            try:
-                _hv = float(_hv) if _hv is not None else None
-            except (TypeError, ValueError):
-                _hv = None
-            if _hv is None or not math.isfinite(_hv):
-                out.pop('hv', None)
-            else:
-                out['hv'] = _hv
-            return out
         except (OSError, ValueError):
             return None
+        # ★ 2026-12-10（审查 P1-09）：解析/校验收口到 sp_baseline.parse_fixed ——
+        #   与界面提示、配置导入用的是同一套规则（原来四处各一套，界面放行负数均值）。
+        out, _rs = sp_baseline.parse_fixed(d)
+        if out is None:
+            return None
+        out['age_h'] = sp_baseline.age_h(out.get('ts'))
+        return out
 
     @staticmethod
     def _age_h(ts):
@@ -4690,54 +4670,23 @@ class Worker:
         ★ 2026-10-08：除统计量外，还要把头行里的**测量条件**抠出来（见
           _parse_cond_text），供扫描启动时核对"这份基线是不是在当前条件下测的"。
         """
-        p = os.path.join(BASE, '暗本底扫描基线.csv')
+        p = os.path.join(BASE, sp_baseline.SCAN_NAME)
         try:
-            pts, hdr, head = [], {}, []
             with open(p, 'r', encoding='utf-8') as f:
-                for line in f:
-                    if line.startswith('#'):
-                        s = line[1:].strip()
-                        head.append(s)
-                        k, _, v = s.partition('=')
-                        if k.strip() and ' ' not in k.strip():
-                            hdr[k.strip()] = v.strip()
-                        continue
-                    if line.startswith('wavelength'):
-                        continue
-                    a = line.split(',')
-                    if len(a) >= 2:
-                        try:
-                            w, c = float(a[0]), float(a[1])
-                        except ValueError:
-                            continue
-                        # ★ 2026-10-24（P1）：NaN/Inf/负数一律剔除（见定波长基线的说明）。
-                        if not (math.isfinite(w) and math.isfinite(c)) or c < 0:
-                            continue
-                        pts.append((w, c))
-            if len(pts) < 3:
-                return None
-            hv = hdr.get('hv')
-            try:
-                hv = float(hv)
-                if not math.isfinite(hv):
-                    hv = None
-            except (TypeError, ValueError):
-                hv = None
-            # ★ 2026-10-24（P1）：None = 旧文件没标过；False = 测的时候高压不可信。
-            _hvok_raw = hdr.get('hv_ok')
-            if _hvok_raw is None:
-                hv_ok = None
-            else:
-                hv_ok = str(_hvok_raw).strip().lower() not in ('0', 'false', 'no', '')
-            cond = _parse_cond_text('  '.join(head))
-            if hv is not None and 'hv' not in cond:
-                cond['hv'] = hv
-            return {'kind': 'scan', 'pts': pts, 'n': len(pts),
-                    'ts': hdr.get('ts', ''), 'wl_min': pts[0][0], 'wl_max': pts[-1][0],
-                    'hv': hv, 'hv_ok': hv_ok, 'cond': cond,
-                    'age_h': self._age_h(hdr.get('ts'))}
-        except (OSError, ValueError):
+                text = f.read()
+        except OSError:
             return None
+        # ★ 2026-12-10（审查 P1-09/P1-24）：解析收口；**波长非严格递增整份拒绝** ——
+        #   bg_at 用二分搜索插值，无序数据会静默算错（不报错、只出错数）。
+        out, _rs = sp_baseline.parse_scan_text(text)
+        if out is None:
+            return None
+        cond = _parse_cond_text(out.pop('head', ''))
+        if out.get('hv') is not None and 'hv' not in cond:
+            cond['hv'] = out['hv']
+        out['cond'] = cond
+        out['age_h'] = sp_baseline.age_h(out.get('ts'))
+        return out
 
     def current_hv(self):
         """当前**生效**高压（V，负值）；未知返回 None（**不是 0**）。
