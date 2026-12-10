@@ -27,7 +27,8 @@
 | 32 位 Python 3.13（`py32\python.exe`、`*.dll`、`Lib\`） | 体积 ~20 MB，且可由官方发布版重建 | Python 官网 32 位嵌入式包，或直接用发布包里的现成副本 |
 | `ShamrockCIF.dll` / `atshamrock.dll` | Andor 专有，许可禁止再分发 | SR-500i 随机附带的 Shamrock SDK |
 | `Shamrock.chm`（Andor 手册） | 厂商版权物 | 同上 |
-| NI-488.2 / FTDI 驱动 | 需按目标机位数安装 | 各官网 |
+| NI-488.2 / FTDI 驱动 | 需按目标机位数安装 | 各官网；离线包在 `drivers\`（不入库） |
+| VC++ 2010 SP1 **x86** 运行库 + FTDI D2XX（`ftd2xx.dll`） | 老依赖，VC 2015-2022 包**不含**；少了 `ShamrockCIF.dll` 直接加载失败 | 旧机 `SysWOW64` 拷 `msvcp100.dll` / `msvcr100.dll` / `ftd2xx.dll`，步骤见 `docs/reference/开发机环境配置_20261210.md` |
 | 实验数据、暗本底基线、标定 | 是实测产物，不是源码 | 现场测，或从旧机「导出配置」导入 |
 
 ```bat
