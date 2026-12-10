@@ -44,6 +44,7 @@ FILES = [
     'py32/sp_bins.py',
     'py32/spectro_daemon.py',
     'py32/sp_paths.py',
+    'py32/sp_hv.py',
     'sp_gui.py',
     'sp_style.py',
     'sp_optics.py',

@@ -54,6 +54,7 @@ PY32_PY = [
     'scan_guard.py',          # scan_dry_run 用例 59f 会读它的源码（漏拷=干跑崩）
     'sp_daemon_stop.py', 'sp_check.py', 'sp_wavelength_cal.py',
     'sham_probe.py', 'ftdi_kick.py',
+    'sp_hv.py',              # 高压写入唯一安全入口（2026-12-10；worker 与 console 共用）
 ]
 
 # ---- 工具脚本 ----

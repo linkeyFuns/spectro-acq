@@ -27,6 +27,7 @@ import sp_lock  # noqa: E402  单实例锁：同一台仪器只能被一个程�
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（与 sp_worker 共用）
 sys.path.insert(0, BASE)                   # sp_optics 在根目录
 import sp_optics  # noqa: E402  光学件合法取值表 + 校验器（GUI/后端/控制台同源）
+import sp_hv  # noqa: E402  高压写入唯一安全入口（审查 P0-01，与 sp_worker 同实现）
 import sp_std  # noqa: E402  标准测量配置单源（DCLV/TRLV/缝宽…）
 DLL_DIR = sp_paths.DLL_DIR
 LOG_PATH = sp_paths.LOG_PATH
@@ -307,10 +308,24 @@ class Instruments:
             if self.gpib_ok:
                 self.wr('PAUS')
                 if hv_to_zero:
-                    if self.wr('AUX2 0'):
-                        time.sleep(1.2)
-                        v = self.fv('AUX2?')
-                        notes.append('高压已归零 (AUX2=%s)' % v)
+                    # ★ 2026-12-10（审查 P0-03）：三态分开 —— 写入成功 / 回读确认 /
+                    #   真实高压是否可知。Local 模式下 AUX2 归零 ≠ PMT 断高压。
+                    _w0 = self.wr('AUX2 0')
+                    time.sleep(1.2)
+                    v = self.fv('AUX2?')
+                    try:
+                        _hm = sp_optics.acq_mode()[1]
+                    except Exception:                # noqa: BLE001
+                        _hm = 'local'
+                    if _w0 and sp_hv.hv_is_zero(v):
+                        if _hm == 'local':
+                            notes.append('AUX2 已归零（读回 %s）—— Local 模式下它不控制'
+                                         '真实高压，PMT 请以面板为准' % v)
+                        else:
+                            notes.append('高压已归零（AUX2 读回 %s）' % v)
+                    else:
+                        notes.append('⚠ 高压归零未确认（写%s，读回 %s）—— 请人工确认面板'
+                                     % ('成功' if _w0 else '失败', v))
                 self.wr('AUX1 0')
                 self.wr('*CLS')
                 self.wr('CLRS')
@@ -470,14 +485,37 @@ def do_standard_setup():
 
 
 def do_set_hv(v):
-    aux2 = abs(v) / HV_SCALE
-    if INS.wr('AUX2 %.3f' % aux2):
-        time.sleep(1.5)
-        back = INS.fv('AUX2?')
-        info('   已设 AUX2 %.3f → 约 %.0f V（读回 %s）' % (aux2, v, back))
-        log('高压设定 → %.0f V' % v)
-    else:
-        info('   ✗ 写入失败')
+    """菜单 3/4：设定工作高压 / 归零。
+
+    ★ 2026-12-10（审查 P0-01）：判定统一走 sp_hv.hv_guard —— 与 sp_worker.do_hv
+      同一实现。这里原来只有 abs(v)/HV_SCALE，缺 isfinite、缺 AUX2 上限、
+      缺 Local 拦截；菜单只发 WORK_HV 与 0 不等于底层规则可以薄。
+    """
+    try:
+        _hv_mode = sp_optics.acq_mode()[1]
+    except Exception:                            # noqa: BLE001
+        _hv_mode = 'local'                       # 读不到就按 Local（宁可不动）
+    ok, aux2, why = sp_hv.hv_guard(v, _hv_mode)
+    if not ok:
+        for _ln in why.splitlines():
+            info('   ✗ ' + _ln)
+        log('高压设定被拒绝：%s' % why.splitlines()[0])
+        return
+    if not INS.wr('AUX2 %.3f' % aux2):
+        info('   ✗ 写入失败（AUX2 %.3f）' % aux2)
+        log('高压写入失败 AUX2 %.3f' % aux2)
+        return
+    time.sleep(1.5)
+    back = INS.fv('AUX2?')
+    try:
+        _rb = abs(float(back) - aux2) <= 0.05
+    except (TypeError, ValueError):
+        _rb = False
+    info('   已设 AUX2 %.3f → 约 %.0f V（读回 %s）%s'
+         % (aux2, v, back, '' if _rb else ' ⚠ 回读不一致'))
+    if _hv_mode == 'local':
+        info('   注：增压方式 = Local，AUX2 不控制真实高压，面板读数才准')
+    log('高压设定 → %.0f V%s' % (v, '' if _rb else '（回读不一致）'))
 
 
 def do_monitor():
@@ -798,7 +836,11 @@ def _loop():
                 for n in INS.disconnect(hv_to_zero=True):
                     info('   ' + n)
                 log('会话结束')
-                info('   ✓ 已断开，可以关电源了')
+                _hv_unconf = any(('未确认' in n) or ('Local' in n) for n in notes)
+                if _hv_unconf:
+                    info('   ✓ 已断开 —— 高压状态未确认，请以面板表头为准后再关电源')
+                else:
+                    info('   ✓ 已断开，可以关电源了')
                 break
             else:
                 info('   没这个选项')

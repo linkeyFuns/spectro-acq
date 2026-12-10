@@ -10736,6 +10736,37 @@ def main():
           abs(sp_worker.sp_std.BWTH_WINDOW[14] - 0.33554432) < 1e-12,
           '%.9f' % sp_worker.sp_std.BWTH_WINDOW[14])
 
+    # ================================================================
+    print('[93] 高压唯一安全入口（2026-12-10 外部审查 P0-01/02/03/10）')
+    # 起因：spectro_console.do_set_hv 曾是一份独立实现 —— 没有 isfinite、
+    # 没有 AUX2 上限、没有 Local 拦截，而 sp_worker.do_hv 三道都有。
+    # 同一物理规则两份实现、都不报错，只差在"走哪条路径"。
+    _hv93 = sp_worker.sp_hv
+    _ok93, _a93, _w93 = _hv93.hv_guard(-1000, 'remote')
+    check('93a remote 模式 -1000 V 放行且 AUX2 = 1000/HV_SCALE',
+          _ok93 and abs(_a93 - 1000.0 / sp_worker.HV_SCALE) < 1e-9, repr(_a93))
+    check('93b Local 模式非零写入被拒、归零仍放行',
+          not _hv93.hv_guard(-1000, 'local')[0]
+          and _hv93.hv_guard(0, 'local')[0])
+    check('93c NaN / Inf / 超限 / 非数值一律拒绝（abs(nan) 比较全 False 的老坑）',
+          not _hv93.hv_guard(float('nan'), 'remote')[0]
+          and not _hv93.hv_guard(float('inf'), 'remote')[0]
+          and not _hv93.hv_guard(-9999, 'remote')[0]
+          and not _hv93.hv_guard('abc', 'remote')[0])
+    check('93d AUX2 口径的上限判定：超限起点/中间值不放行',
+          not _hv93.hv_guard(12.0, 'remote', is_aux2=True)[0]
+          and not _hv93.hv_guard(sp_worker.AUX2_MAX_V + 0.5, 'remote', is_aux2=True)[0]
+          and _hv93.hv_guard(sp_worker.AUX2_MAX_V - 0.05, 'remote', is_aux2=True)[0])
+    _root93 = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _con93 = open(os.path.join(_root93, 'py32/spectro_console.py'), encoding='utf-8').read()
+    check('93e 控制台改走 sp_hv.hv_guard（不再自带 abs(v)/HV_SCALE 写入）',
+          'sp_hv.hv_guard' in _con93
+          and 'aux2 = abs(v) / HV_SCALE' not in _con93)
+    check('93f 归零判定唯一实现 hv_is_zero',
+          'sp_hv.hv_is_zero' in _con93
+          and _hv93.hv_is_zero('0.00') and not _hv93.hv_is_zero('1.2')
+          and not _hv93.hv_is_zero(None))
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)

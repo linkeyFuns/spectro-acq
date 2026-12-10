@@ -39,6 +39,9 @@ import sp_curve  # noqa: E402  曲线几何 / 抽稀 / 孤立尖峰判据
 import sp_std  # noqa: E402  标准测量配置（DCLV/TRLV/缝宽…）的唯一来源
 import sp_stats  # noqa: E402  时序统计（均值/CV/漂移/斜率）的唯一实现
 import sp_log  # noqa: E402  统一日志落盘（<根>/日志/），见该文件头注释
+# ★ 2026-12-10：高压写入的唯一安全入口 —— 与控制台共用同一实现（审查 P0-01/02）
+import sp_hv  # noqa: E402  高压判定：isfinite / Local 拦截 / AUX2 上限
+hv_guard = sp_hv.hv_guard
 DLL_DIR = sp_paths.DLL_DIR        # 三级回退：环境变量 → <根>/dll → 开发工作区旧位置
 SNAP_DIR = sp_paths.SNAP_DIR
 LOG_PATH = sp_paths.LOG_PATH      # 兼容外部引用；log_to_file 实际按 BASE 现算（rc69）
@@ -4100,42 +4103,24 @@ class Worker:
         #   是彻头彻尾的假承诺。
         # ⚠ **只拦升压，归零永远放行**：归零是安全动作（daemon 看门狗"无客户端
         #   自动归零"走的就是 hv:0），任何模式下都不该被拦下来。
-        # ★ rc58：先统一解析一次并拒绝 NaN/Inf —— 以前 `abs(nan) > 1e-9`
-        #   和 `abs(nan) > 上限` 都是假的，NaN 会一路写到 GPIB。
-        try:
-            v_in = float(volts or 0)
-        except (TypeError, ValueError):
-            emit({'t': 'issue', 'msg': '高压设定 %r 不是合法数值' % (volts,)})
-            return
-        if not math.isfinite(v_in):
-            emit({'t': 'issue', 'msg': '高压设定 %r 不是有限数值，已拒绝' % (volts,)})
-            return
+        # ★ rc58：NaN/Inf 必须拒绝 —— `abs(nan) > 1e-9` 与 `> 上限` 都是 False，
+        #   曾一路写到 GPIB。2026-12-10 起这条判定由 sp_hv.hv_guard 统一实现。
         try:
             _local_hv = (self._mode_now()[1] == 'local')
         except Exception:                            # noqa: BLE001
             _local_hv = False
-        if _local_hv and abs(v_in) > 1e-9:
-            emit({'t': 'issue',
-                  'msg': u'增压方式 = Local（面板电位器手动）：AUX2 不控制高压，'
-                         u'写它只会留下一个与真实高压无关的残留值。\n'
-                         u'   请直接调电源面板电位器，并在采集时登记 hv_manual=<面板读数>；\n'
-                         u'   要改回程序控压：mode:hv=remote。'})
+        # ★ 2026-12-10：判定收口到 sp_hv.hv_guard —— 与控制台/aux2/斜坡同一实现。
+        #   之前这里是自带的 isfinite + Local + 上限三道，控制台另有一份缺三道的，
+        #   "同一规则两份、只差在走哪条路径、都不报错"，正是铁律 12 禁止的形态。
+        _ok, aux2, _why = hv_guard(volts, 'local' if _local_hv else 'remote')
+        if not _ok:
+            emit({'t': 'issue', 'msg': _why})
             return
         if _local_hv:
             emit({'t': 'log', 'msg': u'增压方式 = Local：AUX2 归零已执行（该通道不控制'
                                      u'真实高压，真实高压请以面板为准）'})
-        # ★ 2026-10-07 加：和 do_aux2 一样做上限校验。
-        #   原来这里直接把 |volts|/HV_SCALE 写进 AUX2，没有任何检查 ⇒
-        #   hv:-9999 会算出 AUX2=72 V、PMT 约 −13800 V（R928 上限 1250 V 的 11 倍），
-        #   是会烧 PMT 的事故级缺口。GUI 现在只发 0/−1000，命令行走根目录这条必须挡住。
-        v = abs(v_in)
-        if v > AUX2_MAX_V * HV_SCALE:
-            emit({'t': 'issue',
-                  'msg': '★ 高压 %.0f V 超限，已拒绝（上限 %.0f V，对应 AUX2 ±%.2f V，'
-                         '按 HV_SCALE=%.1f 反推）' % (-v, -AUX2_MAX_V * HV_SCALE,
-                                                 AUX2_MAX_V, HV_SCALE)})
-            return
-        aux2 = v / HV_SCALE
+        # ★ 2026-10-07：上限校验（HV 由 AUX2 反推；写错一格会烧 R928 的 1250 V 上限）
+        v = abs(float(volts or 0))
         try:
             _ramp = float(ramp_v_s or 0.0)
         except (TypeError, ValueError):
@@ -4152,6 +4137,16 @@ class Worker:
                 emit({'t': 'issue',
                       'msg': '读不到当前 AUX2，无法计算斜坡起点 → 本次未改高压'})
                 return
+            # ★ 2026-12-10：起点也要过守卫。回读若已是超限值（或 NaN/Inf），
+            #   据此算出的每一段中间值都会超限 —— 而"下降"请求看起来完全合法，
+            #   这正是审查 P0-02 指出的路径。起点不合格时不走慢降，交人工处置。
+            _cok, _caux2, _cwhy = hv_guard(_cur2, 'remote', is_aux2=True)
+            if not _cok:
+                emit({'t': 'issue',
+                      'msg': '斜坡起点不合格（AUX2 回读 %r）：%s\n'
+                             '   → 本次不走慢降，请人工确认面板高压并按安全流程降为零'
+                             % (_cur2, _cwhy)})
+                return
             _cur_mag = abs(_cur2) * HV_SCALE
             _steps, _rate = hv_ramp_plan(_cur_mag, v, _ramp)
             emit({'t': 'log',
@@ -4159,8 +4154,17 @@ class Worker:
                          % ('升' if v > _cur_mag else '降', _cur_mag, v,
                             len(_steps) * HV_RAMP_STEP_S, len(_steps), _rate)})
             for _m in _steps:
+                # ★ 2026-12-10：每一段实际下发的值都过同一个守卫，
+                #   不只是校验终点（审查 P0-02）。
+                _mok, _maux2, _mwhy = hv_guard(_m, 'remote')
+                if not _mok:
+                    wrote = False
+                    emit({'t': 'issue',
+                          'msg': '★ 斜坡中间值 %.0f V 未过守卫（%s）→ 已停止，'
+                                 '请人工确认当前高压' % (_m, _mwhy)})
+                    break
                 with self.io_lock:
-                    _ok = self.wr('AUX2 %.3f' % (_m / HV_SCALE))
+                    _ok = self.wr('AUX2 %.3f' % _maux2)
                 if not _ok:
                     wrote = False
                     emit({'t': 'issue',
@@ -4444,26 +4448,24 @@ class Worker:
             _local_aux = (self._mode_now()[1] == 'local')
         except Exception:                            # noqa: BLE001
             _local_aux = False
-        if _local_aux and abs(v) > 1e-9:
-            emit({'t': 'issue',
-                  'msg': u'增压方式 = Local（面板电位器手动）：AUX2 不控制高压，'
-                         u'写它只会留下与真实高压无关的残留值。\n'
-                         u'   请直接调电源面板电位器，并在采集时登记 hv_manual=<面板读数>；\n'
-                         u'   要改回程序控压：mode:hv=remote。'})
+        # ★ 2026-12-10：判定与 do_hv 收口到同一个 sp_hv.hv_guard（含 Local / 上限）。
+        _aok, _aaux2, _awhy = hv_guard(v, 'local' if _local_aux else 'remote',
+                                       is_aux2=True)
+        if not _aok:
+            emit({'t': 'issue', 'msg': _awhy})
             return
-        if abs(v) > AUX2_MAX_V:
-            emit({'t': 'issue',
-                  'msg': 'AUX2 %.3f V 超限（上限 ±%.2f V，对应 PMT %.0f V），已拒绝'
-                         % (v, AUX2_MAX_V, AUX2_MAX_V * HV_SCALE)})
-            return
+        v = _aaux2                           # 归一化后的 AUX2 幅值
         with self.io_lock:
-            self.wr('AUX2 %.3f' % v)
+            # ★ 2026-12-10（审查 P1-10）：保存 wr() 返回值 —— 原来丢弃它，
+            #   写入失败而旧寄存器值恰好等于请求值时会被记成“成功”。
+            wok = self.wr('AUX2 %.3f' % v)
             time.sleep(1.5)
             back = self.qy('AUX2?')
         try:
-            ok = abs(float(back) - v) <= 0.05
+            rb_ok = abs(float(back) - v) <= 0.05
         except (TypeError, ValueError):
-            ok = False
+            rb_ok = False
+        ok = bool(wok) and rb_ok
         emit({'t': 'log', 'msg': 'AUX2 → %.3f V（高压约 %.0f V，读回 %s）%s'
                                  % (v, -abs(v) * HV_SCALE, (back or '').strip(),
                                     '✅' if ok else '⚠ 不一致')})
