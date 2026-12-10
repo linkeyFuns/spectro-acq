@@ -286,18 +286,28 @@ class Hub:
                 self.emit({'t': 'issue', 'code': 'cmd_queue_full', 'severity': 'warn',
                            'msg': '命令队列已满（%d 条）→ 丢弃：%s'
                                   % (MAX_PENDING, cmd[:60])})
+                # ★ 2026-12-10（审查 P1-18）：还要一条**针对该命令**的生命周期事件，
+                #   否则客户端/界面会一直等一条永远不来的 cmd_end（GUI 已置忙却没人复位）。
+                self.emit({'t': 'cmd_rejected', 'cmd': cmd, 'reason': 'queue_full',
+                           'msg': '队列已满（%d 条）→ 该命令未受理' % MAX_PENDING})
 
     def runner(self):
         while True:
             self.cmd_q.acquire()
             with self.q_lock:
                 cmd = self.pending.pop(0)
-            # ★ 2026-11-04：记录"现在正在跑哪条、从什么时候开始"，
-            #   让看门狗能把"卡在 SDK 里的命令"点出来（见 _stuck_msg）。
-            self.cur_cmd = cmd
-            self.cur_t0 = time.time()
+                # ★ 2026-11-04：记录"现在正在跑哪条、从什么时候开始"，
+                #   让看门狗能把"卡在 SDK 里的命令"点出来（见 _stuck_msg）。
+                # ★ 2026-12-10（审查 P1-17）：pop 与 cur_cmd 必须同一个临界区 ——
+                #   中间留窗口时重复命令既不在 pending 也不等于 cur_cmd，去重会漏。
+                #   顺手在这里取自增 rid（P0-09 的身份关联）。
+                self.cur_cmd = cmd
+                self.cur_t0 = time.time()
+                self._rid = getattr(self, '_rid', 0) + 1
+                _rid = self._rid
             self.last_event = self.cur_t0
             self.stuck_warned = False
+            _ok = True
             try:
                 if cmd == 'ping':
                     self.emit({'t': 'log', 'msg': 'pong'})
@@ -305,6 +315,7 @@ class Hub:
                     sp_log.write('daemon', '执行命令：%s' % cmd[:120])
                     sw.dispatch(self.w, cmd)
             except Exception as e:
+                _ok = False
                 self.emit({'t': 'issue', 'code': 'cmd_exception',
                            'msg': '命令 %s 异常: %r' % (cmd, e)})
             finally:
@@ -313,7 +324,10 @@ class Hub:
                 #   客户端原来是靠"静默 3 秒"猜命令结束的 —— 但长任务（扫描）
                 #   每点 6.7 秒，第一次心跳就晚于 3 秒，客户端会在扫描中途误判完成
                 #   并断开。有了 cmd_end，收尾有了权威依据，静默阈值退化为纯保险。
-                self.emit({'t': 'cmd_end', 'cmd': cmd})
+                # ★ 2026-12-10（审查 P0-09）：带 ok / rid —— 客户端据此判断
+                #   "这条结束是不是我的、是成功还是失败"。原来只有 cmd，
+                #   事件又是广播的，多客户端并发时会误判；"结束"与"成功"也混为一谈。
+                self.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': _ok, 'rid': _rid})
 
     def _stuck_msg(self, now=None):
         """正在执行的命令是否"静默卡死" → 人读提示或 None。

@@ -8715,6 +8715,9 @@ class App:
         'wl': '_ev_wl',
         'status': '_ev_status',
         'cmd_end': '_ev_cmd_end',
+        # ★ 2026-12-10（审查 P1-18）：队列满被拒也必须走复位，
+        #   否则界面已置忙、后端却没受理，永远等不到 cmd_end。
+        'cmd_rejected': '_ev_cmd_rejected',
         'mono': '_ev_mono',
         'mono_caps': '_ev_mono_caps',
         'done': '_ev_done',
@@ -9589,6 +9592,18 @@ class App:
     def _ev_cmd_end(self, ev):
         """后端某条命令跑完（兜底复位，见 _on_cmd_end）"""
         self._on_cmd_end(ev.get('cmd') or '')
+
+    def _ev_cmd_rejected(self, ev):
+        """命令未被受理（队列满）→ 复位界面忙态。
+
+        ★ 2026-12-10（审查 P1-18）：以前只有一条 cmd_queue_full 的 issue，
+          界面靠 cmd_end 复位 —— 被拒的命令永远不会有 cmd_end，于是界面
+          一直停在"忙"，用户以为后端在跑。
+        """
+        _c = ev.get('cmd') or ''
+        self._log('✗ 命令未受理：%s（%s）→ 界面已复位，请稍后重试'
+                  % (_c, ev.get('msg') or ev.get('reason') or ''), 'warn')
+        self._on_cmd_end(_c)
 
     def _ev_mono_caps(self, ev):
         """单色仪能力快照（rc52）：连接时后端只读探测一次。

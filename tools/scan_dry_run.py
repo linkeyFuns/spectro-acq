@@ -10793,6 +10793,26 @@ def main():
           '排空失败（保留待清标记，下条重试）' in _wk94
           and '_drained = False' in _wk94)
 
+    # ================================================================
+    print('[95] 协议语义与并发（2026-12-10 外部审查 P0-09、P1-17/18/21/22）')
+    _root95 = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _dmn95 = open(os.path.join(_root95, 'py32/spectro_daemon.py'), encoding='utf-8').read()
+    check('95a cmd_end 带 ok 与 rid（结束 ≠ 成功，且可归属）',
+          "'t': 'cmd_end', 'cmd': cmd, 'ok': _ok, 'rid': _rid" in _dmn95)
+    check('95b 取命令与登记 cur_cmd 在同一个 q_lock 临界区（去重不漏）',
+          'self.cur_cmd = cmd' in _dmn95
+          and '                self.cur_cmd = cmd\n                self.cur_t0 = time.time()'
+              in _dmn95)
+    check('95c 队列满除 issue 外还发 cmd_rejected（带 cmd，可复位）',
+          "'t': 'cmd_rejected'" in _dmn95 and 'queue_full' in _dmn95)
+    _cl95 = open(os.path.join(_root95, 'py32/sp_client.py'), encoding='utf-8').read()
+    check('95d CLI：核对 cmd_end.cmd + 退出码契约 + cmd_rejected → rc=4',
+          '_c_end' in _cl95 and 'rc = 4' in _cl95
+          and 'sys.exit(main())' in _cl95 and 'rc = 3 if rc == 0 else rc' in _cl95)
+    check('95e 高压未知不再显示为 0（auxstat / sr430cfg 两处）',
+          "_hv = float(_hv) if _hv is not None else 0.0" not in _cl95
+          and "u'未知'" in _cl95)
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)

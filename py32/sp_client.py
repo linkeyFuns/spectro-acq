@@ -155,6 +155,9 @@ def main():
     idle = 0.0
     last = t0
     got_end = False        # 是否收到权威的"命令结束"（cmd_end / scan_done / done）
+    # ★ 2026-12-10（审查 P1-21）：退出码契约 —— 0 成功 / 1 执行失败 /
+    #   2 连接或参数错误 / 3 超时未确认 / 4 被拒绝。自动化脚本靠它判断成败。
+    rc = 0
     try:
         while time.time() - t0 < args.timeout:
             line = read_line()
@@ -246,15 +249,18 @@ def main():
                       % ('AUX1', (v.get('AUX1') or '-').strip()))
                 print('            %-18s %s → 高压 %.0f V（上限 %.2f V）'
                       % ('AUX2', (v.get('AUX2') or '-').strip(),
-                         ev.get('hv', 0), ev.get('aux2_max', 0)))
+                         (u'未知' if ev.get('hv') is None else ev.get('hv')),
+                         ev.get('aux2_max', 0)))
             elif t == 'auxstat':
                 v = ev.get('vals') or {}
+                # ★ 2026-12-10（审查 P1-22）：未知 ≠ 0。读不到就写"未知"，
+                #   否则脚本会把"没读到"当成"高压为 0"。
                 _hv = ev.get('hv')
-                _hv = float(_hv) if _hv is not None else 0.0
+                _hv_s = ('%.0f V' % _hv) if isinstance(_hv, (int, float)) else u'未知'
                 _lag = '   [快照可能滞后]' if ev.get('busy') else ''
-                print('%6.1fs  AUX 只读诊断: 触发 %s | 增压 %s | 高压 %.0f V (%s)%s'
+                print('%6.1fs  AUX 只读诊断: 触发 %s | 增压 %s | 高压 %s (%s)%s'
                       % (now - t0, ev.get('trig_mode', '?'),
-                         ev.get('hv_mode', '?'), _hv, ev.get('hv_src', '?'),
+                         ev.get('hv_mode', '?'), _hv_s, ev.get('hv_src', '?'),
                          _lag))
                 print('            AUX1 %-11s  AUX2 %-11s  MCSS %-4s  SCAN %-4s  LOCL %s'
                       % ((v.get('AUX1') or '-').strip(),
@@ -270,11 +276,29 @@ def main():
                 print('%6.1fs  完成' % (now - t0))
                 got_end = True
                 break
+            elif t == 'cmd_rejected':
+                # ★ 2026-12-10（审查 P1-18）：队列满被拒，必须有明确生命周期事件。
+                _c_rj = (ev.get('cmd') or '')
+                if _c_rj and cmd and not (_c_rj == cmd or cmd.startswith(_c_rj)
+                                          or _c_rj.startswith(cmd.split('=')[0])):
+                    continue
+                print('%6.1fs  ✗ 命令被拒绝：%s' % (now - t0, ev.get('msg', '')))
+                rc = 4
+                got_end = True
+                break
             elif t == 'cmd_end':
-                # 服务端明确的"命令结束"信号（比"静默 N 秒"可靠）
-                if not silent:
-                    got_end = True
-                    break
+                # ★ 2026-12-10（审查 P0-09）：必须核对 cmd —— 事件是**广播**给所有
+                #   客户端的，别条命令的结束不能当成本条完成。daemon 会带 ok 字段，
+                #   ok=False 时退出码要反映失败（P1-21）。
+                _c_end = (ev.get('cmd') or '')
+                if _c_end and cmd and not (_c_end == cmd
+                                           or cmd.startswith(_c_end)
+                                           or _c_end.startswith(cmd.split('=')[0])):
+                    continue
+                if not ev.get('ok', True):
+                    rc = 1
+                got_end = True
+                break
             # 静默超过阈值且已收到过输出 → 认为命令结束（阈值见上方 silence_limit）
             if not silent and time.time() - last > silence_limit:
                 break
@@ -285,7 +309,7 @@ def main():
         #   以前这里静默退出，用户以为命令没执行 ⇒ 再发一遍 ⇒ 后端把同一条
         #   任务又排进队列跑一遍（现场 404 细扫跑了三遍）。
         if not silent and not got_end:
-            print('\n⚠ 没等到服务端的 cmd_end 就断开了 —— 命令可能仍在执行。')
+            rc = 3 if rc == 0 else rc   # ★ P1-21：未确认不得当成功
             print('  先 `sp_client.py status` 看是否还在跑；要停用 `terminate`；')
             print('  不要直接重发（同一条长任务会被合并/排队）。')
         try:
@@ -296,7 +320,8 @@ def main():
             s.close()
         except Exception:
             pass
+    return rc
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
