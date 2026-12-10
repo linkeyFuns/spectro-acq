@@ -42,6 +42,7 @@ import sp_paths  # noqa: E402  路径唯一来源
 #   见下面"峰值定位"那段注释。
 import sp_peaks  # noqa: E402
 import sp_bins  # noqa: E402  1024-bin 读数的唯一实现（与 sp_worker 共用）
+import sp_lock  # noqa: E402  仪器独占锁（2026-12-10 审查 P0-08：标定也要取锁）
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import sp_optics  # noqa: E402  原子写唯一实现（根目录模块，见 atomic_write_text）
 import sp_std  # noqa: E402  标准配置单源（触发沿 / 波形方向必须配套）
@@ -352,6 +353,18 @@ def main():
     if args.dry:
         dry_run(args.center, args.span, args.step)
         return
+
+    # ★ 2026-12-10（审查 P0-08）：真机标定必须取**同一把**仪器独占锁 ——
+    #   否则常驻服务还在跑时，两边会同时驱动光栅/狭缝与 SR430，采集条件被改。
+    #   --dry 不取（不碰硬件）。用 atexit 兜住后面所有 sys.exit 分支。
+    import atexit
+    _lk_ok, _lk_info = sp_lock.acquire('wlcal')
+    if not _lk_ok:
+        print('✗ 仪器已被占用：%r' % (_lk_info,))
+        print('  常驻服务/控制台可能正在用仪器 —— 先停服务'
+              '（STOP_SPECTRO_DAEMON.bat）再标定。')
+        sys.exit(3)
+    atexit.register(sp_lock.release)
 
     print('=' * 66)
     print('  Hg 灯波长标定   标称 %.2f nm   扫描 %.2f±%.2f nm 步长 %.2f'

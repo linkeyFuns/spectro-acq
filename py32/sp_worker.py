@@ -1026,16 +1026,22 @@ class Worker:
         self._gpib_stale = getattr(self, '_gpib_stale', 0) + 1
         self._gpib_stale_run = getattr(self, '_gpib_stale_run', 0) + 1
         self.last_gpib_stale = why
+        # ★ 2026-12-10（审查 P1-15）：排空失败不能记成"已排空"
+        _drained = False
         try:
             self.drain_gpib()
+            _drained = True
         except Exception:                            # noqa: BLE001
             pass
         self._gpib_dirty = True
         if self._gpib_stale == 1 or self._gpib_stale % 20 == 0:
             emit({'t': 'log',
-                  'msg': (u'GPIB 事务未干净收尾（%s）→ 已排空并标记通道待清，'
+                  'msg': (u'GPIB 事务未干净收尾（%s）→ %s，'
                           u'下一条查询会「先清再写」（累计 %d 次，连续 %d 次）'
-                          % (why, self._gpib_stale, self._gpib_stale_run))})
+                          % (why,
+                             u'已排空并标记通道待清' if _drained
+                             else u'排空失败（保留待清标记，下条重试）',
+                             self._gpib_stale, self._gpib_stale_run))})
         # ★★ 2026-11-12：连续失败说明设备可能卡在「说话者」状态 —— 排空
         #   清不掉它已经挂起的输出，必须设备清除(ibclr)复位接口；否则会一路
         #   失败到被 keepalive 误判「已掉线」（现场硬件正常，就是这条）。

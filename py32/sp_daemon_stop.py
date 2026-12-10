@@ -198,13 +198,20 @@ def main():
             pass
     except OSError as e:
         out('  发送停止请求失败：%r → 改用强杀' % e)
+        # ★ 2026-12-10（审查 P0-04）：强杀成功才算交接完成；失败必须**保留锁** ——
+        #   否则新进程能拿到锁、而旧进程还握着仪器 ⇒ 两个进程同时访问硬件。
         if pid and kill_pid(pid, _exe):
             out('  已强杀 pid=%s' % pid)
-        try:
-            os.remove(LOCK)
-        except OSError:
-            pass
-        return 0
+            out('  ⚠ 高压可能未归零 —— 下次连上后请先「一键自检」确认。')
+            try:
+                os.remove(LOCK)
+            except OSError:
+                pass
+            return 0
+        out('  ✗ 强杀失败 —— 进程可能仍在运行并持有仪器')
+        out('    锁已保留（%s）；请用任务管理器结束 python.exe (pid=%s) 后重跑本脚本'
+            % (LOCK, pid))
+        return 2
 
     t0 = time.time()
     while time.time() - t0 < args.wait:
@@ -221,6 +228,20 @@ def main():
             #   不能替它宣称"已归零"（写失败时 daemon 会发 issue）。
             out('  仪器连接已释放；归零动作已执行 —— 高压以「面板表头」为准'
                 '（Local 模式程序关不掉真实高压）。')
+            # ★ 2026-12-10（审查 P0-05）：daemon 若在收尾时报警（任务未收尾 / quit 异常），
+            #   会在根目录留一个标记文件；这里读一次并提醒。
+            _warn = os.path.join(os.path.dirname(LOCK), '.spectro_exit_warn')
+            if os.path.exists(_warn):
+                try:
+                    _txt = open(_warn, encoding='utf-8').read().strip()
+                except (OSError, IOError):
+                    _txt = ''
+                out('  ⚠ 上次收尾有告警记录（%s）—— 请核对高压与数据尾'
+                    % (_txt or '见日志'))
+                try:
+                    os.remove(_warn)
+                except OSError:
+                    pass
             try:
                 os.remove(LOCK)
             except OSError:
@@ -239,13 +260,16 @@ def main():
     if pid and kill_pid(pid, _exe):
         out('  已强杀 pid=%s' % pid)
         out('  ⚠ 高压可能未归零 —— 下次连上后请先「一键自检」确认。')
-    else:
-        out('  强杀失败，请用任务管理器结束 python.exe（pid=%s）' % pid)
-    try:
-        os.remove(LOCK)
-    except OSError:
-        pass
-    return 0
+        try:
+            os.remove(LOCK)
+        except OSError:
+            pass
+        return 0
+    # ★ 2026-12-10（审查 P0-04）：强杀失败 → 锁留着、退出码非零。
+    out('  ✗ 强杀失败 —— 服务可能仍在运行并持有仪器')
+    out('    锁已保留；请用任务管理器结束 python.exe (pid=%s)，'
+        '确认退出后再重跑本脚本' % pid)
+    return 2
 
 
 if __name__ == '__main__':

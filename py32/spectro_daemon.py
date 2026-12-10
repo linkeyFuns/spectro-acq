@@ -678,6 +678,8 @@ def main():
         _remove_session(_token)
         # ★ rc60：退出时如果还有长任务在跑，先请求中止/终止，让它在下一个
         #   检查点退出，再走 quit 的归零流程（不无限等，避免服务关不掉）。
+        EXIT_TASK_WAIT_S = 15.0
+        _exit_ok = True
         try:
             if getattr(w, 'task_running', False):
                 w.abort_seq += 1
@@ -685,19 +687,45 @@ def main():
                 hub.emit({'t': 'issue', 'code': 'exit_with_task',
                           'msg': '服务退出时仍有任务在跑 → 已请求中止/终止；'
                                  '当前点可能未落盘，请核对数据文件'})
+                # ★ 2026-12-10（审查 P0-05）：请求中止 ≠ 已收尾。限时等它退到安全点，
+                #   超时则明确记失败。**不无限等** —— "服务必须能关掉"是本仓原有约束。
+                _t_exit = time.time()
+                while (getattr(w, 'task_running', False)
+                       and (time.time() - _t_exit) < EXIT_TASK_WAIT_S):
+                    time.sleep(0.2)
+                if getattr(w, 'task_running', False):
+                    _exit_ok = False
+                    hub.emit({'t': 'issue', 'code': 'exit_task_timeout',
+                              'msg': '服务退出：任务 %.0f s 内未收尾（可能卡在 SDK 调用）'
+                                     '→ 继续退出，本次数据尾可能不完整'
+                                     % EXIT_TASK_WAIT_S})
         except Exception:
             pass
         try:
             w.quit()
-        except Exception:
-            pass
+        except Exception as _e:
+            # ★ 2026-12-10（审查 P1-14）：关不掉不能假装关掉了
+            _exit_ok = False
+            hub.emit({'t': 'issue', 'code': 'exit_quit_failed',
+                      'msg': '服务退出：释放仪器/归零时异常 %r —— 请人工确认面板高压'
+                             % (_e,)})
         sp_lock.release()
         try:
             srv.close()
         except Exception:
             pass
         print('', flush=True)
-        print('  常驻服务已停止（仪器连接已释放）。', flush=True)
+        if _exit_ok:
+            print('  常驻服务已停止（仪器连接已释放）。', flush=True)
+        else:
+            print('  ⚠ 常驻服务已退出，但收尾未完全确认（见上）—— 请核对高压与仪器状态。',
+                  flush=True)
+            try:
+                with open(os.path.join(BASE, '.spectro_exit_warn'), 'w',
+                          encoding='utf-8') as _fw:
+                    _fw.write('%s  exit_ok=False' % time.strftime('%Y-%m-%d %H:%M:%S'))
+            except OSError:
+                pass
         print('  下次双击 RUN_SPECTRO_GUI.bat 时会重新自动拉起。', flush=True)
         print('', flush=True)
         time.sleep(1.5)

@@ -10767,6 +10767,32 @@ def main():
           and _hv93.hv_is_zero('0.00') and not _hv93.hv_is_zero('1.2')
           and not _hv93.hv_is_zero(None))
 
+    # ================================================================
+    print('[94] 关闭与占用（2026-12-10 外部审查 P0-04/05/08、P1-15）')
+    # 这几条的真实行为要跨进程验证（杀进程、SQL 锁、SDK 阻塞），离线只做
+    # 结构级断言：把"必须存在的分支/常量/码"钉住，防回退。行为级验收见
+    # docs/reference/外部审查整改计划_20261210.md 的 T05-T07。
+    _root94 = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _stop94 = open(os.path.join(_root94, 'py32/sp_daemon_stop.py'), encoding='utf-8').read()
+    check('94a 停止脚本：强杀失败保留锁并返回非零（两个失败分支都有）',
+          _stop94.count('✗ 强杀失败') >= 2 and _stop94.count('return 2') >= 2
+          and '锁已保留' in _stop94)
+    _dmn94 = open(os.path.join(_root94, 'py32/spectro_daemon.py'), encoding='utf-8').read()
+    check('94b 服务退出：限时等待有上界（不是无限等）+ 超时/quit 异常各有明确 code',
+          'EXIT_TASK_WAIT_S = 15.0' in _dmn94
+          and 'exit_task_timeout' in _dmn94
+          and 'exit_quit_failed' in _dmn94
+          and '.spectro_exit_warn' in _dmn94)
+    _wl94 = open(os.path.join(_root94, 'py32/sp_wavelength_cal.py'), encoding='utf-8').read()
+    check('94c 真机标定取仪器锁（--dry 分支在 acquire 之前 return，不取锁）',
+          'sp_lock.acquire' in _wl94
+          and 'atexit.register(sp_lock.release)' in _wl94
+          and _wl94.index('if args.dry:') < _wl94.index('sp_lock.acquire'))
+    _wk94 = open(os.path.join(_root94, 'py32/sp_worker.py'), encoding='utf-8').read()
+    check('94d GPIB 排空失败不再宣称"已排空"',
+          '排空失败（保留待清标记，下条重试）' in _wk94
+          and '_drained = False' in _wk94)
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
