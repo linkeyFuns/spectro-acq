@@ -43,6 +43,22 @@ def _finite(v):
         return False
 
 
+def content_sha1(raw, n=8):
+    """原始字节 → SHA1 前 n 位（与 sp_paths.file_sha1 同口径）。
+
+    ★ 2026-12-14（第二轮审查 4.7）：基线溯源要**一次读字节、同一份字节**
+      既算哈希又解析。原来 `_load_baseline` 读文件解析后，meta 阶段再
+      `file_sha1()` 读一次磁盘 —— 两次读之间文件被换掉，哈希就指向
+      "新文件"而数据用的是"旧内容"。这里提供按字节算的入口，供一次读用。
+    """
+    import hashlib
+    if raw is None:
+        return ''
+    h = hashlib.sha1()
+    h.update(raw if isinstance(raw, (bytes, bytearray)) else bytes(raw))
+    return h.hexdigest()[:n]
+
+
 # ---------------------------------------------------------------- 定波长基线
 
 def parse_fixed(d, strict_hv=False):
@@ -105,6 +121,16 @@ def parse_fixed(d, strict_hv=False):
     ts = out.get('ts')
     if ts is not None and not isinstance(ts, str):
         return None, [u'ts 不是字符串']
+    # ★ 2026-12-14（第二轮审查 4.6）：解析器判"可用"就必须满足**下游契约** ——
+    #   `sp_worker.bg_at()` 直接取 `b['ts']` / `b['n']`，缺字段会在采集时抛
+    #   KeyError（不是"少一行提示"，是整轮任务崩在写数据头之前）。
+    #   这里补齐占位并**如实告警**，而不是让下游自己想办法。
+    if not ts:
+        out['ts'] = u'?'
+        rs = list(rs) + [u'ts 缺失 → 记为 "?"（基线时间未知，数据头会照抄这个问号）']
+    if 'n' not in out or out['n'] is None:
+        out['n'] = 0
+        rs = list(rs) + [u'n 缺失 → 记为 0（样本数未记录，统计口径不可复核）']
     return out, rs
 
 

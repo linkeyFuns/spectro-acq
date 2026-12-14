@@ -10846,6 +10846,13 @@ def main():
               and _out96['wl_max'] > _out96['wl_min'])
     else:
         check('96e 现场真实基线可解析（本机无基线文件，跳过）', True)
+    # 4.6：解析器判"可用"就必须满足下游契约 —— bg_at 直接取 b['ts']/b['n']
+    _p96, _r96 = _b96.parse_fixed({'mean': 123.0})
+    check('96f 缺 ts/n 时补占位并告警（不让下游 KeyError 崩在写数据头之前）',
+          _p96 is not None and _p96.get('ts') == u'?' and _p96.get('n') == 0
+          and len(_r96) >= 2)
+    _p96b, _r96b = _b96.parse_fixed({'mean': 123.0, 'ts': '2026-10-07 10:51:40', 'n': 30})
+    check('96g 字段齐全时不产生多余告警', _p96b is not None and len(_r96b) == 0)
 
     # ================================================================
     print('[97] 基线哈希取自实际加载内容（2026-12-10 外部审查 P1-27）')
@@ -10854,7 +10861,11 @@ def main():
     _w97 = open(os.path.join(_root95, 'py32/sp_worker.py'), encoding='utf-8').read()
     check('97a 加载基线时记录哈希（三处缓存清理都带 _bg_sha）',
           _w97.count('self._bg_sha = {}') >= 3
-          and "self._bg_sha[kind] = (sp_paths.file_sha1(_bp) if out is not None else '')" in _w97)
+          and 'self._bg_sha[kind] = _sha' in _w97)
+    check('97c 哈希与解析用同一份字节（不再二次读盘 file_sha1）',
+          'sp_baseline.content_sha1(raw)' in _w97
+          and _w97.count('sp_baseline.content_sha1(raw)') >= 2
+          and '_bp = (os.path.join(BASE, sp_baseline.SCAN_NAME)' not in _w97)
     check('97b meta 优先用任务加载的哈希，并标 baseline_used 说明是否真用了',
           "_bg_sha.get('scan')" in _w97 and "'baseline_used'" in _w97)
 
@@ -10901,6 +10912,15 @@ def main():
           and "_local_aux = (self._mode_now()[1] == 'local')" not in _w99)
     check('99e 配置有问题（bad 非空）也算未知，不把回退值当确认值',
           "if bad:" in _w99 and "return 'unknown'" in _w99)
+
+    # ================================================================
+    print('[100] 退出结果可判定（2026-12-14 第二轮审查 4.3）')
+    # 原来无论收尾是否确认都 os._exit(0)，"收尾未确认"和"干净停止"外观一致。
+    check('100a 退出码反映收尾结果：0=干净 / 3=收尾未确认',
+          'os._exit(0 if _exit_ok else 3)' in _dmn94)
+    check('100b 收尾失败仍保留明确告警与标记文件',
+          'exit_task_timeout' in _dmn94 and 'exit_quit_failed' in _dmn94
+          and '.spectro_exit_warn' in _dmn94)
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

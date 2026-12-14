@@ -4626,37 +4626,53 @@ class Worker:
         _c = getattr(self, '_bg_cache', None)
         if _c is not None and kind in _c:
             return _c[kind]
-        out = self._load_baseline(kind)
+        out, _sha = self._load_baseline(kind)
         if _c is not None:
             _c[kind] = out
         # ★ 2026-12-10（审查 P1-27）：记录**实际读进来的那份文件**的哈希。
-        #   meta.json 里再 file_sha1() 一遍磁盘的话，任务中途被换基线时，
-        #   记录的哈希对应的是"新文件"，而数据用的是缓存里的"旧内容"。
+        # ★ 2026-12-14（第二轮审查 4.7）：哈希直接来自 `_load_baseline` 用来
+        #   解析的那一份字节，不再二次读盘 —— 消除"解析内容与哈希不是同一份
+        #   原始字节"的窗口。`_bg_sha` 非空表示「本次任务读到过这份基线」；
+        #   至于是否真被扣减用到，由 bg_at 命中时另行标记。
         try:
-            _bp = (os.path.join(BASE, sp_baseline.SCAN_NAME) if kind == 'scan'
-                   else os.path.join(BASE, sp_baseline.FIXED_NAME))
-            self._bg_sha[kind] = (sp_paths.file_sha1(_bp) if out is not None else '')
-        except Exception:                            # noqa: BLE001
-            pass
+            self._bg_sha[kind] = _sha or ''
+        except AttributeError:                       # 极少数路径可能没初始化
+            self._bg_sha = {kind: _sha or ''}
         return out
 
     def _load_baseline(self, kind='fixed'):
-        """真正读盘（无缓存）—— load_baseline 的内部实现。"""
+        """真正读盘（无缓存）→ (out|None, sha)。
+
+        ★ 2026-12-14（第二轮审查 4.7）：**一次读字节**，同一份字节既算哈希
+          又解析。原来读完解析、缓存之后，meta 阶段再 file_sha1() 读一次盘 ——
+          两次读之间文件被换掉，哈希就指向"新文件"而数据用的是"旧内容"，
+          事后无法判断这份数据到底扣的哪份背景。
+        """
         if kind == 'scan':
             return self._load_baseline_scan()
         p = os.path.join(BASE, sp_baseline.FIXED_NAME)
         try:
-            with open(p, 'r', encoding='utf-8') as f:
-                d = json.load(f)
-        except (OSError, ValueError):
-            return None
+            with open(p, 'rb') as f:
+                raw = f.read()
+            d = json.loads(raw.decode('utf-8'))
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None, ''
+        _sha = sp_baseline.content_sha1(raw)
         # ★ 2026-12-10（审查 P1-09）：解析/校验收口到 sp_baseline.parse_fixed ——
         #   与界面提示、配置导入用的是同一套规则（原来四处各一套，界面放行负数均值）。
         out, _rs = sp_baseline.parse_fixed(d)
         if out is None:
-            return None
+            # ★ 2026-12-14（4.6）：不合格要说清原因，别让"没扣背景"变成哑巴结果
+            emit({'t': 'issue',
+                  'msg': u'暗本底基线不合格，本次不扣固定背景：%s'
+                         % u'；'.join(_rs or [u'未知原因'])})
+            return None, _sha
+        if _rs:
+            # 字段补齐（ts/n 缺失）属"可用但口径不全"，如实记一条
+            emit({'t': 'log',
+                  'msg': u'暗本底基线可用但口径不全：%s' % u'；'.join(_rs)})
         out['age_h'] = sp_baseline.age_h(out.get('ts'))
-        return out
+        return out, _sha
 
     @staticmethod
     def _age_h(ts):
@@ -4670,7 +4686,10 @@ class Worker:
     # ---- 随波长扫描的暗本底基线（CSV：逐波长一个暗值）----
     def load_baseline_scan(self):
         """读 暗本底扫描基线.csv → {'kind':'scan','pts':[(nm,cps)...],...}"""
-        return self._load_baseline_scan()
+        out, _sha = self._load_baseline_scan()
+        if _sha:
+            self._bg_sha['scan'] = _sha
+        return out
 
     def _load_baseline_scan(self):
         """读 暗本底扫描基线.csv → {'kind':'scan','pts':[(nm,cps)...],'cond':{...},...}
@@ -4680,21 +4699,28 @@ class Worker:
         """
         p = os.path.join(BASE, sp_baseline.SCAN_NAME)
         try:
-            with open(p, 'r', encoding='utf-8') as f:
-                text = f.read()
-        except OSError:
-            return None
+            with open(p, 'rb') as f:
+                raw = f.read()
+            text = raw.decode('utf-8')
+        except (OSError, UnicodeDecodeError):
+            return None, ''
+        _sha = sp_baseline.content_sha1(raw)
         # ★ 2026-12-10（审查 P1-09/P1-24）：解析收口；**波长非严格递增整份拒绝** ——
         #   bg_at 用二分搜索插值，无序数据会静默算错（不报错、只出错数）。
         out, _rs = sp_baseline.parse_scan_text(text)
         if out is None:
-            return None
+            emit({'t': 'issue',
+                  'msg': u'暗本底扫描基线不可用：%s'
+                         % u'；'.join(_rs or [u'未知原因'])})
+            return None, _sha
+        if _rs:
+            out.setdefault('warn', []).extend(_rs)
         cond = _parse_cond_text(out.pop('head', ''))
         if out.get('hv') is not None and 'hv' not in cond:
             cond['hv'] = out['hv']
         out['cond'] = cond
         out['age_h'] = sp_baseline.age_h(out.get('ts'))
-        return out
+        return out, _sha
 
     def current_hv(self):
         """当前**生效**高压（V，负值）；未知返回 None（**不是 0**）。
@@ -4727,7 +4753,11 @@ class Worker:
             b = self.load_baseline('fixed')
             if not b:
                 return 0.0, 'none'
-            return b['mean'], 'fixed(%.0f cps, %s, n=%d)' % (b['mean'], b['ts'], b['n'])
+            # ★ 2026-12-14（第二轮审查 4.6）：用 .get 兜底 —— 解析器已保证
+            #   ts/n 存在（缺了会给 '?'/0 并告警），这里再防一层：手工改坏
+            #   的缓存对象也不该让整轮采集崩在写数据头之前。
+            return b['mean'], 'fixed(%.0f cps, %s, n=%s)' % (
+                b['mean'], b.get('ts') or '?', b.get('n', 0))
         # bg_mode == 'scan'：逐波长插值
         b = self.load_baseline('scan')
         if not b:
