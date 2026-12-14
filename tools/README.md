@@ -50,6 +50,15 @@
 `pe_imports.py`（读 PE 导入表，判断缺哪个系统 DLL）、`sys_probe.py`、`sr430_read_diag.py`、
 `watch_newfiles.py`、`backup_runtime_data.py`。
 
+### 下游数据导出与校验（2 个，2026-12-14 从旧机补搬）
+
+`export_arspectwin.py` 把一条采集谱导出成 ArSpecTwin `EXP-AR-v1.0.0` 接入包
+（6 个角色 CSV + `manifest.yaml` + README，零第三方依赖）；
+`check_arspectwin_intake.py` 在本机复刻 ArSpecTwin 的 intake 机器校验，
+不依赖 ArSpecTwin 仓库即可预检导出包能否过门禁 —— **需要 PyYAML**，
+用 64 位解释器跑（如 `ArSpecTwin\.venv\Scripts\python.exe`），不要用 `py32`。
+两个都不进发布包。口径见 `docs/reports/2026-12/ArSpecTwin仪器接口需求与本机真实资料_20261214.md`。
+
 其中 `aux1_test` / `trigA_bench` / `grating_filter_check` / `repeat_test` / `filter_sweep_report` /
 `pe_imports` **在 `TOOLS_PY` 打包清单里**（现场要能直接跑）；其余 10 个不进包。
 

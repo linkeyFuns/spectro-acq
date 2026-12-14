@@ -1,0 +1,104 @@
+schema_version: "1.0.0"
+intake_id: ARSPECTWIN-20261207-001
+experiment_protocol_id: EXP-AR-v1.0.0
+instrument_id: SR-2357
+files:
+  - file_id: sample_001
+    role: sample_spectrum
+    relative_path: sample.csv
+    sha256: "sha256:8e01fdd9dc13bcc29e817b6dd938bba9ee977726d30186ce6828a319d070b12b"
+    source_name: SpectroConsole
+    source_version: "1.23.0-rc31"
+    access_date: 2026-12-07
+    license_status: restricted
+    columns: [wavelength_m, counts]
+    units: {wavelength_m: m, counts: count}
+  - file_id: dark_001
+    role: dark_spectrum
+    relative_path: dark.csv
+    sha256: "sha256:140ce8a745aa1be925d1d6a3023e18d0c232f510ea937232bd61c2dfc0f4e8b7"
+    source_name: SpectroConsole
+    source_version: "1.23.0-rc31"
+    access_date: 2026-12-07
+    license_status: restricted
+    columns: [wavelength_m, counts]
+    units: {wavelength_m: m, counts: count}
+  - file_id: wlcal_001
+    role: wavelength_calibration
+    relative_path: wlcal.csv
+    sha256: "sha256:9fc58d297fa33bc1f2e9c145904b972c86ea2d272ca70e99bcecd5a8f54d189d"
+    source_name: SpectroConsole
+    source_version: "1.23.0-rc31"
+    access_date: 2026-12-07
+    license_status: restricted
+    columns: [pixel_index, wavelength_m, wavelength_standard_uncertainty_m]
+    units: {pixel_index: dimensionless, wavelength_m: m, wavelength_standard_uncertainty_m: m}
+  - file_id: ilsf_001
+    role: ilsf_calibration
+    relative_path: ilsf.csv
+    sha256: "sha256:3d4529a7f786034f289d86d1f82dfb230eb9197f4b4df665891c9ccd366c6824"
+    source_name: SpectroConsole
+    source_version: "1.23.0-rc31"
+    access_date: 2026-12-07
+    license_status: restricted
+    columns: [wavelength_m, ilsf_fwhm_m, ilsf_lorentz_fraction]
+    units: {wavelength_m: m, ilsf_fwhm_m: m, ilsf_lorentz_fraction: dimensionless}
+  - file_id: resp_001
+    role: relative_response_calibration
+    relative_path: response.csv
+    sha256: "sha256:446f2986b3bb833d84fc04d607ce5626506938ca4c7d4a1680a0f21c298ff28f"
+    source_name: PLACEHOLDER_NOT_MEASURED
+    source_version: "0"
+    access_date: 2026-12-07
+    license_status: unknown
+    columns: [wavelength_m, relative_response, relative_standard_uncertainty]
+    units: {wavelength_m: m, relative_response: dimensionless, relative_standard_uncertainty: dimensionless}
+  - file_id: mask_001
+    role: detector_mask
+    relative_path: mask.csv
+    sha256: "sha256:c3f2915af52b078ae7cc364b069cb387fe0758048e1c1239d47e8c33d6e11a72"
+    source_name: PLACEHOLDER_SINGLE_CHANNEL_PMT
+    source_version: "0"
+    access_date: 2026-12-07
+    license_status: unknown
+    columns: [pixel_index, saturated, bad_pixel, cosmic_ray]
+    units: {pixel_index: dimensionless, saturated: dimensionless, bad_pixel: dimensionless, cosmic_ray: dimensionless}
+calibration_bundles:
+  - calibration_id: CAL-SR2357-20261207
+    wavelength_file_id: wlcal_001
+    ilsf_file_id: ilsf_001
+    relative_response_file_id: resp_001
+    wavelength_medium: air
+measurements:
+  - measurement_id: M001
+    condition_id: C-ARSPECTWIN-20261207-001
+    replicate_id: R1
+    acquired_at: "2026-11-20T22:47:18+08:00"
+    dataset_role: development
+    spectrum_file_id: sample_001
+    dark_file_id: dark_001
+    detector_mask_file_id: mask_001
+    calibration_id: CAL-SR2357-20261207
+    pressure_Pa: 101325.000
+    exposure_s: 0.335544
+    quality_flags:
+      - "mercury_lamp_verification_not_plasma"
+      - "sequential_scan"
+      - "total_acquisition_s=84.0"
+      - "dark_interpolated_from_1nm_baseline"
+      - "relative_response_placeholder_flat_not_measured"
+      - "single_channel_pmt_mask_not_applicable"
+      - "lorentz_fraction_not_measured"
+      - "ilsf_only_365_546nm"
+      - "wl_uncertainty_0.06nm"
+      - "wl_residual_g1_0.05nm_20261207"
+human_review:
+  status: pending
+  reviewer: null
+  reviewed_at: null
+  checks:
+    line_selection_reviewed: false
+    calibration_provenance_reviewed: false
+    experimental_conditions_reviewed: false
+    data_rights_reviewed: false
+  notes: []
