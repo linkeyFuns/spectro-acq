@@ -3048,7 +3048,7 @@ def main():
                 src20d = src('py32/spectro_daemon.py')
                 check('20b★ daemon 在 hub.push 之前先 apply_control（控制命令不入队列）',
                       'apply_control' in src20d
-                      and src20d.index('apply_control') < src20d.rindex('hub.push(cmd)'))
+                      and src20d.index('apply_control') < src20d.rindex('hub.push(_real'))
 
                 # ---- 20c do_hv 高压上限校验 ----
                 ev20, fake20 = [], FakeInstrument()
@@ -6822,7 +6822,7 @@ def main():
     _s2_57.close()
     _th57.join(5)
     check('57d 超长命令被整行丢弃，前后正常命令照常入队',
-          _hub57.pending == ['ping', 'hv:0'],
+          [c for c, _r in _hub57.pending] == ['ping', 'hv:0'],
           repr(_hub57.pending))
     check('57d 丢弃超长行时明确报 issue',
           any(u'超过' in e.get('msg', '') for e in _ev57d),
@@ -7252,7 +7252,7 @@ def main():
     _sd66 = io.open(os.path.join(BASE, 'py32', 'spectro_daemon.py'),
                      encoding='utf-8').read()
     _i_aux66 = _sd66.find("if cmd == 'auxstat':")
-    _i_push66 = _sd66.find('hub.push(cmd)')
+    _i_push66 = _sd66.find('hub.push(_real')
     check('66e daemon 把 auxstat 放在 push 之前就地执行（不排进队列）',
           0 <= _i_aux66 < _i_push66,
           'auxstat@%d push@%d' % (_i_aux66, _i_push66))
@@ -7763,7 +7763,7 @@ def main():
     _s2_59.close()
     _th59.join(5)
     check('59a 未认证/错 token 被拒，正确 auth 后放行',
-          _hub59.pending == ['ping']
+          [c for c, _r in _hub59.pending] == ['ping']
           and sum(1 for e in _ev59 if u'未认证' in e.get('msg', '')) == 2
           and sum(1 for e in _ev59 if u'认证失败' in e.get('msg', '')) == 1,
           'pending=%r ev=%r' % (_hub59.pending,
@@ -7784,7 +7784,7 @@ def main():
     _s2_59b.close()
     _th59b.join(5)
     check('59b 默认不强制 → 旧脚本不带 auth 仍可用',
-          _hub59b.pending == ['ping'], repr(_hub59b.pending))
+          [c for c, _r in _hub59b.pending] == ['ping'], repr(_hub59b.pending))
 
     _lk59 = _lk_sbx
     _old_sess59 = _lk59.SESSION
@@ -10921,6 +10921,29 @@ def main():
     check('100b 收尾失败仍保留明确告警与标记文件',
           'exit_task_timeout' in _dmn94 and 'exit_quit_failed' in _dmn94
           and '.spectro_exit_warn' in _dmn94)
+
+    # ================================================================
+    print('[101] 请求身份与四层结果语义（2026-12-14 第二轮审查 4.4/4.5）')
+    check('101a req 前缀解析：形式不对就当普通命令，不猜',
+          "def split_req(cmd):" in _dmn94
+          and "return None, cmd          # 形式不对就当普通命令，不猜" in _dmn94)
+    check('101b 队列元素带 req_id，去重仍只看 cmd',
+          "self.pending.append((cmd, req_id))" in _dmn94
+          and "_pend_cmds = [c for c, _r in self.pending]" in _dmn94
+          and "cmd, _req_id = self.pending.pop(0)" in _dmn94)
+    check('101c cmd_end 带 req_id 与四层 result（stage/succeeded/summary/data_valid）',
+          "'req_id': _req_id," in _dmn94
+          and "'stage': 'completed' if _ok else 'exception'" in _dmn94
+          and "'data_valid': _data_valid" in _dmn94)
+    check('101d summary.ok 为 None（未判定）时 succeeded 也是 None，不当成功',
+          "_succeeded = None        # 任务自己说\"未判定\"" in _dmn94)
+    check('101e READY 声明能力位，旧客户端/旧服务端互不干扰',
+          "'caps': {'req_id': 1, 'cmd_result': 1}" in _dmn94)
+    _cl101 = open(os.path.join(_root95, 'py32/sp_client.py'), encoding='utf-8').read()
+    check('101f 客户端先读 READY 再决定是否加前缀；收尾优先按 req_id 归属',
+          '_use_req = bool((_hv.get(\'caps\') or {}).get(\'req_id\'))' in _cl101
+          and "if _rq != _req_id:" in _cl101
+          and "rc = 3" in _cl101)
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

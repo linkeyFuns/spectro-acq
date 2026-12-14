@@ -51,6 +51,24 @@ IDLE_HV_OFF_S = 8         # 无客户端后多久把高压归零
 # ★ 2026-10-24（P1）：本机命令通道的硬上界。
 #   `for line in makefile` 不限单行长度 ⇒ 一个客户端发一行 1 GB 的"命令"就能
 #   把 daemon 内存撑爆（仪器服务一死，高压就没人看管了）。
+# ★ 2026-12-14（第二轮审查 4.5）：可选请求 ID 前缀。
+#   协议仍是单行文本；客户端若需要**精确归属**自己的完成事件，把命令写成
+#   `req:<id>:<原命令>`。服务端剥离前缀后按原命令执行，并在 cmd_end /
+#   cmd_rejected 里原样带回 req_id。旧客户端不带前缀，行为完全不变。
+REQ_PREFIX = 'req:'
+
+
+def split_req(cmd):
+    """`req:<id>:<cmd>` → (req_id|None, cmd)。不是这个形式就原样返回。"""
+    if not cmd.startswith(REQ_PREFIX):
+        return None, cmd
+    rest = cmd[len(REQ_PREFIX):]
+    rid, sep, real = rest.partition(':')
+    if not sep or not rid or not real:
+        return None, cmd          # 形式不对就当普通命令，不猜
+    return rid, real
+
+
 MAX_CMD_LEN = 4096        # 现有最长命令（含参数）不到 500 字符
 MAX_PENDING = 200         # 待执行命令上限（防单客户端刷屏把队列撑爆）
 # ★ 2026-11-04：正在执行的命令**多久没有任何事件**就报警。
@@ -76,7 +94,10 @@ def _read_app_version():
 
 
 APP_VERSION = _read_app_version()
-READY_EV = {'t': 'ready', 'proto': sp_proto.PROTO, 'app': APP_VERSION}
+READY_EV = {'t': 'ready', 'proto': sp_proto.PROTO, 'app': APP_VERSION,
+            # ★ 2026-12-14（审查 4.5）：能力声明。客户端据此决定要不要用
+            #   `req:<id>:` 前缀 —— 旧 daemon 不会剥离前缀，加了反而执行失败。
+            'caps': {'req_id': 1, 'cmd_result': 1}}
 
 
 def _write_session(token, port, require):
@@ -165,6 +186,11 @@ class Hub:
            客户端只要安静 5 秒（长任务本来就安静），读循环就抛 socket.timeout
            → 正常客户端被误判断开 → 扫描中途掉线。要限制发送请用非阻塞发送。
         """
+        # ★ 2026-12-14（审查 4.4）：任务自己的业务结论走 `summary` 事件
+        #   （chain / 各类扫描都已发）。在这里留一份，runner 收尾时并进
+        #   cmd_end.result —— 不动任何任务的产出逻辑。
+        if isinstance(obj, dict) and obj.get('t') == 'summary':
+            self.last_summary = obj
         line = (json.dumps(obj, ensure_ascii=False) + '\n').encode('utf-8')
         # ★ 2026-11-04：给"卡死判定"留心跳痕迹（见 _stuck_msg）。
         self.last_event = time.time()
@@ -252,24 +278,28 @@ class Hub:
         self.w.send_status()
 
     # ---- 命令队列（唯一执行线程，保证串行） ----
-    def push(self, cmd):
+    def push(self, cmd, req_id=None):
         # ★ 2026-10-24（P1）：队列有上限。客户端连刷命令时，参数是**串行**
         #   执行的 —— 无限排队等于把后面的操作拖到几小时后，而且占内存。
         # ★ 2026-11-04：同一条长任务还在队列里时，再收到一模一样的命令就合并。
         #   成因是客户端静默超时先断开、后端仍在跑，用户看不到结果又发一遍。
+        # ★ 2026-12-14（审查 4.5）：队列元素改成 (cmd, req_id) —— 请求身份要
+        #   一路带到 cmd_end，否则客户端仍只能靠"命令字符串相同"猜归属。
+        #   去重比较只看 cmd（同一条物理命令重复发来仍应合并）。
         dup = any(cmd == v or cmd.startswith(v + ':') for v in DEDUPE_VERBS)
         merged = False
         with self.q_lock:
             # ★ 2026-11-04（现场复验抓到）：只查 pending 不够 —— 重复命令几乎
             #   总是"前一条**正在跑**时又发来一遍"，那时它已不在队列里。
             #   正在执行的那条也必须算进去，否则同一条扫描照样会跑两遍。
-            if dup and (cmd in self.pending or cmd == self.cur_cmd):
+            _pend_cmds = [c for c, _r in self.pending]
+            if dup and (cmd in _pend_cmds or cmd == self.cur_cmd):
                 merged = True
                 dropped = False
             elif len(self.pending) >= MAX_PENDING:
                 dropped = True
             else:
-                self.pending.append(cmd)
+                self.pending.append((cmd, req_id))
                 self.cmd_q.release()
                 dropped = False
         if merged:
@@ -289,13 +319,14 @@ class Hub:
                 # ★ 2026-12-10（审查 P1-18）：还要一条**针对该命令**的生命周期事件，
                 #   否则客户端/界面会一直等一条永远不来的 cmd_end（GUI 已置忙却没人复位）。
                 self.emit({'t': 'cmd_rejected', 'cmd': cmd, 'reason': 'queue_full',
+                           'req_id': req_id,
                            'msg': '队列已满（%d 条）→ 该命令未受理' % MAX_PENDING})
 
     def runner(self):
         while True:
             self.cmd_q.acquire()
             with self.q_lock:
-                cmd = self.pending.pop(0)
+                cmd, _req_id = self.pending.pop(0)
                 # ★ 2026-11-04：记录"现在正在跑哪条、从什么时候开始"，
                 #   让看门狗能把"卡在 SDK 里的命令"点出来（见 _stuck_msg）。
                 # ★ 2026-12-10（审查 P1-17）：pop 与 cur_cmd 必须同一个临界区 ——
@@ -308,6 +339,8 @@ class Hub:
             self.last_event = self.cur_t0
             self.stuck_warned = False
             _ok = True
+            # ★ 2026-12-14（审查 4.4）：清掉上一条命令的 summary，只认本条
+            self.last_summary = None
             try:
                 if cmd == 'ping':
                     self.emit({'t': 'log', 'msg': 'pong'})
@@ -327,7 +360,30 @@ class Hub:
                 # ★ 2026-12-10（审查 P0-09）：带 ok / rid —— 客户端据此判断
                 #   "这条结束是不是我的、是成功还是失败"。原来只有 cmd，
                 #   事件又是广播的，多客户端并发时会误判；"结束"与"成功"也混为一谈。
-                self.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': _ok, 'rid': _rid})
+                # ★ 2026-12-14（审查 4.4/4.5）：四层语义分开给，别再用一个
+                #   ok 暗示"实验成功"：
+                #     stage      completed / exception —— 执行过程是否走完
+                #     succeeded  True/False/None —— 业务是否达标（None=未判定）
+                #     data_valid True/False/'unknown'/None —— 产出的数据能不能用
+                #   `ok` 字段保留原义（无异常），旧客户端行为不变。
+                _sum = getattr(self, 'last_summary', None)
+                _sum_ok = None if _sum is None else _sum.get('ok')
+                if not _ok:
+                    _succeeded = False
+                elif _sum is None:
+                    _succeeded = True        # 无汇总的命令（status 等）跑完即成功
+                elif _sum_ok is None:
+                    _succeeded = None        # 任务自己说"未判定"（如等不到外部触发）
+                else:
+                    _succeeded = bool(_sum_ok)
+                _data_valid = (None if _sum is None
+                               else ('unknown' if _sum_ok is None else bool(_sum_ok)))
+                self.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': _ok, 'rid': _rid,
+                           'req_id': _req_id,
+                           'result': {'stage': 'completed' if _ok else 'exception',
+                                      'succeeded': _succeeded,
+                                      'summary': _sum,
+                                      'data_valid': _data_valid}})
 
     def _stuck_msg(self, now=None):
         """正在执行的命令是否"静默卡死" → 人读提示或 None。
@@ -492,7 +548,8 @@ def client_thread(hub, conn):
                     hub.emit({'t': 'issue', 'msg': 'auxstat 执行异常：%r' % (e,)})
                 hub.emit({'t': 'cmd_end', 'cmd': cmd})
                 continue
-            hub.push(cmd)
+            _req_id, _real = split_req(cmd)
+            hub.push(_real, _req_id)
     except Exception as e:
         # ★ 2026-10-08：原来整段静默 —— 客户端"莫名掉线"时没有任何线索可查。
         sp_log.write('daemon', '客户端命令循环异常（本连接将关闭）：%s: %s'

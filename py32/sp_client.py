@@ -26,6 +26,7 @@ import os
 import socket
 import sys
 import time
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import sp_proto  # noqa: E402  通道 HOST/PORT 单源
@@ -133,12 +134,33 @@ def main():
         print('命令含换行，已拒绝发送（协议是单行命令）')
         sys.exit(2)
     silent = False
+    # ★ 2026-12-14（第二轮审查 4.5）：本次请求的身份。
+    #   命令字符串相同不代表同一次请求（GUI 与 CLI 可能同时发 scan），带上 ID
+    #   后 cmd_end 归属不再靠"命令名撞对了"。
+    _req_id = uuid.uuid4().hex[:8]
+    _use_req = False
     if cmd.startswith('watch'):
         parts = cmd.split()
         args.timeout = float(parts[1]) if len(parts) > 1 else 30
         silent = True
     else:
-        s.sendall((cmd + '\n').encode('utf-8'))
+        # 先读 READY（daemon 连上必发一条）看能力位：旧 daemon 不剥离 `req:` 前缀，
+        # 加了会让命令变成未知命令 —— 只有服务端声明支持时才用。
+        try:
+            s.settimeout(2.0)
+            _hello = read_line()
+        except OSError:
+            _hello = ''
+        if _hello:
+            try:
+                _hv = json.loads(_hello)
+                if _hv.get('t') == 'ready':
+                    _use_req = bool((_hv.get('caps') or {}).get('req_id'))
+            except ValueError:
+                pass
+        s.settimeout(0.5)
+        _wire = ('req:%s:%s' % (_req_id, cmd)) if _use_req else cmd
+        s.sendall((_wire + '\n').encode('utf-8'))
 
     # ★ 长任务的静默阈值（2026-09-23 修）：扫描每点实测 6.7 秒，比原来的 3 秒长，
     #   所以按命令类型放宽，避免客户端在扫描中途误判"命令结束"而脱钩。
@@ -155,6 +177,7 @@ def main():
     idle = 0.0
     last = t0
     got_end = False        # 是否收到权威的"命令结束"（cmd_end / scan_done / done）
+    # _req_id / _use_req 已在发送前定义（见上）
     # ★ 2026-12-10（审查 P1-21）：退出码契约 —— 0 成功 / 1 执行失败 /
     #   2 连接或参数错误 / 3 超时未确认 / 4 被拒绝。自动化脚本靠它判断成败。
     rc = 0
@@ -278,10 +301,15 @@ def main():
                 break
             elif t == 'cmd_rejected':
                 # ★ 2026-12-10（审查 P1-18）：队列满被拒，必须有明确生命周期事件。
-                _c_rj = (ev.get('cmd') or '')
-                if _c_rj and cmd and not (_c_rj == cmd or cmd.startswith(_c_rj)
-                                          or _c_rj.startswith(cmd.split('=')[0])):
-                    continue
+                _rq = ev.get('req_id')
+                if _rq is not None:
+                    if _rq != _req_id:
+                        continue                 # 别人的拒绝事件
+                else:
+                    _c_rj = (ev.get('cmd') or '')
+                    if _c_rj and cmd and not (_c_rj == cmd or cmd.startswith(_c_rj)
+                                              or _c_rj.startswith(cmd.split('=')[0])):
+                        continue
                 print('%6.1fs  ✗ 命令被拒绝：%s' % (now - t0, ev.get('msg', '')))
                 rc = 4
                 got_end = True
@@ -290,13 +318,36 @@ def main():
                 # ★ 2026-12-10（审查 P0-09）：必须核对 cmd —— 事件是**广播**给所有
                 #   客户端的，别条命令的结束不能当成本条完成。daemon 会带 ok 字段，
                 #   ok=False 时退出码要反映失败（P1-21）。
-                _c_end = (ev.get('cmd') or '')
-                if _c_end and cmd and not (_c_end == cmd
-                                           or cmd.startswith(_c_end)
-                                           or _c_end.startswith(cmd.split('=')[0])):
-                    continue
-                if not ev.get('ok', True):
+                _rq = ev.get('req_id')
+                if _rq is not None:
+                    if _rq != _req_id:
+                        continue                 # 别人的结束事件
+                else:
+                    _c_end = (ev.get('cmd') or '')
+                    if _c_end and cmd and not (_c_end == cmd
+                                               or cmd.startswith(_c_end)
+                                               or _c_end.startswith(cmd.split('=')[0])):
+                        continue
+                # ★ 2026-12-14（审查 4.4）：`ok` 只表示"没抛异常"。业务是否成功看
+                #   result.succeeded，数据能不能用看 result.data_valid。
+                _res = ev.get('result') or {}
+                _succ = _res.get('succeeded')
+                _why = ((_res.get('summary') or {}).get('why') or '')
+                if _succ is False:
                     rc = 1
+                    print('%6.1fs  ✗ 执行完毕但业务未成功%s'
+                          % (now - t0, ('：' + _why) if _why else ''))
+                elif _succ is None:
+                    rc = 3
+                    print('%6.1fs  ⚠ 未判定%s' % (now - t0, ('：' + _why) if _why else ''))
+                elif not ev.get('ok', True):
+                    rc = 1
+                _dv = _res.get('data_valid')
+                if _dv is False:
+                    print('%6.1fs  ⚠ 数据不可用（data_valid=false）—— 任务跑完，'
+                          '但产出不能作为结论依据' % (now - t0))
+                elif _dv == 'unknown':
+                    print('%6.1fs  ⚠ 数据有效性未判定' % (now - t0))
                 got_end = True
                 break
             # 静默超过阈值且已收到过输出 → 认为命令结束（阈值见上方 silence_limit）
