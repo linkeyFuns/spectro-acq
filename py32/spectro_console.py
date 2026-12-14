@@ -491,10 +491,14 @@ def do_set_hv(v):
       同一实现。这里原来只有 abs(v)/HV_SCALE，缺 isfinite、缺 AUX2 上限、
       缺 Local 拦截；菜单只发 WORK_HV 与 0 不等于底层规则可以薄。
     """
+    # \u2605 2026-12-14\uff08\u7b2c\u4e8c\u8f6e\u5ba1\u67e5 4.1\uff09\uff1a\u6539\u7528\u4e25\u683c\u63a5\u53e3 \u2014\u2014 `acq_mode()` \u4f1a\u9759\u9ed8\u56de\u9000\u9ed8\u8ba4\u6a21\u5f0f\uff0c
+    #   \u53e3\u5f84\u5e94\u4e0e\u540e\u7aef\u4e00\u81f4\uff1a\u914d\u7f6e\u6709\u95ee\u9898\uff08bad \u975e\u7a7a\uff09\u6216\u8bfb\u4e0d\u5230 \u2192 'unknown'\uff0c
+    #   \u7531 hv_guard \u62d2\u7edd\u975e\u96f6\u5199\u5165\uff08\u5f52\u96f6\u4ecd\u653e\u884c\uff09\u3002
     try:
-        _hv_mode = sp_optics.acq_mode()[1]
+        _t, _h, _bad = sp_optics.acq_mode_strict()
+        _hv_mode = 'unknown' if _bad else _h
     except Exception:                            # noqa: BLE001
-        _hv_mode = 'local'                       # 读不到就按 Local（宁可不动）
+        _hv_mode = 'unknown'
     ok, aux2, why = sp_hv.hv_guard(v, _hv_mode)
     if not ok:
         for _ln in why.splitlines():

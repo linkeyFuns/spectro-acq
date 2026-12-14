@@ -4115,18 +4115,18 @@ class Worker:
         #   自动归零"走的就是 hv:0），任何模式下都不该被拦下来。
         # ★ rc58：NaN/Inf 必须拒绝 —— `abs(nan) > 1e-9` 与 `> 上限` 都是 False，
         #   曾一路写到 GPIB。2026-12-10 起这条判定由 sp_hv.hv_guard 统一实现。
-        try:
-            _local_hv = (self._mode_now()[1] == 'local')
-        except Exception:                            # noqa: BLE001
-            _local_hv = False
+        # ★ 2026-12-14（第二轮审查 4.1）：模式判定改走 _hv_mode_strict() ——
+        #   读不到/配置有问题时返回 'unknown'，由 hv_guard 拒绝非零写入，
+        #   不再回退 'remote'（那等于"不确定就允许加压"，fail-open）。
+        _hv_mode = self._hv_mode_strict()
         # ★ 2026-12-10：判定收口到 sp_hv.hv_guard —— 与控制台/aux2/斜坡同一实现。
         #   之前这里是自带的 isfinite + Local + 上限三道，控制台另有一份缺三道的，
         #   "同一规则两份、只差在走哪条路径、都不报错"，正是铁律 12 禁止的形态。
-        _ok, aux2, _why = hv_guard(volts, 'local' if _local_hv else 'remote')
+        _ok, aux2, _why = hv_guard(volts, _hv_mode)
         if not _ok:
             emit({'t': 'issue', 'msg': _why})
             return
-        if _local_hv:
+        if _hv_mode == 'local':
             emit({'t': 'log', 'msg': u'增压方式 = Local：AUX2 归零已执行（该通道不控制'
                                      u'真实高压，真实高压请以面板为准）'})
         # ★ 2026-10-07：上限校验（HV 由 AUX2 反推；写错一格会烧 R928 的 1250 V 上限）
@@ -4454,13 +4454,10 @@ class Worker:
             return
         # ★ rc58：与 do_hv 同口径 —— Local 下面板电位器才是真实高压来源，
         #   写 AUX2 只会留下与真实高压无关的残留值（归零除外）。
-        try:
-            _local_aux = (self._mode_now()[1] == 'local')
-        except Exception:                            # noqa: BLE001
-            _local_aux = False
+        # ★ 2026-12-14（第二轮审查 4.1）：同走 _hv_mode_strict()，未知即拒绝。
+        _aux_mode = self._hv_mode_strict()
         # ★ 2026-12-10：判定与 do_hv 收口到同一个 sp_hv.hv_guard（含 Local / 上限）。
-        _aok, _aaux2, _awhy = hv_guard(v, 'local' if _local_aux else 'remote',
-                                       is_aux2=True)
+        _aok, _aaux2, _awhy = hv_guard(v, _aux_mode, is_aux2=True)
         if not _aok:
             emit({'t': 'issue', 'msg': _awhy})
             return
@@ -5340,6 +5337,31 @@ class Worker:
         except Exception:                                # noqa: BLE001
             t, h = sp_optics.TRIG_DEFAULT, sp_optics.HV_DEFAULT
         return t, h
+
+    def _hv_mode_strict(self):
+        """**高压写入专用**的模式判定 → 'local' / 'remote' / 'unknown'。
+
+        ★ 2026-12-14（第二轮审查 4.1）：高压通道不能沿用 `_mode_now()` 的
+          「读不到就给默认」。`acq_mode_strict()` 的返回值永远是合法模式，
+          但它的第三项 `bad` 非空就说明配置有问题（缺字段/值非法/拼错），
+          此时拿到的 'remote' 是**回退值**而不是确认值 —— 对高压来说
+          「不确定」必须按「拒绝」处理，否则就是 fail-open：
+          配置坏了 → 默认 remote → 允许程序加压。
+
+          返回值只有三种，任何异常/问题/野值都归 'unknown'，
+          由 `sp_hv.hv_guard` 决定「未知模式下非零写入一律拒绝、只放行归零」。
+        """
+        if getattr(self, 'mode_locked', False):
+            h = (self.hv_mode or '').strip().lower() if isinstance(self.hv_mode, str) else ''
+            return h if h in ('local', 'remote') else 'unknown'
+        try:
+            _t, h, bad = sp_optics.acq_mode_strict()
+        except Exception:                                # noqa: BLE001
+            return 'unknown'
+        if bad:
+            return 'unknown'
+        h = (h or '').strip().lower() if isinstance(h, str) else ''
+        return h if h in ('local', 'remote') else 'unknown'
 
     def _task_mode_begin(self, what, hard_on_unregistered=False):
         """★ 模式闸门：确认 → 校验 → 拍快照。返回 True 才准继续。
@@ -9850,19 +9872,17 @@ class Worker:
                     _zero = False
                 # ★ 2026-12-14（审查 P0-03 收尾）：还要看增压模式 —— Local 下面板
                 #   电位器才是真实高压来源，AUX2 归零不代表 PMT 断高压。
-                #   读不到模式时按 Local 处理（宁可少承诺）。
-                try:
-                    _hvm = self._mode_now()[1]
-                except Exception:                    # noqa: BLE001
-                    _hvm = 'local'
+                #   ★ 同轮 4.1：改走 _hv_mode_strict()，只有**确认的** remote 才敢
+                #   说"高压已归零"；local / unknown 一律只陈述 AUX2 事实。
+                _hvm = self._hv_mode_strict()
                 if _zero:
-                    if _hvm == 'local':
-                        emit({'t': 'log',
-                              'msg': u'AUX2 已归零（读回 %s）—— 增压方式 = Local，'
-                                     u'该通道不控制真实高压；PMT 是否断高压请以面板表头为准'
-                                     % v})
-                    else:
+                    if _hvm == 'remote':
                         emit({'t': 'log', 'msg': '高压已归零（读回 %s）' % v})
+                    else:
+                        emit({'t': 'log',
+                              'msg': u'AUX2 已归零（读回 %s）—— 增压方式 = %s，'
+                                     u'该通道不控制真实高压；PMT 是否断高压请以面板表头为准'
+                                     % (v, _hvm)})
                 else:
                     emit({'t': 'issue', 'code': 'hv_zero_unconfirmed',
                           'msg': '★ 高压是否归零无法确认：写%s，回读 %r —— '

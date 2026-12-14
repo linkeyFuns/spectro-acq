@@ -10863,13 +10863,44 @@ def main():
     # 起因：退出时只判"写成功+读回<=0.05"就打「高压已归零」，没看 hv_mode。
     # Local 模式下面板电位器才是真实来源，AUX2 归零 ≠ PMT 断高压。
     _w98 = open(os.path.join(_root95, 'py32/sp_worker.py'), encoding='utf-8').read()
-    check('98a 退出归零按 _mode_now() 分 Local / remote 两路', 
-          "_hvm = self._mode_now()[1]" in _w98)
+    check('98a 退出归零按 _hv_mode_strict() 分 remote / 其余两路',
+          "_hvm = self._hv_mode_strict()" in _w98)
     check('98b Local 分支明确说"不控制真实高压"，不再直接承诺已归零',
           u'该通道不控制真实高压' in _w98
           and u"PMT 是否断高压请以面板表头为准" in _w98)
-    check('98c 读不到模式时按 Local 处理（宁可少承诺）',
-          "_hvm = 'local'" in _w98)
+    check('98c 只有确认的 remote 才说"高压已归零"，local/unknown 只陈述 AUX2 事实',
+          "if _hvm == 'remote':" in _w98
+          and u'PMT 是否断高压请以面板表头为准' in _w98)
+
+    # ================================================================
+    print('[99] 高压守卫 fail-safe（2026-12-14 第二轮审查 4.1/4.2）')
+    # 起因一：读模式失败就回退 'remote' → 「不确定」被当成「允许程序控压」。
+    # 起因二：AUX2 是幅值通道（HV=-AUX2*SCALE），旧版把负值原样下发会得到正 HV，
+    #         与界面显示的负高压相反。
+    _hv99 = sp_worker.sp_hv
+    check('99a 未知模式拒绝非零写入（None / 空串 / 拼错都算未知）',
+          not _hv99.hv_guard(-1000, 'unknown')[0]
+          and not _hv99.hv_guard(-1000, '')[0]
+          and not _hv99.hv_guard(-1000, None)[0]
+          and not _hv99.hv_guard(-1000, 'rmote')[0])    # 拼错也算未知
+    # 反过来：大小写与首尾空格属于可容忍写法，不该误拒
+    check('99a2 大小写/首尾空格归一后按合法模式处理',
+          _hv99.hv_guard(-1000, ' Remote ')[0])
+    check('99b 未知模式下归零仍然放行（安全动作不该被拦）',
+          _hv99.hv_guard(0, 'unknown')[0] and _hv99.hv_guard(0, None)[0]
+          and _hv99.hv_guard(0, 'unknown', is_aux2=True)[0])
+    check('99c AUX2 负值明确拒绝（不再静默取绝对值改变写入方向）',
+          not _hv99.hv_guard(-7.24, 'remote', is_aux2=True)[0]
+          and '幅值通道' in _hv99.hv_guard(-7.24, 'remote', is_aux2=True)[2]
+          and _hv99.hv_guard(7.24, 'remote', is_aux2=True)[0])
+    _w99 = open(os.path.join(_root95, 'py32/sp_worker.py'), encoding='utf-8').read()
+    check('99d 三处高压判定都走 _hv_mode_strict（不再回退 _mode_now 的默认）',
+          'def _hv_mode_strict' in _w99
+          and _w99.count('_hv_mode_strict()') >= 3
+          and "_local_hv = (self._mode_now()[1] == 'local')" not in _w99
+          and "_local_aux = (self._mode_now()[1] == 'local')" not in _w99)
+    check('99e 配置有问题（bad 非空）也算未知，不把回退值当确认值',
+          "if bad:" in _w99 and "return 'unknown'" in _w99)
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

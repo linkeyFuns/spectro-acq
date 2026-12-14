@@ -41,7 +41,14 @@ _ZERO_EPS = 1e-9                         # 与 sp_worker.do_hv 的"非零"判据
 
 
 def hv_guard(value, hv_mode, is_aux2=False):
-    """→ (ok, aux2, reason)。见模块 docstring 的判定顺序与单位约定。"""
+    """→ (ok, aux2, reason)。见模块 docstring 的判定顺序与单位约定。
+
+    ★ 2026-12-14（第二轮审查 4.1）：`hv_mode` 只认 'local' / 'remote'，
+      其余一切（None / '' / 'unknown' / 拼错）都是**未知模式**，按 fail-safe
+      处理 —— 非零写入一律拒绝，只放行归零（安全动作）。
+      改之前调用方读模式失败就回退 'remote'，等于「读不到模式 → 假设允许
+      程序控压」，高压这种会烧管子的通道不能这么默认。
+    """
     try:
         v = float(value if value is not None else 0)
     except (TypeError, ValueError):
@@ -51,8 +58,18 @@ def hv_guard(value, hv_mode, is_aux2=False):
         return False, 0.0, u'高压设定 %r 不是有限数值（NaN/Inf），已拒绝' % (value,)
 
     mag = abs(v)
+    mode = (hv_mode or '').strip().lower() if isinstance(hv_mode, str) else ''
+    _zero = mag <= _ZERO_EPS
 
-    if hv_mode == 'local' and mag > _ZERO_EPS:
+    if mode not in ('local', 'remote'):
+        if not _zero:
+            return False, 0.0, (
+                u'增压方式未知（读配置失败或取值非法：%r）→ 拒绝非零高压写入。\n'
+                u'   高压通道不能把「未知」当成「允许程序控压」；\n'
+                u'   请先确认增压方式（mode:hv=remote / mode:hv=local）再重试。' % (hv_mode,))
+        return True, 0.0, ''                 # 归零是安全动作，任何模式都放行
+
+    if mode == 'local' and not _zero:
         return False, 0.0, (
             u'增压方式 = Local（面板电位器手动）：AUX2 不控制高压，'
             u'写它只会留下一个与真实高压无关的残留值。\n'
@@ -60,6 +77,15 @@ def hv_guard(value, hv_mode, is_aux2=False):
             u'   要改回程序控压：mode:hv=remote。')
 
     if is_aux2:
+        # ★ 2026-12-14（第二轮审查 4.2 核查）：AUX2 是**幅值通道**
+        #   （HV = −AUX2 × HV_SCALE，见 do_aux2 的 docstring），GUI 侧本来就
+        #   用 −abs(fv) 显示再发 fv。旧版把负值原样下发 → 实际得到**正** HV，
+        #   与界面显示的负高压相反 —— 那才是隐患。这里明确拒绝负值而不是
+        #   静默取绝对值，避免"我以为写了 −5 V、实际写了 +5 V"。
+        if v < -_ZERO_EPS:
+            return False, 0.0, (
+                u'AUX2 是幅值通道（HV = −AUX2 × %.1f），不接受负值 %.3f V。\n'
+                u'   要加压请传正值（如 7.240 ≈ −1000 V），归零传 0。' % (HV_SCALE, v))
         if mag > AUX2_MAX_V:
             return False, 0.0, (
                 u'AUX2 %.3f V 超限（上限 ±%.2f V，对应 PMT %.0f V），已拒绝'
