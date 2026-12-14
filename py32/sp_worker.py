@@ -9848,8 +9848,21 @@ class Worker:
                     _zero = bool(wrote0) and v is not None and abs(float(v)) <= 0.05
                 except (TypeError, ValueError):
                     _zero = False
+                # ★ 2026-12-14（审查 P0-03 收尾）：还要看增压模式 —— Local 下面板
+                #   电位器才是真实高压来源，AUX2 归零不代表 PMT 断高压。
+                #   读不到模式时按 Local 处理（宁可少承诺）。
+                try:
+                    _hvm = self._mode_now()[1]
+                except Exception:                    # noqa: BLE001
+                    _hvm = 'local'
                 if _zero:
-                    emit({'t': 'log', 'msg': '高压已归零（读回 %s）' % v})
+                    if _hvm == 'local':
+                        emit({'t': 'log',
+                              'msg': u'AUX2 已归零（读回 %s）—— 增压方式 = Local，'
+                                     u'该通道不控制真实高压；PMT 是否断高压请以面板表头为准'
+                                     % v})
+                    else:
+                        emit({'t': 'log', 'msg': '高压已归零（读回 %s）' % v})
                 else:
                     emit({'t': 'issue', 'code': 'hv_zero_unconfirmed',
                           'msg': '★ 高压是否归零无法确认：写%s，回读 %r —— '

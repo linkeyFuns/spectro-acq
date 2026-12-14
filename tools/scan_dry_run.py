@@ -10858,6 +10858,19 @@ def main():
     check('97b meta 优先用任务加载的哈希，并标 baseline_used 说明是否真用了',
           "_bg_sha.get('scan')" in _w97 and "'baseline_used'" in _w97)
 
+    # ================================================================
+    print('[98] 退出归零表述按增压模式区分（2026-12-14，审查 P0-03 收尾）')
+    # 起因：退出时只判"写成功+读回<=0.05"就打「高压已归零」，没看 hv_mode。
+    # Local 模式下面板电位器才是真实来源，AUX2 归零 ≠ PMT 断高压。
+    _w98 = open(os.path.join(_root95, 'py32/sp_worker.py'), encoding='utf-8').read()
+    check('98a 退出归零按 _mode_now() 分 Local / remote 两路', 
+          "_hvm = self._mode_now()[1]" in _w98)
+    check('98b Local 分支明确说"不控制真实高压"，不再直接承诺已归零',
+          u'该通道不控制真实高压' in _w98
+          and u"PMT 是否断高压请以面板表头为准" in _w98)
+    check('98c 读不到模式时按 Local 处理（宁可少承诺）',
+          "_hvm = 'local'" in _w98)
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
