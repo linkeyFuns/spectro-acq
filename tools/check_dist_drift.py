@@ -158,11 +158,22 @@ def main():
     #   发布后被人替换 DLL/pyd 而无人察觉。
     _bin_man = os.path.join(PKG, 'BINARY_MANIFEST.sha256')
     bin_listed = read_manifest(_bin_man) if os.path.isfile(_bin_man) else {}
+    # ★ 2026-12-14（审查 P0-06）：资产清单（VERSION / 启动脚本 / 字体）
+    _asset_man = os.path.join(PKG, 'ASSET_MANIFEST.sha256')
+    asset_listed = read_manifest(_asset_man) if os.path.isfile(_asset_man) else {}
     ver, commit = read_build_info(os.path.join(PKG, 'BUILD_INFO.txt'))
     print(u'  版本     : %s   （git %s）' % (ver, commit))
+    if not listed:
+        # ★ 2026-12-14（审查 P0-06）：空清单 = 什么都不校验却"全绿"，
+        #   这是最危险的假通过。宁可拦住。
+        print(u'[FAIL] MANIFEST.sha256 是空清单 —— 没有任何源码被校验，')
+        print(u'       这种"全绿"没有意义。回开发机重新打包。')
+        return 1
     print(u'  清单源码 : %d 个 .py' % len(listed))
     print(u'  清单二进制: %d 个 .exe/.dll/.pyd/.zip%s'
           % (len(bin_listed), u'' if bin_listed else u'（★ 缺清单，无法核对）'))
+    print(u'  清单资产 : %d 个 VERSION/.bat/字体%s'
+          % (len(asset_listed), u'' if asset_listed else u'（★ 缺清单，旧包）'))
     print(u'  比对基准 : %s' % (u'包内文件 + 开发版源码' if MODE == 'dev'
                                 else u'包内文件自身'))
     print()
@@ -195,6 +206,29 @@ def main():
             elif sha256(p) != expect.lower():
                 src_changed.append(rel)
 
+    # ---- ①c 双向集合：包内 .py 必须在清单里（多出来的也是问题）----
+    #   ★ 2026-12-14（审查 P0-06）：原来只从清单往包内查 —— 包里多一个
+    #   没人登记的 .py（手工塞的、旧版残留的）永远不会被发现，而它照样会被
+    #   解释器加载。这里做一次真正的集合比较。
+    pkg_py = set()
+    for _root, _dirs, _files in os.walk(PKG):
+        for _fn in _files:
+            if not _fn.endswith('.py'):
+                continue
+            _full = os.path.join(_root, _fn)
+            pkg_py.add(os.path.relpath(_full, PKG).replace('\\', '/'))
+    pkg_unlisted = sorted(pkg_py - set(listed))
+    src_unlisted = [] if MODE == 'dev' else []
+
+    # ---- ①d 资产清单核对（VERSION / .bat / 字体）----
+    asset_changed, asset_missing = [], []
+    for rel, expect in asset_listed.items():
+        p = pkg_path(rel)
+        if not os.path.isfile(p):
+            asset_missing.append(rel)
+        elif sha256(p) != expect:
+            asset_changed.append(rel)
+
     # ---- ③ 应进包的顶层脚本漏了 ----
     leaked = []
     if MODE == 'dev':
@@ -205,13 +239,33 @@ def main():
 
     bad = (len(pkg_changed) + len(pkg_missing) + len(src_changed)
            + len(src_missing) + len(leaked)
-           + len(bin_changed) + len(bin_missing) + (0 if bin_listed else 1))
+           + len(bin_changed) + len(bin_missing) + (0 if bin_listed else 1)
+           + len(pkg_unlisted) + len(asset_changed) + len(asset_missing)
+           + (0 if asset_listed else 1))
 
     if pkg_changed:
         print(u'✗ 包内文件与构建清单不符（%d 个）—— 包被手改过，或打进去的就是旧版：'
               % len(pkg_changed))
         for r in sorted(pkg_changed):
             print(u'    %s' % r)
+        print()
+
+    if pkg_unlisted:
+        print(u'✗ 包里有、清单里没有的 .py（%d 个）—— 未登记文件照样会被加载：'
+              % len(pkg_unlisted))
+        for r in pkg_unlisted:
+            print(u'    %s' % r)
+        print()
+
+    if asset_changed or asset_missing or not asset_listed:
+        if not asset_listed:
+            print(u'✗ 包里没有 ASSET_MANIFEST.sha256 —— VERSION/.bat/字体是否被改无法核对。')
+        for r in asset_missing:
+            print(u'✗ 资产清单列了、包里没有：%s' % r)
+        for r in asset_changed:
+            print(u'✗ 资产被改过（与构建时不一致）：%s' % r)
+        if asset_missing or asset_changed:
+            print(u'   回开发机重新打包：py32\\python.exe tools\\build_dist.py')
         print()
 
     if pkg_missing:

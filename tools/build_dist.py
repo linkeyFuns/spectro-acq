@@ -1173,10 +1173,32 @@ def write_build_info():
         for rel, dig in bin_entries:
             f.write(u'%s  %s\n' % (dig, rel))
 
+    # ★ 2026-12-14（第二轮审查 P0-06）：**资产清单**。
+    #   前两份清单只管 .py 与 .exe/.dll/.pyd/.zip —— VERSION、启动脚本、字体
+    #   谁都不管，改了不报。而 VERSION 被改会直接影响"这份包到底是哪个版本"，
+    #   .bat 被改会直接影响启动参数。这里按**白名单**钉住这几类：
+    #   范围刻意收窄（不含 runtime64 的 tcl/tk 库，那是解释器整包拷贝）。
+    import glob as _glob
+    ASSET_PATTERNS = ('VERSION', 'README.md', '*.bat',
+                      'assets/icons/*.ttf', 'py32/*.bat', 'py32/*._pth')
+    asset_rels = []
+    for _pat in ASSET_PATTERNS:
+        for _p in _glob.glob(os.path.join(DIST, _pat)):
+            if os.path.isfile(_p):
+                asset_rels.append(os.path.relpath(_p, DIST).replace('\\', '/'))
+    asset_entries = sorted((rel, _sha256(os.path.join(DIST, rel)))
+                           for rel in set(asset_rels))
+    with io.open(os.path.join(DIST, 'ASSET_MANIFEST.sha256'), 'w',
+                 encoding='utf-8', newline='\r\n') as f:
+        for rel, dig in asset_entries:
+            f.write(u'%s  %s\n' % (dig, rel))
+
     print('  + BUILD_INFO.txt  版本 %s / 提交 %s / 源码 %d 个 / 二进制 %d 个'
           % (ver, short, len(entries), len(bin_entries)))
     print('  + MANIFEST.sha256')
     print('  + BINARY_MANIFEST.sha256')
+    print('  + ASSET_MANIFEST.sha256（%d 个 VERSION/启动脚本/字体）'
+          % len(asset_entries))
     return ver, short, len(entries)
 
 

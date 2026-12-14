@@ -10945,6 +10945,31 @@ def main():
           and "if _rq != _req_id:" in _cl101
           and "rc = 3" in _cl101)
 
+    # ================================================================
+    print('[102] 发布完整性双向校验（2026-12-14 第二轮审查 P0-06）')
+    # 原来只从清单往包内查：包里多一个未登记 .py、VERSION 被改，都不会报。
+    _bd102 = open(os.path.join(_root95, 'tools/build_dist.py'), encoding='utf-8').read()
+    _cd102 = open(os.path.join(_root95, 'tools/check_dist_drift.py'), encoding='utf-8').read()
+    check('102a 构建时生成资产清单（VERSION / 启动脚本 / 字体）',
+          'ASSET_MANIFEST.sha256' in _bd102
+          and 'ASSET_PATTERNS' in _bd102
+          and "'py32/*._pth'" in _bd102)
+    check('102b 空清单判失败（不再"什么都没校验却全绿"）',
+          'MANIFEST.sha256 是空清单' in _cd102)
+    check('102c 双向集合：包内多出的 .py 也要报',
+          'pkg_unlisted' in _cd102 and 'pkg_py - set(listed)' in _cd102)
+    check('102d 资产清单参与判定（缺失/被改都计入 bad）',
+          'asset_changed' in _cd102 and 'asset_missing' in _cd102
+          and 'len(asset_changed) + len(asset_missing)' in _cd102)
+    _am102 = os.path.join(_root95, '发布包', 'SpectroConsole', 'ASSET_MANIFEST.sha256')
+    if os.path.isfile(_am102):
+        _lines102 = [l for l in open(_am102, encoding='utf-8').read().splitlines() if l.strip()]
+        check('102e 现场发布包的资产清单非空且含 VERSION',
+              len(_lines102) >= 5
+              and any(l.endswith('VERSION') for l in _lines102))
+    else:
+        check('102e 现场发布包的资产清单非空且含 VERSION（本机未打包，跳过）', True)
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
