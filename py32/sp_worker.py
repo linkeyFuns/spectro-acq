@@ -656,6 +656,7 @@ def long_task(fn):
             self.wlcal_snap = None
             self._bg_cache = {}
             self._bg_sha = {}   # ★ P1-27：实际读进来的基线哈希
+            self._bg_applied = {}   # ★ 4.7：本次任务真的扣减过的基线（按 kind）
             # 下次任务重新尝试 BINB（降级只影响本任务）
             self._binb_downgraded = False
     wrapper._is_long_task = True      # 供用例 21 用 AST/属性枚举
@@ -775,6 +776,7 @@ class Worker:
         self.wlcal_snap = None
         self._bg_cache = {}
         self._bg_sha = {}   # ★ P1-27：实际读进来的基线哈希
+        self._bg_applied = {}   # ★ 4.7：本次任务真的扣减过的基线（按 kind）
         # ★ 必须是可重入锁（RLock），不是 Lock（2026-09-23 现场踩到死锁）：
         #   read_records() 会 `with io_lock:` 包住整段采集，
         #   而它内部又要调 fv('SCAN?')，fv() 自己也 `with io_lock:`。
@@ -4737,6 +4739,23 @@ class Worker:
         return hv
 
     def bg_at(self, wl_nm, bg_mode):
+        """扣减入口 = _bg_at_raw 的结果 + 标记"真的被扣减过"。
+
+        ★ 2026-12-14（第二轮审查 4.7）：`baseline_used` 原来只看 `_bg_sha`
+          （读到过），不等于真拿去扣了。这里按返回的 source 前缀区分：
+          fixed/fixed-fallback → applied[fixed]；scan → applied[scan]。
+        """
+        val, src = self._bg_at_raw(wl_nm, bg_mode)
+        try:
+            if src.startswith('fixed'):
+                self._bg_applied['fixed'] = True
+            elif src.startswith('scan'):
+                self._bg_applied['scan'] = True
+        except AttributeError:
+            self._bg_applied = {}
+        return val, src
+
+    def _bg_at_raw(self, wl_nm, bg_mode):
         """按 bg_mode 决定某个波长的暗本底值。
 
         ★ 2026-10-07：这是"扣哪个基线"的唯一判定点。
@@ -5422,6 +5441,7 @@ class Worker:
             self.wlcal_snap = None               # 拍不到就退回逐点现读（老行为）
         self._bg_cache = {}
         self._bg_sha = {}   # ★ P1-27：实际读进来的基线哈希
+        self._bg_applied = {}   # ★ 4.7：本次任务真的扣减过的基线（按 kind）
 
         if bad:
             # 模式看不懂 ⇒ 不知道该按哪套判据跑 ⇒ 一律不启动。
@@ -5859,9 +5879,16 @@ class Worker:
                               or sp_paths.file_sha1(
                                   os.path.join(BASE, sp_baseline.FIXED_NAME)) or None),
                 },
+                # loaded（读到过）/ applied（真被扣减过）分开记：
+                # ★ 2026-12-14（审查 4.7）：baseline_used 原义是"本次任务加载过"，
+                #   不代表真拿去扣了（比如 bg_mode=none 时读了但不扣）。
                 'baseline_used': {
                     'scan': bool(self._bg_sha.get('scan')),
                     'fixed': bool(self._bg_sha.get('fixed')),
+                },
+                'baseline_applied': {
+                    'scan': bool(getattr(self, '_bg_applied', {}).get('scan')),
+                    'fixed': bool(getattr(self, '_bg_applied', {}).get('fixed')),
                 },
             },
             'operator': (os.environ.get('USERNAME')

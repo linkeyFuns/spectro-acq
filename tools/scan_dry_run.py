@@ -10970,6 +10970,19 @@ def main():
     else:
         check('102e 现场发布包的资产清单非空且含 VERSION（本机未打包，跳过）', True)
 
+    # ================================================================
+    print('[103] 基线 loaded / applied 分开记（2026-12-14 第二轮审查 4.7 尾）')
+    # baseline_used 原来 = "读到过"（_bg_sha 非空），不代表真扣了（bg_mode=none）。
+    check('103a bg_at 拆成包装 + _bg_at_raw，按 source 前缀标记 applied',
+          'def _bg_at_raw(self, wl_nm, bg_mode):' in _w97
+          and "src.startswith('fixed')" in _w97
+          and "src.startswith('scan')" in _w97)
+    check('103b meta 增加 baseline_applied（逐 kind）',
+          "'baseline_applied': {" in _w97
+          and "'scan': bool(getattr(self, '_bg_applied', {}).get('scan'))" in _w97)
+    _bgdrv = open(os.path.join(_root95, 'py32/sp_worker.py'), encoding='utf-8').read()
+    check('103c 三处缓存清理点都带 _bg_applied', _bgdrv.count('self._bg_applied = {}') >= 4)
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
