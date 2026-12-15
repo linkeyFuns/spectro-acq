@@ -1331,11 +1331,43 @@ def main(argv=None):
         print('[OK] 拷贝清单完整：三份清单 + import 闭包都齐')
         return 0
 
-    if os.path.isdir(DIST):
-        print('清掉旧包：%s' % DIST)
-        shutil.rmtree(DIST)
-    os.makedirs(DIST)
+    # ★ 2026-12-15（第二轮审查 C 阶段）：staging 构建 —— 先建到同级
+    #   .staging 目录，全部成功后再替换旧包。原来先 rmtree 旧包再往里写：
+    #   中途任何异常（缺文件 / 清单不符 / 磁盘满）都会留下半个包，旧的也没了。
+    #   失败时清掉 staging，旧包一个字节不动。
+    global DIST
+    _final = DIST
+    _stage = _final + '.staging'
+    _old = _final + '.old'
+    if os.path.isdir(_stage):
+        shutil.rmtree(_stage)
+    os.makedirs(_stage)
+    DIST = _stage
+    try:
+        rc = _build(args)
+    except BaseException:
+        DIST = _final
+        shutil.rmtree(_stage, ignore_errors=True)
+        raise
+    # 成功：旧包 → .old，新包 → 正式位置，再删 .old
+    try:
+        if os.path.isdir(_old):
+            shutil.rmtree(_old)
+        if os.path.isdir(_final):
+            os.replace(_final, _old)
+        os.replace(_stage, _final)
+    except OSError as e:
+        DIST = _final
+        raise SystemExit('[FAIL] 新包已建好但替换旧包失败（%s）；'
+                         '新包仍在 %s' % (e, _stage))
+    DIST = _final
+    shutil.rmtree(_old, ignore_errors=True)
+    print('  ✓ 新包已就位（旧包在构建期间未动）')
+    return rc
 
+
+def _build(args):
+    """往当前 DIST（main 已指向 staging 目录）建包。返回 0。"""
     # ---------- 1) 64 位侧 ----------
     for name in ROOT_PY:
         src = os.path.join(BASE, name)

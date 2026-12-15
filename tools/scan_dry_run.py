@@ -10983,6 +10983,23 @@ def main():
     _bgdrv = open(os.path.join(_root95, 'py32/sp_worker.py'), encoding='utf-8').read()
     check('103c 三处缓存清理点都带 _bg_applied', _bgdrv.count('self._bg_applied = {}') >= 4)
 
+    # ================================================================
+    print('[104] staging 构建：失败不破坏旧包（2026-12-15 第二轮审查 C 阶段）')
+    # 原来先 rmtree 旧包再往里写：中途异常→半个包 + 旧包没了。
+    _bd104 = open(os.path.join(_root95, 'tools/build_dist.py'), encoding='utf-8').read()
+    check('104a 打包先建到 .staging，成功后再替换',
+          "_stage = _final + '.staging'" in _bd104
+          and 'os.replace(_stage, _final)' in _bd104
+          and 'def _build(args):' in _bd104)
+    check('104b 构建异常时清掉 staging 并保留旧包',
+          'shutil.rmtree(_stage, ignore_errors=True)' in _bd104
+          and 'except BaseException:' in _bd104)
+    check('104c 参数显式传给 _build（不再依赖闭包里的 args）',
+          'rc = _build(args)' in _bd104)
+    _rl104 = open(os.path.join(_root95, '.github/workflows/release.yml'), encoding='utf-8').read()
+    check('104d 发布验收步骤含界面样式与行尾守卫',
+          'check_gui_style.py' in _rl104 and 'check_eol.py' in _rl104)
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)
