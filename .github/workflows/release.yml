@@ -125,6 +125,19 @@ jobs:
           $mb = [math]::Round((Get-Item 'SpectroConsole-nodll.zip').Length / 1MB, 1)
           Write-Output "公开包 $mb MB"
 
+      # ★ 2026-12-14（第二轮审查 P1-42）：产物验收 —— 在压缩上传**之前**跑，
+      #   不通过就不发布。之前构建完直接上传：包坏了（漏文件/旧源码/清单不全）
+      #   也照样出 Release。
+      #   · check_dist_drift：双向集合 + 资产清单（P0-06 后能抓"包内多出文件"）
+      #   · scan_dry_run：后端 99 组离线回归（假仪器，不需要真硬件）
+      - name: 发布产物验收（完整性 + 离线回归）
+        shell: pwsh
+        run: |
+          py32/python.exe tools/check_dist_drift.py
+          if ($LASTEXITCODE -ne 0) { throw "发布包完整性核对未通过 —— 终止发布" }
+          py32/python.exe tools/scan_dry_run.py
+          if ($LASTEXITCODE -ne 0) { throw "后端离线回归未通过 —— 终止发布" }
+
       # 完整包只进 artifact：public 仓库的 artifact 匿名不可下载，仅协作者可下。
       - name: 保存完整包（仅协作者可下载）
         uses: actions/upload-artifact@v4
@@ -147,7 +160,10 @@ jobs:
             if ($tag -eq '') { $tag = "v$ver" }
           }
           if ($tag -ne "v$ver") {
-            Write-Output "::warning::tag $tag 与 VERSION 首行 v$ver 不一致（继续发布，请自行确认）"
+            # ★ 2026-12-14（第二轮审查 P1-41）：原来只 warning 仍发布 ——
+            #   tag 与 VERSION 不一致会让下载包的版本名、源码、CSV 头里
+            #   的软件版本对不上。正式 Release 必须一致。
+            throw "tag $tag 与 VERSION 首行 v$ver 不一致 —— 终止发布（改 tag 或改 VERSION 首行后重跑）"
           }
           $notes = @"
           **版本** ``$ver``  ·  **提交** ``$($env:GITHUB_SHA.Substring(0,8))``
