@@ -1082,16 +1082,10 @@ class App:
             # ★ 2026-10-23（UI/UX S4）：序号徽标进渲染表 —— 阶段灯 bad 时序号也变红
             #   （顶栏 4 盏状态灯删掉后的显著性补偿）。命名 lbl_idx_<阶段键>。
             setattr(self, 'lbl_idx_%s' % key, idx)
-            # ★ 2026-11-30：阶段图标（序号之后、名称之前）。
-            #   颜色跟随名称（见 _switch_stage），**不进渲染表** —— 渲染表管的是
-            #   "随事实变化"的东西，图标只随"选中哪个阶段"变，那是本函数的职责。
+            # ★ 2026-12-15（fun）：**删掉 6 个阶段图标** —— 界面尽量素雅。
+            #   序号 + 名称 + 状态灯已经够表达"哪一页、什么状态"，图标是视觉噪音。
+            #   图标字体仍保留给状态灯（●○ 用同一字体，见下 _lamp_font）。
             _ic = None
-            if _icon_ok:
-                _ic = tk.Label(row, text=sp_icons.stage_char(key, ''),
-                               bg=C_BG, fg=C_TEXT2, font=sp_icons.font(),
-                               anchor='w')
-                _ic.pack(side='left', padx=(0, 3))
-                setattr(self, 'lbl_ico_%s' % key, _ic)
             lbl = tk.Label(row, text=name, bg=C_BG, fg=C_TEXT2,
                            font=F_BODY, anchor='w')
             lbl.pack(side='left')
@@ -1110,7 +1104,7 @@ class App:
             #   一度占到 150/160 px（94%），不同 Windows 版本的 YaHei 字宽略有
             #   差异就会把灯挤出行外。压到 (4,2)/(0,3)/(2,5) 后回到约 141/160。
             #   要再动这三处，先跑 gui_smoke_test 2b 节看实测占用。
-            _click = [row, bar, idx, lbl, lamp] + ([_ic] if _ic is not None else [])
+            _click = [row, bar, idx, lbl, lamp]
             for _w in _click:
                 _w.configure(cursor='hand2')
                 _w.bind('<Button-1>', lambda _e, i=i: self._switch_stage(i))
