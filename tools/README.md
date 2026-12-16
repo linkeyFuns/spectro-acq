@@ -23,7 +23,7 @@
 | `check_eol.py` | 两者皆可 | 行尾风格守卫（对照 HEAD，`--fix` 可自动修） |
 | `build_dist.py` | `py32\python.exe` | 打发布包；`ROOT_PY` / `PY32_PY` / `TOOLS_PY` 三份清单是唯一口径 |
 | `check_dist_drift.py` | `py32\python.exe` | 核对"包里的文件 = 当前源码" |
-| `dll_pack.py` | `py32\python.exe` | Andor DLL 打包 / 解包（给 CI Secret 用） |
+| `dll_pack.py` | `py32\python.exe` | Andor DLL 打包 / 解包（本机完整包备份用；公开 CI 不使用） |
 | `deploy_check.py` | `py32\python.exe` | 装机后自检：版本号 / 关键文件 / 现场数据 |
 | `check_version_sync.py` | `py32\python.exe` | 版本三处一致性（VERSION / CHANGELOG / 内部变更史） |
 

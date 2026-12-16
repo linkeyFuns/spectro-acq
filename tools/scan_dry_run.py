@@ -11552,6 +11552,24 @@ def main():
 
     case_108()
 
+    title('[109] 公开仓库分发边界：只出无 DLL 包（审查 P0-07）')
+    _wf109 = io.open(os.path.join(_root95, '.github/workflows/release.yml'),
+                     encoding='utf-8').read()
+    check('109a 公开工作流不再从 Secret 恢复 Andor DLL',
+          'ANDOR_DLL_' not in _wf109 and 'dll_pack.py unpack' not in _wf109)
+    check('109b 公开工作流不再构建/上传含 DLL 完整包',
+          'SpectroConsole-full' not in _wf109
+          and 'upload-artifact' not in _wf109)
+    check('109c 公开工作流用 --no-dll 构建且有 DLL 边界硬断言',
+          'build_dist.py --no-dll' in _wf109
+          and u'公开包 DLL 边界断言' in _wf109
+          and "Filter '*.dll'" in _wf109)
+    _bd109 = io.open(os.path.join(_root95, 'tools/build_dist.py'),
+                     encoding='utf-8').read()
+    check('109d 本地完整包构建保留：--no-dll 是开关，DLL 拷贝分支仍在',
+          "'--no-dll'" in _bd109 and 'if args.no_dll:' in _bd109
+          and 'DLL_NAMES' in _bd109)
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
     # ★ 审查 P1-36：expected = 源码声明的组标题；executed = 实际走到 title() 的组。

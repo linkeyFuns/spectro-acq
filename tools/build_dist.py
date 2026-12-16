@@ -100,6 +100,8 @@ DOCS = ['光谱仪使用手册.md', '光谱仪使用手册.html', '程序说明.
         'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']
 
 # ---- DLL（开发布局：LAB_work\\LAB\\2011andorSR430积分）----
+# ★ P0-07（2026-12-16）：默认参数构建的是**本地完整包**，仅供同一台仪器的
+#   使用方，不得上传公开仓库；公开仓库的 CI 用 --no-dll，只放 dll\README.txt。
 DLL_SRC = os.path.join(BASE, 'LAB_work', 'LAB', '2011andorSR430积分')
 DLL_NAMES = ['ShamrockCIF.dll', 'atshamrock.dll']
 

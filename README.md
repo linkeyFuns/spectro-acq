@@ -222,39 +222,32 @@ _归档\               打包留档的压缩包（不入 git）
 ### 在 GitHub 上构建发布包
 
 推 `v*` tag 或手动触发「构建发布包」workflow（`.github/workflows/release.yml`），
-在 Windows runner 上产出两个包：
+在 Windows runner 上构建**一个**包：
 
 | 产物 | 含 `dll\` | 去向 | 谁能拿到 |
 |---|---|---|---|
 | `SpectroConsole-nodll.zip` | 否 | 公开 Release 资产 | 任何人 |
-| `SpectroConsole-full.zip` | 是 | Actions artifact | 仅协作者登录后（匿名不可下载） |
 
-**为什么必须分成两种**：Andor 的 `ShamrockCIF.dll` / `atshamrock.dll` 许可禁止再分发，
-公开渠道不能带。公开包里的 `dll\README.txt` 写明了从 Shamrock SDK 补齐的办法。
+**公开仓库只出无 DLL 包**（2026-12-16，审查 P0-07 决策）。Andor 的
+`ShamrockCIF.dll` / `atshamrock.dll` 许可禁止再分发；以前用"Actions artifact
+需登录才能下载"解释"不构成公开发布"，这个解释站不住——登录/仓库读权限
+并不等于拿到仪器厂商授权。构建后还有一道 `*.dll` 边界断言，公开包里
+一旦重新出现厂商 DLL 就终止发布。
 
-构建时仓库里缺的三样，由 CI 现补：
+含 DLL 的**完整包只在本机构建**：仓库根目录跑
+`py32\python.exe tools\build_dist.py`（默认参数），产物在 `发布包\SpectroConsole\`，
+仅供同一台仪器的使用方，不进公开仓库、不上传 Actions artifact。
+`dll\README.txt` 写明现场补齐办法。
+
+构建公开包时仓库里缺的两样，由 CI 现补：
 
 | 缺什么 | 补法 |
 |---|---|
 | `py32\` 32 位解释器 | 下载 python.org 的 3.13.1 embeddable（PSF 许可允许再分发） |
 | `图示\` 28 张 SVG | 跑 `_tmp_merge/assemble.py`（`figures.py` 是纯字符串 SVG，零依赖） |
-| `dll\` 两个 DLL | 4 段 Secret（`ANDOR_DLL_1..4`）拼接后用 `tools\dll_pack.py unpack` |
 
-换 DLL 或换了机器要重设 Secret：
-
-```bat
-:: 本机：读 LAB_work 里的两个 DLL，lzma+base64 后切成 4 段
-py32\python.exe tools\dll_pack.py pack --out dll.b64
-
-:: 逐段写入仓库 Secret（脚本会把命令打印出来）
-gh secret set ANDOR_DLL_1 < dll.b64.part1
-gh secret set ANDOR_DLL_2 < dll.b64.part2
-gh secret set ANDOR_DLL_3 < dll.b64.part3
-gh secret set ANDOR_DLL_4 < dll.b64.part4
-```
-
-分 4 段的原因：Secret 单条上限 48 KB，而 Windows 环境变量单项上限 32767 字符，
-每段取 30000。`dll.b64*` 是 DLL 的 base64，**设完 Secret 立刻删掉**，不要留在工作区。
+`tools\dll_pack.py` 仍保留，但只用于本机完整包的 DLL 备份/恢复；
+CI 不再读取 `ANDOR_DLL_*` Secret，原先设过的 Secret 不参与构建。
 
 ---
 
