@@ -97,7 +97,8 @@ APP_VERSION = _read_app_version()
 READY_EV = {'t': 'ready', 'proto': sp_proto.PROTO, 'app': APP_VERSION,
             # ★ 2026-12-14（审查 4.5）：能力声明。客户端据此决定要不要用
             #   `req:<id>:` 前缀 —— 旧 daemon 不会剥离前缀，加了反而执行失败。
-            'caps': {'req_id': 1, 'cmd_result': 1}}
+            # ★ 2026-12-15（B 阶段）：新增 task_state 能力位（任务状态迁移事件）。
+            'caps': {'req_id': 1, 'cmd_result': 1, 'task_state': 1}}
 
 
 def _write_session(token, port, require):
@@ -161,6 +162,29 @@ class Hub:
         self.cur_t0 = 0.0
         self.last_event = 0.0
         self.stuck_warned = False
+        # ★ 2026-12-15（B 阶段）：任务状态机 —— task_id 在**受理**时分配（push），
+        #   running/paused/终态都带同一个 task_id；状态集合见 sp_proto.TASK_STATES。
+        self._rid = 0
+        self.cur_rid = None
+        self.cur_req_id = None
+        self.last_summary = None
+        self.task_state = None
+
+    def _task_state(self, state, task_id=None, cmd=None, req_id=None, **extra):
+        """广播任务状态迁移（唯一出口）。状态集合见 sp_proto.TASK_STATES。
+
+        ★ 2026-12-15（B 阶段，第二轮审查 §七 阶段 B）：把原来分散在
+          受理（入队成功）、拒绝（队满/重复合并）、running（开始执行）、
+          paused（暂停）、终态（cmd_end）几个地方的状态统一为一条 task_state 事件。
+          **不另造并行任务系统**：cmd_end 仍在原处发，只是多带 state 字段；
+          旧客户端忽略新事件即可。
+        """
+        ev = {'t': 'task_state', 'task_id': task_id, 'cmd': cmd,
+              'req_id': req_id, 'state': state}
+        if extra:
+            ev.update(extra)
+        self.task_state = ev
+        self.emit(ev)
 
     def request_shutdown(self, why='客户端请求'):
         """请服务优雅退出：归零高压 → 释放仪器 → 释放锁 → 关端口"""
@@ -286,26 +310,34 @@ class Hub:
         # ★ 2026-12-14（审查 4.5）：队列元素改成 (cmd, req_id) —— 请求身份要
         #   一路带到 cmd_end，否则客户端仍只能靠"命令字符串相同"猜归属。
         #   去重比较只看 cmd（同一条物理命令重复发来仍应合并）。
+        # ★ 2026-12-15（B 阶段）：队列元素再加 task_id；受理就发 accepted、
+        #   拒绝就发 rejected（reason=queue_full / duplicate）。
         dup = any(cmd == v or cmd.startswith(v + ':') for v in DEDUPE_VERBS)
         merged = False
+        dropped = False
+        task_id = None
         with self.q_lock:
             # ★ 2026-11-04（现场复验抓到）：只查 pending 不够 —— 重复命令几乎
             #   总是"前一条**正在跑**时又发来一遍"，那时它已不在队列里。
             #   正在执行的那条也必须算进去，否则同一条扫描照样会跑两遍。
-            _pend_cmds = [c for c, _r in self.pending]
+            _pend_cmds = [c for c, _r, _t in self.pending]
             if dup and (cmd in _pend_cmds or cmd == self.cur_cmd):
                 merged = True
-                dropped = False
             elif len(self.pending) >= MAX_PENDING:
                 dropped = True
             else:
-                self.pending.append((cmd, req_id))
+                # ★ 2026-12-15（B 阶段）：task_id 在受理这一刻分配，且与入队同一个
+                #   临界区 —— accepted 事件与队列项一一对应。
+                self._rid += 1
+                task_id = self._rid
+                self.pending.append((cmd, req_id, task_id))
                 self.cmd_q.release()
-                dropped = False
         if merged:
             self.emit({'t': 'log',
                        'msg': '重复命令已合并（同一条还在队列里，不会再跑一遍）：%s'
                               % cmd[:70]})
+            self._task_state('rejected', cmd=cmd, req_id=req_id,
+                             reason='duplicate')
         if dropped:
             # ★ 2026-11-02：轮询类命令（wl:state / status / ping）队列满时
             #   静默丢弃即可 —— 它们下一跳会重来，没必要每条都刷一条 issue。
@@ -321,26 +353,36 @@ class Hub:
                 self.emit({'t': 'cmd_rejected', 'cmd': cmd, 'reason': 'queue_full',
                            'req_id': req_id,
                            'msg': '队列已满（%d 条）→ 该命令未受理' % MAX_PENDING})
+                self._task_state('rejected', cmd=cmd, req_id=req_id,
+                                 reason='queue_full')
+        if task_id is not None:
+            self._task_state('accepted', task_id=task_id, cmd=cmd, req_id=req_id)
 
     def runner(self):
         while True:
             self.cmd_q.acquire()
             with self.q_lock:
-                cmd, _req_id = self.pending.pop(0)
+                cmd, _req_id, _rid = self.pending.pop(0)
                 # ★ 2026-11-04：记录"现在正在跑哪条、从什么时候开始"，
                 #   让看门狗能把"卡在 SDK 里的命令"点出来（见 _stuck_msg）。
                 # ★ 2026-12-10（审查 P1-17）：pop 与 cur_cmd 必须同一个临界区 ——
                 #   中间留窗口时重复命令既不在 pending 也不等于 cur_cmd，去重会漏。
-                #   顺手在这里取自增 rid（P0-09 的身份关联）。
+                # ★ 2026-12-15（B 阶段）：_rid 改在受理（push）时分配，这里只取用，
+                #   与 task_state 的 accepted/running/终态同一身份。
                 self.cur_cmd = cmd
                 self.cur_t0 = time.time()
-                self._rid = getattr(self, '_rid', 0) + 1
-                _rid = self._rid
+                self.cur_rid = _rid
+                self.cur_req_id = _req_id
             self.last_event = self.cur_t0
             self.stuck_warned = False
             _ok = True
             # ★ 2026-12-14（审查 4.4）：清掉上一条命令的 summary，只认本条
             self.last_summary = None
+            # ★ 2026-12-15（B 阶段）：记下执行前的中止/终止序号 —— 收尾时据此
+            #   判断终态是 aborted（保留数据）还是 terminated（数据作废）。
+            _ab0 = getattr(self.w, 'abort_seq', 0)
+            _tm0 = getattr(self.w, 'terminate_seq', 0)
+            self._task_state('running', task_id=_rid, cmd=cmd, req_id=_req_id)
             try:
                 if cmd == 'ping':
                     self.emit({'t': 'log', 'msg': 'pong'})
@@ -353,6 +395,8 @@ class Hub:
                            'msg': '命令 %s 异常: %r' % (cmd, e)})
             finally:
                 self.cur_cmd = None
+                self.cur_rid = None
+                self.cur_req_id = None
                 # ★ 明确的"命令结束"信号（2026-09-23 加）：
                 #   客户端原来是靠"静默 3 秒"猜命令结束的 —— 但长任务（扫描）
                 #   每点 6.7 秒，第一次心跳就晚于 3 秒，客户端会在扫描中途误判完成
@@ -378,12 +422,26 @@ class Hub:
                     _succeeded = bool(_sum_ok)
                 _data_valid = (None if _sum is None
                                else ('unknown' if _sum_ok is None else bool(_sum_ok)))
+                # ★ 2026-12-15（B 阶段）：终态判定（优先级 终止 > 中止 > 失败 > 完成）
+                _aborted = getattr(self.w, 'abort_seq', _ab0) != _ab0
+                _terminated = getattr(self.w, 'terminate_seq', _tm0) != _tm0
+                if _terminated:
+                    _state = 'terminated'
+                elif _aborted:
+                    _state = 'aborted'
+                elif (not _ok) or (_sum_ok is False):
+                    _state = 'failed'
+                else:
+                    _state = 'completed'
+                _req_done = {'stage': 'completed' if _ok else 'exception',
+                             'succeeded': _succeeded,
+                             'summary': _sum,
+                             'data_valid': _data_valid}
+                self._task_state(_state, task_id=_rid, cmd=cmd, req_id=_req_id,
+                                 result=_req_done)
                 self.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': _ok, 'rid': _rid,
-                           'req_id': _req_id,
-                           'result': {'stage': 'completed' if _ok else 'exception',
-                                      'succeeded': _succeeded,
-                                      'summary': _sum,
-                                      'data_valid': _data_valid}})
+                           'task_id': _rid, 'req_id': _req_id, 'state': _state,
+                           'result': _req_done})
 
     def _stuck_msg(self, now=None):
         """正在执行的命令是否"静默卡死" → 人读提示或 None。
@@ -533,6 +591,15 @@ def client_thread(hub, conn):
             #    GUI 的按钮点下去毫无反应（实测：只打一行日志就算回过了）。
             #    apply_control 只是改 Worker 上的计数器/布尔位，必须立刻做。
             if sw.apply_control(hub.w, cmd):
+                # ★ 2026-12-15（B 阶段）：暂停/继续是任务运行中的状态迁移，
+                #   跟随 task_id 发 task_state（不产生新任务）。
+                if cmd == 'pause' and hub.cur_cmd:
+                    _st = ('paused' if getattr(hub.w, 'pause_req', False)
+                           else 'running')
+                    hub._task_state(_st, task_id=hub.cur_rid, cmd=hub.cur_cmd,
+                                    req_id=hub.cur_req_id,
+                                    reason=('pause' if _st == 'paused'
+                                            else 'resume'))
                 continue
             # ★★ rc66（修②）：auxstat 必须**就地**执行，不能进命令队列。
             #   它是纯只读诊断（不写任何寄存器），代价只有 5 条查询；

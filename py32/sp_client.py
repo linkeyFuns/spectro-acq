@@ -139,6 +139,7 @@ def main():
     #   后 cmd_end 归属不再靠"命令名撞对了"。
     _req_id = uuid.uuid4().hex[:8]
     _use_req = False
+    _use_state = False
     if cmd.startswith('watch'):
         parts = cmd.split()
         args.timeout = float(parts[1]) if len(parts) > 1 else 30
@@ -156,6 +157,8 @@ def main():
                 _hv = json.loads(_hello)
                 if _hv.get('t') == 'ready':
                     _use_req = bool((_hv.get('caps') or {}).get('req_id'))
+                    # ★ 2026-12-15（B 阶段）：task_state 能力位
+                    _use_state = bool((_hv.get('caps') or {}).get('task_state'))
             except ValueError:
                 pass
         s.settimeout(0.5)
@@ -299,6 +302,31 @@ def main():
                 print('%6.1fs  完成' % (now - t0))
                 got_end = True
                 break
+            elif t == 'task_state':
+                # ★ 2026-12-15（B 阶段）：任务状态迁移（accepted/running/paused/终态）。
+                #   只显示属于本请求的；旧服务端不发此事件。
+                if not _use_state:
+                    continue
+                _rq = ev.get('req_id')
+                if _rq is not None:
+                    if _rq != _req_id:
+                        continue          # 别人的任务状态
+                elif ev.get('cmd') and cmd and not (
+                        ev.get('cmd') == cmd or cmd.startswith(ev.get('cmd'))
+                        or ev.get('cmd').startswith(cmd.split('=')[0])):
+                    continue
+                _st = ev.get('state')
+                if _st in ('accepted', 'running', 'paused', 'completed',
+                           'failed', 'aborted', 'terminated'):
+                    print('%6.1fs  · 任务状态 %s（task %s）'
+                          % (now - t0, _st, ev.get('task_id')))
+                elif _st == 'rejected':
+                    # 队满 / 重复合并：请求未被受理，与 cmd_rejected 同一退出码
+                    _why = ev.get('reason') or 'rejected'
+                    print('%6.1fs  ✗ 任务未受理：%s' % (now - t0, _why))
+                    rc = 4
+                    got_end = True
+                    break
             elif t == 'cmd_rejected':
                 # ★ 2026-12-10（审查 P1-18）：队列满被拒，必须有明确生命周期事件。
                 _rq = ev.get('req_id')

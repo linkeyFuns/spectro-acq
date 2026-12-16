@@ -8717,6 +8717,10 @@ class App:
         # ★ 2026-12-10（审查 P1-18）：队列满被拒也必须走复位，
         #   否则界面已置忙、后端却没受理，永远等不到 cmd_end。
         'cmd_rejected': '_ev_cmd_rejected',
+        # ★ 2026-12-15（B 阶段）：任务状态机事件（accepted/running/paused/终态）。
+        #   GUI 的忙态复位/进度仍由 cmd_end / scan_paused 等现有事件驱动，
+        #   这里登记 handler 只是记账（45c 对账要求每种后端事件都有接住的地方）。
+        'task_state': '_ev_task_state',
         'mono': '_ev_mono',
         'mono_caps': '_ev_mono_caps',
         'done': '_ev_done',
@@ -9603,6 +9607,18 @@ class App:
         self._log('✗ 命令未受理：%s（%s）→ 界面已复位，请稍后重试'
                   % (_c, ev.get('msg') or ev.get('reason') or ''), 'warn')
         self._on_cmd_end(_c)
+
+    def _ev_task_state(self, ev):
+        """任务状态迁移（B 阶段）：只记账，不改变界面刷新逻辑。
+
+        界面现有的忙态复位仍由 cmd_end / cmd_rejected 触发，暂停显示由
+        scan_paused / scan_resumed 触发；task_state 是给 CLI 与自动化统一
+        读取任务生命周期的。这里保存最近一条，供诊断/后续界面复用。
+        """
+        _st = ev.get('state')
+        if _st in ('accepted', 'running', 'paused', 'completed', 'failed',
+                   'aborted', 'terminated', 'rejected'):
+            self._task_state = _st
 
     def _ev_mono_caps(self, ev):
         """单色仪能力快照（rc52）：连接时后端只读探测一次。

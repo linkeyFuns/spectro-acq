@@ -6822,7 +6822,7 @@ def main():
     _s2_57.close()
     _th57.join(5)
     check('57d 超长命令被整行丢弃，前后正常命令照常入队',
-          [c for c, _r in _hub57.pending] == ['ping', 'hv:0'],
+          [c for c, *_ in _hub57.pending] == ['ping', 'hv:0'],
           repr(_hub57.pending))
     check('57d 丢弃超长行时明确报 issue',
           any(u'超过' in e.get('msg', '') for e in _ev57d),
@@ -7763,7 +7763,7 @@ def main():
     _s2_59.close()
     _th59.join(5)
     check('59a 未认证/错 token 被拒，正确 auth 后放行',
-          [c for c, _r in _hub59.pending] == ['ping']
+          [c for c, *_ in _hub59.pending] == ['ping']
           and sum(1 for e in _ev59 if u'未认证' in e.get('msg', '')) == 2
           and sum(1 for e in _ev59 if u'认证失败' in e.get('msg', '')) == 1,
           'pending=%r ev=%r' % (_hub59.pending,
@@ -7784,7 +7784,7 @@ def main():
     _s2_59b.close()
     _th59b.join(5)
     check('59b 默认不强制 → 旧脚本不带 auth 仍可用',
-          [c for c, _r in _hub59b.pending] == ['ping'], repr(_hub59b.pending))
+          [c for c, *_ in _hub59b.pending] == ['ping'], repr(_hub59b.pending))
 
     _lk59 = _lk_sbx
     _old_sess59 = _lk59.SESSION
@@ -10927,10 +10927,10 @@ def main():
     check('101a req 前缀解析：形式不对就当普通命令，不猜',
           "def split_req(cmd):" in _dmn94
           and "return None, cmd          # 形式不对就当普通命令，不猜" in _dmn94)
-    check('101b 队列元素带 req_id，去重仍只看 cmd',
-          "self.pending.append((cmd, req_id))" in _dmn94
-          and "_pend_cmds = [c for c, _r in self.pending]" in _dmn94
-          and "cmd, _req_id = self.pending.pop(0)" in _dmn94)
+    check('101b 队列元素带 req_id/task_id，去重仍只看 cmd',
+          "self.pending.append((cmd, req_id, task_id))" in _dmn94
+          and "_pend_cmds = [c for c, _r, _t in self.pending]" in _dmn94
+          and "cmd, _req_id, _rid = self.pending.pop(0)" in _dmn94)
     check('101c cmd_end 带 req_id 与四层 result（stage/succeeded/summary/data_valid）',
           "'req_id': _req_id," in _dmn94
           and "'stage': 'completed' if _ok else 'exception'" in _dmn94
@@ -10938,7 +10938,7 @@ def main():
     check('101d summary.ok 为 None（未判定）时 succeeded 也是 None，不当成功',
           "_succeeded = None        # 任务自己说\"未判定\"" in _dmn94)
     check('101e READY 声明能力位，旧客户端/旧服务端互不干扰',
-          "'caps': {'req_id': 1, 'cmd_result': 1}" in _dmn94)
+          "'caps': {'req_id': 1, 'cmd_result': 1, 'task_state': 1}" in _dmn94)
     _cl101 = open(os.path.join(_root95, 'py32/sp_client.py'), encoding='utf-8').read()
     check('101f 客户端先读 READY 再决定是否加前缀；收尾优先按 req_id 归属',
           '_use_req = bool((_hv.get(\'caps\') or {}).get(\'req_id\'))' in _cl101
@@ -10999,6 +10999,310 @@ def main():
     _rl104 = open(os.path.join(_root95, '.github/workflows/release.yml'), encoding='utf-8').read()
     check('104d 发布验收步骤含界面样式与行尾守卫',
           'check_gui_style.py' in _rl104 and 'check_eol.py' in _rl104)
+
+    # ================================================================
+    print('[105] 任务状态机行为测试（2026-12-15 B 阶段）')
+    # 第二轮审查 §七 阶段 B：统一任务状态契约 + 行为测试
+    #   （双客户端并发 / 队列拒绝 / 业务早退 / 慢客户端 / 暂停中止终止）。
+    # 用真 Hub + 真 socketpair + 假 dispatch，不碰真仪器。
+    import spectro_daemon as _dm105
+    _orig_dispatch105 = _dm105.sw.dispatch
+    _orig_emit105 = _dm105.sw.emit
+
+    class _FakeW105(object):
+        def __init__(self):
+            self.abort_seq = 0
+            self.terminate_seq = 0
+            self.pause_req = False
+            self.task_running = False
+            self.gpib_ok = False
+            self.sham_ok = False
+            self.mon = {'on': False}
+
+        def send_status(self):
+            pass
+
+        def fv(self, q):
+            return None
+
+    _ctx105 = {'hub': None}
+
+    def _fake_dispatch105(w, cmd):
+        hub = _ctx105['hub']
+        if cmd == 'slow':
+            time.sleep(0.05)
+            hub.emit({'t': 'tick', 'i': 1, 'n': 2, 'nm': 500.0, 'cps': 1.0})
+            time.sleep(0.25)
+            return
+        if cmd == 'status':
+            hub.emit({'t': 'log', 'msg': 'fake status'})
+            return
+        if cmd == 'fail':
+            hub.emit({'t': 'summary', 'ok': False, 'n': 1, 'why': '模拟业务未达标'})
+            return
+        if cmd == 'undetermined':
+            hub.emit({'t': 'summary', 'ok': None, 'n': 0, 'why': '未判定'})
+            return
+        if cmd == 'boom':
+            raise RuntimeError('模拟异常')
+        if cmd in ('task', 'taskp'):
+            seq0 = w.abort_seq
+            tm0 = w.terminate_seq
+            # 入口标记：测试等到它再发 pause/cancel，
+            # 避免“命令还没进 dispatch 就被中止”的竞态
+            hub.emit({'t': 'log', 'msg': 'taskp_ready'})
+            for _ in range(300):
+                if w.abort_seq != seq0 or w.terminate_seq != tm0:
+                    break
+                time.sleep(0.02)
+            hub.emit({'t': 'tick', 'i': 1, 'n': 1, 'nm': 500.0, 'cps': 1.0})
+            return
+
+    def _new_hub105():
+        w = _FakeW105()
+        hub = _dm105.Hub(w)
+        hub._log_line = lambda line: None
+        _ctx105['hub'] = hub
+        return hub, w
+
+    def _client105(hub):
+        a, b = socket.socketpair()
+        th = threading.Thread(target=_dm105.client_thread, args=(hub, a),
+                              daemon=True)
+        th.start()
+        return b, th
+
+    def _mk_reader105(sock):
+        st = {'buf': b''}
+        sock.settimeout(0.2)
+
+        def _read(pred, timeout=4.0, evs=None):
+            if evs is None:
+                evs = []
+            t_end = time.time() + timeout
+            while time.time() < t_end:
+                while b'\n' in st['buf']:
+                    line, st['buf'] = st['buf'].split(b'\n', 1)
+                    try:
+                        ev = json.loads(line.decode('utf-8', 'replace'))
+                    except ValueError:
+                        continue
+                    evs.append(ev)
+                    if pred(ev, evs):
+                        return evs
+                try:
+                    chunk = sock.recv(65536)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                st['buf'] += chunk
+            return evs
+
+        return _read
+
+    try:
+        _dm105.sw.dispatch = _fake_dispatch105
+        _dm105.sw.emit = lambda ev: (_ctx105['hub'].emit(ev)
+                                     if _ctx105['hub'] else None)
+
+        check('105a sp_proto.TASK_STATES 覆盖 9 态，READY 声明 task_state 能力位',
+              set(sp_proto.TASK_STATES) == {
+                  'requested', 'accepted', 'running', 'paused', 'completed',
+                  'failed', 'aborted', 'terminated', 'rejected'}
+              and _dm105.READY_EV.get('caps', {}).get('task_state') == 1)
+
+        # 105b 受理 / 重复合并
+        _hub_b, _ = _new_hub105()
+        _ev_b = []
+        _hub_b.emit = _ev_b.append
+        _hub_b.push('scan:start=400,stop=401,step=0.1', req_id='r1')
+        _hub_b.push('scan:start=400,stop=401,step=0.1', req_id='r2')
+        _st_b = [e for e in _ev_b if e.get('t') == 'task_state']
+        check('105b 受理即发 accepted（task_id 递增）；重复命令发 rejected(duplicate)',
+              len(_st_b) == 2 and _st_b[0]['state'] == 'accepted'
+              and _st_b[0]['task_id'] == 1 and _st_b[0]['req_id'] == 'r1'
+              and _st_b[1]['state'] == 'rejected'
+              and _st_b[1].get('reason') == 'duplicate',
+              str(_st_b))
+
+        # 105c 队列满拒绝
+        _hub_q, _ = _new_hub105()
+        _ev_q = []
+        _hub_q.emit = _ev_q.append
+        for _iq in range(_dm105.MAX_PENDING):
+            _hub_q.push('hv:0')
+        _hub_q.push('hv:1', req_id='rx')
+        _q_st = [e for e in _ev_q if e.get('t') == 'task_state']
+        check('105c 队列满 → task_state rejected(queue_full) 且保留 cmd_rejected',
+              _q_st[-1]['state'] == 'rejected'
+              and _q_st[-1].get('reason') == 'queue_full'
+              and _q_st[-1].get('req_id') == 'rx'
+              and any(e.get('t') == 'cmd_rejected'
+                      and e.get('reason') == 'queue_full' for e in _ev_q)
+              and len([e for e in _q_st if e['state'] == 'accepted'])
+                  == _dm105.MAX_PENDING,
+              str(_q_st[-1]))
+
+        # 105d 双客户端并发
+        _hub_c, _ = _new_hub105()
+        threading.Thread(target=_hub_c.runner, daemon=True).start()
+        _sA, _ = _client105(_hub_c)
+        _sB, _ = _client105(_hub_c)
+        _rA, _rB = _mk_reader105(_sA), _mk_reader105(_sB)
+        _sA.sendall(b'req:A1:slow\n')
+        _sB.sendall(b'req:B1:status\n')
+        _evA = _rA(lambda ev, evs: ev.get('t') == 'cmd_end'
+                   and ev.get('req_id') == 'A1')
+        _evB = _rB(lambda ev, evs: ev.get('t') == 'cmd_end'
+                   and ev.get('req_id') == 'B1')
+        _endA = [e for e in _evA if e.get('t') == 'cmd_end'
+                 and e.get('req_id') == 'A1']
+        _endB = [e for e in _evB if e.get('t') == 'cmd_end'
+                 and e.get('req_id') == 'B1']
+        _statesA = [e.get('state') for e in _evA
+                    if e.get('t') == 'task_state' and e.get('req_id') == 'A1']
+        check('105d 双客户端并发：各自 cmd_end 归属自己的 req_id，状态轨迹完整',
+              bool(_endA) and bool(_endB)
+              and _endA[0]['state'] == 'completed'
+              and _endB[0]['state'] == 'completed'
+              and _endA[0]['result']['succeeded'] is True
+              and _endA[0]['task_id'] == _endA[0]['rid']
+              and _statesA == ['accepted', 'running', 'completed'],
+              'A=%r states=%r' % (_endA[:1], _statesA))
+
+        # 105e/f/g 业务早退 / 异常 / 未判定
+        _hub_e, _ = _new_hub105()
+        threading.Thread(target=_hub_e.runner, daemon=True).start()
+        _sE, _ = _client105(_hub_e)
+        _rE = _mk_reader105(_sE)
+        _sE.sendall(b'req:F1:fail\n')
+        _evE = _rE(lambda ev, evs: ev.get('t') == 'cmd_end'
+                   and ev.get('req_id') == 'F1')
+        _endF = [e for e in _evE if e.get('t') == 'cmd_end'
+                 and e.get('req_id') == 'F1'][0]
+        _stF = [e.get('state') for e in _evE
+                if e.get('t') == 'task_state' and e.get('req_id') == 'F1']
+        check('105e 业务早退（无异常但 summary.ok=False）→ state=failed, succeeded=False',
+              _endF['ok'] is True and _endF['state'] == 'failed'
+              and _endF['result']['succeeded'] is False
+              and _stF[-1] == 'failed',
+              str(_endF))
+        _sE.sendall(b'req:E1:boom\n')
+        _evE2 = _rE(lambda ev, evs: ev.get('t') == 'cmd_end'
+                    and ev.get('req_id') == 'E1')
+        _endE = [e for e in _evE2 if e.get('t') == 'cmd_end'
+                 and e.get('req_id') == 'E1'][0]
+        check('105f 异常 → ok=False, state=failed',
+              _endE['ok'] is False and _endE['state'] == 'failed'
+              and _endE['result']['stage'] == 'exception', str(_endE))
+        _sE.sendall(b'req:U1:undetermined\n')
+        _evE3 = _rE(lambda ev, evs: ev.get('t') == 'cmd_end'
+                    and ev.get('req_id') == 'U1')
+        _endU = [e for e in _evE3 if e.get('t') == 'cmd_end'
+                 and e.get('req_id') == 'U1'][0]
+        check('105g 未判定（summary.ok=None）→ succeeded=None, data_valid=unknown',
+              _endU['state'] == 'completed'
+              and _endU['result']['succeeded'] is None
+              and _endU['result']['data_valid'] == 'unknown', str(_endU))
+
+        # 105h/ij 暂停 / 中止（aborted） / 终止（terminated）
+        _hub_p, _ = _new_hub105()
+        threading.Thread(target=_hub_p.runner, daemon=True).start()
+        _sP, _ = _client105(_hub_p)
+        _rP = _mk_reader105(_sP)
+        _evsP = []
+
+        def _ready_p(ev, evs, n_need):
+            return len([x for x in evs
+                        if x.get('t') == 'log' and x.get('msg') == 'taskp_ready']) >= n_need
+
+        _sP.sendall(b'req:P1:taskp\n')
+        _evsP = _rP(lambda ev, evs: _ready_p(ev, evs, 1), evs=_evsP)
+        _sP.sendall(b'pause\n')
+        _evsP = _rP(lambda ev, evs: ev.get('t') == 'task_state'
+                    and ev.get('state') == 'paused', evs=_evsP)
+        _paused105 = [e for e in _evsP if e.get('t') == 'task_state'
+                      and e.get('state') == 'paused']
+        _run105 = [e for e in _evsP if e.get('t') == 'task_state'
+                   and e.get('state') == 'running' and e.get('req_id') == 'P1']
+        check('105h 运行中 pause → task_state paused（同 task_id）',
+              bool(_paused105) and bool(_run105)
+              and _paused105[0].get('task_id') == _run105[0].get('task_id'),
+              str(_paused105[:1]))
+        _sP.sendall(b'cancel\n')
+        _evsP = _rP(lambda ev, evs: ev.get('t') == 'cmd_end'
+                    and ev.get('req_id') == 'P1', evs=_evsP)
+        _endP = ([e for e in _evsP if e.get('t') == 'cmd_end'
+                  and e.get('req_id') == 'P1'] or [{}])[0]
+        check('105i cancel（中止）→ 终态 aborted',
+              _endP.get('state') == 'aborted', str(_endP))
+        _sP.sendall(b'req:P2:taskp\n')
+        _evsP = _rP(lambda ev, evs: _ready_p(ev, evs, 2), evs=_evsP)
+        _sP.sendall(b'terminate\n')
+        _evsP = _rP(lambda ev, evs: ev.get('t') == 'cmd_end'
+                    and ev.get('req_id') == 'P2', evs=_evsP)
+        _endP2 = ([e for e in _evsP if e.get('t') == 'cmd_end'
+                   and e.get('req_id') == 'P2'] or [{}])[0]
+        check('105j terminate（终止）→ 终态 terminated',
+              _endP2.get('state') == 'terminated', str(_endP2))
+
+        # 105k 慢客户端：不读的客户端不能把广播堵死
+        _hub_s, _ = _new_hub105()
+        _sa, _sb = socket.socketpair()
+        _sa.settimeout(0.3)          # 满了就抛超时，模拟慢客户端不读
+        _hub_s.clients.append(_sa)
+        _t0s = time.time()
+        for _is in range(120):
+            _hub_s.emit({'t': 'log', 'msg': 'x' * 4000})
+        _els = time.time() - _t0s
+        check('105k 慢客户端（不读）不阻塞广播：缓冲满即摘除',
+              _els < 3.0 and _sa not in _hub_s.clients,
+              '%.2fs clients=%d' % (_els, len(_hub_s.clients)))
+        for _sock in (_sA, _sB, _sE, _sP, _sa, _sb):
+            try:
+                _sock.close()
+            except OSError:
+                pass
+    finally:
+        _dm105.sw.dispatch = _orig_dispatch105
+        _dm105.sw.emit = _orig_emit105
+
+    # ================================================================
+    print('[106] 质量控制结构化记录（2026-12-15 D 阶段）')
+    _w106 = open(os.path.join(_root95, 'py32/sp_worker.py'), encoding='utf-8').read()
+    check('106a 波长扫描/时间扫描收尾都把 quality 写进 meta.json',
+          _w106.count('self._set_meta_quality(csv_path') >= 2
+          and "'zero_counts': {'n': zero_pts" in _w106
+          and "'aborted': bool(_ab), 'terminated': bool(_tm)" in _w106)
+    check('106b 时间扫描补 zero_pts 记录与尾注（与波长扫描同口径）',
+          "'zero_pts': zero_pts, 'saturated': len(sat_pts)" in _w106
+          and "# zero_counts=%d/%d\\n' % (zero_pts, len(rows))" in _w106)
+    check('106c CSV 9 列结构未变（向后兼容：只加 meta 字段与尾注）',
+          "'wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,peak_bin_idx,'" in _w106
+          and "'nrec,elapsed_s,cps_sigma\\n')" in _w106)
+    # 行为：对临时 meta.json 调 _set_meta_quality，字段并入、已有字段不动
+    import tempfile as _tf106
+    with _tf106.TemporaryDirectory() as _td106:
+        _csv106 = os.path.join(_td106, 'x.csv')
+        _meta106 = os.path.join(_td106, 'x.meta.json')
+        with open(_meta106, 'w', encoding='utf-8') as _f106:
+            json.dump({'schema': 1, 'data_file': 'x.csv',
+                       'conditions': {'hv': -1000}}, _f106)
+        _q106 = {'points_ok': 3,
+                 'zero_counts': {'n': 1, 'of': 3, 'all_zero': False},
+                 'saturated': {'n': 1,
+                               'items': [{'wl': 500.0, 'cps': 9.9, 'why': 'clip'}]},
+                 'aborted': False, 'terminated': False, 'state': 'complete'}
+        _r106 = sp_worker.Worker._set_meta_quality(None, _csv106, _q106)
+        _d106 = json.load(open(_meta106, encoding='utf-8'))
+        check('106d _set_meta_quality 合并 quality 而不丢原有字段',
+              _r106 == _meta106 and _d106.get('quality') == _q106
+              and _d106.get('conditions') == {'hv': -1000}
+              and _d106.get('data_file') == 'x.csv'
+              and bool(_d106.get('finished_at')), str(_d106)[:200])
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

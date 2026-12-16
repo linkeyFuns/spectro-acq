@@ -5912,6 +5912,32 @@ class Worker:
                   'msg': u'meta.json 写入失败（不影响 CSV 本身）：%r' % (e,)})
             return None
 
+    def _set_meta_quality(self, data_path, quality):
+        """把扫描结束后的结构化质量摘要并入同目录 `<stem>.meta.json`。
+
+        ★ 2026-12-15（D 阶段，第二轮审查 §七 阶段 D）：零计数/饱和点/中止终止/
+          逐点 QC 原来只在 CSV 尾注里（zero_counts= / saturated= / qc_flags=，人读）
+          和 scan_done 事件里；机器读的 meta.json 里没有。这里**只追加 quality
+          字段**，不改 CSV 9 列、不改已有字段 ⇒ 下游（按列名取列）读旧/新文件照常。
+        """
+        mp = os.path.splitext(data_path)[0] + '.meta.json'
+        try:
+            with open(mp, 'r', encoding='utf-8') as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(d, dict):
+            return None
+        d['finished_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
+        d['quality'] = quality
+        try:
+            sp_optics.atomic_write_text(
+                mp, json.dumps(d, ensure_ascii=False, indent=1))
+            return mp
+        except Exception as e:                   # noqa: BLE001
+            emit({'t': 'log', 'msg': u'meta 质量字段写入失败（不影响数据）：%r' % (e,)})
+            return None
+
     # ============================================================
     #  测量条件快照 与 基线条件比对（2026-10-08 fun 要求）
     #
@@ -8485,6 +8511,28 @@ class Worker:
         #   放在这里改名：文件都关了、done.json 与 scan_done 还没写 ⇒
         #   后面所有引用都用新名字，界面上看到的就是带原因的那个。
         _state = _scan_state(self, seq0, term0, ok_pts, skip_pts, fail_pts, n_tasks)
+        # ★ 2026-12-15（D 阶段）：质量摘要结构化写进 meta.json 的 `quality`。
+        #   CSV 9 列不变、尾注保留 —— 下游按列名取列不受影响。
+        if csv_path and os.path.exists(csv_path):
+            try:
+                self._set_meta_quality(csv_path, {
+                    'points_ok': ok_pts, 'points_fail': fail_pts,
+                    'points_skip': skip_pts, 'points_total': n_tasks,
+                    'partial_nrec': partial_pts,
+                    'zero_counts': {'n': zero_pts, 'of': ok_pts,
+                                    'all_zero': bool(ok_pts and zero_pts == ok_pts)},
+                    'saturated': {
+                        'n': len(sat_pts),
+                        'items': [{'wl': round(float(_x[0]), 4),
+                                   'cps': round(float(_x[1]), 2),
+                                   'why': _x[2]} for _x in sat_pts]},
+                    'qc': _qc,
+                    'aborted': bool(_ab), 'terminated': bool(_tm),
+                    'state': _state or 'complete',
+                })
+            except Exception as _qerr:           # noqa: BLE001
+                emit({'t': 'log',
+                      'msg': u'meta 质量字段写入失败（不影响数据）：%r' % (_qerr,)})
         if csv_path and os.path.exists(csv_path):
             _new = (sp_paths.with_state(csv_path, _state) if _state
                     else sp_paths.clean_state(csv_path))
@@ -8957,6 +9005,7 @@ class Worker:
         self.task_name = '时间扫描'          # task_running 由 @long_task 管（见装饰器注释）
         rows = []
         sat_pts = []                 # 2026-10-28：饱和点（序号, cps）
+        zero_pts = 0                 # ★ 2026-12-15（D 阶段）：total_counts=0 的点数
         fail_pts = 0
         partial_pts = 0              # 2026-11-05：实采条数 < nrec 的点数
         consec_fail = 0
@@ -9093,6 +9142,8 @@ class Worker:
                                 % (datetime.datetime.now().isoformat(timespec='seconds'),
                                    el, idx, wl_act, cps, cps - bg, total, pk, n_got))
                         f.flush()
+                        if total <= 0:
+                            zero_pts += 1
                         rows.append((el, cps - bg, cps))
                         # ★ 逐点事件：GUI 靠它画实时曲线，同时也是心跳
                         #   （客户端"静默 3 秒即认为命令结束"，nrec 大时必须持续发）
@@ -9121,6 +9172,13 @@ class Worker:
                     f.write('# saturated=%d idx=%s\n'
                             % (len(sat_pts),
                                ','.join(str(x[0]) for x in sat_pts)))
+                # ★ 2026-12-15（D 阶段）：与波长扫描同口径 —— 0 计数点留痕；
+                #   全程为 0 单独写一行警告（"测到 0 cps"是错的解读）。
+                if zero_pts:
+                    f.write('# zero_counts=%d/%d\n' % (zero_pts, len(rows)))
+                    if rows and zero_pts == len(rows):
+                        f.write('# ⚠ 全程无计数：所有点 total_counts=0 —— '
+                                '这不是"测到 0 cps"，先查信号链（高压/光路/鉴别器/线）\n')
                 f.write('# ok=%d fail=%d total_elapsed_s=%.1f aborted=%d terminated=%d\n'
                         % (len(rows), fail_pts, time.time() - t_start,
                            int(aborted), int(terminated)))
@@ -9212,6 +9270,24 @@ class Worker:
         nn, mean, std, cv = _st.n, _st.mean, _st.std, _st.cv
         first, last = _st.first, _st.last
         drift_cps, drift_pct, slope = _st.drift_cps, _st.drift_pct, _st.slope
+        # ★ 2026-12-15（D 阶段）：质量摘要结构化写进 meta.json（同 do_scan）
+        try:
+            self._set_meta_quality(csv_path, {
+                'points_ok': nn, 'points_fail': fail_pts,
+                'partial_nrec': partial_pts,
+                'zero_counts': {'n': zero_pts, 'of': nn,
+                                'all_zero': bool(nn and zero_pts == nn)},
+                'saturated': {
+                    'n': len(sat_pts),
+                    'items': [{'idx': int(_x[0]), 'cps': round(float(_x[1]), 2)}
+                              for _x in sat_pts]},
+                'qc': None,
+                'aborted': bool(aborted), 'terminated': bool(terminated),
+                'state': _state or 'complete',
+            })
+        except Exception as _qerr_t:             # noqa: BLE001
+            emit({'t': 'log',
+                  'msg': u'meta 质量字段写入失败（不影响数据）：%r' % (_qerr_t,)})
 
         # ★ 2026-11-11（P1）：补完成凭证 `<stem>_done.json`（与波长扫描同口径）。
         #   `kind` 字段是**必须的**：GUI 的 `_load_latest_done()` 扫全目录
@@ -9255,6 +9331,7 @@ class Worker:
         emit({'t': 'log', 'msg': '═' * 58})
         emit({'t': 'tscan_done', 'file': csv_path, 'points': nn, 'fail': fail_pts,
               'partial': partial_pts,
+              'zero_pts': zero_pts, 'saturated': len(sat_pts),
               'elapsed_s': el, 'wl_nm': wl_act, 'bg': bg, 'aborted': aborted,
               'terminated': terminated,
               'discarded': False,

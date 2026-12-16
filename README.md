@@ -57,7 +57,7 @@ RUN_SPECTRO_GUI.bat
 |---|---|
 | 起界面（最常用） | `RUN_SPECTRO_GUI.bat`（或发布包里的 `START_GUI.bat`） |
 | 跑全部自检（**不接仪器**，约 1 分钟） | `SELFTEST.bat` |
-| 后端离线干跑（100 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
+| 后端离线干跑（102 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
 | 出谱图 | `tools\plot_spectrum.py --latest`（需隔离环境的 numpy/matplotlib） |
 | 重新打包 | `py32\python.exe tools\build_dist.py` |
 | 核对发布包是否为当前源码 | `py32\python.exe tools\check_dist_drift.py` |
@@ -106,7 +106,7 @@ CHANGELOG.md         人读版变更史（改 VERSION 必须同步追加；内�
 CONTRIBUTING.md      改代码前必读：架构约束 / 自检清单 / 18 条铁律 / 行尾纪律
 THIRD_PARTY_NOTICES.md  第三方组件与再分发边界（Andor DLL / NI-488.2 / 内嵌 Python）
 py32\                32 位后端：sp_worker.py(核心) / sp_bins.py / spectro_daemon.py / sp_paths.py ...
-tools\               测试与工具：scan_dry_run.py(主回归,100 组) / gui_smoke_test.py /
+tools\               测试与工具：scan_dry_run.py(主回归,102 组) / gui_smoke_test.py /
                      check_gui_style.py / log_verify.py / check_curve_text.py /
                      build_dist.py / check_dist_drift.py / plot_spectrum.py /
                      audit_silent_except.py(静默异常审计) / check_eol.py(行尾守卫，见下)
