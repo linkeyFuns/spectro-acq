@@ -12,6 +12,31 @@
 
 ---
 
+## [1.23.0-rc35] - 2026-12-15
+
+### 通信协议：任务状态机（第二轮审查 B 阶段）
+- **新增 `task_state` 事件**：`state` 取 `accepted` / `running` / `paused` /
+  `completed` / `failed` / `aborted` / `terminated` / `rejected`（`requested`
+  为客户端本地语义）；带 `task_id`（受理时分配，与 `cmd_end.rid` 同号）、
+  `cmd`、`req_id`。`READY` 声明 `caps.task_state`，旧客户端忽略即可。
+- **受理与拒绝统一**：入队成功即发 `accepted`；队列满发
+  `rejected(reason=queue_full)`（保留 `cmd_rejected`）；重复命令合并发
+  `rejected(reason=duplicate)`。
+- **终态判定**：优先级 `terminated`（终止，数据作废）> `aborted`（中止，数据
+  保留）> `failed`（异常或 `summary.ok=False`）> `completed`（含未判定
+  `succeeded=None`）；`cmd_end` 多带 `state` / `task_id`；暂停发 `paused`、
+  恢复发 `running`。
+- **命令行**：显示任务状态行；请求被拒（含重复合并）退出码 4。
+
+### 数据可信度：结构化质量摘要（第二轮审查 D 阶段）
+- **扫描结束把质量摘要写进 `.meta.json` 的 `quality` 字段**：`points_ok/fail/
+  skip/total`、`partial_nrec`、`zero_counts{n,of,all_zero}`、`saturated{n,
+  items}`（波长扫描含 wl/cps/why；时间扫描含 idx/cps）、`qc`（逐点低计数 /
+  孤立尖峰）、`aborted` / `terminated`、`state`，并记 `finished_at`。
+  **CSV 9 列结构与尾注不变**，下游按列名取列照常兼容。
+- **时间扫描补齐零计数记录**：`# zero_counts=n/N` 尾注（全程为 0 时额外警告），
+  `tscan_done` 增 `zero_pts` / `saturated`，与波长扫描同口径。
+
 ## [1.23.0-rc34] - 2026-12-15
 
 ### 安全与生命周期（第二轮审查整改）
