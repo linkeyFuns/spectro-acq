@@ -1,26 +1,26 @@
 name: 构建发布包
 
-# 为什么分两个包
+# 公开渠道的分发边界（2026-12-16，审查 P0-07 决策）
 # ----------------
 # Andor 的 ShamrockCIF.dll / atshamrock.dll 许可只允许随配套仪器使用，
-# 禁止再分发。所以：
-#   · 公开 Release  = 不含 dll\ 的包（调用方自备 DLL，附 dll\README.txt 说明）
-#   · 完整包        = 含 DLL，只作为 Actions artifact 保存
-#                     public 仓库的 artifact 需要登录且有仓库读权限才能下载，
-#                     匿名拿不到，因此不构成"公开发布"。
+# 禁止再分发。此前把"Actions artifact 需登录且有仓库读权限"当作
+# "不构成公开发布"——这个解释站不住：登录/仓库读权限并不等于拿到仪器厂商授权。
+# 因此本工作流只构建、上传**无厂商 DLL** 的公开包（--no-dll）。
+# 含 DLL 的完整包只在本机用 tools/build_dist.py（默认参数）构建，
+# 不进公开仓库、不上传 Actions artifact。
 #
-# 构建输入里仓库缺三样，这里逐一补齐：
+# 构建输入里仓库缺两样，这里逐一补齐：
 #   py32\ 解释器   ← 下载 python.org 官方 3.13.1 embeddable（PSF 许可，允许再分发）
 #   图示\ 28 张     ← _tmp_merge/figures.py 是纯字符串 SVG，零依赖，直接重建
-#   dll\ 两个 DLL   ← 从 4 段 Secret 拼回来（tools/dll_pack.py unpack）
+#   dll\ 两个 DLL   ← 不由 CI 提供；公开包里只有 dll\README.txt 说明如何自备
 #
-# 为什么不直接 commit 这三样：前两样是体积/生成物，第三样是许可禁止。
+# 为什么不直接 commit 前两样：体积和生成物。第三样是许可禁止，任何渠道都不入仓。
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '发布标签（如 v1.23.0-rc33）。留空则只出 artifact，不建 Release'
+        description: '发布标签（如 v1.23.0-rc39）。留空则只构建公开包，不建 Release'
         required: false
         default: ''
   push:
@@ -91,33 +91,9 @@ jobs:
         shell: pwsh
         run: python _tmp_merge/assemble.py
 
-      # 4 段 Secret 拼回 base64 → 解出两个 DLL 到开发布局目录。
-      # 每段 30000 字符：环境变量单项上限 32767，47000 会超。
-      - name: 注入 Andor DLL（只给完整包用）
-        shell: pwsh
-        env:
-          DLL1: ${{ secrets.ANDOR_DLL_1 }}
-          DLL2: ${{ secrets.ANDOR_DLL_2 }}
-          DLL3: ${{ secrets.ANDOR_DLL_3 }}
-          DLL4: ${{ secrets.ANDOR_DLL_4 }}
-        run: |
-          $b64 = $env:DLL1 + $env:DLL2 + $env:DLL3 + $env:DLL4
-          if ($b64.Length -lt 100000) {
-            throw "Secret 拼接后只有 $($b64.Length) 字符，应为约 114456 —— 检查 4 段是否都设置"
-          }
-          [IO.File]::WriteAllText((Join-Path $PWD 'dll.b64'), $b64)
-          python tools/dll_pack.py unpack dll.b64 "LAB_work/LAB/2011andorSR430积分"
-          Remove-Item dll.b64
-
-      - name: 构建完整包（含 DLL）
-        shell: pwsh
-        run: |
-          python tools/build_dist.py
-          Compress-Archive -Path '发布包/SpectroConsole' -DestinationPath 'SpectroConsole-full.zip' -Force
-          $mb = [math]::Round((Get-Item 'SpectroConsole-full.zip').Length / 1MB, 1)
-          Write-Output "完整包 $mb MB"
-
-      - name: 构建公开包（无 DLL）
+      # ★ P0-07（2026-12-16）：公开仓库工作流不再恢复 Andor DLL。
+      #   完整包只在本机用 tools/build_dist.py（默认参数）构建，不进公开仓库。
+      - name: 构建公开包（无厂商 DLL）
         shell: pwsh
         run: |
           python tools/build_dist.py --no-dll
@@ -125,7 +101,18 @@ jobs:
           $mb = [math]::Round((Get-Item 'SpectroConsole-nodll.zip').Length / 1MB, 1)
           Write-Output "公开包 $mb MB"
 
-      # ★ 2026-12-14（第二轮审查 P1-42）：产物验收 —— 在压缩上传**之前**跑，
+      # ★ P0-07 边界硬断言：将来若有人把 DLL 恢复步骤加回来，或改了 --no-dll
+      #   的行为，这里直接终止发布，不靠人工记得"公开仓库不能带 DLL"。
+      - name: 公开包 DLL 边界断言
+        shell: pwsh
+        run: |
+          $vendor = Get-ChildItem -Path '发布包/SpectroConsole/dll' -Filter '*.dll' -File -ErrorAction SilentlyContinue
+          if ($vendor) {
+            throw "公开包 dll\ 内出现厂商 DLL：$($vendor.Name -join ', ') —— 终止发布"
+          }
+          Write-Output "dll\ 内无厂商 DLL，边界检查通过"
+
+      # ★ 2026-12-14（第二轮审查 P1-42）：产物验收 —— 在上传 Release **之前**跑，
       #   不通过就不发布。之前构建完直接上传：包坏了（漏文件/旧源码/清单不全）
       #   也照样出 Release。
       #   · check_dist_drift：双向集合 + 资产清单（P0-06 后能抓"包内多出文件"）
@@ -147,13 +134,8 @@ jobs:
           py32/python.exe tools/check_version_sync.py
           if ($LASTEXITCODE -ne 0) { throw "版本三处不同步 —— 终止发布" }
 
-      # 完整包只进 artifact：public 仓库的 artifact 匿名不可下载，仅协作者可下。
-      - name: 保存完整包（仅协作者可下载）
-        uses: actions/upload-artifact@v4
-        with:
-          name: SpectroConsole-full
-          path: SpectroConsole-full.zip
-          retention-days: 30
+      # 有意不上传任何 artifact：含 DLL 的完整包只在本机构建，公开仓库
+      # 的产物只有下面的无 DLL Release 资产（P0-07 决策）。
 
       - name: 建 Release（仅 tag 或手填标签时）
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
