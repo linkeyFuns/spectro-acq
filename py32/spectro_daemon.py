@@ -463,6 +463,22 @@ class Hub:
                 % (self.cur_cmd[:70], silent))
 
     # ---- 看门狗：心跳 + 无客户端归零 ----
+    def idle_hv_due(self, now=None):
+        """单次判断：客户端断开已超时、且当前没有任务占用 → 该归零。
+
+        从 watchdog 里抽出来（审查 P1-34）：循环体没法离线跑，但这条判断
+        决定"会不会把正在跑的扫描/监测的高压打掉"，必须能做行为测试。
+        watchdog 只负责循环、发事件与执行归零，判定口径只有这一处。
+        """
+        if self.last_client_gone is None:
+            return False
+        now = time.time() if now is None else now
+        if now - self.last_client_gone <= IDLE_HV_OFF_S:
+            return False
+        busy = (getattr(self.w, 'task_running', False)
+                or getattr(self.w, 'mon', {}).get('on', False))
+        return not busy
+
     def watchdog(self):
         """⚠️ 归零高压是"无人值守安全默认"（防 PMT 高压空烧）。
 
@@ -491,8 +507,7 @@ class Hub:
                 self.emit({'t': 'issue', 'code': 'cmd_stuck', 'msg': _stuck})
                 sp_log.write('daemon', _stuck)
             # 无客户端超时 → 高压归零（安全默认，但长任务/监测进行中必须让路）
-            if (self.last_client_gone is not None
-                    and time.time() - self.last_client_gone > IDLE_HV_OFF_S):
+            if self.idle_hv_due():
                 busy = (getattr(self.w, 'task_running', False)
                         or getattr(self.w, 'mon', {}).get('on', False))
                 if busy:

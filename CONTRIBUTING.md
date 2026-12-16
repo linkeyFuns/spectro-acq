@@ -15,35 +15,31 @@
 - 两侧**不要互相 import**（位数不兼容）。
 - 64 位侧**没有** numpy / matplotlib / pandas，而且**不许装** ——
   曲线是用 tkinter canvas 自己画的，几何常量集中在 `sp_gui.CURVE_*`。
-- 两侧靠本机 socket 通信（默认端口 **47653**），协议是"一行一条 JSON"。
-- 唯一例外：`sp_optics.py` / `sp_config.py` / `sp_log.py` 放在**根目录**，
-  本身只依赖标准库，**两侧都能 import**（32 位侧靠 `sys.path.insert(0, BASE)`）。
+- 两侧靠本机 socket 通信（默认端口 **47653**）：**上行是 UTF-8 文本命令行，下行是逐行 JSON 事件**；字段与版本规则见 `docs/contract/事件协议约定.md`。
+- 唯一例外：根目录那批**纯标准库共用模块**（完整清单、准入规则与登记要求见 `AGENTS.md` §3），
+  不依赖 tkinter / 厂商 SDK，**两侧都能 import**（32 位侧靠 `sys.path.insert(0, BASE)`）。
 
 ---
 
 ## 一、改完一定要跑的
 
 ```bat
-SELFTEST.bat          :: 6 项全绿才算没改坏（不接仪器，约 1 分钟）
+SELFTEST.bat          :: 全绿才算没改坏（不接仪器；步数以脚本实际输出为准）
 ```
 
-| 项 | 脚本 | 解释器 |
-|---|---|---|
-| 1 | `tools\check_gui_style.py` | 系统 Python313 |
-| 2 | `tools\gui_smoke_test.py` | 系统 Python313 |
-| 3 | `tools\log_verify.py` | 系统 Python313 |
-| 4 | `tools\check_curve_text.py` | 系统 Python313 |
-| 5 | `tools\scan_dry_run.py` | **`py32\python.exe`** |
-| 6 | `tools\check_dist_drift.py` | `py32\python.exe` |
+`SELFTEST.bat` 是自检步骤的唯一口径：它自己发现带 tkinter 的 64 位解释器
+（`SPECTRO_PY` → `runtime_python.txt` → 常见路径 → `where python`），再依次跑 GUI 类检查、
+后端干跑、构建清单与发布包漂移核对。单项命令见该脚本与 `tools/README.md`；
+**文档不再抄步骤数与解释器绝对路径**。
 
-> ⚠️ GUI 类测试**必须**用系统 Python313（自带 tkinter）——
+> ⚠️ GUI 类测试需要带 tkinter 的 64 位 Python ——
 > `py32` 和隔离环境（managed 3.13.12）**都没有 tkinter**。
 
 开发机另有两个只在有 git 的机器上能跑的守卫：
 
 ```bat
 py32\python.exe tools\check_eol.py             :: 行尾符有没有被脚本改掉
-py32\python.exe tools\audit_silent_except.py   :: 全仓 except: pass 清单（人工判断用）
+py32\python.exe tools\audit_silent_except.py   :: 生产文件集合的静默异常分支分类清单（人工判断用）
 ```
 
 ---
@@ -57,7 +53,7 @@ py32\python.exe tools\audit_silent_except.py   :: 全仓 except: pass 清单（�
 | 3 | 字体 / 颜色一律走 `sp_style` 常量 | 工控机 1366×768，字号不统一就挤成一团 |
 | 4 | 长任务贴 `@long_task`，**不要**手工置 `task_running` | 看门狗靠它判断"还在不在干活"，否则 8 秒就把高压归零 |
 | 5 | 中止信号用 `abort_seq`（**计数器**，不是布尔） | 布尔会被"连续两次中止"这类场景吞掉 |
-| 6 | 长任务要逐点发 `{'t':'tick'}` | 客户端靠"静默 N 秒"兜底判结束：长命令 180 s、普通命令 8 s（`sp_client.LONG_CMDS`）；收尾仍以 `cmd_end` 为准 |
+| 6 | 长任务要逐点发 `{'t':'tick'}` | 客户端按 `sp_client.LONG_CMDS` 分档兜底判结束，阈值以 `sp_client.SILENCE_LONG_S / SILENCE_SHORT_S` 为准（**这里不抄数值**）；收尾仍以 `cmd_end` 为准 |
 | 7 | 两侧解释器**不要互相 import** | 32/64 位不兼容 |
 | 8 | SR430 二进制读取请求 **2048 字节**（=1024 bin×2） | 写 2049 会等超时 16.78 s |
 | 9 | 扫描类循环**必须有上界** | 曾因"触发掉了 → `SCAN?` 不增长"死循环到 MemoryError |
@@ -85,8 +81,8 @@ py32\python.exe tools\audit_silent_except.py   :: 全仓 except: pass 清单（�
    起点终点相等被前置检查先拦下。
 3. **打桩会遮蔽源码检查。** `scan_dry_run` 把 `emit` / `log_to_file` / `_meta_line`
    打了桩，用 `inspect.getsource` 会拿到**桩**而不是真函数 —— 要查源码就读文件文本。
-4. **用例编号连续**（现 **87 组**，都在 `tools\scan_dry_run.py`）。
-   加用例请顺手把 `SELFTEST.bat` / `README.md` 里的组数一起改
+4. **用例编号连续**（都在 `tools\scan_dry_run.py`）。组数**由干跑输出的实际执行数给出**，
+   文档不维护数字副本，加用例不要去改 `SELFTEST.bat` / `README.md` 的组数
    （`文件清单.md` 已于 2026-11-19 归档，不再维护 —— 文件归属以 `git ls-files` 为准）。
 5. **断言不许绑"这台机器当时的登记值"。**（2026-10-09 血的教训）
    `sp_worker` 里有 4 处 `sp_optics.acq_mode()`（L2064/2125/2442/3032），
@@ -133,7 +129,7 @@ LF  ：其余全部
 |---|---|
 | 《光谱仪使用手册》 | **改 `_tmp_merge\` 的分块（00~03）**，再跑 `assemble.py`；别直接改根目录成品 |
 | `README.md` | 直接改（维护者视角） |
-| `VERSION` | **只改第一行版本号**（程序只 readline 这一行）；使用者能感知的变更追加 `CHANGELOG.md`，内部重构细节追加 `docs/archive/内部变更史.md` |
+| `VERSION` | **只改第一行版本号**（程序只 readline 这一行）；使用者能感知的变更追加 `CHANGELOG.md`，内部重构细节追加 `docs/archive/内部变更史.md`；改完跑 `tools/check_version_sync.py` 对账三处版本 |
 | `docs\contract\` | 直接改（这里放长期有效的仪器事实与设计约束，改代码时回头查） |
 | `程序说明.md` | 直接改（架构 / 依赖 / 打包） |
 
@@ -148,4 +144,4 @@ LF  ：其余全部
 - 一次提交只做一件事；**重构与行为变更分开**。
 - **`git mv` 之后如果要拆提交，拆完必须 `git add -A .`** ——
   否则 `git mv` 自动 stage 的"删除侧"会丢，提交后同一文件旧、新两处都在。
-- 改了行为 → 同步 `VERSION` 首行 + `CHANGELOG.md`（+ 内部细节进 `docs/archive/内部变更史.md`）；改了对外能力 → 重新打包。
+- 改了行为 → 同步 `VERSION` 首行 + `CHANGELOG.md`（+ 内部细节进 `docs/archive/内部变更史.md`），并跑 `tools/check_version_sync.py`；改了对外能力 → 重新打包。

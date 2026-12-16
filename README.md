@@ -57,7 +57,7 @@ RUN_SPECTRO_GUI.bat
 |---|---|
 | 起界面（最常用） | `RUN_SPECTRO_GUI.bat`（或发布包里的 `START_GUI.bat`） |
 | 跑全部自检（**不接仪器**，约 1 分钟） | `SELFTEST.bat` |
-| 后端离线干跑（103 组用例，含假仪器） | `py32\python.exe tools\scan_dry_run.py` |
+| 后端离线干跑（含假仪器；组数看输出的"实际执行"） | `py32\python.exe tools\scan_dry_run.py` |
 | 出谱图 | `tools\plot_spectrum.py --latest`（需隔离环境的 numpy/matplotlib） |
 | 重新打包 | `py32\python.exe tools\build_dist.py` |
 | 核对发布包是否为当前源码 | `py32\python.exe tools\check_dist_drift.py` |
@@ -83,7 +83,7 @@ RUN_SPECTRO_GUI.bat
 | 图形界面 `sp_gui.py` | 64 位 Python 3.13（**目标机自装**，须带 tkinter） | 界面 + 绘图 |
 | 后端采集 `py32\*.py` | **32 位** Python 3.13.1（随包内嵌，`py32\`） | 厂商 DLL（`ShamrockCIF.dll` / `gpib-32.dll`）只有 32 位版本 |
 
-两者通过**本机 socket**通信（默认端口 47653；后端可用 `--port` 改），协议是"一行一条 JSON"。
+两者通过**本机 socket**通信（默认端口 47653；后端可用 `--port` 改）：**上行是 UTF-8 文本命令行，下行是逐行 JSON 事件**（字段定义见 `docs/contract/事件协议约定.md`）。
 所以：**两侧解释器不同，不要互相 import**；64 位侧没有 numpy/matplotlib/pandas（也不许装）。
 
 ---
@@ -106,7 +106,7 @@ CHANGELOG.md         人读版变更史（改 VERSION 必须同步追加；内�
 CONTRIBUTING.md      改代码前必读：架构约束 / 自检清单 / 18 条铁律 / 行尾纪律
 THIRD_PARTY_NOTICES.md  第三方组件与再分发边界（Andor DLL / NI-488.2 / 内嵌 Python）
 py32\                32 位后端：sp_worker.py(核心) / sp_bins.py / spectro_daemon.py / sp_paths.py ...
-tools\               测试与工具：scan_dry_run.py(主回归,103 组) / gui_smoke_test.py /
+tools\               测试与工具：scan_dry_run.py(主回归，组数看实际输出) / gui_smoke_test.py /
                      check_gui_style.py / log_verify.py / check_curve_text.py /
                      build_dist.py / check_dist_drift.py / plot_spectrum.py /
                      audit_silent_except.py(静默异常审计) / check_eol.py(行尾守卫，见下)
@@ -137,7 +137,7 @@ _归档\               打包留档的压缩包（不入 git）
 1. **改 `py32\sp_worker.py` 之后必须重启常驻服务**（STOP → START），
    否则跑的还是旧代码。启动时会打印 sp_worker.py 的 mtime，用来核对。
 2. **改完跑自检**：`SELFTEST.bat`。它包含样式收口检查、GUI 无头冒烟、
-   日志分级、曲线几何回归、后端 40 组干跑用例、发布包完整性 —— 全绿才算没改坏。
+   日志分级、曲线几何回归、后端干跑、发布包完整性 —— 全绿才算没改坏（步数与组数以脚本输出为准）。
    曲线相关改动单独跑 `tools\check_curve_text.py`（纯计算，秒级；它**直接 import
    真实 sp_gui 的几何常量**，不是另抄一份公式再自证）。
 3. **测试不许碰真实数据**：自测的 `sp_worker.BASE` 已整体沙箱到临时目录，
@@ -210,7 +210,7 @@ _归档\               打包留档的压缩包（不入 git）
 ## 版本与交付
 
 - 版本号写在 `VERSION` 第一行（**本文件不抄具体号码，避免与 `VERSION` 走散**）。加功能 +次版本，修 bug +修订，
-  现场验证通过转正式时去掉 `-rcN`。**改这个号必须同步 `CHANGELOG.md`**（使用者视角）与 `docs\archive\内部变更史.md`（重构细节与踩坑）。
+  现场验证通过转正式时去掉 `-rcN`。**改这个号必须同步 `CHANGELOG.md`**（使用者视角）与 `docs\archive\内部变更史.md`（重构细节与踩坑）；`py32\python.exe tools\check_version_sync.py` 会核对三处最新版本标题。
 - 打包时 `tools\build_dist.py` 会把**版本号 + git 提交 + 构建时间 + 每个 .py 的 SHA256**
   写进包内 `BUILD_INFO.txt` / `MANIFEST.sha256`。
 - 交付前跑 `py32\python.exe tools\check_dist_drift.py`：

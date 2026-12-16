@@ -14,6 +14,7 @@ rem    [5/8] GUI text rules   no Markdown ** in UI copy, font-size whitelist
 rem    [6/8] Backend dry run  all cases, fake instrument
 rem    [7/8] Package manifest copy list + import closure completeness
 rem    [8/8] Package drift    release package vs current sources
+rem    [9/9] Version sync      VERSION / CHANGELOG / history
 rem
 rem  Steps 1-5 need a 64-bit Python WITH tkinter; steps 6-8 use the
 rem  bundled 32-bit interpreter.
@@ -120,6 +121,11 @@ if errorlevel 1 set "FAIL=1"
 echo.
 echo [8/8] Package drift (release package vs current sources)
 "%~dp0py32\python.exe" "%~dp0tools\check_dist_drift.py"
+if errorlevel 1 set "FAIL=1"
+
+echo.
+echo [9/9] Version sync (VERSION / CHANGELOG / history)
+"%~dp0py32\python.exe" "%~dp0tools\check_version_sync.py"
 if errorlevel 1 set "FAIL=1"
 
 echo.

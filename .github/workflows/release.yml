@@ -129,9 +129,10 @@ jobs:
       #   不通过就不发布。之前构建完直接上传：包坏了（漏文件/旧源码/清单不全）
       #   也照样出 Release。
       #   · check_dist_drift：双向集合 + 资产清单（P0-06 后能抓"包内多出文件"）
-      #   · scan_dry_run：后端 103 组离线回归（假仪器，不需要真硬件）
+      #   · scan_dry_run：后端离线回归（假仪器，不需要真硬件；组数以实际执行输出为准）
       #   · check_gui_style / check_eol（2026-12-15 补）：界面样式与行尾守卫，
       #     与 SELFTEST 同口径；静态检查，不需要 Tk 窗口
+      #   · check_version_sync（2026-12-16 补 P1-05）：版本三处一致性
       - name: 发布产物验收（完整性 + 离线回归）
         shell: pwsh
         run: |
@@ -143,6 +144,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "界面样式检查未通过 —— 终止发布" }
           python tools/check_eol.py
           if ($LASTEXITCODE -ne 0) { throw "行尾风格检查未通过 —— 终止发布" }
+          py32/python.exe tools/check_version_sync.py
+          if ($LASTEXITCODE -ne 0) { throw "版本三处不同步 —— 终止发布" }
 
       # 完整包只进 artifact：public 仓库的 artifact 匿名不可下载，仅协作者可下。
       - name: 保存完整包（仅协作者可下载）

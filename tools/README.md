@@ -13,21 +13,22 @@
 
 | 文件 | 跑法 | 作用 |
 |---|---|---|
-| `scan_dry_run.py` | `py32\python.exe` | ★ 主回归（假仪器 103 组用例，全仓最强守卫） |
+| `scan_dry_run.py` | `py32\python.exe` | ★ 主回归（假仪器；组数以输出的"实际执行"为准，全仓最强守卫） |
 | `gui_smoke_test.py` | 系统 3.13 | 界面无头冒烟：布局、状态、文案、曲线 |
 | `check_gui_style.py` | 系统 3.13 | 字体 / 颜色 / 文案收口 |
 | `check_curve_text.py` | 系统 3.13 | 曲线刻度与表格几何（直接 import 真实 `sp_gui`） |
 | `check_pct_format.py` | 系统 3.13 | 中文文案裸 `%` 被当格式符 |
 | `log_verify.py` | 系统 3.13 | 日志分级与落盘 |
-| `audit_silent_except.py` | 系统 3.13 | 列出全仓 `except: pass`（只列不改） |
+| `audit_silent_except.py` | 系统 3.13 | 列出生产文件集合中的静默异常分支并分类（只列不改） |
 | `check_eol.py` | 两者皆可 | 行尾风格守卫（对照 HEAD，`--fix` 可自动修） |
 | `build_dist.py` | `py32\python.exe` | 打发布包；`ROOT_PY` / `PY32_PY` / `TOOLS_PY` 三份清单是唯一口径 |
 | `check_dist_drift.py` | `py32\python.exe` | 核对"包里的文件 = 当前源码" |
 | `dll_pack.py` | `py32\python.exe` | Andor DLL 打包 / 解包（给 CI Secret 用） |
 | `deploy_check.py` | `py32\python.exe` | 装机后自检：版本号 / 关键文件 / 现场数据 |
+| `check_version_sync.py` | `py32\python.exe` | 版本三处一致性（VERSION / CHANGELOG / 内部变更史） |
 
-`SELFTEST.bat` 的六项 = `check_gui_style` / `gui_smoke_test` / `log_verify` / `check_curve_text`
-（系统 3.13）+ `scan_dry_run` / `check_dist_drift`（`py32` 解释器）。
+`SELFTEST.bat` 的步骤以脚本自身输出为准（GUI 类用带 tkinter 的 64 位解释器，
+后端类用 `py32` 解释器，版本同步用 `check_version_sync`）。
 `check_eol` 与 `audit_silent_except` 只在有 git 的开发机上单独跑。
 
 ---
