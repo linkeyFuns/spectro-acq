@@ -585,6 +585,53 @@ def unique_path(path):
     return sp_paths.unique_path(path)
 
 
+_SUMMARY_TLS = threading.local()
+
+
+def summary_capture_begin():
+    """开始捕获本线程的 summary 事件（daemon 的 inline 命令与结果契约用）。"""
+    stack = getattr(_SUMMARY_TLS, 'stack', None)
+    if stack is None:
+        stack = []
+        _SUMMARY_TLS.stack = stack
+    frame = []
+    stack.append(frame)
+    return frame
+
+
+def summary_capture_end(frame):
+    stack = getattr(_SUMMARY_TLS, 'stack', None)
+    if stack and stack[-1] is frame:
+        stack.pop()
+    return frame
+
+
+def result_contract(name):
+    """P0-03：要求被装饰的命令**必须**给出显式业务结论。
+
+    命令体正常返回却没有调用 business_summary（例如前置条件分支提前 return），
+    会自动补一条 `ok=False, why='<name>_no_result'`；绝不把"没报错"当成成功。
+    """
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(self, *a, **kw):
+            frame = summary_capture_begin()
+            _raised = False
+            try:
+                return fn(self, *a, **kw)
+            except Exception:
+                _raised = True
+                raise
+            finally:
+                summary_capture_end(frame)
+                if not frame:
+                    business_summary(
+                        False, '%s_no_result%s' % (name, '_exception' if _raised else ''),
+                        data_valid=False)
+        return wrapper
+    return deco
+
+
 def long_task(fn):
     """把 Worker 方法标记为「长任务」：进入时置 `task_running`，退出（含异常）必清零。
 
@@ -1175,12 +1222,38 @@ class Worker:
           供 settle 按位移量缩放（见 settle_for）。
         """
         _snap = getattr(self, 'wlcal_snap', None)
+        if _snap is None:
+            if getattr(self, 'task_running', False):
+                emit({'t': 'issue', 'code': 'wlcal_snapshot_missing',
+                      'msg': '★ 任务运行中缺少标定快照 → 拒绝设波长（不能退回逐点读盘）'})
+                business_summary(False, 'wlcal_snapshot_missing',
+                                 data_valid=False)
+                return -1, 0.0
+            try:
+                _snap = wl_cal.snapshot()
+                self.wlcal_snap = _snap
+            except Exception as _e:                      # noqa: BLE001
+                emit({'t': 'issue', 'code': 'wlcal_snapshot_missing',
+                      'msg': '★ 取标定快照失败 → 拒绝设波长：%r' % (_e,)})
+                business_summary(False, 'wlcal_snapshot_missing',
+                                 data_valid=False)
+                return -1, 0.0
+        if isinstance(_snap, dict) and 'data' in _snap:
+            if not _snap.get('reliable', True):
+                emit({'t': 'issue', 'code': 'wlcal_snapshot_unreliable',
+                      'msg': '★ 标定快照不可靠 → 拒绝设波长，不拿回退标定继续采集'})
+                business_summary(False, 'wlcal_snapshot_unreliable',
+                                 data_valid=False)
+                return -1, 0.0
         try:
-            if _snap is not None:
-                w_set, dl, _g = wl_cal.apply_snap(_snap, w)
-            else:
-                w_set, dl, _g = wl_cal.apply(w)
-        except Exception:                               # noqa: BLE001
+            w_set, dl, _g = wl_cal.apply_snap(_snap, w)
+        except Exception as _e:                          # noqa: BLE001
+            if getattr(self, 'task_running', False):
+                emit({'t': 'issue', 'code': 'wlcal_apply_failed',
+                      'msg': '★ 标定修正失败 → 拒绝设波长：%r' % (_e,)})
+                business_summary(False, 'wlcal_apply_failed',
+                                 data_valid=False)
+                return -1, 0.0
             w_set, dl = float(w), 0.0
         self.last_wl_delta = dl
         _prev = getattr(self, '_prev_set_wl', None)
@@ -1342,51 +1415,61 @@ class Worker:
             return {'busy': False, 'ok': False}
 
     def close_gpib(self):
-        """释放 GPIB 句柄（`ibonl ud,0`）—— **不写任何仪器状态**。
+        """释放 GPIB 句柄（`ibonl ud,0`）→ True=确认释放 / False=释放失败。
 
         ★ 2026-10-24（连接开关 P1）：这是"断开仪器"的一半。必须显式释放，
           否则 daemon 长期活着时句柄一直占着；反复开关会泄漏句柄。
           注意：**不碰 AUX2**（fun 定：断开不归零），高压保持硬件最后设定值。
+        ★ rc43（复审 P0-02）：释放失败时不能清掉句柄假装成功 —— 保留句柄供
+          重试，同时如实返回 False，关闭结果据此报 gpib_released=False。
         """
+        ok = True
         with self.io_lock:
             try:
                 if self.g is not None and self.ud:
                     self.g.ibonl(self.ud, 0)
             except Exception as e:               # noqa: BLE001
-                # ★ 2026-12-01：释放失败 = **句柄泄漏**（函数注释里自己写了
-                #   "反复开关会泄漏句柄"）。断开本身仍然算成功（状态在 finally
-                #   里已置为断开），所以是 warn 不是 err —— 不能因为释放失败
-                #   就把"已断开"报成故障。
-                emit({'t': 'issue', 'severity': 'warn',
+                ok = False
+                emit({'t': 'issue', 'code': 'gpib_release_failed',
+                      'severity': 'warn',
                       'msg': u'GPIB 句柄释放失败（ibonl ud,0：%r）——'
-                             u'反复开关可能累积句柄泄漏' % (e,)})
-            finally:
+                             u'句柄保留待重试；请人工确认设备占用' % (e,)})
+            if ok:
                 self.g = None
                 self.ud = 0
-                self.gpib_ok = False
                 self.sr430_err = None        # 主动断开：不是故障
+            self.gpib_ok = False
+        return ok
 
     def close_shamrock(self):
-        """无条件释放本进程持有的 SDK 句柄（重复连接前必须先做，
-        否则会把自己判成"设备被占用"，导致越连越连不上）。
+        """无条件释放本进程持有的 SDK 句柄 → True=确认释放 / False=SDK 关闭失败。
 
         ★ 关键（2026-09-22 实测）：关闭句柄后**立刻补一次 D2XX 软复位**，
           把设备留在干净状态 —— 否则下一次 Initialize 会挂住
           （实测同进程"复位→初始化"连续 3 次全部成功，每次仅 7 秒）。
+        ★ rc43（复审 P0-02）：ShamrockClose 抛异常时不能把 cif 置 None 假装
+          已释放；保留句柄并返回 False，让关闭结果如实报告 shamrock_released。
         """
         self.stop_keepalive()
+        ok = True
         if self.cif is not None:
             try:
                 self.cif.ShamrockClose()
-            except Exception:
-                pass
-            self.cif = None
-            self.ftdi_kick(tries=1)      # ★ 关闭后立刻收拾设备
-        if self.sham_ok:
+            except Exception as e:               # noqa: BLE001
+                ok = False
+                emit({'t': 'issue', 'code': 'shamrock_release_failed',
+                      'msg': u'单色仪 SDK 句柄释放失败（ShamrockClose：%r）——'
+                             u'句柄保留，请人工核对设备占用' % (e,)})
+            if ok:
+                self.cif = None
+                self.ftdi_kick(tries=1)      # ★ 关闭后立刻收拾设备
+        if ok and self.sham_ok:
             self.sham_ok = False
             time.sleep(0.5)
         # ★ rc52：连接断开后能力快照作废（界面/自检不能拿旧快照说"在位"）
-        self.mono_caps = None
+        if ok:
+            self.mono_caps = None
+        return ok
 
     def open_shamrock_attempts(self, tries=3):
         """连接流程：预检 → 探测 → 等待自愈 → 再探测 → 软复位 → 再探测
@@ -4105,9 +4188,11 @@ class Worker:
               'discarded': _path is None,
               'discarded_points': (0 if _path else len(rows)),
               'ok': bool(rows) and not terminated})
+    @result_contract('hv')
     def do_hv(self, volts, ramp_v_s=0.0):
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接'})
+            business_summary(False, 'hv_not_connected', data_valid=False)
             return
         # ★ 2026-10-20：增压方式 = Local 时 AUX2 **不控制** PMT 高压，
         #   写它只是留下一个与真实高压无关的残留值 —— 那正是"数据头 HV 不可信"的来源
@@ -4151,6 +4236,7 @@ class Worker:
             except (TypeError, ValueError):
                 emit({'t': 'issue',
                       'msg': '读不到当前 AUX2，无法计算斜坡起点 → 本次未改高压'})
+                business_summary(False, 'hv_ramp_no_aux2', data_valid=False)
                 return
             # ★ 2026-12-10：起点也要过守卫。回读若已是超限值（或 NaN/Inf），
             #   据此算出的每一段中间值都会超限 —— 而"下降"请求看起来完全合法，
@@ -4161,6 +4247,7 @@ class Worker:
                       'msg': '斜坡起点不合格（AUX2 回读 %r）：%s\n'
                              '   → 本次不走慢降，请人工确认面板高压并按安全流程降为零'
                              % (_cur2, _cwhy)})
+                business_summary(False, 'hv_ramp_start_invalid', data_valid=False)
                 return
             _cur_mag = abs(_cur2) * HV_SCALE
             _steps, _rate = hv_ramp_plan(_cur_mag, v, _ramp)
@@ -4205,11 +4292,17 @@ class Worker:
             emit({'t': 'log', 'msg': '已设 AUX2 %.3f → 高压约 %.0f V（读回 %s）✅'
                   % (aux2, -v, back)})
             log_to_file('高压设定 → %.0f V' % -v)
+            business_summary(True, 'hv_set', data_valid=None,
+                             artifacts={'aux2': round(aux2, 3),
+                                        'target_v': -v,
+                                        'pmt_hv_state': ('remote-set' if _hv_mode == 'remote'
+                                                         else 'local-unknown')})
         else:
             emit({'t': 'issue',
                   'msg': '★ 高压写入未确认：写%s，回读 %r —— 高压可能没有变化，'
                          '请人工确认面板高压表！（本次不记入操作日志）'
                          % ('成功' if wrote else '失败', back)})
+            business_summary(False, 'hv_write_unconfirmed', data_valid=False)
         self.send_status()
 
     # ---------- SR430 配置读写 ----------
@@ -4268,6 +4361,7 @@ class Worker:
               'cursor_cnts': cursor_cnts,
               'peak_bin': self.last_peak_bin, 'peak_bin_idx': self.last_peak_idx})
 
+    @result_contract('auxstat')
     def do_aux_stat(self):
         """AUX 只读诊断：读 AUX1/AUX2 + 采集状态，**不写任何电平**。
 
@@ -4283,6 +4377,7 @@ class Worker:
         """
         if not self.gpib_ok:
             emit({'t': 'issue', 'msg': 'SR430 未连接，读不到 AUX 状态'})
+            business_summary(False, 'auxstat_not_connected', data_valid=False)
             return
         vals = {}
         busy = bool(getattr(self, 'task_running', False))
@@ -4321,6 +4416,8 @@ class Worker:
               'busy': bool(busy),
               'stale': bool(not got_lock),
               'task': bool(getattr(self, 'task_running', False))})
+        business_summary(True, 'auxstat_ok', data_valid=None,
+                         artifacts={'snapshot_stale': bool(not got_lock)})
 
     def do_sr430_display(self, pairs):
         """同步 SR430 前面板显示偏好（只写 GRID/CURS/KCLK/ALRM，0/1）。
@@ -4487,6 +4584,7 @@ class Worker:
             log_to_file('AUX2 设定 %.3f V（高压 %.0f V）' % (v, -abs(v) * HV_SCALE))
         self.send_status()
 
+    @result_contract('optics')
     def do_optics(self, params):
         """光学条件下发：`optics:wl=500,slit=10,grating=1,filter=1,flipper=1`。
 
@@ -4505,6 +4603,7 @@ class Worker:
         """
         if not self.sham_ok:
             emit({'t': 'issue', 'msg': '单色仪未连接'})
+            business_summary(False, 'optics_not_connected', data_valid=False)
             return
         vals, errs = {}, []
         # ★ 2026-11-02：拼错的键（fliper / wave）不能再被静默忽略 ——
@@ -4514,6 +4613,7 @@ class Worker:
         if _unknown:
             emit({'t': 'issue', 'msg': '光学参数被拒 —— 未知参数：%s（合法：%s）'
                   % ('/'.join(_unknown), '/'.join(_known))})
+            business_summary(False, 'optics_unknown_param', data_valid=False)
             return
         for key, fn in (('wl', sp_optics.wl_validate),
                         ('slit', sp_optics.slit_validate),
@@ -4533,12 +4633,16 @@ class Worker:
             emit({'t': 'log',
                   'msg': '本次 optics 未下发任何参数。合法范围：%s'
                          % sp_optics.describe_optics()})
+            business_summary(False, 'optics_invalid_param', data_valid=False)
             return
+        _ops_failed = []
         if 'wl' in vals:
             rc, _dl = self._set_wl(vals['wl'])
             _dl_note = (u'（标定修正 Δ=%+.3f nm）' % _dl) if _dl else u''
             emit({'t': 'log', 'msg': '波长 → %g nm%s%s'
                                   % (vals['wl'], _dl_note, self._sham_ok_note(rc))})
+            if rc != SHAMROCK_OK:
+                _ops_failed.append('wl')
         if 'slit' in vals:
             rc = self.set('ShamrockSetAutoSlitWidth', 0, 1, ctypes.c_float(vals['slit']))
             time.sleep(0.4)
@@ -4550,15 +4654,20 @@ class Worker:
                 emit({'t': 'issue', 'msg': '入口狭缝未到位（目标 %.1f µm，读回 %.1f µm）→ '
                                            '检查狭缝电机/USB 后再试'
                           % (vals['slit'], sw.value)})
+                _ops_failed.append('slit')
         if 'grating' in vals:
             rc = self.set('ShamrockSetGrating', 0, int(vals['grating']))
             time.sleep(0.3)
             emit({'t': 'log', 'msg': '光栅 → %d%s' % (vals['grating'], self._sham_ok_note(rc))})
+            if rc != SHAMROCK_OK:
+                _ops_failed.append('grating')
         if 'filter' in vals:
             rc = self.set('ShamrockSetFilter', 0, int(vals['filter']))
             time.sleep(0.3)
             emit({'t': 'log', 'msg': '滤光片 → 第 %d 位%s'
                                      % (vals['filter'], self._sham_ok_note(rc))})
+            if rc != SHAMROCK_OK:
+                _ops_failed.append('filter')
         if 'flipper' in vals:
             _want = int(vals['flipper'])
             _cur = ctypes.c_int(-1)
@@ -4580,7 +4689,13 @@ class Worker:
                     emit({'t': 'issue', 'msg': '出口摆镜未到位（目标 %d，读回 %d）→ '
                                                '检查摆镜机械/供电后再试'
                           % (_want, fp.value)})
+                    _ops_failed.append('flipper')
         log_to_file('光学参数调整 %s' % params)
+        business_summary(not _ops_failed,
+                         'optics_partial_failed' if _ops_failed else 'optics_set',
+                         data_valid=False if _ops_failed else None,
+                         artifacts={'params': dict(vals),
+                                    'failed': list(_ops_failed)})
 
     def _note_flipper_state(self, port):
         """把出口摆镜的**实测位置**同步进连接时的能力快照（mono_caps）。
@@ -5442,8 +5557,29 @@ class Worker:
         #   放在"模式看不懂就返回 False"之后 ⇒ 任务真的会跑才拍。
         try:
             self.wlcal_snap = wl_cal.snapshot()
-        except Exception:                        # noqa: BLE001
-            self.wlcal_snap = None               # 拍不到就退回逐点现读（老行为）
+        except Exception as _wle:                # noqa: BLE001
+            self.wlcal_snap = {
+                'schema': 'wlcal-snapshot/1', 'sha256': None,
+                'data': {}, 'updated': None,
+                'issues': ['snapshot_exception: %r' % (_wle,)],
+                'fallback': True, 'reliable': False,
+                'created_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+            }
+        if not self.wlcal_snap.get('reliable', True):
+            _wli = self.wlcal_snap.get('issues') or ['未知错误']
+            emit({'t': 'issue', 'code': 'wlcal_snapshot_unreliable',
+                  'msg': u'★ 波长标定快照不可靠 → %s不启动（不会拿回退标定冒充正常数据）：%s'
+                         % (what, '；'.join(str(x) for x in _wli))})
+            business_summary(False, 'wlcal_snapshot_unreliable', data_valid=False)
+            return False
+        if self.wlcal_snap.get('fallback'):
+            emit({'t': 'issue', 'severity': 'warn', 'code': 'wlcal_default_fallback',
+                  'msg': u'波长标定表文件不存在/缺失段 → 本次已使用内置默认表；'
+                         u'CSV 头/meta 会记录 fallback=true 与快照 SHA'})
+        elif self.wlcal_snap.get('issues'):
+            emit({'t': 'issue', 'severity': 'warn', 'code': 'wlcal_snapshot_issues',
+                  'msg': u'波长标定快照有问题（已如实写入 meta）：%s'
+                         % '；'.join(str(x) for x in self.wlcal_snap['issues'])})
         self._bg_cache = {}
         self._bg_sha = {}   # ★ P1-27：实际读进来的基线哈希
         self._bg_applied = {}   # ★ 4.7：本次任务真的扣减过的基线（按 kind）
@@ -5779,13 +5915,24 @@ class Worker:
             f['disc'] = self._disc_cond()
         except Exception:                        # noqa: BLE001
             f['disc'] = {}
-        # ---- 标定：内容、updated 与哈希同一时刻取（质量报告也用这份，P1-13）----
-        try:
-            f['wlcal_data'] = wl_cal.load()
-        except Exception:                        # noqa: BLE001
-            f['wlcal_data'] = {}
+        # ---- 标定：唯一快照（P0-04）。任务已拍过就直接复用，绝不再 load 第二次 ----
+        _wl_snap = getattr(self, 'wlcal_snap', None)
+        if not (isinstance(_wl_snap, dict)
+                and isinstance(_wl_snap.get('data'), dict)):
+            try:
+                _wl_snap = wl_cal.snapshot()
+            except Exception as _wle:            # noqa: BLE001
+                _wl_snap = {
+                    'schema': 'wlcal-snapshot/1', 'sha256': None,
+                    'data': {}, 'updated': None,
+                    'issues': ['snapshot_exception: %r' % (_wle,)],
+                    'fallback': True, 'reliable': False,
+                    'created_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+                }
+        f['wlcal_snapshot'] = _wl_snap
+        f['wlcal_data'] = _wl_snap.get('data') or {}
         f['wlcal_updated'] = ((f['wlcal_data'].get('updated') or '?') or '?')
-        f['wlcal_sha'] = sp_paths.file_sha1(wl_cal.WLCAL_FILE) or '?'
+        f['wlcal_sha'] = (_wl_snap.get('sha256') or '?')
         # ---- 基线：优先任务实际加载的字节哈希（把 CSV 头/meta 两套口径统一）----
         f['baseline_sha'] = {
             'scan': (self._bg_sha.get('scan')
@@ -5935,6 +6082,7 @@ class Worker:
         _sw = f.get('software') or {}
         _caps = f.get('caps') or {}
         _wlu = f.get('wlcal_updated')
+        _wls = f.get('wlcal_snapshot') or {}
         return {
             'schema': self.META_SCHEMA,
             'written_at': f['ts'],
@@ -5958,6 +6106,16 @@ class Worker:
                 'wlcal_sha': _wlsha if _wlsha not in (None, '?') else None,
                 'wlcal_updated': _wlu if _wlu not in (None, '?', '') else None,
                 'wlcal_coverage': _wlc_cov,
+                # ★ rc43（P0-04）：唯一快照的哈希/回退/可靠性随数据走。
+                'wlcal_snapshot': ({
+                    'schema': _wls.get('schema'),
+                    'sha256': _wls.get('sha256'),
+                    'updated': _wls.get('updated'),
+                    'created_at': _wls.get('created_at'),
+                    'fallback': bool(_wls.get('fallback')),
+                    'reliable': bool(_wls.get('reliable', True)),
+                    'issues': list(_wls.get('issues') or []),
+                } if _wls else None),
                 # ★ P1-19：锚点覆盖 / 独立验证 / 外推 / 未验证分开记。
                 'wlcal_regions': (wl_cal.regions(f['wlcal_data'])
                                   if f.get('wlcal_data') else None),
@@ -6095,16 +6253,18 @@ class Worker:
             self._mark_meta_incomplete(data_path, 'quality: %r' % (e,))
             return None
 
-    def _append_scan_provenance(self, data_path, snap, run_no, skipped):
-        """每次续扫/新建追加一条独立 provenance 记录（P1-18）。
+    def _append_scan_provenance(self, data_path, snap, run_no, skipped,
+                                phase='started', extra=None):
+        """每次续扫/新建追加一条独立 provenance 记录（P1-18 / P1-04）。
 
-        CSV 头只反映任务启动时的条件；同一份文件后续追加的每一轮可能换了
-        标定/基线/高压。这里把每轮的条件快照单独写进 `<stem>.provenance.jsonl`，
-        既不改 9 列契约，也能事后按 run 号精确追溯每一段数据。
+        每轮写 `run_started` 与 `run_finished` 两条，结束记录带该轮**实际**
+        扣背景情况、有效点数、失败/中止状态 —— 多轮续扫的最终 meta 不能
+        代替每一轮自己的事实。
         """
         p = os.path.splitext(data_path)[0] + '.provenance.jsonl'
         f = (((snap or {}).get('facts') or {}))
         rec = {'run': run_no, 'ts': time.strftime('%Y-%m-%d %H:%M:%S'),
+               'phase': phase,
                'mode': 'resume' if run_no > 1 else 'new',
                'skipped_points': skipped,
                'version': f.get('version'),
@@ -6113,8 +6273,18 @@ class Worker:
                'bwth_raw': f.get('bwth_raw'),
                'wlcal_updated': f.get('wlcal_updated'),
                'wlcal_sha': f.get('wlcal_sha'),
+               'wlcal_fallback': bool((f.get('wlcal_snapshot') or {})
+                                      .get('fallback')),
+               'wlcal_reliable': bool((f.get('wlcal_snapshot') or {})
+                                      .get('reliable', True)),
+               'wlcal_issues': list((f.get('wlcal_snapshot') or {})
+                                    .get('issues') or []),
                'baseline_sha': f.get('baseline_sha') or {},
+               'baseline_used': f.get('baseline_used') or {},
+               'baseline_applied': f.get('baseline_applied') or {},
                'mono': f.get('mono') or {}, 'mono_query_rc': f.get('mono_rc') or {}}
+        if extra:
+            rec.update(extra)
         try:
             with open(p, 'a', encoding='utf-8') as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
@@ -7322,6 +7492,7 @@ class Worker:
                                    u'首个正式点若再失败会按重试规则处理'})
 
     @long_task
+    @result_contract('scan')
     def do_scan(self, cfg=None):
         """通用波长扫描。cfg 为 dict，缺项取 SCAN_DEFAULTS。"""
         # ★★ seq0 必须在这里拍（任何耗时动作之前），2026-10-07 修 bug：
@@ -8134,6 +8305,9 @@ class Worker:
         #   外推统计只能基于**实际采到且可信**的点，不能拿计划栅格凑数。
         measured_wl = []
         valid_wl = []
+        # ★ rc43（复审 P1-02）：有效点必须保留 (波长, 光栅, 任务序号) 身份，
+        #   双光栅重叠时同一波长会有两条测量，不能按波长压成一个映射。
+        valid_pts = []
         paused_s = 0.0               # 2026-11-11：暂停累计秒数（尾行留痕）
         got_set = set()              # 实际每点采到的记录条数（rc69：留痕用）
         bg_peak = 0.0            # 峰点处用的基线值（逐波长扣减时不是常数）
@@ -8201,7 +8375,9 @@ class Worker:
                             'N 越小它越大，是测量固有的分辨能力，不是"误差估计"\n'
                             '# ★ 2026-12-16（D 阶段）：cps_sigma 只对应「原始强度 cps」。'
                             'cps_bg_sub = cps − 背景，其 σ 还取决于基线自身不确定度'
-                            '（未单独计入）——不要把 cps_sigma 当 cps_bg_sub 的 σ\n')
+                            '（未单独计入）——不要把 cps_sigma 当 cps_bg_sub 的 σ\n'
+                            '# ★ rc43（P1-03）：total_counts=0 时 σ 未定义，本列留空'
+                            '（不是 0；零计数点见 quality.zero_counts）\n')
                     f.write('wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,peak_bin_idx,'
                             'nrec,elapsed_s,cps_sigma\n')
                     # ★ 2026-11-10（P0-A）：同目录写 `<stem>.meta.json`。
@@ -8221,7 +8397,8 @@ class Worker:
                            ('resume' if _run_no > 1 else 'new'), len(done)))
                 # ★ P1-18：每一轮独立 provenance（续扫跨多次采集条件时不再混成一笔）
                 _prov_path = self._append_scan_provenance(
-                    csv_path, _snap, _run_no, len(done))
+                    csv_path, _snap, _run_no, len(done), phase='started',
+                    extra={'bg_mode': bg_mode})
                 if _prov_path:
                     f.write('# provenance=%s run=%d\n'
                             % (os.path.basename(_prov_path), _run_no))
@@ -8435,7 +8612,8 @@ class Worker:
                         break
                     bg_here, _src_here = self.bg_at(w, bg_mode)
                     # σ = √N /(nrec·window) = cps/√N（见文件头的列说明）
-                    _sig = (cps / (float(total) ** 0.5)) if total > 0 else 0.0
+                    # ★ rc43（复审 P1-03）：N=0 时 σ 未定义，不能写成 0（会被当成零误差）。
+                    _sig = (cps / (float(total) ** 0.5)) if total > 0 else None
                     # ★ 2026-10-28：饱和判定（削顶/超饱和阈）—— 值不可信但照样落盘
                     # ★ 2026-10-29：先在 _read_point_resilient 里静置重测一次；
                     #   重测正常就按新值落盘，并留一行日志说明该点曾饱和过。
@@ -8448,8 +8626,9 @@ class Worker:
                         emit({'t': 'log',
                               'msg': u'  第 %d 点 %.3f nm 曾饱和 → 重测后正常 %.0f cps'
                                      % (idx + 1, w, cps)})
-                    f.write('%.4f,%.1f,%.1f,%d,%d,%d,%d,%.1f,%.1f\n'
-                            % (w, cps, cps - bg_here, total, pk, pidx, n_got, el, _sig))
+                    f.write('%.4f,%.1f,%.1f,%d,%d,%d,%d,%.1f,%s\n'
+                            % (w, cps, cps - bg_here, total, pk, pidx, n_got, el,
+                               ('' if _sig is None else '%.1f' % _sig)))
                     f.flush()                      # ★ 逐点落盘 → 断了也不丢
                     self._mark_bg_applied(_src_here)  # ★ P1-11：落盘才算扣过
                     if total <= 0:
@@ -8460,6 +8639,7 @@ class Worker:
                     measured_wl.append(_wl_key)
                     if not _sr and total > 0 and int(n_got) == int(t_nrec):
                         valid_wl.append(_wl_key)
+                        valid_pts.append((_wl_key, want_g, idx))
                     # ★ 2026-11-10（P0-C）：接缝比值 —— 只**记录**，不改任何数值。
                     #   触发条件：本点是分界重叠点（用新光栅重测分界前最后一点），
                     #   且上一个成功点正是**同波长、另一片光栅**。
@@ -8672,18 +8852,18 @@ class Worker:
         try:
             # ★ P1-13：用任务启动时冻结的标定表，不再在结束时现读磁盘。
             _wlc_q = (((_snap or {}).get('facts') or {}).get('wlcal_data')
-                      or wl_cal.load())
+                      or {})
             # 兼容旧字段：仍按**计划点**给 extrapolated_n（下游口径不变）。
             _over_wl = [round(float(_t['w']), 4) for _t in tasks
                         if wl_cal.extrapolated(_t['w'], _t.get('g'), _wlc_q)]
-            # P1-14 新增：按**实际有效点**统计，失败/跳过/饱和不混进来。
-            _wl_g = {round(float(_t['w']), 4): _t.get('g') for _t in tasks}
-            _valid_over = [round(float(_w), 4) for _w in valid_wl
-                           if wl_cal.extrapolated(_w, _wl_g.get(round(float(_w), 4)),
-                                                  _wlc_q)]
+            # P1-14：按**实际有效点**统计，失败/跳过/饱和不混进来。
+            # rc43（P1-02）：按真实测量点身份 (wl, grating, task_index) 统计，
+            #   双光栅重叠时同一波长不会被合并成最后一片光栅。
+            _valid_over = [round(float(_p[0]), 4) for _p in valid_pts
+                           if wl_cal.extrapolated(_p[0], _p[1], _wlc_q)]
             _classes = {}
-            for _w in valid_wl:
-                _k = wl_cal.classify(_w, _wl_g.get(round(float(_w), 4)), _wlc_q)
+            for _p in valid_pts:
+                _k = wl_cal.classify(_p[0], _p[1], _wlc_q)
                 _classes[_k] = _classes.get(_k, 0) + 1
             _wlcal_q = {'coverage': wl_cal.coverage(_wlc_q),
                         'regions': wl_cal.regions(_wlc_q),
@@ -8730,7 +8910,8 @@ class Worker:
                         'sigma_of': 'cps',
                         'note': ('cps_sigma = cps/√N（原始强度泊松统计）；'
                                  'cps_bg_sub 扣背景后的 σ 未单独计'
-                                 '（基线不确定度未计入）'),
+                                 '（基线不确定度未计入）；total_counts=0 时'
+                                 'σ 未定义，CSV 该格留空，不可当 0 误差使用'),
                     },
                 }, runtime=self._baseline_runtime())  # ★ P1-12：结束时的真实用量
             except Exception as _qerr:           # noqa: BLE001
@@ -8750,6 +8931,20 @@ class Worker:
                     emit({'t': 'log', 'msg': '续扫已补完全部点 → 去掉文件名里的中断标记：'
                                              '%s → %s'
                                              % (_was, os.path.basename(csv_path))})
+        # ★ rc43（P1-04）：本轮实际处理结束（含真实基线扣减/有效点数/中止状态），
+        #   与开头 run_started 成对写入 provenance；多轮续扫每轮各自可查。
+        if csv_path and not _drop_tm and os.path.exists(csv_path):
+            _rt_end = self._baseline_runtime()
+            self._append_scan_provenance(
+                csv_path, _snap, _run_no, len(done), phase='finished',
+                extra={'data_file': os.path.basename(csv_path),
+                       'bg_mode': bg_mode,
+                       'baseline_used': _rt_end.get('baseline_used') or {},
+                       'baseline_applied': _rt_end.get('baseline_applied') or {},
+                       'points_ok': ok_pts, 'points_fail': fail_pts,
+                       'points_skip': skip_pts, 'points_valid': len(valid_pts),
+                       'aborted': bool(_ab), 'terminated': bool(_tm),
+                       'state': _state or 'complete'})
         emit({'t': 'log', 'msg': '═' * 58})
         emit({'t': 'log', 'msg': '扫描结束：成功 %d 点，失败 %d，跳过 %d%s，用时 %.1f 分钟'
                                  % (ok_pts, fail_pts, skip_pts,
@@ -8885,6 +9080,17 @@ class Worker:
                        ('%.2f nm @ %.0f cps' % (peak_nm, peak_cps)) if peak_nm else '无',
                        el / 60.0,
                        '（终止·数据作废未保留）' if _drop_tm else ''))
+        # ★ rc43（P0-03）：扫描完成必须有明确业务结论，不能让 CLI 掉进
+        #   "no_business_result → 退出码 3"。
+        _scan_ok = bool(ok_pts) and not _drop_tm and not _ab and not _tm
+        _scan_dv = bool(csv_path and os.path.exists(csv_path)) and not _drop_tm
+        _arts = {'data_file': csv_path, 'bins_file': bins_path,
+                 'meta_file': (os.path.splitext(csv_path)[0] + '.meta.json'
+                               if csv_path else None),
+                 'provenance_file': (os.path.splitext(csv_path)[0]
+                                     + '.provenance.jsonl' if csv_path else None)}
+        business_summary(_scan_ok, 'scan_%s' % (_state or 'complete'),
+                         data_valid=_scan_dv, artifacts=_arts)
 
     # ---------- 单波长时间扫描（稳定性 / 漂移） ----------
     # 与 do_scan 的分工：do_scan 是"扫波长、出光谱"；do_tscan 是"波长不动、看光强随时间怎么变"。
@@ -8935,6 +9141,7 @@ class Worker:
     TSCAN_MAX_FAIL = 10
 
     @long_task
+    @result_contract('tscan')
     def do_tscan(self, cfg=None):
         """单波长时间扫描：波长固定，记录计数率随时间的变化。
 
@@ -9354,7 +9561,9 @@ class Worker:
                                    el, idx, wl_act, cps, cps - bg, total, pk, n_got))
                         f.flush()
                         # ★ P1-17：每点泊松 σ 写入独立列（旁证文件，不动主表 9 列）
-                        _sig_t = (cps / (float(total) ** 0.5)) if total > 0 else 0.0
+                        # ★ rc43（P1-03）：N=0 时 σ 未定义（None → 旁证留空），
+                        #   绝不写 0 让下游误以为"零误差"。
+                        _sig_t = (cps / (float(total) ** 0.5)) if total > 0 else None
                         sigma_pts.append((idx, el, cps, _sig_t))
                         self._mark_bg_applied(bg_src)  # ★ P1-11：落盘才算扣过
                         if total <= 0:
@@ -9406,8 +9615,12 @@ class Worker:
                     with open(_upath, 'w', encoding='utf-8') as uf:
                         uf.write('index,elapsed_s,cps,cps_sigma,sigma_of,sigma_model\n')
                         for _i, _e, _c, _s in sigma_pts:
-                            uf.write('%d,%.2f,%.1f,%.3f,cps,poisson_sqrt_N\n'
-                                     % (_i, _e, _c, _s))
+                            if _s is None:
+                                uf.write('%d,%.2f,%.1f,,cps,undefined_zero_counts\n'
+                                         % (_i, _e, _c))
+                            else:
+                                uf.write('%d,%.2f,%.1f,%.3f,cps,poisson_sqrt_N\n'
+                                         % (_i, _e, _c, _s))
                 except OSError as e:                # noqa: BLE001
                     emit({'t': 'log',
                           'msg': u'时间扫描不确定度旁证写入失败（不影响数据）：%r' % (e,)})
@@ -9437,6 +9650,8 @@ class Worker:
                   'hv_manual': self._hv_manual_eff(),
                   'hv_eff': _hv_eff, 'hv_mode': self.hv_mode,
                   'trig_mode': self.trig_mode})
+            business_summary(False, 'tscan_terminated', data_valid=False,
+                             artifacts={'data_file': None, 'discarded': True})
             return
         # ---- 一个点都没采到：**才**丢弃文件 ----
         # ★ rc67：中止/终止留下的数据不丢（fun：中途没扫完的也要保存并标注原因）。
@@ -9475,6 +9690,8 @@ class Worker:
             emit({'t': 'issue', 'msg': '一个点都没采到，未生成数据文件'
                                        + ('（已终止）' if terminated
                                           else ('（已中止）' if aborted else ''))})
+            business_summary(False, 'tscan_no_points', data_valid=False,
+                             artifacts={'data_file': None, 'discarded': True})
             return
 
         # ★ rc67：被中止/终止（或有点失败）→ 文件名标原因，数据照留。
@@ -9498,8 +9715,9 @@ class Worker:
         drift_cps, drift_pct, slope = _st.drift_cps, _st.drift_pct, _st.slope
         # ★ 2026-12-15（D 阶段）：质量摘要结构化写进 meta.json（同 do_scan）
         try:
+            # ★ P1-13 / P0-04：只认任务冻结的标定快照，绝不结束时二次读盘。
             _wlc_t = (((_snap or {}).get('facts') or {}).get('wlcal_data')
-                      or wl_cal.load())  # ★ P1-13：同任务冻结的标定表
+                      or {})
             _wt_ext = (wl_cal.extrapolated(wl_act, None, _wlc_t)
                        if wl_act else None)
         except Exception:                        # noqa: BLE001
@@ -9528,10 +9746,13 @@ class Worker:
                     'sidecar': (os.path.splitext(os.path.basename(csv_path))[0]
                                 + '_uncertainty.csv'),
                     'points': [{'index': int(x[0]), 'elapsed_s': round(float(x[1]), 2),
-                                'cps_sigma': round(float(x[3]), 3)}
+                                'cps_sigma': (None if x[3] is None
+                                              else round(float(x[3]), 3)),
+                                'zero_count': bool(x[3] is None)}
                                for x in sigma_pts],
                     'note': ('cps_sigma=cps/√N 写在旁证 CSV；cps_net 扣背景后的 σ '
-                             '未单独计（基线不确定度未计入）'),
+                             '未单独计（基线不确定度未计入）；total_counts=0 时 '
+                             'σ 未定义，旁证该格留空并标 undefined_zero_counts'),
                 },
             }, runtime=self._baseline_runtime())  # ★ P1-12：结束时的真实用量
         except Exception as _qerr_t:             # noqa: BLE001
@@ -9593,6 +9814,17 @@ class Worker:
               'drift_cps': drift_cps, 'drift_pct': drift_pct, 'slope': slope})
         log_to_file('时间扫描 %.2f nm：%d 点，均值 %.0f cps（CV %.2f%%），漂移 %+.2f%%，用时 %.1f 分钟'
                     % (wl_act, nn, mean, cv, drift_pct, el / 60.0))
+        # ★ rc43（P0-03）：时间扫描同样给出明确业务结论与产物路径。
+        _ts_ok = bool(nn > 0) and not aborted and not terminated
+        _ts_why = ('tscan_aborted' if aborted else
+                   ('tscan_terminated' if terminated else 'tscan_complete'))
+        business_summary(_ts_ok, _ts_why,
+                         data_valid=bool(nn > 0) and not terminated,
+                         artifacts={'data_file': csv_path,
+                                    'meta_file': (os.path.splitext(csv_path)[0]
+                                                  + '.meta.json'),
+                                    'uncertainty_file': (os.path.splitext(csv_path)[0]
+                                                         + '_uncertainty.csv')})
 
     def _probe_bwth(self, where, seq0=None, term0=None):
         """自动选档探针：连读几条、判稳之后才给档位。返回 (bwth, 判稳后的 cps)。
@@ -10177,13 +10409,14 @@ class Worker:
     def mon_stop(self):
         if not self.mon['on']:
             emit({'t': 'mon', 'on': False})     # 幂等：后端本就没在监测
-            return
+            return True
         self.mon['on'] = False
         _csv_stop = self.mon.get('csv')
         _th_stop = self.mon.get('th')
         if _th_stop:
             _th_stop.join(timeout=15)
-        if _th_stop and _th_stop.is_alive():
+        _still_alive = bool(_th_stop and _th_stop.is_alive())
+        if _still_alive:
             # ★ 2026-10-24（P2）：线程可能正卡在一次 read_once（BINB 最长 ~10 s）。
             #   以前这里照样 close()，线程下一次 write 在后台静默抛异常 ⇒
             #   监测"看起来停了"但数据文件尾部缺失。现在交给它自己结束后再关。
@@ -10231,6 +10464,7 @@ class Worker:
               'drops': _drops, 'retries': _rets})
         log_to_file('停止监测 %d 点，峰值 %.0f cps%s'
                     % (self.mon['rows'], self.mon['peak'], _tail))
+        return not _still_alive
 
     # ---------- 收尾 ----------
     def quit(self):
@@ -10249,7 +10483,12 @@ class Worker:
             'aux2_write_ok': False,
             'aux2_zero_confirmed': False,
             'pmt_hv_state': 'unknown',
+            'gpib_released': False,
+            'shamrock_released': False,
+            'monitor_stopped': False,
+            'operator_action_required': False,
             'instrument_released': False,
+            'software_cleanup_ok': False,
             'cleanup_complete': False,
             'issues': [],
             'ok': False,
@@ -10258,9 +10497,15 @@ class Worker:
 
         self.stop_keepalive()
         try:
-            self.mon_stop()
-        except Exception as _e:
+            res['monitor_stopped'] = bool(self.mon_stop())
+        except Exception as _e:                   # noqa: BLE001
+            res['monitor_stopped'] = False
             issues.append('monitor: %r' % (_e,))
+        if not res['monitor_stopped']:
+            res['operator_action_required'] = True
+            issues.append('monitor_still_running')
+            emit({'t': 'issue', 'code': 'monitor_still_running',
+                  'msg': '★ 光路监测线程未确认停止 —— 请核对监测文件与设备占用'})
 
         if self.gpib_ok:
             try:
@@ -10285,44 +10530,101 @@ class Worker:
                     if _hvm == 'remote':
                         res['pmt_hv_state'] = 'remote-zero-confirmed'
                         emit({'t': 'log', 'msg': '高压已归零（读回 %s）' % v})
-                    else:
-                        res['pmt_hv_state'] = ('local-unknown' if _hvm == 'local'
-                                               else 'unknown-mode')
+                    elif _hvm == 'local':
+                        res['pmt_hv_state'] = 'local-unknown'
+                        # ★ rc43（复审 P0-02）：Local 下程序无法证明 PMT 已断压，
+                        #   软件清理完成 ≠ 仪器安全状态已确认，必须要求人工确认。
+                        res['operator_action_required'] = True
                         emit({'t': 'log',
-                              'msg': u'AUX2 已归零（读回 %s）—— 增压方式 = %s，'
+                              'msg': u'AUX2 已归零（读回 %s）—— 增压方式 = Local，'
                                      u'该通道不控制真实高压；PMT 是否断高压请以面板表头为准'
-                                     % (v, _hvm)})
+                                     % v})
+                    else:
+                        res['pmt_hv_state'] = 'unknown-mode'
+                        res['operator_action_required'] = True
+                        emit({'t': 'issue', 'code': 'hv_mode_unknown_cleanup',
+                              'msg': u'AUX2 已归零（读回 %s），但增压方式未知 → '
+                                     u'无法判断 PMT 是否真正断压，请人工确认面板高压' % v})
                 else:
                     res['pmt_hv_state'] = 'unknown'
+                    res['operator_action_required'] = True
                     issues.append('hv_zero_unconfirmed')
                     emit({'t': 'issue', 'code': 'hv_zero_unconfirmed',
                           'msg': '★ 高压是否归零无法确认：写%s，回读 %r —— '
                                  '请人工确认面板高压表（Local 模式程序本来就关不掉）'
                                  % ('成功' if wrote0 else '失败', v)})
-            except Exception as e:
+            except Exception as e:                    # noqa: BLE001
                 res['pmt_hv_state'] = 'unknown'
+                res['operator_action_required'] = True
                 issues.append('hv_cleanup: %r' % (e,))
                 emit({'t': 'issue', 'code': 'hv_zero_unconfirmed',
                       'msg': '★ 收尾异常 %r —— 请人工确认面板高压表' % (e,)})
         else:
-            # 没连 SR430（例如只连单色仪）：没有可归零的 AUX2，不算失败。
-            res['pmt_hv_state'] = 'not-applicable'
+            # 没连 SR430：不能简单写 not-applicable —— 可能是主动断开/掉线时
+            # 高压仍保持在断开前值（P0-02）。必须把断开前高压事实带进结果。
+            _hv_disc = getattr(self, '_hv_at_disconnect', None)
+            if _hv_disc is not None:
+                try:
+                    _disc_live = abs(float(_hv_disc)) > sp_optics.HV_LOW_V
+                except (TypeError, ValueError):
+                    _disc_live = True
+                if _disc_live:
+                    res['pmt_hv_state'] = 'disconnected-hv-possibly-on'
+                    res['operator_action_required'] = True
+                    issues.append('hv_left_on_at_disconnect')
+                    emit({'t': 'issue', 'code': 'hv_left_on_at_disconnect',
+                          'msg': u'★ 退出时 SR430 未连接，但断开前高压约 %.0f V 且未归零'
+                                 u' —— 程序无法再改高压，请人工确认并归零' % abs(float(_hv_disc))})
+                else:
+                    res['pmt_hv_state'] = 'disconnected-hv-zero'
+            elif getattr(self, '_ever_disconnected', False):
+                res['pmt_hv_state'] = 'disconnected-hv-unknown'
+                res['operator_action_required'] = True
+                issues.append('hv_at_disconnect_unknown')
+                emit({'t': 'issue', 'code': 'hv_at_disconnect_unknown',
+                      'msg': u'★ 退出时 SR430 未连接，且断开前高压未知（Local 未登记/读失败）'
+                             u' → 请人工确认面板高压表'})
+            else:
+                res['pmt_hv_state'] = 'not-applicable'
 
         try:
-            if self.sham_ok or self.cif is not None:
-                self.close_shamrock()    # 关句柄 + 补软复位，让设备处于干净状态
-            res['instrument_released'] = bool(
-                self.cif is None and not self.sham_ok)
-        except Exception as e:
-            issues.append('instrument_release: %r' % (e,))
-            emit({'t': 'issue', 'code': 'instrument_release_failed',
-                  'msg': '★ 单色仪句柄释放异常 %r —— 请人工核对设备占用' % (e,)})
+            res['gpib_released'] = bool(self.close_gpib())
+        except Exception as _e:                   # noqa: BLE001
+            res['gpib_released'] = False
+            emit({'t': 'issue', 'code': 'gpib_release_failed',
+                  'msg': '★ GPIB 句柄释放异常 %r —— 请人工核对设备占用' % (_e,)})
+        if not res['gpib_released']:
+            issues.append('gpib_release_failed')
+            res['operator_action_required'] = True
 
-        log_to_file('会话结束')
-        emit({'t': 'log', 'msg': '连接已释放（设备已复位，下次可直接连接）'})
-        res['cleanup_complete'] = not issues
-        res['ok'] = bool(res['cleanup_complete'] and res['instrument_released'])
+        try:
+            res['shamrock_released'] = bool(self.close_shamrock())
+        except Exception as _e:                   # noqa: BLE001
+            res['shamrock_released'] = False
+            emit({'t': 'issue', 'code': 'shamrock_release_failed',
+                  'msg': '★ 单色仪句柄释放异常 %r —— 请人工核对设备占用' % (_e,)})
+        if not res['shamrock_released']:
+            issues.append('shamrock_release_failed')
+            res['operator_action_required'] = True
+
+        res['instrument_released'] = bool(
+            res['gpib_released'] and res['shamrock_released'])
+        res['software_cleanup_ok'] = bool(
+            res['monitor_stopped'] and res['instrument_released'])
+        res['cleanup_complete'] = bool(res['software_cleanup_ok'])
+        res['ok'] = bool(res['cleanup_complete']
+                         and not res['operator_action_required']
+                         and not issues)
         res['stage'] = 'completed' if res['ok'] else 'unconfirmed'
+        log_to_file('会话结束：ok=%s pmt=%s gpib=%s shamrock=%s operator=%s'
+                    % (res['ok'], res['pmt_hv_state'], res['gpib_released'],
+                       res['shamrock_released'], res['operator_action_required']))
+        if res['software_cleanup_ok']:
+            emit({'t': 'log', 'msg': '连接已释放（设备已复位，下次可直接连接）'})
+        else:
+            emit({'t': 'issue', 'code': 'instrument_release_failed',
+                  'msg': '★ 仪器句柄未完全释放（GPIB=%s / 单色仪=%s）→ 请人工核对设备占用'
+                         % (res['gpib_released'], res['shamrock_released'])})
         return res
 
 
@@ -10382,7 +10684,7 @@ def apply_control(w, cmd):
 #   而不是悄悄跑一次真的扫描。
 
 
-def business_summary(ok, why=None, data_valid=None):
+def business_summary(ok, why=None, data_valid=None, artifacts=None):
     """命令的**业务结论**唯一产生点：emit 一条 summary 给 daemon 汇总。
 
     ★ 2026-12-16（第三轮审查 P0-03）：安全守卫拒绝 / 未知命令 / 参数校验失败
@@ -10393,7 +10695,12 @@ def business_summary(ok, why=None, data_valid=None):
           'why': why or ''}
     if data_valid is not None:
         ev['data_valid'] = data_valid
+    if artifacts is not None:
+        ev['artifacts'] = artifacts
     emit(ev)
+    stack = getattr(_SUMMARY_TLS, 'stack', None)
+    if stack:
+        stack[-1].append(ev)
     return ev
 
 

@@ -94,18 +94,30 @@ def _skip(name):
     return low.endswith(SKIP_SUFFIX) or low.startswith(SKIP_PREFIX)
 
 
-def py32_nonpy_ok(name):
-    """py32\\ 下非 .py 文件是否允许进包（P1-23 白名单）。
+# ★ rc43（复审 P1-05）：明确名称白名单 —— 不再用扩展名通配（evil.dll /
+#   vendor.dll / unknown.exe 以前都能混进来）。只允许 python.org 3.13.1
+#   embeddable-win32 的固定文件 + 许可说明；换解释器版本必须同步改这里。
+PY32_RUNTIME_FILES = frozenset((
+    'LICENSE.txt', 'README.md', 'python.cat',
+    'python.exe', 'pythonw.exe', 'python3.dll', 'python313.dll',
+    'python313.zip', 'python313._pth',
+    'libcrypto-3.dll', 'libffi-8.dll', 'libssl-3.dll', 'sqlite3.dll',
+    'vcruntime140.dll',
+    '_asyncio.pyd', '_bz2.pyd', '_ctypes.pyd', '_decimal.pyd',
+    '_elementtree.pyd', '_hashlib.pyd', '_lzma.pyd', '_multiprocessing.pyd',
+    '_overlapped.pyd', '_queue.pyd', '_socket.pyd', '_sqlite3.pyd',
+    '_ssl.pyd', '_uuid.pyd', '_wmi.pyd', '_zoneinfo.pyd',
+    'pyexpat.pyd', 'select.pyd', 'unicodedata.pyd', 'winsound.pyd',
+))
 
-    ★ 2026-12-16：原实现"非 .py 一律照搬"，于是 `sp_worker.py.bak_20261201_细扫前`
-      这类重构残留也进了发布包；它们不会被 import，但会混淆现场排查，还可能是
-      旧版代码的载体。改为**白名单**：只认嵌入式解释器本体 + 标准库二进制。
-      `.pyd/.dll/.exe/.zip/._pth` 是 python.org embeddable 的固定结构；
-      LICENSE/README/python.cat 是它的许可/说明文件。
+
+def py32_nonpy_ok(name):
+    """py32\\ 下非 .py 文件是否允许进包（P1-23 / rc43 P1-05）。
+
+    只认明确文件清单 PY32_RUNTIME_FILES：未登记的 EXE/DLL/PYD（即使扩展名
+    合法）一律不进包；BINARY_MANIFEST 还会在验收侧做反向集合核对。
     """
-    if name in ('LICENSE.txt', 'README.md', 'python.cat'):
-        return True
-    return name.lower().endswith(('.exe', '.dll', '.pyd', '.zip', '._pth'))
+    return name in PY32_RUNTIME_FILES
 
 # ---- 文档（《光谱仪使用手册》md + html + 图示）----
 # ★ 许可类文件必须随包分发 —— 内嵌 Python 是 PSF 许可、Andor DLL 有再分发限制，

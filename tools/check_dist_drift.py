@@ -58,6 +58,8 @@ MODE, PKG, DEV = _detect_mode()
 MANIFEST_LINE_RE = re.compile(r'^([0-9a-fA-F]{64})  (\S.*)$')
 # ★ P1-26：公开包边界。这两个 DLL 的许可禁止再分发，出现在**任何**目录都要拦。
 VENDOR_DLLS = frozenset(('shamrockcif.dll', 'atshamrock.dll'))
+# ★ rc43（P1-05）：二进制清单同样做反向集合（包里多出的 exe/dll/pyd/zip 也报）
+BIN_EXT = ('.exe', '.dll', '.pyd', '.zip')
 
 # 顶层运行时脚本：它们必须出现在清单里，缺一个就是打包漏了
 # ★ 2026-10-20（审查第 22 条）：不再手写三份 —— 直接取 build_dist 的拷贝清单。
@@ -145,9 +147,13 @@ def read_manifest_checked(path):
                 problems.append(u'%s:%d 路径不是合法相对路径：%s'
                                 % (os.path.basename(path), no, rel[:80]))
                 continue
-            if rel in listed and listed[rel] != dig:
-                problems.append(u'%s:%d 同一路径出现两个哈希：%s'
-                                % (os.path.basename(path), no, rel))
+            if rel in listed:
+                # ★ rc43（P1-05）：同路径重复（即使哈希相同）也报 —— 清单不是
+                #   多重集合，重复行会掩盖生成器/合并脚本的错误。
+                problems.append(u'%s:%d 同一路径重复登记（哈希%s）：%s'
+                                % (os.path.basename(path), no,
+                                   u'相同' if listed[rel] == dig else u'冲突', rel))
+                continue
             listed[rel] = dig
     return listed, problems
 
@@ -327,6 +333,16 @@ def _check(no_vendor_dll=False):
             pkg_py.add(os.path.relpath(_full, PKG).replace('\\', '/'))
     pkg_unlisted = sorted(pkg_py - set(listed))
 
+    # ★ rc43（P1-05）：二进制清单反向集合 —— 未登记的 exe/dll/pyd/zip 也报。
+    pkg_bin = set()
+    for _root, _dirs, _files in os.walk(PKG):
+        for _fn in _files:
+            if os.path.splitext(_fn)[1].lower() not in BIN_EXT:
+                continue
+            _full = os.path.join(_root, _fn)
+            pkg_bin.add(os.path.relpath(_full, PKG).replace('\\', '/'))
+    bin_unlisted = sorted(pkg_bin - set(bin_listed))
+
     # ---- ①d 资产清单核对（正向哈希 + 反向集合）----
     asset_changed, asset_missing = [], []
     for rel, expect in asset_listed.items():
@@ -350,7 +366,8 @@ def _check(no_vendor_dll=False):
 
     bad = (len(problems) + len(pkg_changed) + len(pkg_missing) + len(src_changed)
            + len(src_missing) + len(leaked)
-           + len(bin_changed) + len(bin_missing) + (0 if bin_listed else 1)
+           + len(bin_changed) + len(bin_missing) + len(bin_unlisted)
+           + (0 if bin_listed else 1)
            + len(pkg_unlisted) + len(asset_changed) + len(asset_missing)
            + len(asset_unlisted) + (0 if asset_listed else 1)
            + len(dll_hits))
@@ -410,6 +427,12 @@ def _check(no_vendor_dll=False):
     if bin_missing:
         print(u'✗ 二进制清单列了、包里却没有（%d 个）：' % len(bin_missing))
         for r in bin_missing:
+            print(u'    %s' % r)
+        print()
+
+    if bin_unlisted:
+        print(u'✗ 包里有、二进制清单里没有（未登记，%d 个）：' % len(bin_unlisted))
+        for r in bin_unlisted:
             print(u'    %s' % r)
         print()
 

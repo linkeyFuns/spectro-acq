@@ -1,0 +1,95 @@
+name: Windows PR CI
+
+# ★ rc43（复审 P1-06）：每次 push/PR 都跑完整离线回归 + 发布包验收。
+# 之前 release.yml 只在 tag/手动触发时跑 scan_dry_run 与 ZIP 验收，
+# PR 上只有语法/体积检查 —— 整改报告里的测试数字无法在 PR 上独立复现。
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: Windows 离线回归与发布验收
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: 'utf-8'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 安装 64 位 Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: 指定 64 位运行时并校验 tkinter
+        shell: pwsh
+        run: |
+          $prefix = (python -c "import sys; print(sys.prefix)").Trim()
+          $tk1 = Join-Path $prefix 'Lib\tkinter'
+          $tk2 = Join-Path $prefix 'DLLs\_tkinter.pyd'
+          if (-not (Test-Path $tk1)) { throw "缺 $tk1（该 Python 不带 tkinter）" }
+          if (-not (Test-Path $tk2)) { throw "缺 $tk2（缺 _tkinter.pyd）" }
+          Write-Output "SPECTRO_RUNTIME64=$prefix" >> $env:GITHUB_ENV
+
+      - name: 准备 32 位嵌入运行时
+        shell: pwsh
+        run: |
+          $v = '3.13.1'
+          $url = "https://www.python.org/ftp/python/$v/python-$v-embed-win32.zip"
+          Invoke-WebRequest -Uri $url -OutFile py32.zip
+          Expand-Archive -Path py32.zip -DestinationPath py32 -Force
+          Remove-Item py32.zip
+          foreach ($f in @('python.exe', 'python313.dll', 'python313.zip', 'LICENSE.txt')) {
+            if (-not (Test-Path (Join-Path 'py32' $f))) { throw "py32\$f 缺失" }
+          }
+          & py32/python.exe -c "import sys; print(sys.version.split()[0], sys.maxsize > 2**32)"
+
+      - name: Python 语法检查
+        shell: pwsh
+        run: |
+          py32/python.exe -m compileall -q py32 sp_gui.py sp_style.py sp_optics.py sp_config.py sp_log.py sp_baseline.py wl_cal.py tools
+          if ($LASTEXITCODE -ne 0) { throw "Python 语法检查未通过" }
+
+      - name: 重建手册插图
+        shell: pwsh
+        run: python _tmp_merge/assemble.py
+
+      - name: 离线行为回归（假仪器，不接真机）
+        shell: pwsh
+        run: |
+          py32/python.exe -u tools/scan_dry_run.py
+          if ($LASTEXITCODE -ne 0) { throw "离线回归未通过" }
+
+      - name: 界面/日志/版本/行尾静态检查
+        shell: pwsh
+        run: |
+          python tools/check_gui_style.py
+          if ($LASTEXITCODE -ne 0) { throw "界面样式检查未通过" }
+          python tools/gui_smoke_test.py
+          if ($LASTEXITCODE -ne 0) { throw "GUI 冒烟未通过" }
+          python tools/check_eol.py
+          if ($LASTEXITCODE -ne 0) { throw "行尾检查未通过" }
+          py32/python.exe tools/check_version_sync.py
+          if ($LASTEXITCODE -ne 0) { throw "版本三处不同步" }
+
+      - name: 构建公开无 DLL 包
+        shell: pwsh
+        run: |
+          python tools/build_dist.py --no-dll
+          if ($LASTEXITCODE -ne 0) { throw "构建失败" }
+          python -c "import shutil; shutil.make_archive('SpectroConsole-nodll', 'zip', root_dir='发布包', base_dir='SpectroConsole')"
+          if ($LASTEXITCODE -ne 0) { throw "ZIP 打包失败" }
+
+      - name: 最终 ZIP 解压验收 + 整包 DLL 边界
+        shell: pwsh
+        run: |
+          py32/python.exe tools/check_dist_drift.py --zip SpectroConsole-nodll.zip --no-vendor-dll
+          if ($LASTEXITCODE -ne 0) { throw "ZIP 解压验收/ DLL 边界未通过" }

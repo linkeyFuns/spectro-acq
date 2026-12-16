@@ -48,6 +48,7 @@ KEEPALIVE_S = 20          # 心跳间隔：20 秒（2026-10-22 从 60 降下来 
                           # 连续 2 次失败即判掉线，发现时间 60~180s → 20~40s；
                           # 实测代价 = 每 20 s 一次毫秒级查询，采集期间整轮让路）
 IDLE_HV_OFF_S = 8         # 无客户端后多久把高压归零
+AUTO_ZERO_RETRY_S = 5.0   # AUX2 读失败后的重试间隔（避免每轮 watchdog 刷屏）
 
 # ★ 2026-10-24（P1）：本机命令通道的硬上界。
 #   `for line in makefile` 不限单行长度 ⇒ 一个客户端发一行 1 GB 的"命令"就能
@@ -106,6 +107,7 @@ AUTO_HV_CMD = 'safety:auto_hv0'   # 无人值守归零：执行时必须重新�
 CLOSE_STATES = ('running', 'shutting_down', 'draining', 'releasing',
                 'stopped', 'shutdown_unconfirmed')
 EXIT_QUIT_WAIT_S = 10.0   # w.quit() 自己的上界；15 s 只约束前面的任务等待
+EXIT_TASK_WAIT_S = 15.0   # 关闭时等活动命令/长任务到安全点的上界
 
 
 def _quit_bounded(worker, timeout=EXIT_QUIT_WAIT_S):
@@ -129,6 +131,79 @@ def _quit_bounded(worker, timeout=EXIT_QUIT_WAIT_S):
     if t.is_alive():
         return None, 'timeout'
     return box.get('res'), box.get('err')
+
+
+def _drain_and_quit(hub, w, drain_timeout=EXIT_TASK_WAIT_S):
+    """排空活动命令后再 quit；任何未退出命令都让收尾按未确认处理。
+
+    ★ rc43（P0-01）：判据从只看 `w.task_running` 扩成 **统一执行生命周期**：
+      - runner 正在执行任何命令（包括 do_connect / do_optics 等非 long_task）；
+      - client_thread 正在执行的 inline 命令（auxstat）。
+    只有这些全部退出，才允许调用 Worker.quit()；超时则跳过 quit，
+    避免关闭线程与卡在 SDK 里的命令并发操作同一台仪器。
+    """
+    _exit_ok = True
+    _active0 = hub.active_commands()
+    _task0 = bool(getattr(w, 'task_running', False))
+    if _task0:
+        w.abort_seq += 1
+        w.terminate_seq += 1
+    if _task0 or _active0:
+        hub.emit({'t': 'issue', 'code': 'exit_with_task',
+                  'msg': '服务退出时仍有命令/任务在跑 → 已请求中止/终止并等待安全点；'
+                         '当前点可能未落盘，请核对数据文件（active=%s）'
+                         % (', '.join(_active0) if _active0 else 'task_running')})
+        hub.set_close_state('draining')
+        _deadline = time.time() + float(drain_timeout)
+        while (getattr(w, 'task_running', False) or hub.active_commands()) \
+                and time.time() < _deadline:
+            time.sleep(0.05)
+        _left_cmds = hub.active_commands()
+        _task_still_running = bool(getattr(w, 'task_running', False))
+        if _task_still_running or _left_cmds:
+            _exit_ok = False
+            hub.emit({'t': 'issue', 'code': 'exit_task_timeout',
+                      'msg': '服务退出：%.0f s 内仍有活动命令未收尾（task_running=%s，active=%s）'
+                             '→ 不再调用 quit，避免与执行线程同时操作仪器；'
+                             '本次收尾按未确认处理'
+                             % (drain_timeout, _task_still_running,
+                                ', '.join(_left_cmds) or 'none')})
+            hub.emit({'t': 'issue', 'code': 'exit_cleanup_skipped',
+                      'msg': '服务退出：跳过硬件归零（仍有命令/任务在运行）—— '
+                             '请人工确认面板高压与设备状态'})
+            return _exit_ok
+    # ★ P0-02：Worker.quit() 返回结构化结果，daemon 按字段判定。
+    hub.set_close_state('releasing')
+    _shutdown, _quit_err = _quit_bounded(w)
+    if _quit_err is not None:
+        _exit_ok = False
+        if _quit_err == 'timeout':
+            hub.emit({'t': 'issue', 'code': 'exit_quit_timeout',
+                      'msg': '服务退出：quit %.0f s 内未返回（SDK 卡住）'
+                             '→ 按收尾未确认处理' % EXIT_QUIT_WAIT_S})
+        else:
+            hub.emit({'t': 'issue', 'code': 'exit_quit_failed',
+                      'msg': '服务退出：释放仪器/归零时异常 %r —— 请人工确认面板高压'
+                             % (_quit_err,)})
+    if isinstance(_shutdown, dict):
+        if not _shutdown.get('ok'):
+            _exit_ok = False
+            hub.emit({'t': 'issue', 'code': 'exit_cleanup_unconfirmed',
+                      'msg': '服务退出：收尾未确认（%s）—— 请人工核对面板高压与设备占用'
+                             % (', '.join(_shutdown.get('issues') or ['结果未确认']),),
+                      'shutdown_result': _shutdown})
+        else:
+            hub.emit({'t': 'log',
+                      'msg': '关闭结果已确认：AUX2=%s，PMT=%s，GPIB释放=%s，单色仪释放=%s'
+                             % ('归零' if _shutdown.get('aux2_zero_confirmed') else '未操作',
+                                _shutdown.get('pmt_hv_state'),
+                                _shutdown.get('gpib_released'),
+                                _shutdown.get('shamrock_released'))})
+    elif _quit_err is None:
+        _exit_ok = False
+        hub.emit({'t': 'issue', 'code': 'exit_result_missing',
+                  'msg': '服务退出：Worker 未给出结构化关闭结果，按收尾未确认处理'})
+    return _exit_ok
 
 
 def _read_app_version():
@@ -193,7 +268,11 @@ class Hub:
         # P1-09：发送队列与发送线程（按 socket 索引；reader 仍用原 socket 阻塞读）
         self.send_queues = {}          # {sock: queue.Queue}
         self.send_started = {}         # {sock: bool}
-        self.q_lock = threading.Lock()      # ★ P1：pending 的"检查 + 追加"必须原子
+        # ★ rc43（复审 P0-01）：队列、关闭状态与执行中命令共用一把可重入锁。
+        #   runner 的"检查关闭 + 取命令 + 标记 active"必须在同一临界区，否则
+        #   检查通过后关闭线程插进来，旧命令仍会取得仪器执行权。
+        self.q_lock = threading.RLock()
+        self._exec_cond = threading.Condition(self.q_lock)
         self.cmd_q = threading.Semaphore(0)
         self.pending = []
         self.last_client_gone = None
@@ -202,7 +281,14 @@ class Hub:
         self.shutdown_event = threading.Event()   # 收到 shutdown 命令时置位
         # ★ P0-01：关闭状态是**唯一权威**，push / runner 都先看它再碰仪器。
         self.close_state = 'running'
-        self.close_lock = threading.Lock()
+        self.close_lock = self.q_lock
+        # ★ rc43（P0-01）：统一执行生命周期 —— runner 正在执行的命令 +
+        #   不走队列的 inline 命令（auxstat）。关闭必须等它们全部退出。
+        self.active_runner_cmd = None
+        self.inline_active = {}          # {token: cmd}
+        # ★ rc43（P0-03）：summary 归属按线程隔离，inline auxstat 的 summary
+        #   不会被错记到正在跑的扫描任务上。
+        self._task_tls = threading.local()
         # ★ 2026-11-04：长任务是否**真的活着**的判据。
         #   现场踩过（18:41）：`optics:grating=2` 进了 SDK 后一直不返回，
         #   队列里后面所有命令都排着，客户端 3 秒静默就断开 ⇒ 表现为
@@ -229,6 +315,9 @@ class Hub:
         # ★ P1-27：发布完整性门禁（启动时算一次，只放行安全只读命令）
         self.dist_mismatch = False
         self.auto_zero_pending = False   # P1-10：读不到 AUX2 后保留待确认状态
+        # ★ rc43（P1-01）：独立状态机 + 重试时刻；busy/重连/模式未知必须清状态
+        self.auto_zero_state = 'idle'
+        self.auto_zero_retry_at = 0.0
 
     def _task_state(self, state, task_id=None, cmd=None, req_id=None, **extra):
         """广播任务状态迁移（唯一出口）。状态集合见 sp_proto.TASK_STATES。
@@ -248,30 +337,81 @@ class Hub:
 
     def _closing(self):
         """是否已进入关闭流程（push / runner 在碰仪器前都必须先问）。"""
-        with self.close_lock:
+        with self.q_lock:
             return self.close_state != 'running'
 
     def set_close_state(self, state):
         """关闭阶段迁移的唯一出口；广播 `shutdown_state` 供 UI / 测试对账。"""
         if state not in CLOSE_STATES:
             raise ValueError('unknown close state: %s' % state)
-        with self.close_lock:
+        with self.q_lock:
             old = self.close_state
             self.close_state = state
+            self._exec_cond.notify_all()
         if old != state:
             self.emit({'t': 'shutdown_state', 'state': state, 'prev': old})
 
     def request_shutdown(self, why='客户端请求'):
         """请服务优雅退出：先停止收命令 → 排空任务 → 单一所有者释放资源。"""
-        with self.close_lock:
+        with self.q_lock:
             if self.close_state != 'running':
                 return
             self.close_state = 'shutting_down'
+            self._exec_cond.notify_all()
         self.emit({'t': 'shutdown_state', 'state': 'shutting_down',
                    'prev': 'running', 'why': why})
         self.emit({'t': 'log', 'msg': '收到停止请求（%s）→ 不再接受新命令，'
                                       '正在等任务到安全点…' % why})
         self.shutdown_event.set()
+
+    def active_commands(self):
+        """当前正在执行的命令列表（runner + inline）。关闭必须等它们退出。"""
+        with self.q_lock:
+            out = []
+            if self.active_runner_cmd:
+                out.append(self.active_runner_cmd)
+            out.extend(self.inline_active.values())
+            return out
+
+    def wait_commands_idle(self, timeout):
+        """等所有活动命令退出；返回超时后仍未退出的命令列表。"""
+        deadline = time.time() + max(0.0, float(timeout))
+        with self.q_lock:
+            while (self.active_runner_cmd or self.inline_active):
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                self._exec_cond.wait(left)
+            out = []
+            if self.active_runner_cmd:
+                out.append(self.active_runner_cmd)
+            out.extend(self.inline_active.values())
+            return out
+
+    def begin_inline(self, cmd):
+        """原子取得 inline 命令执行权（auxstat）；关闭中返回 None。"""
+        with self.q_lock:
+            if self.close_state != 'running':
+                return None
+            tok = object()
+            self.inline_active[tok] = cmd
+            return tok
+
+    def end_inline(self, token):
+        with self.q_lock:
+            self.inline_active.pop(token, None)
+            self._exec_cond.notify_all()
+
+    def reject_closing(self, cmd, req_id=None):
+        """关闭中拒绝某条命令的统一事件出口（push 与 inline 共用）。"""
+        self.emit({'t': 'issue', 'code': 'cmd_during_shutdown',
+                   'severity': 'warn',
+                   'msg': '服务正在关闭，命令不受理：%s' % cmd[:60]})
+        self.emit({'t': 'cmd_rejected', 'cmd': cmd, 'req_id': req_id,
+                   'reason': 'shutting_down',
+                   'msg': '服务正在关闭，该命令未受理'})
+        self._task_state('rejected', cmd=cmd, req_id=req_id,
+                         reason='shutting_down')
 
     # ---- 事件广播 ----
     def _queue_for_locked(self, c, to_start):
@@ -343,11 +483,13 @@ class Hub:
         ★ 仍不能用 conn.settimeout()：这根 socket 同时被 client_thread 阻塞读。
         """
         if isinstance(obj, dict):
-            # 任务自己的业务结论按 task_id 归档（P1-07），last_summary 只做兼容镜像。
+            # 任务自己的业务结论按 task_id 归档（P1-07）；★ rc43 改按线程身份，
+            #   inline auxstat 的 summary 不会覆盖正在执行的扫描任务摘要。
             if obj.get('t') == 'summary':
-                self.last_summary = obj
-                if self.cur_task_id is not None:
-                    self.task_summaries[self.cur_task_id] = obj
+                _tid = getattr(self._task_tls, 'task_id', None)
+                if _tid is not None:
+                    self.last_summary = obj
+                    self.task_summaries[_tid] = obj
             # ★ P1-06：真正的暂停/恢复发生在 Worker 的闸门里，不是收到 pause 的瞬间。
             if self.cur_rid is not None:
                 if obj.get('t') == 'scan_paused':
@@ -424,6 +566,10 @@ class Hub:
         self.emit(READY_EV)
         self.status()
         self.last_client_gone = None
+        # ★ rc43（P1-01）：客户端重连 → 取消所有待确认/待重试自动归零状态。
+        self.auto_zero_pending = False
+        self.auto_zero_state = 'idle'
+        self.auto_zero_retry_at = 0.0
 
     def drop_client(self, conn, f):
         self._stop_sender(conn)
@@ -431,6 +577,9 @@ class Hub:
             n = len(self.clients)
         if n == 0:
             self.last_client_gone = time.time()
+            self.auto_zero_pending = False
+            self.auto_zero_state = 'idle'
+            self.auto_zero_retry_at = 0.0
             self.emit({'t': 'log', 'msg': '客户端已断开（%d 秒后自动归零高压，'
                                           '新客户端连上则取消）' % IDLE_HV_OFF_S})
 
@@ -442,14 +591,7 @@ class Hub:
         # ★ P0-01：关闭开始后不再受理任何命令（shutdown 本身走 client_thread，
         #   不进队列）。带身份的请求必须得到可判定的 rejected，不能无声丢弃。
         if self._closing():
-            self.emit({'t': 'issue', 'code': 'cmd_during_shutdown',
-                       'severity': 'warn',
-                       'msg': '服务正在关闭，命令不受理：%s' % cmd[:60]})
-            self.emit({'t': 'cmd_rejected', 'cmd': cmd, 'req_id': req_id,
-                       'reason': 'shutting_down',
-                       'msg': '服务正在关闭，该命令未受理'})
-            self._task_state('rejected', cmd=cmd, req_id=req_id,
-                             reason='shutting_down')
+            self.reject_closing(cmd, req_id)
             return
         # ★ 2026-12-16（P1-27）：发布包与清单不一致时，不允许这份代码碰硬件。
         #   只读查询、控制命令与退出仍放行，否则连停服务都做不到。
@@ -478,26 +620,33 @@ class Hub:
         merged = False
         dropped = False
         task_id = None
+        _closed_race = False
         with self.q_lock:
-            # ★ 2026-11-04（现场复验抓到）：只查 pending 不够 —— 重复命令几乎
-            #   总是"前一条**正在跑**时又发来一遍"，那时它已不在队列里。
-            #   正在执行的那条也必须算进去，否则同一条扫描照样会跑两遍。
-            _pend_cmds = [c for c, _r, _t in self.pending]
-            if dup and (cmd in _pend_cmds or cmd == self.cur_cmd):
-                merged = True
-            elif len(self.pending) >= MAX_PENDING:
-                dropped = True
+            if self.close_state != 'running':
+                _closed_race = True
             else:
-                # ★ 2026-12-15（B 阶段）：task_id 在受理这一刻分配，且与入队同一个
-                #   临界区 —— accepted 事件与队列项一一对应。
-                self._rid += 1
-                task_id = self._rid
-                self.pending.append((cmd, req_id, task_id))
-                # ★ P1-01（第三轮审查）：accepted 必须在 release **之前**发出。
-                #   runner 拿到信号量后立刻发 running；原来在 lock 外补 accepted，
-                #   多客户端并发时会出现 running→accepted 倒序。
-                self._task_state('accepted', task_id=task_id, cmd=cmd, req_id=req_id)
-                self.cmd_q.release()
+                # ★ 2026-11-04（现场复验抓到）：只查 pending 不够 —— 重复命令几乎
+                #   总是"前一条**正在跑**时又发来一遍"，那时它已不在队列里。
+                #   正在执行的那条也必须算进去，否则同一条扫描照样会跑两遍。
+                _pend_cmds = [c for c, _r, _t in self.pending]
+                if dup and (cmd in _pend_cmds or cmd == self.cur_cmd):
+                    merged = True
+                elif len(self.pending) >= MAX_PENDING:
+                    dropped = True
+                else:
+                    # ★ 2026-12-15（B 阶段）：task_id 在受理这一刻分配，且与入队同一个
+                    #   临界区 —— accepted 事件与队列项一一对应。
+                    self._rid += 1
+                    task_id = self._rid
+                    self.pending.append((cmd, req_id, task_id))
+                    # ★ P1-01（第三轮审查）：accepted 必须在 release **之前**发出。
+                    #   runner 拿到信号量后立刻发 running；原来在 lock 外补 accepted，
+                    #   多客户端并发时会出现 running→accepted 倒序。
+                    self._task_state('accepted', task_id=task_id, cmd=cmd, req_id=req_id)
+                    self.cmd_q.release()
+        if _closed_race:
+            self.reject_closing(cmd, req_id)
+            return
         if merged:
             self.emit({'t': 'log',
                        'msg': '重复命令已合并（同一条还在队列里，不会再跑一遍）：%s'
@@ -526,36 +675,44 @@ class Hub:
     def runner(self):
         while True:
             self.cmd_q.acquire()
-            # ★ P0-01：关闭一旦开始，队列里的旧命令一律不得取得仪器执行权。
-            #   shutdown 本身不进队列，所以这里拒绝的确实是被遗留的业务命令。
-            if self._closing():
-                with self.q_lock:
-                    _old = self.pending.pop(0) if self.pending else None
-                if _old:
-                    _oc, _or, _ot = _old
-                    self._task_state('rejected', task_id=_ot, cmd=_oc,
-                                     req_id=_or, reason='shutting_down')
-                    self.emit({'t': 'cmd_rejected', 'cmd': _oc, 'req_id': _or,
-                               'reason': 'shutting_down',
-                               'msg': '服务正在关闭，队列中的命令未执行'})
-                continue
+            # ★ rc43（复审 P0-01）：关闭检查、取命令与标记 active_runner_cmd
+            #   必须在**同一把 q_lock** 临界区里。旧实现先 _closing() 再单独
+            #   加锁 pop，中间窗口里关闭线程能把状态改成 shutting_down，
+            #   命令却仍被取出并执行。
+            _closed_old = None
             with self.q_lock:
-                cmd, _req_id, _rid = self.pending.pop(0)
-                # ★ 2026-11-04：记录"现在正在跑哪条、从什么时候开始"，
-                #   让看门狗能把"卡在 SDK 里的命令"点出来（见 _stuck_msg）。
-                # ★ 2026-12-10（审查 P1-17）：pop 与 cur_cmd 必须同一个临界区 ——
-                #   中间留窗口时重复命令既不在 pending 也不等于 cur_cmd，去重会漏。
-                # ★ 2026-12-15（B 阶段）：_rid 改在受理（push）时分配，这里只取用，
-                #   与 task_state 的 accepted/running/终态同一身份。
-                self.cur_cmd = cmd
-                self.cur_t0 = time.time()
-                self.cur_rid = _rid
-                self.cur_req_id = _req_id
+                if self.close_state != 'running':
+                    _closed_old = (self.pending.pop(0)
+                                   if self.pending else None)
+                else:
+                    if not self.pending:
+                        continue
+                    cmd, _req_id, _rid = self.pending.pop(0)
+                    # ★ 2026-11-04：记录"现在正在跑哪条、从什么时候开始"，
+                    #   让看门狗能把"卡在 SDK 里的命令"点出来（见 _stuck_msg）。
+                    # ★ 2026-12-10（审查 P1-17）：pop 与 cur_cmd 必须同一个临界区 ——
+                    #   中间留窗口时重复命令既不在 pending 也不等于 cur_cmd，去重会漏。
+                    # ★ 2026-12-15（B 阶段）：_rid 改在受理（push）时分配，这里只取用，
+                    #   与 task_state 的 accepted/running/终态同一身份。
+                    self.cur_cmd = cmd
+                    self.cur_t0 = time.time()
+                    self.cur_rid = _rid
+                    self.cur_req_id = _req_id
+                    self.active_runner_cmd = cmd
+            if _closed_old is not None:
+                _oc, _or, _ot = _closed_old
+                self._task_state('rejected', task_id=_ot, cmd=_oc,
+                                 req_id=_or, reason='shutting_down')
+                self.emit({'t': 'cmd_rejected', 'cmd': _oc, 'req_id': _or,
+                           'reason': 'shutting_down',
+                           'msg': '服务正在关闭，队列中的命令未执行'})
+                continue
             self.last_event = self.cur_t0
             self.stuck_warned = False
             _ok = True
             # ★ P1-07：业务结论按 task_id 存，不再让上一条命令的全局残留串台。
             self.cur_task_id = _rid
+            self._task_tls.task_id = _rid
             self.last_summary = None
             # ★ 2026-12-15（B 阶段）：记下执行前的中止/终止序号 —— 收尾时据此
             #   判断终态是 aborted（保留数据）还是 terminated（数据作废）。
@@ -602,12 +759,11 @@ class Hub:
                 # ★ 2026-12-10（审查 P0-09）：带 ok / rid —— 客户端据此判断
                 #   "这条结束是不是我的、是成功还是失败"。原来只有 cmd，
                 #   事件又是广播的，多客户端并发时会误判；"结束"与"成功"也混为一谈。
-                # ★ 2026-12-14（审查 4.4/4.5）：四层语义分开给，别再用一个
-                #   ok 暗示"实验成功"：
+                # ★ rc43（复审 P0-03）：四层语义仍分开，且 **data_valid 不再由
+                #   succeeded 推导** —— 任务没明确说数据是否有效就留 None。
                 #     stage      completed / exception —— 执行过程是否走完
                 #     succeeded  True/False/None —— 业务是否达标（None=未判定）
-                #     data_valid True/False/'unknown'/None —— 产出的数据能不能用
-                #   `ok` 字段保留原义（无异常），旧客户端行为不变。
+                #     data_valid True/False/None —— 产出的数据能不能用（不推导）
                 _sum = getattr(self, 'last_summary', None)
                 _sum_ok = None if _sum is None else _sum.get('ok')
                 _sum_dv = None if _sum is None else _sum.get('data_valid')
@@ -617,13 +773,7 @@ class Hub:
                     _succeeded = None        # 任务自己说"未判定"，或压根没给结论
                 else:
                     _succeeded = bool(_sum_ok)
-                if _sum_dv is not None:
-                    # ★ P1-02：数据能不能用由任务自己判定，不从"执行成功"推导。
-                    _data_valid = _sum_dv
-                elif _sum is None:
-                    _data_valid = None
-                else:
-                    _data_valid = ('unknown' if _sum_ok is None else bool(_sum_ok))
+                _data_valid = _sum_dv          # 只认任务显式给出的值
                 # ★ 2026-12-15（B 阶段）：终态判定（优先级 终止 > 中止 > 失败 > 完成）
                 _aborted = getattr(self.w, 'abort_seq', _ab0) != _ab0
                 _terminated = getattr(self.w, 'terminate_seq', _tm0) != _tm0
@@ -637,13 +787,22 @@ class Hub:
                     _state = 'completed'
                 _req_done = {'stage': 'completed' if _ok else 'exception',
                              'succeeded': _succeeded,
+                             'reason': (_sum or {}).get('why') if isinstance(_sum, dict) else None,
                              'summary': _sum,
-                             'data_valid': _data_valid}
+                             'data_valid': _data_valid,
+                             'artifacts': ((_sum or {}).get('artifacts')
+                                           if isinstance(_sum, dict) else None)}
                 self._task_state(_state, task_id=_rid, cmd=cmd, req_id=_req_id,
                                  result=_req_done)
                 self.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': _ok, 'rid': _rid,
                            'task_id': _rid, 'req_id': _req_id, 'state': _state,
                            'result': _req_done})
+                # ★ rc43（P0-01）：命令真正结束才释放 active 标记并唤醒关闭等待。
+                with self.q_lock:
+                    self.active_runner_cmd = None
+                    if hasattr(self._task_tls, 'task_id'):
+                        del self._task_tls.task_id
+                    self._exec_cond.notify_all()
 
     def _safe_auto_zero(self):
         """无人值守归零的**执行时**前置复核（P1-10）。
@@ -658,15 +817,26 @@ class Hub:
                        'data_valid': False})
 
         if self._closing():
+            self.auto_zero_pending = False
+            self.auto_zero_state = 'idle'
+            self.auto_zero_retry_at = 0.0
             _skip('auto_zero_skipped', '自动归零：服务正在关闭，已跳过（由关闭流程统一收尾）')
             return
         busy = (getattr(self.w, 'task_running', False)
                 or getattr(self.w, 'mon', {}).get('on', False))
         if busy:
+            # ★ rc43（P1-01）：任务占用时不仅重设计时起点，还必须清掉 pending；
+            #   否则任务结束后的第一轮 watchdog 会立刻归零，绕过空闲等待。
             self.last_client_gone = time.time()
+            self.auto_zero_pending = False
+            self.auto_zero_state = 'idle'
+            self.auto_zero_retry_at = 0.0
             _skip('auto_zero_skipped', '自动归零排队期间任务开始占用 → 已跳过，计时重新开始')
             return
         if self.last_client_gone is None:
+            self.auto_zero_pending = False
+            self.auto_zero_state = 'idle'
+            self.auto_zero_retry_at = 0.0
             _skip('auto_zero_skipped', '自动归零排队期间客户端重连 → 已跳过')
             return
         try:
@@ -674,8 +844,12 @@ class Hub:
         except Exception:                            # noqa: BLE001
             mode = 'unknown'
         if mode == 'unknown':
+            self.auto_zero_pending = False
+            self.auto_zero_state = 'idle'
+            self.auto_zero_retry_at = 0.0
+            self.last_client_gone = time.time()
             _skip('auto_zero_mode_unknown',
-                  '自动归零：高压模式无法确认 → 不执行写入，请人工核对面板高压')
+                  '自动归零：高压模式无法确认 → 不执行写入，计时重新开始，请人工核对面板高压')
             return
         try:
             a = self.w.fv('AUX2?') if getattr(self.w, 'gpib_ok', False) else None
@@ -685,12 +859,17 @@ class Hub:
             a = None
         if a is None:
             self.auto_zero_pending = True
+            self.auto_zero_state = 'aux2_unreadable'
+            self.auto_zero_retry_at = time.time() + AUTO_ZERO_RETRY_S
             _skip('auto_zero_aux2_unreadable',
                   '自动归零：执行时仍读不到 AUX2 → 未写入，保留待确认，下轮重试')
             return
         self.auto_zero_pending = False
+        self.auto_zero_state = 'zeroing'
+        self.auto_zero_retry_at = 0.0
         self.emit({'t': 'log', 'msg': '无人值守自动归零（前置条件已复核，模式=%s）' % mode})
         sw.dispatch(self.w, 'hv:0')
+        self.auto_zero_state = 'confirmed'
         self.last_client_gone = None
 
     def _stuck_msg(self, now=None):
@@ -760,15 +939,26 @@ class Hub:
             # ★ P1-10：看门狗这里不再直接读 AUX2/发 hv:0 —— 队列等待期间条件可能变，
             #   真正碰高压前由 _safe_auto_zero() 再判一次占用、连接、模式与回读。
             #   读失败保留 auto_zero_pending，下一轮继续重试，不把待确认状态清掉。
-            if self.auto_zero_pending or self.idle_hv_due():
+            # ★ rc43（P1-01）：pending 状态下只看 retry_at，不能再用旧的
+            #   idle_hv_due 绕过重试间隔（否则 AUX2 读失败会每 5 s 刷一次队列）。
+            if self.auto_zero_pending:
+                _due = time.time() >= self.auto_zero_retry_at
+            else:
+                _due = self.idle_hv_due()
+            if _due:
                 busy_now = (getattr(self.w, 'task_running', False)
                             or getattr(self.w, 'mon', {}).get('on', False))
                 if busy_now:
-                    # 长任务在跑：不归零，并且把计时起点往后推，
-                    # 免得任务结束时"积攒的超时"立刻把高压打掉。
+                    # 长任务在跑：不归零，并且把计时起点往后推、清掉 pending，
+                    # 免得任务结束时"积攒的超时/待确认"立刻把高压打掉。
                     self.last_client_gone = time.time()
+                    self.auto_zero_pending = False
+                    self.auto_zero_state = 'idle'
+                    self.auto_zero_retry_at = 0.0
                     continue
                 self.emit({'t': 'log', 'msg': '无客户端连接 → 排队自动归零（执行前复核条件）'})
+                self.auto_zero_state = 'queued'
+                self.auto_zero_retry_at = time.time() + AUTO_ZERO_RETRY_S
                 self.push(AUTO_HV_CMD)
 
 
@@ -840,7 +1030,17 @@ def client_thread(hub, conn):
             #    （扫描几十分钟）占着它 ⇒ 这三个命令会一直排在队尾，
             #    GUI 的按钮点下去毫无反应（实测：只打一行日志就算回过了）。
             #    apply_control 只是改 Worker 上的计数器/布尔位，必须立刻做。
-            if sw.apply_control(hub.w, cmd):
+            # ★ rc43（P0-01）：inline 命令也必须在关闭后停止受理；
+            #   apply_control / auxstat 以前绕过了 push 的关闭门禁。
+            _tok_gate = hub.begin_inline(cmd)
+            if _tok_gate is None:
+                hub.reject_closing(cmd, _req_id)
+                continue
+            try:
+                _is_ctrl = sw.apply_control(hub.w, cmd)
+            finally:
+                hub.end_inline(_tok_gate)
+            if _is_ctrl:
                 # ★ P1-06：这里只是"收到暂停/继续请求"，不是任务已到暂停检查点。
                 #   paused/running 的权威状态由 Worker.wait_if_paused() 发出的
                 #   scan_paused / scan_resumed 事件转换，避免界面提前显示已暂停。
@@ -857,7 +1057,9 @@ def client_thread(hub, conn):
                               'result': {'stage': 'completed', 'succeeded': True,
                                          'summary': {'ok': True,
                                                      'why': 'control_applied'},
-                                         'data_valid': None}})
+                                         'reason': 'control_applied',
+                                         'data_valid': None,
+                                         'artifacts': None}})
                 continue
             # ★★ rc66（修②）：auxstat 必须**就地**执行，不能进命令队列。
             #   它是纯只读诊断（不写任何寄存器），代价只有 5 条查询；
@@ -867,15 +1069,47 @@ def client_thread(hub, conn):
             #   执行期间只短暂抢 io_lock（AUX_STAT_WAIT_S），抢不到就用
             #   缓存值 + busy=True 答复，不会把长任务堵住。
             if cmd == 'auxstat':
+                # ★ rc43（P0-01）：inline 也要登记为活动命令，关闭时等它退出；
+                #  ★ P0-03：捕获真实 summary，异常不再报 succeeded=True。
+                _tok = hub.begin_inline(cmd)
+                if _tok is None:
+                    hub.reject_closing(cmd, _req_id)
+                    continue
+                _frame = sw.summary_capture_begin()
+                _exc = None
                 try:
                     sw.dispatch(hub.w, cmd)
                 except Exception as e:
-                    hub.emit({'t': 'issue', 'msg': 'auxstat 执行异常：%r' % (e,)})
-                hub.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': True,
-                          'req_id': _req_id, 'state': 'completed',
-                          'result': {'stage': 'completed', 'succeeded': True,
-                                     'summary': {'ok': True, 'why': 'auxstat_ok'},
-                                     'data_valid': None}})
+                    _exc = e
+                    hub.emit({'t': 'issue', 'code': 'auxstat_exception',
+                              'msg': 'auxstat 执行异常：%r' % (e,)})
+                finally:
+                    _sums = sw.summary_capture_end(_frame)
+                    hub.end_inline(_tok)
+                if _sums:
+                    _sum = _sums[-1]
+                else:
+                    _sum = {'t': 'summary', 'ok': False,
+                            'why': ('auxstat_exception' if _exc
+                                    else 'auxstat_no_result'),
+                            'data_valid': False}
+                    hub.emit(_sum)
+                _exec_ok = _exc is None
+                _sum_ok = _sum.get('ok')
+                _succeeded = (False if not _exec_ok else
+                              (None if _sum_ok is None else bool(_sum_ok)))
+                _state = ('failed' if (not _exec_ok or _sum_ok is False)
+                          else 'completed')
+                hub.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': _exec_ok,
+                          'req_id': _req_id, 'state': _state,
+                          'result': {
+                              'stage': 'completed' if _exec_ok else 'exception',
+                              'succeeded': _succeeded,
+                              'reason': _sum.get('why'),
+                              'summary': _sum,
+                              'data_valid': _sum.get('data_valid'),
+                              'artifacts': _sum.get('artifacts'),
+                          }})
                 continue
             hub.push(cmd, _req_id)
     except Exception as e:
@@ -1080,72 +1314,8 @@ def main():
         hub.emit({'t': 'log', 'msg': '服务退出：停止收命令，准备释放连接'})
         _remove_session(_token)
         hub.set_close_state('shutting_down')
-        # ★ rc60 / P0-01：退出时若还有长任务，先请求中止/终止并在安全点排空。
-        EXIT_TASK_WAIT_S = 15.0
-        _exit_ok = True
-        _task_still_running = False
-        try:
-            if getattr(w, 'task_running', False):
-                w.abort_seq += 1
-                w.terminate_seq += 1
-                hub.emit({'t': 'issue', 'code': 'exit_with_task',
-                          'msg': '服务退出时仍有任务在跑 → 已请求中止/终止；'
-                                 '当前点可能未落盘，请核对数据文件'})
-                hub.set_close_state('draining')
-                # 限时等它退到安全点；**不无限等** —— "服务必须能关掉"是原有约束。
-                _t_exit = time.time()
-                while (getattr(w, 'task_running', False)
-                       and (time.time() - _t_exit) < EXIT_TASK_WAIT_S):
-                    time.sleep(0.2)
-                _task_still_running = bool(getattr(w, 'task_running', False))
-                if _task_still_running:
-                    _exit_ok = False
-                    hub.emit({'t': 'issue', 'code': 'exit_task_timeout',
-                              'msg': '服务退出：任务 %.0f s 内未收尾（可能卡在 SDK 调用）'
-                                     '→ 不再调用 quit，避免与任务线程同时操作仪器；'
-                                     '本次数据尾可能不完整'
-                                     % EXIT_TASK_WAIT_S})
-        except Exception:
-            pass
-        # ★ P0-02：Worker.quit() 返回结构化结果，daemon 按字段判定。
-        # ★ P0-01：任务没退到安全点时**绝不调用 quit** —— 卡在 SDK 里的
-        #   任务线程与关闭线程不能同时操作同一台仪器。
-        if _task_still_running:
-            hub.emit({'t': 'issue', 'code': 'exit_cleanup_skipped',
-                      'msg': '服务退出：跳过硬件归零（任务仍在运行）—— '
-                             '请人工确认面板高压与设备状态'})
-        else:
-            hub.set_close_state('releasing')
-            _shutdown, _quit_err = _quit_bounded(w)
-            if _quit_err is not None:
-                _exit_ok = False
-                if _quit_err == 'timeout':
-                    hub.emit({'t': 'issue', 'code': 'exit_quit_timeout',
-                              'msg': '服务退出：quit %.0f s 内未返回（SDK 卡住）'
-                                     '→ 按收尾未确认处理' % EXIT_QUIT_WAIT_S})
-                else:
-                    # ★ 2026-12-10（审查 P1-14）：关不掉不能假装关掉了
-                    hub.emit({'t': 'issue', 'code': 'exit_quit_failed',
-                              'msg': '服务退出：释放仪器/归零时异常 %r —— 请人工确认面板高压'
-                                     % (_quit_err,)})
-            if isinstance(_shutdown, dict):
-                if not _shutdown.get('ok'):
-                    _exit_ok = False
-                    hub.emit({'t': 'issue', 'code': 'exit_cleanup_unconfirmed',
-                              'msg': '服务退出：收尾未确认（%s）—— 请人工核对面板高压与设备占用'
-                                     % (', '.join(_shutdown.get('issues') or ['结果未确认']),),
-                              'shutdown_result': _shutdown})
-                else:
-                    hub.emit({'t': 'log',
-                              'msg': '关闭结果已确认：AUX2=%s，PMT=%s，仪器释放=%s'
-                                     % ('归零' if _shutdown.get('aux2_zero_confirmed') else '未操作',
-                                        _shutdown.get('pmt_hv_state'),
-                                        _shutdown.get('instrument_released'))})
-            elif _quit_err is None:
-                # 没给结果 = 无法判定，按未确认处理，不再默认成功。
-                _exit_ok = False
-                hub.emit({'t': 'issue', 'code': 'exit_result_missing',
-                          'msg': '服务退出：Worker 未给出结构化关闭结果，按收尾未确认处理'})
+        # ★ rc43（P0-01）：统一排空所有活动命令（runner + inline）后才允许 quit。
+        _exit_ok = _drain_and_quit(hub, w)
         hub.set_close_state('stopped' if _exit_ok else 'shutdown_unconfirmed')
         sp_lock.release()
         try:

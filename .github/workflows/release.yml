@@ -69,7 +69,7 @@ jobs:
 
       # py32/ 只入库了 50 个 .py，解释器本体不在库里。
       # 官方 embeddable 包的结构与现有 py32 一致（根目录放 python.exe / *.dll / *.pyd），
-      # build_dist 对 py32 是"非 .py 一律照搬"，所以直接解压进去即可。
+      # build_dist 按 PY32_RUNTIME_FILES 明确名称白名单拷贝，所以直接解压进去即可。
       - name: 补 32 位解释器（python.org embeddable）
         shell: pwsh
         run: |

@@ -10823,8 +10823,8 @@ def main():
           "'t': 'cmd_end', 'cmd': cmd, 'ok': _ok, 'rid': _rid" in _dmn95)
     check('95b 取命令与登记 cur_cmd 在同一个 q_lock 临界区（去重不漏）',
           'self.cur_cmd = cmd' in _dmn95
-          and '                self.cur_cmd = cmd\n                self.cur_t0 = time.time()'
-              in _dmn95)
+          and 'self.active_runner_cmd = cmd' in _dmn95
+          and 'if self.close_state != \'running\':' in _dmn95)
     check('95c 队列满除 issue 外还发 cmd_rejected（带 cmd，可复位）',
           "'t': 'cmd_rejected'" in _dmn95 and 'queue_full' in _dmn95)
     _cl95 = open(os.path.join(_root95, 'py32/sp_client.py'), encoding='utf-8').read()
@@ -11231,10 +11231,10 @@ def main():
                     and ev.get('req_id') == 'U1')
         _endU = [e for e in _evE3 if e.get('t') == 'cmd_end'
                  and e.get('req_id') == 'U1'][0]
-        check('105g 未判定（summary.ok=None）→ succeeded=None, data_valid=unknown',
+        check('105g 未判定（summary.ok=None）→ succeeded=None, data_valid 不由成功推导',
               _endU['state'] == 'completed'
               and _endU['result']['succeeded'] is None
-              and _endU['result']['data_valid'] == 'unknown', str(_endU))
+              and _endU['result']['data_valid'] is None, str(_endU))
 
         # 105h/ij 暂停 / 中止（aborted） / 终止（terminated）
         _hub_p, _ = _new_hub105()
@@ -11540,18 +11540,27 @@ def main():
           repr(_wlsha107.group(1) if _wlsha107 else None))
     # T13：任务中磁盘哈希变了 —— 现读会变，但已冻结的快照写盘不变
     _csv107 = os.path.join(tmp, 'snap_test.csv')
-    _orig_sha107 = sp_paths.file_sha1
+    _orig_snap107 = sp_worker.wl_cal.snapshot
+
+    def _changed_snap107():
+        _s = _orig_snap107()
+        _s['sha256'] = 'c' * 64
+        _s['data'] = dict(_s.get('data') or {})
+        _s['data']['updated'] = 'CHANGED 00:00'
+        _s['updated'] = 'CHANGED 00:00'
+        return _s
+
     try:
-        sp_paths.file_sha1 = lambda p: 'CHANGED'
+        sp_worker.wl_cal.snapshot = _changed_snap107
         _fresh107 = sp_worker.Worker._meta_dict(_w107, u'快照测试')
         _p107 = sp_worker.Worker._write_meta_json(
             _w107, _csv107, u'快照测试', {'k': 7}, snap=_snap107)
     finally:
-        sp_paths.file_sha1 = _orig_sha107
+        sp_worker.wl_cal.snapshot = _orig_snap107
     _d107 = (json.load(io.open(_p107, encoding='utf-8'))
              if _p107 and os.path.isfile(_p107) else {})
-    check('107c 任务中换哈希：现读会变、快照写盘不变（T13）',
-          _fresh107['config']['wlcal_sha'] == 'CHANGED'
+    check('107c 任务中换标定快照：现读会变、快照写盘不变（T13）',
+          _fresh107['config']['wlcal_sha'] == 'c' * 64
           and _d107.get('config', {}).get('wlcal_sha')
           == _meta107['config']['wlcal_sha'],
           'fresh=%r snap=%r' % (_fresh107['config']['wlcal_sha'],
@@ -11637,8 +11646,10 @@ def main():
             _w110b.sham_ok = False
             _w110b.cif = None
             _r110b = sp_worker.Worker.quit(_w110b)
-            check('110c T02 Local 归零只记 local-unknown，不冒充 PMT 断压',
-                  _r110b.get('ok') is True
+            check('110c T02 Local 归零只记 local-unknown，要求人工确认（ok=False）',
+                  _r110b.get('ok') is False
+                  and _r110b.get('software_cleanup_ok') is True
+                  and _r110b.get('operator_action_required') is True
                   and _r110b.get('pmt_hv_state') == 'local-unknown'
                   and _r110b.get('aux2_zero_confirmed') is True,
                   repr(_r110b))
@@ -11723,9 +11734,10 @@ def main():
     check('110i T02 daemon 按结构化结果判退出，不再从日志推断',
           'if isinstance(_shutdown, dict):' in _dmn110
           and "'code': 'exit_result_missing'" in _dmn110)
-    check('110j T01 任务未收尾时跳过 quit，不与卡死线程并发操作仪器',
-          'if _task_still_running:' in _dmn110
-          and 'exit_cleanup_skipped' in _dmn110)
+    check('110j T01 任务/活动命令未收尾时跳过 quit，不与执行线程并发操作仪器',
+          'def _drain_and_quit(' in _dmn110
+          and 'exit_cleanup_skipped' in _dmn110
+          and 'hub.active_commands()' in _dmn110)
 
     title('[111] 原始事实单一来源与溯源闭环（第三轮审查 P0-04 / P1-11~13 / T11~T13）')
     _f111 = FakeInstrument()
@@ -11734,33 +11746,45 @@ def main():
     _w111.hv_mode = 'remote'
 
     # T11：冻结后仪器/磁盘条件变化，不得改写已经开始的这次采集
-    _load111 = sp_worker.wl_cal.load
+    _snap111_orig = sp_worker.wl_cal.snapshot
     _qy111 = _w111.qy
 
-    def _load111_frozen():
-        return {'updated': 'FROZEN 00:00',
-                'grating1': [[300, 0.0], [500, 0.1]]}
+    def _mk111(data, sha, upd):
+        return {'schema': 'wlcal-snapshot/1', 'source': 'test',
+                'sha256': sha, 'bytes': 1, 'data': data, 'updated': upd,
+                'issues': [], 'fallback': False, 'reliable': True,
+                'created_at': '2026-12-16 00:00:00'}
+
+    _data111_frozen = {'enabled': True, 'updated': 'FROZEN 00:00',
+                       'grating1': [[300, 0.0], [500, 0.1]],
+                       'grating2': [[600, 0.0]]}
+
+    def _snap111_frozen():
+        return _mk111(_data111_frozen, 'f' * 64, 'FROZEN 00:00')
 
     def _qy111_frozen(cmd):
         return '14' if cmd == 'BWTH?' else _qy111(cmd)
 
-    sp_worker.wl_cal.load = _load111_frozen
+    sp_worker.wl_cal.snapshot = _snap111_frozen
     _w111.qy = _qy111_frozen
     try:
         _snap111 = _w111._freeze_snapshot(u'T11')
     finally:
-        sp_worker.wl_cal.load = _load111
+        sp_worker.wl_cal.snapshot = _snap111_orig
         _w111.qy = _qy111
     _line111, _meta111 = _snap111['line'], _snap111['meta']
     # 采集进行到一半：现场条件和磁盘标定都变了
-    sp_worker.wl_cal.load = lambda: {'updated': 'CHANGED 12:00'}
+    sp_worker.wl_cal.snapshot = lambda: _mk111(
+        {'enabled': True, 'updated': 'CHANGED 12:00',
+         'grating1': [[300, 0.0], [500, 0.1]], 'grating2': [[600, 0.0]]},
+        '9' * 64, 'CHANGED 12:00')
     _w111.qy = lambda c: ('99' if c == 'BWTH?' else _qy111(c))
     try:
         _fresh111 = _w111._capture_measurement_facts()
         _csv111 = os.path.join(tmp, 'snap_t11.csv')
         _p111 = _w111._write_meta_json(_csv111, u'T11', {'k': 1}, snap=_snap111)
     finally:
-        sp_worker.wl_cal.load = _load111
+        sp_worker.wl_cal.snapshot = _snap111_orig
         _w111.qy = _qy111
     _d111 = json.load(io.open(_p111, encoding='utf-8')) if _p111 else {}
     check('111a T11 冻结后 BWTH/标定变化不影响已冻结头与 meta',
@@ -11982,11 +12006,19 @@ def main():
               repr(_uq112t)[:160])
 
     # 112j/k：P1-14 计划/实测/有效分离，外推只数有效点；旁证随状态改名搬走
-    _load112 = sp_worker.wl_cal.load
-    sp_worker.wl_cal.load = lambda: {
+    _snapfn112 = sp_worker.wl_cal.snapshot
+
+    def _mksnap112(data):
+        return {'schema': 'wlcal-snapshot/1', 'source': 'test',
+                'sha256': 'a' * 64, 'bytes': 1,
+                'data': data, 'updated': data.get('updated'),
+                'issues': [], 'fallback': False, 'reliable': True,
+                'created_at': '2026-12-16 00:00:00'}
+
+    sp_worker.wl_cal.snapshot = lambda: _mksnap112({
         'enabled': True, 'updated': 'P1-14',
         'grating1': [[402.0, 0.0], [403.0, 0.0]],
-        'grating2': [[700.0, 0.0], [710.0, 0.0]]}
+        'grating2': [[700.0, 0.0], [710.0, 0.0]]})
     _before112p = snap(tmp)
     _f112p = FakeInstrument()
     _f112p.fail_arms = 1                            # 第 1 点（400 nm）读数失败
@@ -12006,7 +12038,7 @@ def main():
                         'bwth': 14, 'bg_sub': 'none', 'retry': 0,
                         'tag': 'p114'})
     finally:
-        sp_worker.wl_cal.load = _load112
+        sp_worker.wl_cal.snapshot = _snapfn112
     _new112p = new_data_csvs(tmp, _before112p, 'spectrum')
     check('112j P1-14 失败/饱和点仍落盘，但文件名标出不完整',
           len(_new112p) == 1
@@ -12034,27 +12066,28 @@ def main():
                  if _ln112p.strip()] if os.path.isfile(_prov112p) else []
     _head112p = io.open(_csv112p, encoding='utf-8').read(4000) if _csv112p else ''
     check('112l P1-18 主数据改名后 provenance 随走且引用同步',
-          len(_recs112p) == 1
-          and _recs112p[0].get('run') == 1
-          and _recs112p[0].get('mode') == 'new'
-          and _recs112p[0].get('wlcal_updated') == 'P1-14'
+          len(_recs112p) == 2
+          and [r.get('phase') for r in _recs112p] == ['started', 'finished']
+          and all(r.get('run') == 1 and r.get('mode') == 'new'
+                  for r in _recs112p)
+          and all(r.get('wlcal_updated') == 'P1-14' for r in _recs112p)
           and ('# provenance=%s run=1'
                % (os.path.splitext(os.path.basename(_csv112p))[0]
                   + '.provenance.jsonl')) in _head112p,
-          repr(_recs112p[:1]))
+          repr(_recs112p[:2]))
 
     # 112m：P1-18 续扫每轮独立 provenance，不共用第一轮的标定/高压快照
     _before112r = snap(tmp)
     _f112r1 = FakeInstrument()
     _w112r1 = make_worker(_f112r1, tmp)
-    sp_worker.wl_cal.load = lambda: {
+    sp_worker.wl_cal.snapshot = lambda: _mksnap112({
         'enabled': True, 'updated': 'RUN1',
-        'grating1': [[500.0, 0.0], [501.0, 0.0]], 'grating2': []}
+        'grating1': [[500.0, 0.0], [501.0, 0.0]], 'grating2': []})
     try:
         _w112r1.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
                          'bwth': 14, 'bg_sub': 'none', 'tag': 'p118'})
     finally:
-        sp_worker.wl_cal.load = _load112
+        sp_worker.wl_cal.snapshot = _snapfn112
     _first112r = new_data_csvs(tmp, _before112r, 'spectrum')
     check('112m P1-18 新建扫描写出第一轮 provenance',
           len(_first112r) == 1
@@ -12063,26 +12096,29 @@ def main():
           repr(_first112r))
     _f112r2 = FakeInstrument()
     _w112r2 = make_worker(_f112r2, tmp)
-    sp_worker.wl_cal.load = lambda: {
+    sp_worker.wl_cal.snapshot = lambda: _mksnap112({
         'enabled': True, 'updated': 'RUN2',
-        'grating1': [[500.0, 0.0], [501.0, 0.0]], 'grating2': []}
+        'grating1': [[500.0, 0.0], [501.0, 0.0]], 'grating2': []})
     try:
         _w112r2.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
                          'bwth': 14, 'bg_sub': 'none', 'tag': 'p118',
                          'resume_from': os.path.join(tmp, _first112r[0])})
     finally:
-        sp_worker.wl_cal.load = _load112
+        sp_worker.wl_cal.snapshot = _snapfn112
     _prov112r = os.path.join(tmp, _first112r[0]).replace(
         '.csv', '.provenance.jsonl') if _first112r else ''
     _recs112r = [json.loads(_ln112r) for _ln112r in io.open(_prov112r, encoding='utf-8')
                  if _ln112r.strip()] if os.path.isfile(_prov112r) else []
-    check('112n P1-18 续扫追加第二轮，标定版本与跳过点数逐轮记清',
-          len(_recs112r) == 2
-          and [r.get('run') for r in _recs112r] == [1, 2]
-          and [r.get('mode') for r in _recs112r] == ['new', 'resume']
-          and _recs112r[0].get('skipped_points') == 0
-          and _recs112r[1].get('skipped_points') == 2
-          and [r.get('wlcal_updated') for r in _recs112r] == ['RUN1', 'RUN2']
+    check('112n P1-18 续扫逐轮写 started/finished，标定版本与跳过点数逐轮记清',
+          len(_recs112r) == 4
+          and [r.get('run') for r in _recs112r] == [1, 1, 2, 2]
+          and [r.get('phase') for r in _recs112r] == ['started', 'finished',
+                                                       'started', 'finished']
+          and [r.get('mode') for r in _recs112r] == ['new', 'new',
+                                                      'resume', 'resume']
+          and [_r.get('skipped_points') for _r in _recs112r] == [0, 0, 2, 2]
+          and [r.get('wlcal_updated') for r in _recs112r] == ['RUN1', 'RUN1',
+                                                                'RUN2', 'RUN2']
           and all('mono_query_rc' in r for r in _recs112r),
           repr(_recs112r))
 
@@ -12269,6 +12305,533 @@ def main():
           and 'status' in _queued113 and 'shutdown' in _queued113
           and _dm113.AUTO_HV_CMD in _queued113,
           repr(_queued113))
+
+    title('[114] rc43 复审整改：关闭并发 / 资源释放 / 结果契约 / 单一标定 / 数据质量')
+    import spectro_daemon as _dm114
+    _emit114_orig = sp_worker.emit
+    _sleep114_orig = sp_worker.time.sleep
+
+    def _snap114(data, sha='2' * 64, updated=None, fallback=False,
+                 reliable=True, issues=None):
+        return {'schema': 'wlcal-snapshot/1', 'source': 'test',
+                'sha256': sha, 'bytes': 1, 'data': data,
+                'updated': updated if updated is not None else data.get('updated'),
+                'issues': list(issues or []), 'fallback': bool(fallback),
+                'reliable': bool(reliable),
+                'created_at': '2026-12-16 00:00:00'}
+
+    # 114a：P0-01 runner 正在执行 do_connect 阻塞时，关闭必须等它退出；
+    #        超时则跳过 quit，绝不与连接线程并发操作仪器。
+    class _W114a(object):
+        task_running = False
+        abort_seq = 0
+        terminate_seq = 0
+        gpib_ok = False
+        sham_ok = False
+
+        def __init__(self):
+            self.quit_called = False
+
+        def send_status(self):
+            pass
+
+        def quit(self):
+            self.quit_called = True
+            return {'ok': True, 'issues': [],
+                    'aux2_zero_confirmed': False,
+                    'pmt_hv_state': 'not-applicable',
+                    'gpib_released': True, 'shamrock_released': True}
+
+    _w114a = _W114a()
+    _hub114a = _dm114.Hub(_w114a)
+    _hub114a._log_line = lambda line: None
+    _ev114a = []
+    _hub114a.emit = _ev114a.append
+    _started114a, _release114a = threading.Event(), threading.Event()
+    _orig_disp114 = _dm114.sw.dispatch
+
+    def _block_connect114(w, cmd):
+        if cmd == 'connect':
+            _started114a.set()
+            _release114a.wait(5.0)
+
+    try:
+        _dm114.sw.dispatch = _block_connect114
+        _hub114a.push('connect', req_id='CONN114')
+        threading.Thread(target=_hub114a.runner, daemon=True).start()
+        _started114a.wait(2.0)
+        _act114a = _hub114a.active_commands()
+        _hub114a.set_close_state('shutting_down')
+        _ok114a = _dm114._drain_and_quit(_hub114a, _w114a, drain_timeout=0.15)
+    finally:
+        _dm114.sw.dispatch = _orig_disp114
+        _release114a.set()
+    check('114a P0-01 do_connect 阻塞时关闭：等不到安全点就跳过 quit（不并发）',
+          _act114a == ['connect'] and _ok114a is False
+          and _w114a.quit_called is False
+          and any(e.get('code') == 'exit_task_timeout' for e in _ev114a)
+          and any(e.get('code') == 'exit_cleanup_skipped' for e in _ev114a),
+          'active=%r ok=%r quit=%r' % (_act114a, _ok114a, _w114a.quit_called))
+
+    # 114b：P0-01 inline 命令（control/auxstat）关闭后不能再拿执行权
+    _hub114b = _dm114.Hub(_W114a())
+    _ev114b = []
+    _hub114b.emit = _ev114b.append
+    _hub114b.set_close_state('shutting_down')
+    check('114b P0-01 关闭后 inline 命令 begin_inline 返回 None，且发 rejected',
+          _hub114b.begin_inline('auxstat') is None)
+    _dmn114 = io.open(os.path.join(_root95, 'py32/spectro_daemon.py'),
+                      encoding='utf-8').read()
+    check('114b P0-01 control/auxstat 都过统一关闭门禁（不再绕过 push）',
+          '_tok_gate = hub.begin_inline(cmd)' in _dmn114
+          and '_tok = hub.begin_inline(cmd)' in _dmn114
+          and 'hub.reject_closing(cmd, _req_id)' in _dmn114)
+
+    # 114c：P0-02 断开前高压仍可能带电 → 退出不能报 ok
+    _w114c = make_worker(FakeInstrument(), tmp)
+    _w114c.gpib_ok, _w114c.g, _w114c.ud = False, None, 0
+    _w114c.sham_ok, _w114c.cif = False, None
+    _w114c._hv_at_disconnect = -1000.0
+    _w114c._ever_disconnected = True
+    _ev114c = []
+    sp_worker.emit = _ev114c.append
+    try:
+        _r114c = sp_worker.Worker.quit(_w114c)
+    finally:
+        sp_worker.emit = _emit114_orig
+    check('114c P0-02 断开前高压未归零：退出结果点名风险、ok=False',
+          _r114c.get('pmt_hv_state') == 'disconnected-hv-possibly-on'
+          and 'hv_left_on_at_disconnect' in _r114c.get('issues', [])
+          and _r114c.get('operator_action_required') is True
+          and _r114c.get('ok') is False,
+          repr(_r114c))
+
+    # 114d：P0-02 ShamrockClose 失败不能清掉句柄假装已释放
+    class _CifBad114(object):
+        def ShamrockClose(self):
+            raise RuntimeError('close failed')
+
+    _w114d = make_worker(FakeInstrument(), tmp)
+    _w114d.sham_ok = True
+    _w114d.cif = _CifBad114()
+    _w114d.gpib_ok, _w114d.g = False, None
+    _ev114d = []
+    sp_worker.emit = _ev114d.append
+    try:
+        _sh_ok114d = _w114d.close_shamrock()
+        _r114d = sp_worker.Worker.quit(_w114d)
+    finally:
+        sp_worker.emit = _emit114_orig
+    check('114d P0-02 单色仪释放失败：句柄保留且关闭结果 shamrock_released=False',
+          _sh_ok114d is False and _w114d.cif is not None
+          and _r114d.get('shamrock_released') is False
+          and _r114d.get('instrument_released') is False
+          and _r114d.get('ok') is False,
+          repr(_r114d))
+
+    # 114e：P0-02 GPIB 释放失败不能清掉 g/ud
+    class _GBad114(object):
+        def ibonl(self, ud, mode):
+            raise RuntimeError('ibonl failed')
+
+    _w114e = make_worker(FakeInstrument(), tmp)
+    _w114e.g, _w114e.ud, _w114e.gpib_ok = _GBad114(), 5, True
+    _ev114e = []
+    sp_worker.emit = _ev114e.append
+    try:
+        _gpib_ok114e = _w114e.close_gpib()
+    finally:
+        sp_worker.emit = _emit114_orig
+    check('114e P0-02 GPIB 释放失败：句柄保留且返回 False',
+          _gpib_ok114e is False and _w114e.g is not None
+          and _w114e.ud == 5 and _w114e.gpib_ok is False,
+          'ok=%r g=%r ud=%r' % (_gpib_ok114e, _w114e.g, _w114e.ud))
+
+    # 114f：P0-03 波长扫描成功必须给业务结果
+    _w114f = make_worker(FakeInstrument(), tmp)
+    _ev114f = []
+    sp_worker.emit = _ev114f.append
+    try:
+        _w114f.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'none'})
+    finally:
+        sp_worker.emit = _emit114_orig
+    _sum114f = [e for e in _ev114f if e.get('t') == 'summary'][-1]
+    _art114f = _sum114f.get('artifacts') or {}
+    check('114f P0-03 波长扫描成功：summary.ok=True/data_valid=True/带产物路径',
+          _sum114f.get('ok') is True
+          and _sum114f.get('data_valid') is True
+          and str(_sum114f.get('why') or '').startswith('scan_')
+          and _art114f.get('data_file')
+          and os.path.isfile(_art114f.get('data_file') or ''),
+          repr(_sum114f)[:220])
+
+    # 114g：P0-03 时间扫描成功同样有业务结果
+    _w114g = make_worker(FakeInstrument(), tmp)
+    _ev114g = []
+    sp_worker.emit = _ev114g.append
+    try:
+        _w114g.do_tscan({'wl': 'cur', 'n': 3, 'dur': 0, 'nrec': 1,
+                         'bwth': 14, 'bg_sub': 'none'})
+    finally:
+        sp_worker.emit = _emit114_orig
+    _sum114g = [e for e in _ev114g if e.get('t') == 'summary'][-1]
+    check('114g P0-03 时间扫描成功：summary.ok=True/data_valid=True',
+          _sum114g.get('ok') is True and _sum114g.get('data_valid') is True
+          and _sum114g.get('why') == 'tscan_complete'
+          and (_sum114g.get('artifacts') or {}).get('data_file'),
+          repr(_sum114g)[:200])
+
+    # 114h：P0-03 高压设定成功有业务结果
+    _w114h = make_worker(FakeInstrument(), tmp)
+    _w114h.mode_locked = True
+    _w114h.hv_mode = 'remote'
+    _ev114h = []
+    sp_worker.emit = _ev114h.append
+    sp_worker.time.sleep = lambda s: None
+    try:
+        _w114h.do_hv(-1000)
+    finally:
+        sp_worker.time.sleep = _sleep114_orig
+        sp_worker.emit = _emit114_orig
+    _sum114h = [e for e in _ev114h if e.get('t') == 'summary'][-1]
+    check('114h P0-03 高压设定成功：summary.ok=True / hv_set',
+          _sum114h.get('ok') is True and _sum114h.get('why') == 'hv_set',
+          repr(_sum114h))
+
+    # 114i：P0-03 auxstat 异常不能再报 succeeded=True（真 Hub + socketpair）
+    class _W114i(object):
+        abort_seq = 0
+        terminate_seq = 0
+        task_running = False
+        gpib_ok = False
+        sham_ok = False
+
+        def send_status(self):
+            pass
+
+    _hub114i = _dm114.Hub(_W114i())
+    _hub114i._log_line = lambda line: None
+    _s1_114i, _s2_114i = socket.socketpair()
+
+    def _boom114i(w, cmd):
+        raise RuntimeError('auxstat boom')
+
+    _dm114.sw.dispatch = _boom114i
+    try:
+        threading.Thread(target=_dm114.client_thread,
+                         args=(_hub114i, _s1_114i), daemon=True).start()
+        _s2_114i.sendall(b'req:A114:auxstat\n')
+        _s2_114i.settimeout(2.0)
+        _buf114i, _ev114i = '', []
+        _end114i = None
+        while time.time() < time.time() + 2.0:
+            try:
+                _chunk = _s2_114i.recv(65536)
+            except socket.timeout:
+                break
+            if not _chunk:
+                break
+            _buf114i += _chunk.decode('utf-8', 'replace')
+            while '\n' in _buf114i:
+                _ln114i, _buf114i = _buf114i.split('\n', 1)
+                if not _ln114i.strip():
+                    continue
+                try:
+                    _e114i = json.loads(_ln114i)
+                except ValueError:
+                    continue
+                _ev114i.append(_e114i)
+                if (_e114i.get('t') == 'cmd_end'
+                        and _e114i.get('req_id') == 'A114'):
+                    _end114i = _e114i
+                    break
+            if _end114i is not None:
+                break
+    finally:
+        _dm114.sw.dispatch = _orig_disp114
+        try:
+            _s2_114i.close()
+        except OSError:
+            pass
+    check('114i P0-03 auxstat 异常：cmd_end ok=False / failed / data_valid=False',
+          _end114i is not None and _end114i.get('ok') is False
+          and _end114i.get('state') == 'failed'
+          and _end114i.get('result', {}).get('succeeded') is False
+          and _end114i.get('result', {}).get('data_valid') is False
+          and _end114i.get('result', {}).get('reason') == 'auxstat_exception',
+          repr(_end114i))
+    check('114j P0-03 daemon 不再从 succeeded 推导 data_valid',
+          '_data_valid = _sum_dv' in _dmn114
+          and "_data_valid = ('unknown' if _sum_ok is None" not in _dmn114)
+
+    # 114k：P0-03 GUI 真正消费 result（源码守卫：静态文件，32 位环境不 import GUI）
+    _gui114 = io.open(os.path.join(_root95, 'sp_gui.py'), encoding='utf-8').read()
+    check('114k P0-03 GUI 在清请求身份前消费 result（不再丢 cmd_end 结果）',
+          'def _consume_cmd_result' in _gui114
+          and 'self._consume_cmd_result(ev, _cmd)' in _gui114
+          and 'self._last_cmd_result = res' in _gui114
+          and 'self._finish_own_req(ev)' in _gui114)
+
+    # 114l：P0-04 从 _task_mode_begin 到事实/设波长只允许一个标定快照
+    _snap114_orig = sp_worker.wl_cal.snapshot
+    _calls114 = []
+    _data114 = {'enabled': True, 'updated': 'ONE-SNAP',
+                'grating1': [[500.0, 0.100]], 'grating2': []}
+
+    def _one_snap114():
+        _calls114.append(1)
+        return _snap114(_data114, sha='4' * 64, updated='ONE-SNAP')
+
+    _w114l = make_worker(FakeInstrument(), tmp)
+    sp_worker.wl_cal.snapshot = _one_snap114
+    try:
+        _ok114l = _w114l._task_mode_begin(u'单标定测试')
+        _snap_obj114l = _w114l.wlcal_snap
+        _facts114l = _w114l._capture_measurement_facts()
+        _rc114l, _dl114l = _w114l._set_wl(500.0)
+    finally:
+        sp_worker.wl_cal.snapshot = _snap114_orig
+        _w114l.wlcal_snap = None
+    _meta114l = _w114l._render_meta_dict(u'单标定测试', _facts114l)
+    check('114l P0-04 任务实际修正/事实/头/meta 共用同一标定快照（只取一次）',
+          _ok114l is True and len(_calls114) == 1
+          and _facts114l.get('wlcal_snapshot') is _snap_obj114l
+          and _facts114l.get('wlcal_sha') == '4' * 64
+          and abs(float(getattr(_w114l, 'last_wl_delta', 0.0)) - 0.100) < 1e-9
+          and _meta114l['config']['wlcal_snapshot']['sha256'] == '4' * 64
+          and _meta114l['config']['wlcal_snapshot']['fallback'] is False,
+          'ok=%r calls=%d same=%r dl=%r sha=%r meta=%r' % (
+              _ok114l, len(_calls114),
+              _facts114l.get('wlcal_snapshot') is _snap_obj114l,
+              getattr(_w114l, 'last_wl_delta', None),
+              _facts114l.get('wlcal_sha'),
+              _meta114l['config'].get('wlcal_snapshot')))
+
+    # 114m：P0-04 不可靠快照（读坏/整段回退）不得继续扫描
+    _before114m = snap(tmp)
+    _w114m = make_worker(FakeInstrument(), tmp)
+    _ev114m = []
+    sp_worker.wl_cal.snapshot = lambda: _snap114(
+        {'enabled': True, 'updated': 'BAD', 'grating1': [], 'grating2': []},
+        sha=None, fallback=True, reliable=False,
+        issues=['波长标定.json 读不了（模拟）'])
+    sp_worker.emit = _ev114m.append
+    try:
+        _w114m.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'none'})
+    finally:
+        sp_worker.wl_cal.snapshot = _snap114_orig
+        sp_worker.emit = _emit114_orig
+    _new114m = new_data_csvs(tmp, _before114m, 'spectrum')
+    _sum114m = [e for e in _ev114m if e.get('t') == 'summary'][-1]
+    check('114m P0-04 标定快照不可靠 → 扫描不启动、不出数据、summary 失败',
+          not _new114m and _sum114m.get('ok') is False
+          and _sum114m.get('why') == 'wlcal_snapshot_unreliable',
+          repr(_sum114m))
+
+    # 114n：P1-01 busy/重连必须清掉 auto_zero_pending，不能任务一结束就归零
+    class _W114z(object):
+        task_running = False
+        mon = {'on': False}
+        gpib_ok = True
+
+        def send_status(self):
+            pass
+
+    _hub114n = _dm114.Hub(_W114z())
+    _ev114n = []
+    _hub114n.emit = _ev114n.append
+    _w114n = _hub114n.w
+    _w114n.task_running = True
+    _hub114n.last_client_gone = time.time() - 100
+    _hub114n.auto_zero_pending = True
+    _hub114n.auto_zero_state = 'aux2_unreadable'
+    _hub114n._safe_auto_zero()
+    _busy_ok114n = (_hub114n.auto_zero_pending is False
+                    and _hub114n.auto_zero_state == 'idle')
+    _w114n.task_running = False
+    _hub114n.last_client_gone = None
+    _hub114n.auto_zero_pending = True
+    _hub114n.auto_zero_state = 'aux2_unreadable'
+    _hub114n._safe_auto_zero()
+    check('114n P1-01 任务占用/客户端重连会清 pending，空闲计时重新开始',
+          _busy_ok114n and _hub114n.auto_zero_pending is False
+          and _hub114n.auto_zero_state == 'idle'
+          and any(e.get('code') == 'auto_zero_skipped' for e in _ev114n),
+          repr(_ev114n)[:220])
+
+    # 114o：P1-02 双光栅同波长按 (wl, grating, task) 独立分类，不能互相覆盖
+    _w114o = make_worker(FakeInstrument(), tmp)
+    _ev114o = []
+    sp_worker.wl_cal.snapshot = lambda: _snap114(
+        {'enabled': True, 'updated': 'DUAL',
+         'grating1': [[500.0, 0.0], [575.0, 0.0]],
+         'grating2': [[576.0, 0.0], [580.0, 0.0]]},
+        sha='5' * 64, updated='DUAL')
+    sp_worker.emit = _ev114o.append
+    try:
+        _w114o.do_scan({'start': 575, 'stop': 576, 'step': 1, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'none', 'gr_switch': 575.5})
+    finally:
+        sp_worker.wl_cal.snapshot = _snap114_orig
+        sp_worker.emit = _emit114_orig
+    _done114o = [e for e in _ev114o if e.get('t') == 'scan_done'][-1]
+    _csv114o = _done114o.get('file') or ''
+    _meta114o = (json.load(io.open(os.path.splitext(_csv114o)[0] + '.meta.json',
+                                   encoding='utf-8'))
+                 if _csv114o and os.path.isfile(
+                     os.path.splitext(_csv114o)[0] + '.meta.json') else {})
+    _wq114o = (_meta114o.get('quality') or {}).get('wlcal') or {}
+    check('114o P1-02 双光栅同波长独立统计（575/G2 外推，575/G1 不算外推）',
+          _done114o.get('points') == 3
+          and _wq114o.get('extrapolated_valid_n') == 1,
+          repr(_wq114o)[:240])
+
+    # 114p：P1-03 零计数点 σ 留空（不可写成 0）
+    _f114p = FakeInstrument()
+    _f114p.zero_counts = True
+    _w114p = make_worker(_f114p, tmp)
+    _before114p = snap(tmp)
+    sp_worker.emit = lambda e: None
+    try:
+        _w114p.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'none'})
+    finally:
+        sp_worker.emit = _emit114_orig
+    _new114p = new_data_csvs(tmp, _before114p, 'spectrum')
+    _rows114p = []
+    if _new114p:
+        with io.open(os.path.join(tmp, _new114p[0]), encoding='utf-8') as _fh114p:
+            for _ln114p in _fh114p:
+                if _ln114p.startswith('#') or _ln114p.startswith('wavelength_nm'):
+                    continue
+                if _ln114p.strip():
+                    _rows114p.append(_ln114p.strip().split(','))
+    check('114p P1-03 全零计数扫描：CSV 9 列保留，cps_sigma 为空（不是 0）',
+          len(_rows114p) == 2
+          and all(len(r) == 9 and r[8] == '' for r in _rows114p),
+          repr(_rows114p[:2]))
+
+    _f114pt = FakeInstrument()
+    _f114pt.zero_counts = True
+    _w114pt = make_worker(_f114pt, tmp)
+    _before114pt = snap(tmp)
+    _ev114pt = []
+    sp_worker.emit = _ev114pt.append
+    try:
+        _w114pt.do_tscan({'wl': 'cur', 'n': 2, 'dur': 0, 'nrec': 1,
+                          'bwth': 14, 'bg_sub': 'none'})
+    finally:
+        sp_worker.emit = _emit114_orig
+    _new114pt = new_data_csvs(tmp, _before114pt, 'timescan')
+    _up114pt = (os.path.splitext(os.path.join(tmp, _new114pt[0]))[0]
+                + '_uncertainty.csv') if _new114pt else ''
+    _urows114pt = []
+    if _up114pt and os.path.isfile(_up114pt):
+        with io.open(_up114pt, encoding='utf-8') as _fh114pu:
+            _urows114pt = [_l.strip().split(',') for _l in _fh114pu
+                           if _l.strip() and not _l.startswith('index,')]
+    check('114p P1-03 时间扫描全零：旁证 cps_sigma 留空且标 undefined_zero_counts',
+          len(_urows114pt) == 2
+          and all(len(u) == 6 and u[3] == ''
+                  and u[5] == 'undefined_zero_counts' for u in _urows114pt),
+          repr(_urows114pt[:2]))
+
+    # 114q：P1-04 provenance 结束记录带本轮实际基线扣减/有效点数/状态
+    _w114q = make_worker(FakeInstrument(), tmp)
+    _orig_bg114q = _w114q.bg_at
+    _w114q.bg_at = lambda wl, mode: ((0.0, 'fixed') if mode == 'fixed'
+                                     else _orig_bg114q(wl, mode))
+    _before114q = snap(tmp)
+    sp_worker.emit = lambda e: None
+    try:
+        _w114q.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'fixed'})
+    finally:
+        sp_worker.emit = _emit114_orig
+    _new114q = new_data_csvs(tmp, _before114q, 'spectrum')
+    _prov114q = (os.path.splitext(os.path.join(tmp, _new114q[0]))[0]
+                 + '.provenance.jsonl') if _new114q else ''
+    _recs114q = [json.loads(_l) for _l in io.open(_prov114q, encoding='utf-8')
+                 if _l.strip()] if _prov114q and os.path.isfile(_prov114q) else []
+    _fin114q = [r for r in _recs114q if r.get('phase') == 'finished']
+    check('114q P1-04 每轮 provenance 结束记录含实际 baseline_applied/bg_mode/有效点',
+          len(_fin114q) == 1
+          and _fin114q[0].get('run') == 1
+          and _fin114q[0].get('bg_mode') == 'fixed'
+          and _fin114q[0].get('baseline_applied', {}).get('fixed') is True
+          and _fin114q[0].get('points_valid') == 2
+          and _fin114q[0].get('state') == 'complete',
+          repr(_fin114q[:1]))
+
+    # 114r：P1-05 二进制白名单/重复清单/二进制反向集合/Windows PR CI
+    import build_dist as _bd114
+    import check_dist_drift as _cd114
+    check('114r P1-05 py32 非 Python 文件是明确名称白名单（不是扩展名通配）',
+          _bd114.py32_nonpy_ok('python313.dll') is True
+          and _bd114.py32_nonpy_ok('evil.dll') is False
+          and _bd114.py32_nonpy_ok('vendor.exe') is False
+          and _bd114.py32_nonpy_ok('sp_worker.py.bak_20261201_细扫前') is False
+          and 'PY32_RUNTIME_FILES' in io.open(
+              os.path.join(_root95, 'tools/build_dist.py'),
+              encoding='utf-8').read())
+
+    _dupman114 = os.path.join(tmp, 'dup_manifest114.sha256')
+    with io.open(_dupman114, 'w', encoding='utf-8', newline='') as _fh114r:
+        _fh114r.write(('%s  dup.py\n' % ('a' * 64)) * 2)
+    _dup114, _dupprob114 = _cd114.read_manifest_checked(_dupman114)
+    check('114s P1-05 清单同路径重复（即使哈希相同）也判格式问题',
+          len(_dup114) == 1 and any('重复登记' in p for p in _dupprob114),
+          repr(_dupprob114))
+
+    _wci114 = io.open(os.path.join(_root95, '.github/workflows/ci.yml'),
+                      encoding='utf-8').read()
+    check('114t P1-06 Windows PR CI 覆盖离线回归/构建/ZIP 解压验收',
+          'pull_request:' in _wci114 and 'runs-on: windows-latest' in _wci114
+          and 'tools/scan_dry_run.py' in _wci114
+          and 'tools/build_dist.py --no-dll' in _wci114
+          and 'check_dist_drift.py --zip' in _wci114)
+
+    # 114s：P1-05 二进制清单反向集合（包内多出未登记 exe → 必须失败）
+    _zp114 = tempfile.mkdtemp(prefix='spectro_binrev114_')
+    _pkg114 = os.path.join(_zp114, 'SpectroConsole')
+    os.makedirs(_pkg114)
+    for _rel114, _txt114 in {'a.py': '# a\n', 'python.exe': 'MZ',
+                             'VERSION': '1.0\n',
+                             'evil.exe': 'MZ',
+                             'BUILD_INFO.txt': '版本号: 1.0\ngit 提交: abc\n'}.items():
+        with io.open(os.path.join(_pkg114, _rel114), 'w',
+                     encoding='utf-8', newline='') as _fh114s:
+            _fh114s.write(_txt114)
+    with io.open(os.path.join(_pkg114, 'MANIFEST.sha256'), 'w',
+                 encoding='utf-8', newline='') as _fh114s:
+        _fh114s.write('%s  a.py\n' % _cd114.sha256(os.path.join(_pkg114, 'a.py')))
+    with io.open(os.path.join(_pkg114, 'BINARY_MANIFEST.sha256'), 'w',
+                 encoding='utf-8', newline='') as _fh114s:
+        _fh114s.write('%s  python.exe\n'
+                      % _cd114.sha256(os.path.join(_pkg114, 'python.exe')))
+    with io.open(os.path.join(_pkg114, 'ASSET_MANIFEST.sha256'), 'w',
+                 encoding='utf-8', newline='') as _fh114s:
+        _fh114s.write('%s  VERSION\n'
+                      % _cd114.sha256(os.path.join(_pkg114, 'VERSION')))
+    _zip114s = os.path.join(_zp114, 'badbin.zip')
+    with zipfile.ZipFile(_zip114s, 'w', zipfile.ZIP_DEFLATED) as _z114s:
+        for _b114s, _d114s, _fs114s in os.walk(_pkg114):
+            for _fn114s in _fs114s:
+                _full114s = os.path.join(_b114s, _fn114s)
+                _z114s.write(_full114s, 'SpectroConsole/'
+                             + os.path.relpath(_full114s, _pkg114).replace('\\', '/'))
+    _saved_cd114 = (_cd114.MODE, _cd114.PKG, _cd114.DEV)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as _out114s:
+            _rc114s = _cd114.main(['--zip', _zip114s])
+    finally:
+        _cd114.MODE, _cd114.PKG, _cd114.DEV = _saved_cd114
+        shutil.rmtree(_zp114, ignore_errors=True)
+    check('114u P1-05 包内多出未登记二进制（evil.exe）→ 验收失败',
+          _rc114s == 1 and u'二进制清单里没有' in _out114s.getvalue(),
+          _out114s.getvalue()[-200:])
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

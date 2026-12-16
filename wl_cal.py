@@ -20,6 +20,7 @@
 """
 import io
 import copy
+import hashlib
 import json
 import math
 import os
@@ -51,39 +52,41 @@ GRATING_CROSS_NM = 575.0
 LAST_LOAD_BAD = []
 
 
-def load():
-    """读配置 → dict。**逐点**降级：坏点跳过并记进 LAST_LOAD_BAD。
+def _parse_snapshot(raw, path, read_err=None, exists=True):
+    """原始字节 → (解析后的配置 dict, 问题列表, 是否发生默认表回退)。
 
-    与 2026-10-20 之前的区别：以前一个坏点（三元组 / 字符串 / null）会让
-    `except (IOError, ValueError, TypeError)` 把**整份表**扔回 DEFAULT，
-    而 `delta_for()` 照样返回数字 ⇒ 修正量悄悄变成内置表，没人知道。
-    现在只丢坏点，好点全部保留。
+    解析与 load()/snapshot() 共用同一实现：保证"记录的哈希"就是
+    "实际解析并用于波长修正的那份字节"。
     """
-    global LAST_LOAD_BAD
     bad = []
+    fallback = False
     d = {}
-    try:
-        with io.open(WLCAL_FILE, encoding='utf-8') as f:
-            d = json.load(f)
-        if not isinstance(d, dict):
-            raise ValueError('顶层不是 JSON 对象')
-    except (IOError, ValueError, TypeError) as e:
-        # 文件不存在 → 开箱即用默认表（正常路径，不算问题）；
-        # 文件在但读坏 → 记下来，让调用方报出来
+    if raw is None:
+        if exists and read_err is not None:
+            bad.append('波长标定.json 读不了（%r）→ 已回退内置默认表' % (read_err,))
+            fallback = True
+        else:
+            # 文件不存在：开箱即用内置默认表（正常路径）＋明确标记 fallback
+            fallback = True
+    else:
         try:
-            io.open(WLCAL_FILE, encoding='utf-8').close()
+            d = json.loads(raw.decode('utf-8'))
+            if not isinstance(d, dict):
+                raise ValueError('顶层不是 JSON 对象')
+        except (IOError, OSError, ValueError, TypeError, UnicodeError) as e:
             bad.append('波长标定.json 读不了（%r）→ 已回退内置默认表' % (e,))
-        except (IOError, OSError):
-            pass
-        d = {}
+            d = {}
+            fallback = True
     for k in ('grating1', 'grating2'):
         pts = d.get(k)
         if pts is None:
             d[k] = [list(p) for p in DEFAULT[k]]
+            fallback = True
             continue
         if not isinstance(pts, list):
             bad.append('%s 不是列表 → 整段用内置默认表' % k)
             d[k] = [list(p) for p in DEFAULT[k]]
+            fallback = True
             continue
         good, dropped = [], 0
         for p in pts:
@@ -105,14 +108,64 @@ def load():
         if not good:
             bad.append('%s %d 个点全部读不了 → 整段用内置默认表' % (k, len(pts)))
             good = [list(p) for p in DEFAULT[k]]
+            fallback = True
         elif dropped:
             bad.append('%s 跳过 %d 个坏点（保留 %d 个）' % (k, dropped, len(good)))
         d[k] = sorted(good, key=lambda p: p[0])
     d.setdefault('enabled', True)
     d.setdefault('auto_update', True)
     d.setdefault('updated', DEFAULT['updated'])
-    LAST_LOAD_BAD = bad
-    return d
+    return d, bad, fallback
+
+
+def read_snapshot(path=None):
+    """读取**唯一一份**标定事实快照（P0-04）。
+
+    顺序固定：读原始字节 → 算 SHA-256 → 解析/校验 → 冻结 data/issues/fallback。
+    任务实际波长修正、CSV 头、meta、质量报告与 provenance 全部只认这一份，
+    不再允许中途第二次 load() 或第二次算哈希。
+    """
+    global LAST_LOAD_BAD
+    path = WLCAL_FILE if path is None else path
+    raw, read_err = None, None
+    exists = os.path.exists(path)
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read()
+    except (IOError, OSError) as e:
+        read_err = e
+    d, bad, fallback = _parse_snapshot(raw, path, read_err, exists)
+    LAST_LOAD_BAD = list(bad)
+    sha = hashlib.sha256(raw).hexdigest() if raw is not None else None
+    return {
+        'schema': 'wlcal-snapshot/1',
+        'source': path,
+        'sha256': sha,
+        'bytes': (len(raw) if raw is not None else 0),
+        'data': d,
+        'updated': d.get('updated'),
+        'issues': list(bad),
+        'fallback': bool(fallback),
+        # 文件读坏/整段回退默认且有问题 → 不可靠；仅少数坏点被跳过仍可用，
+        # 但 issues 会原样写进 meta，绝不静默。
+        'reliable': not (bool(fallback) and bool(bad)),
+        'created_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+    }
+
+
+def _as_data(snap):
+    """兼容两种入参：数据 dict 或 read_snapshot() 的完整快照。"""
+    if isinstance(snap, dict) and isinstance(snap.get('data'), dict):
+        return snap['data']
+    return snap
+
+
+def load():
+    """读配置 → dict。**逐点**降级：坏点跳过并记进 LAST_LOAD_BAD。
+
+    现统一走 read_snapshot()：读字节、哈希、解析是同一次操作。
+    """
+    return read_snapshot()['data']
 
 
 def save(d):
@@ -178,6 +231,7 @@ def coverage(d=None):
     """
     if d is None:
         d = load()
+    d = _as_data(d)
 
     def _rng(pts):
         try:
@@ -208,7 +262,7 @@ def regions(d=None):
     字段名保持 additive：`coverage()` 的旧口径不动，新字段给读数据的人
     明确边界，避免把"有锚点但没独立复核"当成"已验证"。
     """
-    d = d if d is not None else load()
+    d = _as_data(d if d is not None else load())
     cov = coverage(d)
     out = {'enabled': cov['enabled'], 'updated': cov['updated'],
            'grating1': {'anchor_coverage': cov['grating1'],
@@ -230,7 +284,7 @@ def classify(wl, grating=None, d=None):
     """把某个实测波长归类 → anchor_validated / anchor_unverified /
     extrapolated / unverified_gt_580 / grating_boundary（P1-19）。
     """
-    d = d if d is not None else load()
+    d = _as_data(d if d is not None else load())
     g = grating if grating in (1, 2) else grating_for(wl)
     key = 'grating1' if g == 1 else 'grating2'
     x = float(wl)
@@ -253,6 +307,7 @@ def extrapolated(wl, grating=None, d=None):
     """wl 是不是落在所用光栅段标定点范围之外（范围外 Δ 被钳到端点）。"""
     if d is None:
         d = load()
+    d = _as_data(d)
     g = grating if grating in (1, 2) else grating_for(wl)
     pts = d.get('grating1' if g == 1 else 'grating2') or []
     try:
@@ -263,24 +318,25 @@ def extrapolated(wl, grating=None, d=None):
 
 
 def snapshot():
-    """读一份标定表快照（深拷贝）—— 供长任务在**开始时**拍一次、循环内只读内存。
+    """读一份完整标定事实快照（P0-04）。
 
-    ★ 2026-10-20（审查第 14 条）：`apply()` 每次都 `load()` 一次盘，
-      301 点扫描 = 301 次文件 open；更严重的是**正确性**：任务中途手改
-      波长标定.json ⇒ 同一个任务前半段用旧 Δ、后半段用新 Δ，
-      数据头却只写一个 wlcal= 版本 ⇒ 事后完全看不出前后不一致。
-      这与"模式快照（mode_locked）"是同一类风险，所以用同一套解法。
+    返回 read_snapshot() 的完整对象：data + 原始字节 SHA-256 + issues/fallback。
+    长任务开始时拍一次，之后实际波长修正、CSV 头、meta、质量报告全部共用。
     """
-    return copy.deepcopy(load())
+    return copy.deepcopy(read_snapshot())
 
 
 def apply_snap(snap, wl, grating=None):
-    """与 `apply()` 同语义，但用**传入的快照**，不读盘（快照来自 snapshot()）。"""
-    if not snap.get('enabled', True):
+    """与 `apply()` 同语义，但用**传入的快照**，不读盘。
+
+    兼容旧数据 dict 与 read_snapshot() 完整对象。
+    """
+    data = _as_data(snap)
+    if not data.get('enabled', True):
         dl = 0.0
     else:
         g = grating if grating in (1, 2) else grating_for(wl)
-        pts = snap['grating1'] if g == 1 else snap['grating2']
+        pts = data['grating1'] if g == 1 else data['grating2']
         dl = _interp(pts, float(wl))
     return float(wl) - dl, dl, grating_for(wl)
 

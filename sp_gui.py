@@ -762,6 +762,8 @@ class App:
         self._task_state = 'idle'
         self._req_capable = False
         self._own_reqs = {}              # {req_id: 命令头}；旧 daemon 时为空
+        # ★ rc43（复审 P0-03）：GUI 与 CLI 消费同一份命令结果（stage/succeeded/data_valid）
+        self._last_cmd_result = None
         self._reader_th = None
         self._log_started = False       # 诊断日志是否已写过"会话开始"标头（见 _session_log）
         self.monitoring = False
@@ -9642,7 +9644,30 @@ class App:
         rid = ev.get('req_id')
         if rid is not None:
             head = self._own_reqs.pop(rid, head)
-        self._on_cmd_end(head or (ev.get('cmd') or ''))
+        _cmd = head or (ev.get('cmd') or '')
+        self._consume_cmd_result(ev, _cmd)
+        self._on_cmd_end(_cmd)
+
+    def _consume_cmd_result(self, ev, cmd=''):
+        """消费 daemon 的同一份命令结果（P0-03）。
+
+        task_state 终态与 cmd_end 都带 result；谁先到谁消费，随后请求 ID
+        已清除，另一条不会再重复处理。以前只看终态事件却丢掉 result，
+        随后 cmd_end 又因 req_id 被清掉而忽略 → 业务结果在 GUI 侧丢失。
+        """
+        res = ev.get('result')
+        if not isinstance(res, dict):
+            return
+        self._last_cmd_result = res
+        _head = (cmd or '').split(':', 1)[0].strip().lower()
+        _why = res.get('reason') or ((res.get('summary') or {}).get('why')
+                                     if isinstance(res.get('summary'), dict) else '') or ''
+        if res.get('stage') == 'exception' or res.get('succeeded') is False:
+            self._log('✗ 命令未成功：%s%s'
+                      % (_head or '?', ('（%s）' % _why) if _why else ''), 'warn')
+        elif res.get('succeeded') is None:
+            self._log('… 命令结果未判定：%s%s'
+                      % (_head or '?', ('（%s）' % _why) if _why else ''), 'warn')
 
     def _ev_cmd_end(self, ev):
         """后端某条命令跑完（兜底复位，但先核对请求身份，P1-05）"""
