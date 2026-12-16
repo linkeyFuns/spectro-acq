@@ -10995,13 +10995,16 @@ def main():
     # ================================================================
     title('[103] 基线 loaded / applied 分开记（2026-12-14 第二轮审查 4.7 尾）')
     # baseline_used 原来 = "读到过"（_bg_sha 非空），不代表真扣了（bg_mode=none）。
-    check('103a bg_at 拆成包装 + _bg_at_raw，按 source 前缀标记 applied',
+    check('103a bg_at 只查询，applied 由写数据处标记（P1-11）',
           'def _bg_at_raw(self, wl_nm, bg_mode):' in _w97
+          and 'def _mark_bg_applied(self, src):' in _w97
+          and _w97.count('self._mark_bg_applied(') >= 2
           and "src.startswith('fixed')" in _w97
           and "src.startswith('scan')" in _w97)
-    check('103b meta 增加 baseline_applied（逐 kind）',
-          "'baseline_applied': {" in _w97
-          and "'scan': bool(getattr(self, '_bg_applied', {}).get('scan'))" in _w97)
+    check('103b meta 记 baseline_applied，结束时按运行时用量更新（P1-12）',
+          "'baseline_applied': f.get('baseline_applied')" in _w97
+          and "runtime=self._baseline_runtime()" in _w97
+          and 'if key in runtime:' in _w97)
     _bgdrv = open(os.path.join(_root95, 'py32/sp_worker.py'), encoding='utf-8').read()
     check('103c 三处缓存清理点都带 _bg_applied', _bgdrv.count('self._bg_applied = {}') >= 4)
 
@@ -11713,6 +11716,134 @@ def main():
     check('110j T01 任务未收尾时跳过 quit，不与卡死线程并发操作仪器',
           'if _task_still_running:' in _dmn110
           and 'exit_cleanup_skipped' in _dmn110)
+
+    title('[111] 原始事实单一来源与溯源闭环（第三轮审查 P0-04 / P1-11~13 / T11~T13）')
+    _f111 = FakeInstrument()
+    _w111 = make_worker(_f111, tmp)
+    _w111.mode_locked = True
+    _w111.hv_mode = 'remote'
+
+    # T11：冻结后仪器/磁盘条件变化，不得改写已经开始的这次采集
+    _load111 = sp_worker.wl_cal.load
+    _qy111 = _w111.qy
+
+    def _load111_frozen():
+        return {'updated': 'FROZEN 00:00',
+                'grating1': [[300, 0.0], [500, 0.1]]}
+
+    def _qy111_frozen(cmd):
+        return '14' if cmd == 'BWTH?' else _qy111(cmd)
+
+    sp_worker.wl_cal.load = _load111_frozen
+    _w111.qy = _qy111_frozen
+    try:
+        _snap111 = _w111._freeze_snapshot(u'T11')
+    finally:
+        sp_worker.wl_cal.load = _load111
+        _w111.qy = _qy111
+    _line111, _meta111 = _snap111['line'], _snap111['meta']
+    # 采集进行到一半：现场条件和磁盘标定都变了
+    sp_worker.wl_cal.load = lambda: {'updated': 'CHANGED 12:00'}
+    _w111.qy = lambda c: ('99' if c == 'BWTH?' else _qy111(c))
+    try:
+        _fresh111 = _w111._capture_measurement_facts()
+        _csv111 = os.path.join(tmp, 'snap_t11.csv')
+        _p111 = _w111._write_meta_json(_csv111, u'T11', {'k': 1}, snap=_snap111)
+    finally:
+        sp_worker.wl_cal.load = _load111
+        _w111.qy = _qy111
+    _d111 = json.load(io.open(_p111, encoding='utf-8')) if _p111 else {}
+    check('111a T11 冻结后 BWTH/标定变化不影响已冻结头与 meta',
+          'BWTH=14' in _line111 and 'FROZEN' in _line111
+          and _meta111['conditions']['bwth'] == '14'
+          and _meta111['config']['wlcal_updated'] == 'FROZEN 00:00'
+          and _d111.get('conditions', {}).get('bwth') == '14'
+          and _fresh111['bwth_raw'] == '99'
+          and _fresh111['wlcal_updated'] == 'CHANGED 12:00'
+          and 'BWTH=99' not in _line111,
+          repr(_line111[:180]))
+
+    # T12：同一份 facts 派生的多个字段必须互相吻合（不只是时间戳）
+    _kv111 = {}
+
+    def _kvfallback111(text):
+        return dict((m.group(1), m.group(2))
+                    for m in re.finditer(r'([A-Za-z_]\w*)=(\S+)', text))
+
+    _sp111 = os.path.join(os.path.dirname(_root95), 'spectra-platform')
+    if os.path.isdir(_sp111) and _sp111 not in sys.path:
+        sys.path.insert(0, _sp111)
+    try:
+        from spectra_core.index import parse_conditions as _parse111
+        _kv111 = dict((k, v) for k, v, _s in _parse111(['# ' + _line111]))
+    except Exception:
+        _kv111 = _kvfallback111(_line111)
+    _bs111 = _meta111['config']['baseline_sha']
+    check('111b T12 CSV 头与 meta 多处事实同源（下游解析器口径）',
+          _kv111.get('wlcal_sha') == _meta111['config']['wlcal_sha']
+          and _kv111.get('BWTH') == _meta111['conditions']['bwth']
+          and _kv111.get('grating') == _meta111['conditions']['grating']
+          and _kv111.get('ver') == _meta111['software']['version']
+          and _line111.split('  ')[1] == _meta111['written_at'],
+          repr(_kv111))
+    _w111._bg_sha = {'scan': 'LOADED1', 'fixed': 'LOADED2'}
+    _facts111c = _w111._capture_measurement_facts()
+    _line111c = _w111._render_meta_line(u'B', _facts111c)
+    _meta111c = _w111._render_meta_dict(u'B', _facts111c)
+    check('111c 头与 meta 的基线哈希都取任务实际加载字节，不再各读各的盘',
+          'baseline_sha=LOADED1/LOADED2' in _line111c
+          and _meta111c['config']['baseline_sha']
+          == {'scan': 'LOADED1', 'fixed': 'LOADED2'},
+          repr(_meta111c['config']['baseline_sha']))
+
+    # T13：基线"查询"不等于"扣减过"；meta 记录以扫描结束时的真实用量为准
+    _w111._bg_applied = {}
+    _w111.bg_at(500.0, 'fixed')
+    _applied_before111 = not any(_w111._bg_applied.values())
+    _w111._mark_bg_applied('fixed-fallback')
+    _applied_after111 = _w111._bg_applied.get('fixed') is True
+    check('111d P1-11 bg_at 只查询；落盘后才标记 applied',
+          _applied_before111 and _applied_after111,
+          repr(_w111._bg_applied))
+    _w111._bg_sha = {'scan': 'S1'}
+    _w111._bg_applied = {'scan': True}
+    _csv111e = os.path.join(tmp, 'snap_t12.csv')
+    _w111._write_meta_json(_csv111e, u'T12', {}, snap=_snap111)
+    _w111._set_meta_quality(_csv111e, {'state': 'complete'},
+                            runtime=_w111._baseline_runtime())
+    _meta111e = _csv111e.replace('.csv', '.meta.json')
+    _d111e = (json.load(io.open(_meta111e, encoding='utf-8'))
+              if os.path.isfile(_meta111e) else {})
+    check('111e P1-12 结束时按真实用量更新 baseline_used/applied',
+          _d111e.get('config', {}).get('baseline_applied', {}).get('scan') is True
+          and _d111e.get('config', {}).get('baseline_used', {}).get('scan') is True
+          and _d111e.get('config', {}).get('baseline_applied', {}).get('fixed') is False
+          and _d111e.get('quality', {}).get('state') == 'complete',
+          repr(_d111e.get('config', {}).get('baseline_applied')))
+
+    _sw111 = io.open(os.path.join(_root95, 'py32/sp_worker.py'),
+                     encoding='utf-8').read()
+    _snap_ref111 = "((_snap or {}).get('facts') or {}).get('wlcal_data')"
+    check('111f P1-13 质量报告用任务冻结标定，不再结束时二次读盘',
+          _sw111.count(_snap_ref111) >= 2
+          and _meta111['config']['wlcal_coverage']['updated'] == 'FROZEN 00:00'
+          and 'wl_cal.load()' not in _meta111['config']['wlcal_coverage'],
+          _sw111.count(_snap_ref111))
+
+    # 下游契约：meta_json 适配器仍能识别 schema，CSV 9 列没有变化
+    _meta_path111 = _csv111e.replace('.csv', '.meta.json')
+    try:
+        from adapters import meta_json as _mj111
+        _ctx111 = {'ext': 'json', 'name': 'x.meta.json',
+                   'lines': io.open(_meta_path111, encoding='utf-8').read().splitlines()}
+        _det111 = _mj111.detect(_ctx111, [])
+        _par111 = _mj111.parse(_ctx111, None)
+        _ok111 = (len(_det111) == 1
+                  and _par111.get('metadata', {}).get('schema') == 'spectro-meta/1')
+    except Exception:
+        _ok111 = ('"schema": "spectro-meta/1"'
+                  in io.open(_meta_path111, encoding='utf-8').read())
+    check('111g 下游 meta_json 适配器可识别并解析新 meta', _ok111)
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

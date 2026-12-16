@@ -4742,13 +4742,16 @@ class Worker:
         return hv
 
     def bg_at(self, wl_nm, bg_mode):
-        """扣减入口 = _bg_at_raw 的结果 + 标记"真的被扣减过"。
+        """只取基线值 —— "真的扣过"由写数据处标记（第三轮审查 P1-11）。
 
-        ★ 2026-12-14（第二轮审查 4.7）：`baseline_used` 原来只看 `_bg_sha`
-          （读到过），不等于真拿去扣了。这里按返回的 source 前缀区分：
-          fixed/fixed-fallback → applied[fixed]；scan → applied[scan]。
+        ★ 2026-12-16：旧实现一查询就记 applied，扫描开始那次探测（还没写
+          任何数据）也会把基线记成"已使用"。现在查询只读，写进文件的点
+          才调 `_mark_bg_applied(src)`。
         """
-        val, src = self._bg_at_raw(wl_nm, bg_mode)
+        return self._bg_at_raw(wl_nm, bg_mode)
+
+    def _mark_bg_applied(self, src):
+        """基线值**已落盘**后调用，按 source 前缀记实际扣减来源。"""
         try:
             if src.startswith('fixed'):
                 self._bg_applied['fixed'] = True
@@ -4756,7 +4759,6 @@ class Worker:
                 self._bg_applied['scan'] = True
         except AttributeError:
             self._bg_applied = {}
-        return val, src
 
     def _bg_at_raw(self, wl_nm, bg_mode):
         """按 bg_mode 决定某个波长的暗本底值。
@@ -5699,178 +5701,236 @@ class Worker:
             return 0.0
         return (-abs(v)) if v else 0.0
 
-    def _meta_line(self, title, snap=None):
-        """测量条件快照，写进数据文件头。
+    def _capture_measurement_facts(self):
+        """一次性采集本次任务的**原始事实** —— CSV 头与 meta 的唯一数据源。
 
-        ★ 2026-12-16（第二轮审查动作 2 / T13 / T15）：`snap` 是任务启动时
-          冻结的那一份（`_freeze_snapshot`），传入则只读快照、不再现读磁盘
-          与仪器；不传则按旧行为现算（兼容旧调用方与老用例）。
+        ★ 2026-12-16（第三轮审查 P0-04）：旧实现把"冻结"放在两个已经生成
+          的结果上：`_meta_line()` 和 `_meta_dict()` 各自现读仪器状态、磁盘
+          标定与基线哈希。任务中途换标定表，头和 meta 就指向不同版本 ——
+          这是"伪单一数据源"。现在取数只在这里发生一次；两个渲染函数都是
+          纯函数，不再碰仪器和磁盘。失败记成未知（None / '?'），不拿 0 冒充实测值。
         """
-        parts = [title, ((snap or {}).get('ts')
-                         or time.strftime('%Y-%m-%d %H:%M:%S'))]
-        # ---- 高压：按增压方式取数（唯一口径 _hv_snapshot）----
-        # ★ 2026-10-23：旧实现在"没有登记值"时直接读 AUX2 ⇒ Local（面板手动）
-        #   下把**残留值**写成了真高压（HV=-0V(AUX2=0.000)），数据头与测试
-        #   互相矛盾、基线核对拿假数比假数。现在读不到就**不写 HV=**：
-        #   "未知"必须看得出是未知，不能写 0 V（那会被读成"没加高压"）。
-        _hv_now, _hv_src, _aux2_raw = self._hv_snapshot()
+        f = {'ts': time.strftime('%Y-%m-%d %H:%M:%S')}
+        # ---- 高压：唯一口径 _hv_snapshot（值与来源同时取）----
+        try:
+            hv, hv_src, aux2 = self._hv_snapshot()
+        except Exception:                        # noqa: BLE001
+            hv, hv_src, aux2 = None, 'unknown', None
+        f['hv'], f['hv_src'], f['aux2_raw'] = hv, hv_src, aux2
+        # ---- 单色仪：头写全部字段，条件字典只用 grating/filter/flipper2/slit ----
+        mono = {}
+        if self.sham_ok:
+            try:
+                gr = ctypes.c_int(0)
+                self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
+                wl = ctypes.c_float(0)
+                self.cif.ShamrockGetWavelength(0, ctypes.byref(wl))
+                fl = ctypes.c_int(0)
+                self.cif.ShamrockGetFilter(0, ctypes.byref(fl))
+                fp = ctypes.c_int(0)
+                self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
+                sw = ctypes.c_float(0)
+                self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
+                mono = {'grating': int(gr.value), 'wl': float(wl.value),
+                        'filter': int(fl.value), 'flipper2': int(fp.value),
+                        'slit': float(sw.value)}
+            except Exception:                    # noqa: BLE001
+                mono = {}
+        f['mono'] = mono
+        # ---- 人工登记项（程序读不到，只登记原值 + 登记时间）----
+        try:
+            f['exit_slit'] = sp_optics.exit_slit_text() or ''
+        except Exception:                        # noqa: BLE001
+            f['exit_slit'] = ''
+        try:
+            f['exit_slit_updated'] = (sp_optics.load().get('updated') or '')
+        except Exception:                        # noqa: BLE001
+            f['exit_slit_updated'] = ''
+        try:
+            f['trig_mode'], f['hv_mode'] = self._mode_now()
+        except Exception:                        # noqa: BLE001
+            f['trig_mode'] = sp_optics.TRIG_DEFAULT
+            f['hv_mode'] = sp_optics.HV_DEFAULT
+        try:
+            f['trig_hz'] = float(getattr(self, '_task_trig_hz', 0.0) or 0.0)
+        except (TypeError, ValueError):
+            f['trig_hz'] = 0.0
+        # ---- BWTH / 鉴别器（一次问答，头写原值、conditions 写整数）----
+        try:
+            f['bwth_raw'] = (self.qy('BWTH?') if self.gpib_ok else None) or '?'
+        except Exception:                        # noqa: BLE001
+            f['bwth_raw'] = '?'
+        try:
+            f['disc'] = self._disc_cond()
+        except Exception:                        # noqa: BLE001
+            f['disc'] = {}
+        # ---- 标定：内容、updated 与哈希同一时刻取（质量报告也用这份，P1-13）----
+        try:
+            f['wlcal_data'] = wl_cal.load()
+        except Exception:                        # noqa: BLE001
+            f['wlcal_data'] = {}
+        f['wlcal_updated'] = ((f['wlcal_data'].get('updated') or '?') or '?')
+        f['wlcal_sha'] = sp_paths.file_sha1(wl_cal.WLCAL_FILE) or '?'
+        # ---- 基线：优先任务实际加载的字节哈希（把 CSV 头/meta 两套口径统一）----
+        f['baseline_sha'] = {
+            'scan': (self._bg_sha.get('scan')
+                     or sp_paths.file_sha1(os.path.join(BASE, sp_baseline.SCAN_NAME)) or '-'),
+            'fixed': (self._bg_sha.get('fixed')
+                      or sp_paths.file_sha1(os.path.join(BASE, sp_baseline.FIXED_NAME)) or '-'),
+        }
+        # ---- 其余溯源字段 ----
+        try:
+            f['version'] = sp_paths.version_text()
+        except Exception:                        # noqa: BLE001
+            f['version'] = None
+        f['serial'] = ((self.mono_caps or {}).get('serial') or '?')
+        f['operator'] = (os.environ.get('USERNAME')
+                         or os.environ.get('USER') or '?')
+        f['caps'] = self.mono_caps or {}
+        f['rec_window'] = self.rec_window
+        f['software'] = {'read_mode': SCAN_READ_MODE, 'bwth': self.bwth,
+                         'nbins': NBINS,
+                         'rec_window_s': round(float(self.rec_window), 6)}
+        f['conditions'] = self._conditions_from_facts(f)
+        f['baseline_used'], f['baseline_applied'] = self._baseline_flags()
+        return f
+
+    def _baseline_flags(self):
+        """当前基线标记 → (used, applied)；读到过 ≠ 真的扣过，两个口径分开。"""
+        sha = getattr(self, '_bg_sha', {}) or {}
+        applied = getattr(self, '_bg_applied', {}) or {}
+        return ({'scan': bool(sha.get('scan')), 'fixed': bool(sha.get('fixed'))},
+                {'scan': bool(applied.get('scan')),
+                 'fixed': bool(applied.get('fixed'))})
+
+    def _baseline_runtime(self):
+        """扫描**结束时**的基线使用情况，供 meta 最终记录。
+
+        开始时冻结的是测量条件，不是"最终用了哪份基线"——P1-12 要求两者分开。
+        """
+        used, applied = self._baseline_flags()
+        return {'baseline_used': used, 'baseline_applied': applied}
+
+    def _conditions_from_facts(self, f):
+        """从原始事实派生条件字典 —— `_cond_now()` 与 meta.conditions 共用一份推导。"""
+        d = {}
+        if f.get('hv') is not None:
+            d['hv'] = round(f['hv'], 1)
+        m = f.get('mono') or {}
+        if 'grating' in m:
+            d['grating'] = str(m['grating'])
+        if 'filter' in m:
+            d['filter'] = str(m['filter'])
+        if 'flipper2' in m:
+            d['flipper2'] = str(m['flipper2'])
+        if 'slit' in m:
+            d['slit_um'] = '%.1f' % float(m['slit'])
+        d['exit_slit'] = f.get('exit_slit') or ''
+        bw = f.get('bwth_raw')
+        if bw not in (None, '?'):
+            try:
+                d['bwth'] = str(int(bw))
+            except (TypeError, ValueError):
+                pass
+        d.update(f.get('disc') or {})
+        d['wl_cal'] = str(f.get('wlcal_updated') or '').replace(' ', 'T')
+        d['trig_mode'] = f.get('trig_mode')
+        d['hv_mode'] = f.get('hv_mode')
+        return d
+
+    def _cond_now(self):
+        """采集**当前**测量条件 → dict（读不到的项不出现）。
+
+        与数据头同源：直接走原始事实采集器，不再维护第二份条件推导。
+        """
+        return self._capture_measurement_facts()['conditions']
+
+    def _render_meta_line(self, title, f):
+        """从原始事实渲染数据头文本 —— 纯函数，不读仪器也不读磁盘。"""
+        parts = [title, f['ts']]
+        _hv_now, _hv_src, _aux2_raw = f.get('hv'), f.get('hv_src'), f.get('aux2_raw')
+        # Local 下 AUX2 与实际高压无关：读不到就不写 HV=，未知 ≠ 0 V
         if _hv_src == 'local_registered':
-            # ★ 2026-10-10：Local 手动增压 + 操作者已登记 → 写**登记值**。
-            #   格式仍保持 `HV=NNNV`，读方 _parse_cond_text 一个字都不用改。
             if _hv_now:
                 parts.append('HV=%.0fV(人工登记,Local手动增压)' % _hv_now)
             else:
-                # ★ 2026-10-28：登记 0 V = 本次没加高压 —— 必须原样写出来，
-                #   不能因为"0 看着像没登记"就回退去读盘上的旧值。
                 parts.append('HV=0V(人工登记,未加高压)')
         elif _hv_src == 'remote_aux2':
             parts.append('HV=%.0fV(AUX2=%.3f)' % (_hv_now, _aux2_raw))
-        # 来源写进数据头：事后拿到 CSV 就知道这个 HV 是"读回来的"还是"人写的"
         parts.append('高压来源=%s' % sp_optics.hv_source_text(_hv_src))
-        if self.sham_ok:
-            gr = ctypes.c_int(0); self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
-            wl = ctypes.c_float(0); self.cif.ShamrockGetWavelength(0, ctypes.byref(wl))
-            fl = ctypes.c_int(0); self.cif.ShamrockGetFilter(0, ctypes.byref(fl))
-            fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
-            sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
+        _m = f.get('mono') or {}
+        if _m:
             parts.append('grating=%d wl=%.1fnm filter=%d flipper2=%d slit=%.1fum'
-                         % (gr.value, wl.value, fl.value, fp.value, sw.value))
-        # 出口手动狭缝：程序读不到，写进数据头以便日后追溯（它是实验条件的一部分）
-        # ★ 2026-10-07（fun）：没有固定换算关系 ⇒ 只登记**螺旋刻度原值 + 登记时间**，
-        #   绝不换算成 µm（换算值会让人误以为可以跨次比缝宽）。
-        try:
-            # ★ rc58：登记值会被写进每份 CSV 头 ⇒ 必须禁换行/=/,/#
-            _ok_es, _es = sp_paths.valid_exit_slit(sp_optics.exit_slit_text())
-            if not _ok_es:
-                emit({'t': 'issue',
-                      'msg': u'出口缝登记值含非法字符，数据头按"未登记"处理：%s'
-                             % _es})
-                _es = ''
-            if _es:
-                try:
-                    _est = (sp_optics.load().get('updated') or '')
-                except Exception:
-                    _est = ''
-                _es = '%s%s' % (_es, ('（登记于 %s）' % _est) if _est else '')
-        except Exception:
+                         % (_m['grating'], _m['wl'], _m['filter'],
+                            _m['flipper2'], _m['slit']))
+        # 出口手动狭缝：只登记刻度原值 + 登记时间，绝不换算成 µm
+        _es = f.get('exit_slit') or ''
+        _ok_es, _es = sp_paths.valid_exit_slit(_es)
+        if not _ok_es:
+            emit({'t': 'issue',
+                  'msg': u'出口缝登记值含非法字符，数据头按"未登记"处理：%s' % _es})
             _es = ''
+        if _es and f.get('exit_slit_updated'):
+            _es = '%s（登记于 %s）' % (_es, f['exit_slit_updated'])
         parts.append('出口缝刻度=%s' % (_es if _es else '未登记'))
-        # ---- 接线方式（2026-10-08 fun 要求）----
-        # 同一套仪器能接成不同线：**接法决定这份数据能怎么用**。
-        #   · 模式 B（内部自触发）没有物理零点 ⇒ 不能据此下寿命结论；
-        #   · Local（手动增压）程序读不到高压 ⇒ 上面那行高压只是残留值。
-        # 不写进数据头，三个月后拿到 CSV 就无从判断。登记来源 sp_optics（人工）。
-        try:
-            _tm, _hm = self._mode_now()
-            # ★ 2026-10-23：触发方式与增压方式都是**人工登记**（程序读不到接线方式），
-            #   数据头里必须标出"人工登记"，否则三个月后没人分得清是登记的还是读来的。
-            parts.append('触发=%s(人工登记) 增压=%s(人工登记)' % (_tm, _hm))
-            parts.append('时间轴=%s' % sp_optics.TRIG_TIME_AXIS_TEXT.get(_tm, u'未知'))
-            if _tm == 'A':
-                try:
-                    _thz = float(getattr(self, '_task_trig_hz', 0.0) or 0.0)
-                except (TypeError, ValueError):
-                    _thz = 0.0
-                if _thz > 0:
-                    parts.append('触发频率=%.6gHz(人工登记)' % _thz)
-                else:
-                    parts.append('触发频率=未登记')
-            if _hm == 'local':
-                if _hv_src == 'local_registered':
-                    parts.append('高压=Local手动增压；上列HV为操作者登记的本次实际值(非程序读取)')
-                else:
-                    parts.append('高压=Local手动增压,程序读不到,且未登记实际高压 '
-                                 u'⇒ 未写 HV 值(未知≠0 V)；上列HV不可信')
-        except Exception:
-            pass
-        # ★ 2026-11-10：只连单色仪（`connect mono`）时 SR430 的 GPIB 没开，
-        #   `self.qy()` 会直接炸在 `self.g.ibwrt` 上。写头不该因此崩 ——
-        #   没有 BWTH 就写 `?`（"未知"必须看得出是未知）。
-        _bw_now = (self.qy('BWTH?') if self.gpib_ok else None) or '?'
+        _tm, _hm = f.get('trig_mode'), f.get('hv_mode')
+        parts.append('触发=%s(人工登记) 增压=%s(人工登记)' % (_tm, _hm))
+        parts.append('时间轴=%s' % sp_optics.TRIG_TIME_AXIS_TEXT.get(_tm, u'未知'))
+        if _tm == 'A':
+            _thz = f.get('trig_hz') or 0.0
+            if _thz > 0:
+                parts.append('触发频率=%.6gHz(人工登记)' % _thz)
+            else:
+                parts.append('触发频率=未登记')
+        if _hm == 'local':
+            if _hv_src == 'local_registered':
+                parts.append('高压=Local手动增压；上列HV为操作者登记的本次实际值(非程序读取)')
+            else:
+                parts.append('高压=Local手动增压,程序读不到,且未登记实际高压 '
+                             u'⇒ 未写 HV 值(未知≠0 V)；上列HV不可信')
         parts.append('BWTH=%s bins=%d window=%.3fs'
-                     % (_bw_now, NBINS, self.rec_window))
-        # ★ rc61：鉴别器/触发设置也是测量条件（与 COND_FIELDS 成对维护）
-        _dc = self._disc_cond()
+                     % (f.get('bwth_raw') or '?', NBINS, f.get('rec_window')))
+        _dc = f.get('disc') or {}
         if _dc:
             parts.append('DCLV=%s DCSL=%s TRLV=%s TRSL=%s'
                          % (_dc.get('dclv', '?'), _dc.get('dcsl', '?'),
                             _dc.get('trlv', '?'), _dc.get('trsl', '?')))
-        # ---- 波长标定配置版本（2026-10-19）：配置更新 ⇒ 波长映射变了，
-        #   与旧数据/旧基线不可直接比（_parse_cond_text ↔ 本处成对，用例 29 钉死）
-        try:
-            _wlc = wl_cal.load()
-            parts.append('wlcal=%s' % (_wlc.get('updated', '?') or '?').replace(' ', 'T'))
-        except Exception:
-            pass
-        # ---- 溯源四件套（★ 2026-11-10，数据自描述 P0-A）----
-        #  一份 CSV 三个月后拿到手，必须能自证"哪个版本、哪台仪器、哪套标定/基线、
-        #  谁采的"。2026-11-10 一天里 qy 错位、Rate Error 判读、波长上限、错误码
-        #  分类都变过 —— 数据长得一模一样，没有这几个字段就分不清口径。
-        #  ★ 只增不改：字段名固定、无空格（`_parse_cond_text` 按名取值，
-        #    加字段不影响旧逻辑；分隔符仍是两空格）。
-        #  ★ 哈希取前 8 位，只判"是不是同一份"，不是防篡改。
-        try:
-            parts.append('ver=%s' % sp_paths.version_text())
-        except Exception:                        # noqa: BLE001
-            pass
-        try:
-            _sn = ((self.mono_caps or {}).get('serial') or '')
-            parts.append('serial=%s' % (_sn or '?'))
-        except Exception:                        # noqa: BLE001
-            pass
-        try:
-            parts.append('wlcal_sha=%s'
-                         % (sp_paths.file_sha1(wl_cal.WLCAL_FILE) or '?'))
-        except Exception:                        # noqa: BLE001
-            pass
-        try:
-            # 两份基线都要：mode=scan 用 CSV，mode=fixed 用 JSON（见 bg_at）
-            parts.append('baseline_sha=%s/%s'
-                         % (sp_paths.file_sha1(
-                                os.path.join(BASE, '暗本底扫描基线.csv')) or '-',
-                            sp_paths.file_sha1(
-                                os.path.join(BASE, '暗本底基线.json')) or '-'))
-        except Exception:                        # noqa: BLE001
-            pass
-        try:
-            parts.append('operator=%s'
-                         % (os.environ.get('USERNAME')
-                            or os.environ.get('USER') or '?'))
-        except Exception:                        # noqa: BLE001
-            pass
+        if f.get('wlcal_updated'):
+            parts.append('wlcal=%s' % str(f['wlcal_updated']).replace(' ', 'T'))
+        if f.get('version'):
+            parts.append('ver=%s' % f['version'])
+        parts.append('serial=%s' % f.get('serial'))
+        if f.get('wlcal_sha'):
+            parts.append('wlcal_sha=%s' % f['wlcal_sha'])
+        _bs = f.get('baseline_sha') or {}
+        parts.append('baseline_sha=%s/%s'
+                     % (_bs.get('scan') or '-', _bs.get('fixed') or '-'))
+        if f.get('operator'):
+            parts.append('operator=%s' % f['operator'])
         return '  '.join(parts)
 
     #: meta.json 的 schema 版本。字段只增不改；改名必须升这个号。
     META_SCHEMA = 'spectro-meta/1'
 
-    def _meta_dict(self, title, params=None):
-        """与 `_meta_line` **同源**的结构化快照（给 `<stem>.meta.json` 用）。
-
-        ★ 为什么两个出口必须同源：CSV 头是"给人看"，meta.json 是"给程序读"，
-          两者描述的是同一批事实。各算一遍的下场是"两个数字不一样，事后不知道
-          该信谁" —— 本仓在高压口径上踩过（`_hv_snapshot` 唯一出口）。
-        ★ 只写不读：现有读数据的代码仍以 CSV 头为权威；meta.json 是给外部工具
-          和长期归档用的（换台电脑、丢了说明书也能读懂这份数据怎么来的）。
-        """
-        _caps = self.mono_caps or {}
-        try:
-            _wlc_d = wl_cal.load()
-            _wlc_upd = (_wlc_d.get('updated') or '') or None
-            _wlc_cov = wl_cal.coverage(_wlc_d)
-        except Exception:                        # noqa: BLE001
-            _wlc_upd = None
-            _wlc_cov = None
-        d = {
+    def _render_meta_dict(self, title, f, params=None):
+        """从同一份原始事实渲染 meta.json —— 纯函数，字段 schema 不变。"""
+        _sha = f.get('baseline_sha') or {}
+        _wlc_cov = wl_cal.coverage(f['wlcal_data']) if f.get('wlcal_data') else None
+        _wlsha = f.get('wlcal_sha')
+        _sw = f.get('software') or {}
+        _caps = f.get('caps') or {}
+        _wlu = f.get('wlcal_updated')
+        return {
             'schema': self.META_SCHEMA,
-            'written_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+            'written_at': f['ts'],
             'title': title,
             'data_file': None,                   # 由调用方填
             'software': {
-                'version': sp_paths.version_text(),
-                'read_mode': SCAN_READ_MODE,
-                'bwth': self.bwth,
-                'nbins': NBINS,
-                'rec_window_s': round(float(self.rec_window), 6),
+                'version': f.get('version'),
+                'read_mode': _sw.get('read_mode'),
+                'bwth': _sw.get('bwth'),
+                'nbins': _sw.get('nbins'),
+                'rec_window_s': _sw.get('rec_window_s'),
             },
             'instrument': {
                 'serial': _caps.get('serial') or None,
@@ -5878,63 +5938,68 @@ class Worker:
                 'turret': _caps.get('turret'),
             },
             'config': {
-                'wlcal_sha': sp_paths.file_sha1(wl_cal.WLCAL_FILE) or None,
-                'wlcal_updated': _wlc_upd,
-                # ★ 2026-12-16（D 阶段）：标定表覆盖范围（每片光栅的标定点区间）。
+                'wlcal_sha': _wlsha if _wlsha not in (None, '?') else None,
+                'wlcal_updated': _wlu if _wlu not in (None, '?', '') else None,
                 'wlcal_coverage': _wlc_cov,
-                # ★ 2026-12-10（审查 P1-27）：优先用**任务实际加载**的那份基线哈希
-                #   （load_baseline 记在 _bg_sha 里）；只有本次任务没加载过才现读磁盘，
-                #   并在 src 里标明"未用于本次任务"。
                 'baseline_sha': {
-                    'scan': (self._bg_sha.get('scan')
-                             or sp_paths.file_sha1(
-                                 os.path.join(BASE, sp_baseline.SCAN_NAME)) or None),
-                    'fixed': (self._bg_sha.get('fixed')
-                              or sp_paths.file_sha1(
-                                  os.path.join(BASE, sp_baseline.FIXED_NAME)) or None),
+                    'scan': _sha.get('scan') if _sha.get('scan') != '-' else None,
+                    'fixed': _sha.get('fixed') if _sha.get('fixed') != '-' else None,
                 },
-                # loaded（读到过）/ applied（真被扣减过）分开记：
-                # ★ 2026-12-14（审查 4.7）：baseline_used 原义是"本次任务加载过"，
-                #   不代表真拿去扣了（比如 bg_mode=none 时读了但不扣）。
-                'baseline_used': {
-                    'scan': bool(self._bg_sha.get('scan')),
-                    'fixed': bool(self._bg_sha.get('fixed')),
-                },
-                'baseline_applied': {
-                    'scan': bool(getattr(self, '_bg_applied', {}).get('scan')),
-                    'fixed': bool(getattr(self, '_bg_applied', {}).get('fixed')),
-                },
+                'baseline_used': f.get('baseline_used')
+                                 or {'scan': False, 'fixed': False},
+                'baseline_applied': f.get('baseline_applied')
+                                    or {'scan': False, 'fixed': False},
             },
-            'operator': (os.environ.get('USERNAME')
-                         or os.environ.get('USER') or None),
-            'conditions': self._cond_now(),
+            'operator': (f.get('operator') if f.get('operator') != '?' else None),
+            'conditions': f.get('conditions') or {},
             'params': params or {},
         }
-        return d
+
+    def _meta_line(self, title, snap=None):
+        """测量条件快照，写进数据文件头。
+
+        `snap` 是任务启动时冻结的原始事实；传入则完全只读，不再现读仪器与磁盘。
+        不传则现采一次再渲染（兼容旧调用方）—— 两个出口从此共用同一套渲染。
+        """
+        f = (snap or {}).get('facts')
+        if f is None:
+            f = self._capture_measurement_facts()
+            if snap and snap.get('ts'):
+                f['ts'] = snap['ts']
+        return self._render_meta_line(title, f)
+
+    def _meta_dict(self, title, params=None, snap=None):
+        """与 `_meta_line` 同源的结构化快照（给 `<stem>.meta.json` 用）。
+
+        只写不读：现有读数据的代码仍以 CSV 头为权威；meta.json 给外部工具和
+        长期归档用（换台电脑、丢了说明书也能读懂这份数据怎么来的）。
+        """
+        f = (snap or {}).get('facts')
+        if f is None:
+            f = self._capture_measurement_facts()
+            if snap and snap.get('ts'):
+                f['ts'] = snap['ts']
+        return self._render_meta_dict(title, f, params)
 
     def _freeze_snapshot(self, title):
-        """任务启动时冻结一次测量快照 —— CSV 头与 meta.json 的唯一来源。
+        """任务启动时**采集一次原始事实**，再由它渲染 CSV 头和 meta.json。
 
-        ★ 2026-12-16（第二轮审查动作 2 / T13 / T15）：原实现里 CSV 头
-          (`_meta_line`) 和 meta.json (`_meta_dict`) 各自现读一遍磁盘哈希
-          和仪器条件。任务中途换了基线文件/标定表，两个出口写下的就是
-          不同版本；事后拿到数据分不清哪份哈希是对的。现在任务启动只取
-          一次，之后 CSV 头与 meta 都只读这份快照 —— 改磁盘/改条件都不
-          影响已经开始的采集。返回 ``{'ts','line','meta'}``；meta 里不带
-          params，由 `_write_meta_json` 落盘时并入。
+        ★ 2026-12-16（第三轮审查 P0-04）：上一版只把时间戳传给 `_meta_line`，
+          两个出口仍各自现读仪器/标定/基线哈希 —— 冻结的是结果不是事实。
+          现在 `facts` 是唯一权威：采集中途换基线/标定/改接线都不影响本次任务。
+          返回 ``{'ts','facts','line','meta'}``；meta 不带 params，由
+          `_write_meta_json` 落盘时并入；baseline 使用记录在结束时再更新。
         """
-        ts = time.strftime('%Y-%m-%d %H:%M:%S')
-        _stub = {'ts': ts}
-        line = self._meta_line(title, snap=_stub)
-        meta = self._meta_dict(title)
-        meta['written_at'] = ts            # 与 CSV 头同一时刻，不再各算一遍
-        return {'ts': ts, 'line': line, 'meta': meta}
+        f = self._capture_measurement_facts()
+        return {'ts': f['ts'], 'facts': f,
+                'line': self._render_meta_line(title, f),
+                'meta': self._render_meta_dict(title, f)}
 
     def _write_meta_json(self, data_path, title, params=None, snap=None):
         """同目录写 `<stem>.meta.json`；失败只记日志，**不影响数据本身**。
 
-        ★ snap 非空时直接用冻结快照，不再现读；params 仍由调用方给
-          （扫描区间/点数等任务参数不属于"条件快照"）。
+        snap 非空时直接用冻结快照，不再现读；params 仍由调用方给
+        （扫描区间/点数等任务参数不属于"条件快照"）。
         """
         p = os.path.splitext(data_path)[0] + '.meta.json'
         try:
@@ -5952,13 +6017,14 @@ class Worker:
                   'msg': u'meta.json 写入失败（不影响 CSV 本身）：%r' % (e,)})
             return None
 
-    def _set_meta_quality(self, data_path, quality):
+    def _set_meta_quality(self, data_path, quality, runtime=None):
         """把扫描结束后的结构化质量摘要并入同目录 `<stem>.meta.json`。
 
-        ★ 2026-12-15（D 阶段，第二轮审查 §七 阶段 D）：零计数/饱和点/中止终止/
-          逐点 QC 原来只在 CSV 尾注里（zero_counts= / saturated= / qc_flags=，人读）
+        ★ 2026-12-15（D 阶段）：零计数/饱和/中止终止/逐点 QC 原来只在 CSV 尾注
           和 scan_done 事件里；机器读的 meta.json 里没有。这里**只追加 quality
-          字段**，不改 CSV 9 列、不改已有字段 ⇒ 下游（按列名取列）读旧/新文件照常。
+          字段**，不改 CSV 9 列、不改已有字段 ⇒ 下游按列名取列照常。
+        ★ 2026-12-16（第三轮审查 P1-11/12）：`runtime` 传入扫描**结束时**的基线
+          使用情况 —— 开始时冻结的是"条件"，不是"最终用了哪份基线"，两者分开记。
         """
         mp = os.path.splitext(data_path)[0] + '.meta.json'
         try:
@@ -5970,6 +6036,11 @@ class Worker:
             return None
         d['finished_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
         d['quality'] = quality
+        if runtime:
+            cfg = d.setdefault('config', {})
+            for key in ('baseline_used', 'baseline_applied'):
+                if key in runtime:
+                    cfg[key] = runtime[key]
         try:
             sp_optics.atomic_write_text(
                 mp, json.dumps(d, ensure_ascii=False, indent=1))
@@ -6004,58 +6075,6 @@ class Worker:
             except (TypeError, ValueError):
                 continue
         return out
-
-    def _cond_now(self):
-        """采集**当前**测量条件 → dict（读不到的项不出现）。
-
-        与 _meta_line 同源，但返回结构化数据而不是给人看的字符串：
-        ① 测完基线时存进文件 ② 扫描前拿出来与基线条件比对。
-        """
-        d = {}
-        # ★ 2026-10-23：与 _meta_line **同一口径**（_hv_snapshot）——
-        #   Local 未登记 / AUX2 读失败 ⇒ 高压**不出现**在 dict 里。
-        #   旧实现在"没有登记值"时回退读 AUX2，于是 Local 下 dict 里躺着一个
-        #   残留值（如 -0.0）⇒ 基线核对拿"两个假数"比，显示"条件一致"。
-        _hv_now, _hv_src = self._hv_known()
-        if _hv_now is not None:
-            d['hv'] = round(_hv_now, 1)
-        if self.sham_ok:
-            try:
-                gr = ctypes.c_int(0); self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
-                fl = ctypes.c_int(0); self.cif.ShamrockGetFilter(0, ctypes.byref(fl))
-                fp = ctypes.c_int(0); self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
-                sw = ctypes.c_float(0); self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
-                d['grating'] = str(gr.value)
-                d['filter'] = str(fl.value)
-                d['flipper2'] = str(fp.value)
-                d['slit_um'] = '%.1f' % sw.value
-            except Exception:
-                pass
-        try:
-            d['exit_slit'] = sp_optics.exit_slit_text() or ''
-        except Exception:
-            d['exit_slit'] = ''
-        try:
-            _b = self.qy('BWTH?')
-            if _b is not None:
-                d['bwth'] = str(int(_b))
-        except Exception:
-            pass
-        d.update(self._disc_cond())
-        # 标定配置版本：与 _meta_line 的 wlcal= 成对（成对维护，改一侧跑用例 29）
-        try:
-            d['wl_cal'] = (wl_cal.load().get('updated') or '').replace(' ', 'T')
-        except Exception:
-            pass
-        # 接线方式也进条件比对：换个接法测出来的东西不是同一个物理量，
-        # 拿旧基线去扣同样没有意义（与高压/狭缝那几条同口径）。
-        try:
-            _tm, _hm = self._mode_now()
-            d['trig_mode'] = _tm
-            d['hv_mode'] = _hm
-        except Exception:
-            pass
-        return d
 
     def cond_diff(self, cond, now=None):
         """基线条件 vs 当前条件 → [(中文名, 基线值, 当前值), ...]；一致或无从比对 → []
@@ -8345,6 +8364,7 @@ class Worker:
                     f.write('%.4f,%.1f,%.1f,%d,%d,%d,%d,%.1f,%.1f\n'
                             % (w, cps, cps - bg_here, total, pk, pidx, n_got, el, _sig))
                     f.flush()                      # ★ 逐点落盘 → 断了也不丢
+                    self._mark_bg_applied(_src_here)  # ★ P1-11：落盘才算扣过
                     if total <= 0:
                         zero_pts += 1
                     qc_pts.append((w, cps, total))
@@ -8558,7 +8578,9 @@ class Worker:
         _state = _scan_state(self, seq0, term0, ok_pts, skip_pts, fail_pts, n_tasks)
         # ★ 2026-12-16（D 阶段）：波长标定覆盖 / 外推状态（按本次实际任务的波长+光栅判）
         try:
-            _wlc_q = wl_cal.load()
+            # ★ P1-13：用任务启动时冻结的标定表，不再在结束时现读磁盘。
+            _wlc_q = (((_snap or {}).get('facts') or {}).get('wlcal_data')
+                      or wl_cal.load())
             _over_wl = [round(float(_t['w']), 4) for _t in tasks
                         if wl_cal.extrapolated(_t['w'], _t.get('g'), _wlc_q)]
             _wlcal_q = {'coverage': wl_cal.coverage(_wlc_q),
@@ -8592,7 +8614,7 @@ class Worker:
                                  'cps_bg_sub 扣背景后的 σ 未单独计'
                                  '（基线不确定度未计入）'),
                     },
-                })
+                }, runtime=self._baseline_runtime())  # ★ P1-12：结束时的真实用量
             except Exception as _qerr:           # noqa: BLE001
                 emit({'t': 'log',
                       'msg': u'meta 质量字段写入失败（不影响数据）：%r' % (_qerr,)})
@@ -9206,6 +9228,7 @@ class Worker:
                                 % (datetime.datetime.now().isoformat(timespec='seconds'),
                                    el, idx, wl_act, cps, cps - bg, total, pk, n_got))
                         f.flush()
+                        self._mark_bg_applied(bg_src)  # ★ P1-11：落盘才算扣过
                         if total <= 0:
                             zero_pts += 1
                         rows.append((el, cps - bg, cps))
@@ -9336,7 +9359,8 @@ class Worker:
         drift_cps, drift_pct, slope = _st.drift_cps, _st.drift_pct, _st.slope
         # ★ 2026-12-15（D 阶段）：质量摘要结构化写进 meta.json（同 do_scan）
         try:
-            _wlc_t = wl_cal.load()
+            _wlc_t = (((_snap or {}).get('facts') or {}).get('wlcal_data')
+                      or wl_cal.load())  # ★ P1-13：同任务冻结的标定表
             _wt_ext = (wl_cal.extrapolated(wl_act, None, _wlc_t)
                        if wl_act else None)
         except Exception:                        # noqa: BLE001
@@ -9361,7 +9385,7 @@ class Worker:
                     'note': ('本文件未单列 σ；cps 未扣背景、cps_net 已扣背景；'
                              '背景基线不确定度未计入'),
                 },
-            })
+            }, runtime=self._baseline_runtime())  # ★ P1-12：结束时的真实用量
         except Exception as _qerr_t:             # noqa: BLE001
             emit({'t': 'log',
                   'msg': u'meta 质量字段写入失败（不影响数据）：%r' % (_qerr_t,)})
