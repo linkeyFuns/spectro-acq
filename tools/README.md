@@ -13,7 +13,7 @@
 
 | 文件 | 跑法 | 作用 |
 |---|---|---|
-| `scan_dry_run.py` | `py32\python.exe` | ★ 主回归（假仪器 102 组用例，全仓最强守卫） |
+| `scan_dry_run.py` | `py32\python.exe` | ★ 主回归（假仪器 103 组用例，全仓最强守卫） |
 | `gui_smoke_test.py` | 系统 3.13 | 界面无头冒烟：布局、状态、文案、曲线 |
 | `check_gui_style.py` | 系统 3.13 | 字体 / 颜色 / 文案收口 |
 | `check_curve_text.py` | 系统 3.13 | 曲线刻度与表格几何（直接 import 真实 `sp_gui`） |

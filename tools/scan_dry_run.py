@@ -426,7 +426,7 @@ def make_worker(fake, snap_dir):
 
     w.cif = Cif()
     w.set = lambda name, *a: getattr(Cif, name)(*a) if hasattr(Cif, name) else None
-    w._meta_line = lambda title: 'TEST %s' % title
+    w._meta_line = lambda title, snap=None: 'TEST %s' % title
     return w
 
 
@@ -11323,6 +11323,57 @@ def main():
     check('106g CSV 头注释区分 cps_sigma(原始) 与 cps_bg_sub(扣背景)',
           u'cps_sigma 只对应「原始强度 cps」' in _w106
           and u'不要把 cps_sigma 当 cps_bg_sub 的 σ' in _w106)
+
+    # ================================================================
+    print('[107] 测量快照冻结：CSV 头与 meta 同源（2026-12-16 审查 2 / T13 / T15）')
+    os.makedirs(tmp, exist_ok=True)
+    _w107 = make_worker(FakeInstrument(), tmp)
+    _w107.bwth = 14
+    _w107.mono_caps = {'serial': 'SR-2357', 'n_gratings': 2, 'turret': 1}
+    # make_worker 把 _meta_line 打桩成单参 lambda；临时换回真方法以测冻结
+    _orig_ml107 = _w107._meta_line
+    _w107._meta_line = types.MethodType(sp_worker.Worker._meta_line, _w107)
+    try:
+        _snap107 = sp_worker.Worker._freeze_snapshot(_w107, u'快照测试')
+    finally:
+        _w107._meta_line = _orig_ml107
+    _line107 = _snap107['line']
+    _meta107 = _snap107['meta']
+    _wlsha107 = re.search(r'wlcal_sha=(\S+)', _line107)
+    check('107a 冻结快照：CSV 头时间与 meta.written_at 同源',
+          _snap107['ts'] in _line107
+          and _meta107.get('written_at') == _snap107['ts'],
+          repr(_snap107['ts']))
+    check('107b CSV 头与 meta 的标定哈希取自同一份快照（T15）',
+          bool(_wlsha107)
+          and _wlsha107.group(1) == _meta107['config']['wlcal_sha'],
+          repr(_wlsha107.group(1) if _wlsha107 else None))
+    # T13：任务中磁盘哈希变了 —— 现读会变，但已冻结的快照写盘不变
+    _csv107 = os.path.join(tmp, 'snap_test.csv')
+    _orig_sha107 = sp_paths.file_sha1
+    try:
+        sp_paths.file_sha1 = lambda p: 'CHANGED'
+        _fresh107 = sp_worker.Worker._meta_dict(_w107, u'快照测试')
+        _p107 = sp_worker.Worker._write_meta_json(
+            _w107, _csv107, u'快照测试', {'k': 7}, snap=_snap107)
+    finally:
+        sp_paths.file_sha1 = _orig_sha107
+    _d107 = (json.load(io.open(_p107, encoding='utf-8'))
+             if _p107 and os.path.isfile(_p107) else {})
+    check('107c 任务中换哈希：现读会变、快照写盘不变（T13）',
+          _fresh107['config']['wlcal_sha'] == 'CHANGED'
+          and _d107.get('config', {}).get('wlcal_sha')
+          == _meta107['config']['wlcal_sha'],
+          'fresh=%r snap=%r' % (_fresh107['config']['wlcal_sha'],
+                                _d107.get('config', {}).get('wlcal_sha')))
+    check('107d params/data_file 仍是调用时写入，不被快照覆盖',
+          _d107.get('params') == {'k': 7}
+          and _d107.get('data_file') == 'snap_test.csv')
+    _sw107 = io.open(os.path.join(_root95, 'py32/sp_worker.py'),
+                     encoding='utf-8').read()
+    check('107e 波长扫描/时间扫描都从冻结快照写头与 meta',
+          _sw107.count('self._freeze_snapshot(') >= 2
+          and _sw107.count(', snap=_snap)') >= 2)
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

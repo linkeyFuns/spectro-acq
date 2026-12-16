@@ -7,6 +7,7 @@ stdin  收一行命令；stdout 输出一行一个 JSON（纯 ASCII，ensure_asc
 事件： {"t":"ready"} {"t":"log"} {"t":"field"} {"t":"issue"} {"t":"summary"}
        {"t":"sample"} {"t":"status"} {"t":"done"}
 """
+import copy
 import ctypes
 import datetime
 import functools
@@ -5696,9 +5697,15 @@ class Worker:
             return 0.0
         return (-abs(v)) if v else 0.0
 
-    def _meta_line(self, title):
-        """测量条件快照，写进数据文件头"""
-        parts = [title, time.strftime('%Y-%m-%d %H:%M:%S')]
+    def _meta_line(self, title, snap=None):
+        """测量条件快照，写进数据文件头。
+
+        ★ 2026-12-16（第二轮审查动作 2 / T13 / T15）：`snap` 是任务启动时
+          冻结的那一份（`_freeze_snapshot`），传入则只读快照、不再现读磁盘
+          与仪器；不传则按旧行为现算（兼容旧调用方与老用例）。
+        """
+        parts = [title, ((snap or {}).get('ts')
+                         or time.strftime('%Y-%m-%d %H:%M:%S'))]
         # ---- 高压：按增压方式取数（唯一口径 _hv_snapshot）----
         # ★ 2026-10-23：旧实现在"没有登记值"时直接读 AUX2 ⇒ Local（面板手动）
         #   下把**残留值**写成了真高压（HV=-0V(AUX2=0.000)），数据头与测试
@@ -5903,11 +5910,37 @@ class Worker:
         }
         return d
 
-    def _write_meta_json(self, data_path, title, params=None):
-        """同目录写 `<stem>.meta.json`；失败只记日志，**不影响数据本身**。"""
+    def _freeze_snapshot(self, title):
+        """任务启动时冻结一次测量快照 —— CSV 头与 meta.json 的唯一来源。
+
+        ★ 2026-12-16（第二轮审查动作 2 / T13 / T15）：原实现里 CSV 头
+          (`_meta_line`) 和 meta.json (`_meta_dict`) 各自现读一遍磁盘哈希
+          和仪器条件。任务中途换了基线文件/标定表，两个出口写下的就是
+          不同版本；事后拿到数据分不清哪份哈希是对的。现在任务启动只取
+          一次，之后 CSV 头与 meta 都只读这份快照 —— 改磁盘/改条件都不
+          影响已经开始的采集。返回 ``{'ts','line','meta'}``；meta 里不带
+          params，由 `_write_meta_json` 落盘时并入。
+        """
+        ts = time.strftime('%Y-%m-%d %H:%M:%S')
+        _stub = {'ts': ts}
+        line = self._meta_line(title, snap=_stub)
+        meta = self._meta_dict(title)
+        meta['written_at'] = ts            # 与 CSV 头同一时刻，不再各算一遍
+        return {'ts': ts, 'line': line, 'meta': meta}
+
+    def _write_meta_json(self, data_path, title, params=None, snap=None):
+        """同目录写 `<stem>.meta.json`；失败只记日志，**不影响数据本身**。
+
+        ★ snap 非空时直接用冻结快照，不再现读；params 仍由调用方给
+          （扫描区间/点数等任务参数不属于"条件快照"）。
+        """
         p = os.path.splitext(data_path)[0] + '.meta.json'
         try:
-            d = self._meta_dict(title, params)
+            if snap is not None:
+                d = copy.deepcopy(snap['meta'])
+                d['params'] = params or {}
+            else:
+                d = self._meta_dict(title, params)
             d['data_file'] = os.path.basename(data_path)
             sp_optics.atomic_write_text(
                 p, json.dumps(d, ensure_ascii=False, indent=1))
@@ -8014,7 +8047,9 @@ class Worker:
         try:
             with open(csv_path, 'a' if not is_new else 'w', encoding='utf-8') as f:
                 if is_new:
-                    f.write('# %s\n' % self._meta_line('波长扫描（光谱）'))
+                    # ★ 冻结一次：CSV 头与 meta.json 同源（审查 2 / T15）
+                    _snap = self._freeze_snapshot(u'波长扫描（光谱）')
+                    f.write('# %s\n' % _snap['line'])
                     f.write('# 触发模式=%s  start=%.4f stop=%.4f step=%.4f nrec=%d\n'
                             % (sp_optics.trig_csv_text(self.trig_mode),
                                start, stop, step, nrec))
@@ -8074,7 +8109,7 @@ class Worker:
                         'start': start, 'stop': stop, 'step': step,
                         'nrec': nrec, 'grating_req': _gr_req,
                         'gr_switch': gr_sw, 'bg_mode': bg_mode,
-                        'segs': segs or []})
+                        'segs': segs or []}, snap=_snap)
                 f.flush()
                 # ★ 2026-11-11（P1）：每轮数据的起点标记。续扫是追加写，没有它
                 #   就分不清"哪一段尾行属于哪一轮"（文件里会有多套 # ok=）。
@@ -9047,7 +9082,8 @@ class Worker:
         paused_s = 0.0
         try:
             with open(csv_path, 'w', encoding='utf-8') as f:
-                f.write('# %s\n' % self._meta_line('单波长时间扫描'))
+                _snap = self._freeze_snapshot(u'单波长时间扫描')
+                f.write('# %s\n' % _snap['line'])
                 f.write('# 触发模式=%s  wl=%.4f nm  nrec=%d interval=%.2f bg=%.1f '
                         'stop_n=%d stop_dur=%.1f\n'
                         % (sp_optics.trig_csv_text(self.trig_mode),
@@ -9069,7 +9105,7 @@ class Worker:
                 #   给人看，外部工具读条件要自己解析中文注释。
                 self._write_meta_json(csv_path, u'单波长时间扫描', {
                     'wl': wl_act, 'n': n_want, 'dur': dur_want, 'nrec': nrec,
-                    'interval': interval, 'bg': bg})
+                    'interval': interval, 'bg': bg}, snap=_snap)
 
                 idx = 0
                 while True:
