@@ -5845,9 +5845,12 @@ class Worker:
         """
         _caps = self.mono_caps or {}
         try:
-            _wlc_upd = (wl_cal.load().get('updated') or '') or None
+            _wlc_d = wl_cal.load()
+            _wlc_upd = (_wlc_d.get('updated') or '') or None
+            _wlc_cov = wl_cal.coverage(_wlc_d)
         except Exception:                        # noqa: BLE001
             _wlc_upd = None
+            _wlc_cov = None
         d = {
             'schema': self.META_SCHEMA,
             'written_at': time.strftime('%Y-%m-%d %H:%M:%S'),
@@ -5868,6 +5871,8 @@ class Worker:
             'config': {
                 'wlcal_sha': sp_paths.file_sha1(wl_cal.WLCAL_FILE) or None,
                 'wlcal_updated': _wlc_upd,
+                # ★ 2026-12-16（D 阶段）：标定表覆盖范围（每片光栅的标定点区间）。
+                'wlcal_coverage': _wlc_cov,
                 # ★ 2026-12-10（审查 P1-27）：优先用**任务实际加载**的那份基线哈希
                 #   （load_baseline 记在 _bg_sha 里）；只有本次任务没加载过才现读磁盘，
                 #   并在 src 里标明"未用于本次任务"。
@@ -8056,7 +8061,10 @@ class Worker:
                     #   所以 cps 本身自带不确定度，数据文件应当把它带上，
                     #   否则任何下游分析（不只是本项目的出图脚本）都只能当它是精确值。
                     f.write('# cps_sigma = cps/√N（N=total_counts，泊松计数统计）：'
-                            'N 越小它越大，是测量固有的分辨能力，不是"误差估计"\n')
+                            'N 越小它越大，是测量固有的分辨能力，不是"误差估计"\n'
+                            '# ★ 2026-12-16（D 阶段）：cps_sigma 只对应「原始强度 cps」。'
+                            'cps_bg_sub = cps − 背景，其 σ 还取决于基线自身不确定度'
+                            '（未单独计入）——不要把 cps_sigma 当 cps_bg_sub 的 σ\n')
                     f.write('wavelength_nm,cps,cps_bg_sub,total_counts,peak_bin,peak_bin_idx,'
                             'nrec,elapsed_s,cps_sigma\n')
                     # ★ 2026-11-10（P0-A）：同目录写 `<stem>.meta.json`。
@@ -8511,6 +8519,16 @@ class Worker:
         #   放在这里改名：文件都关了、done.json 与 scan_done 还没写 ⇒
         #   后面所有引用都用新名字，界面上看到的就是带原因的那个。
         _state = _scan_state(self, seq0, term0, ok_pts, skip_pts, fail_pts, n_tasks)
+        # ★ 2026-12-16（D 阶段）：波长标定覆盖 / 外推状态（按本次实际任务的波长+光栅判）
+        try:
+            _wlc_q = wl_cal.load()
+            _over_wl = [round(float(_t['w']), 4) for _t in tasks
+                        if wl_cal.extrapolated(_t['w'], _t.get('g'), _wlc_q)]
+            _wlcal_q = {'coverage': wl_cal.coverage(_wlc_q),
+                        'extrapolated_n': len(_over_wl),
+                        'extrapolated_wl': _over_wl[:20]}
+        except Exception:                        # noqa: BLE001
+            _wlcal_q = None
         # ★ 2026-12-15（D 阶段）：质量摘要结构化写进 meta.json 的 `quality`。
         #   CSV 9 列不变、尾注保留 —— 下游按列名取列不受影响。
         if csv_path and os.path.exists(csv_path):
@@ -8529,6 +8547,14 @@ class Worker:
                     'qc': _qc,
                     'aborted': bool(_ab), 'terminated': bool(_tm),
                     'state': _state or 'complete',
+                    'wlcal': _wlcal_q,
+                    'uncertainty': {
+                        'sigma_column': 'cps_sigma',
+                        'sigma_of': 'cps',
+                        'note': ('cps_sigma = cps/√N（原始强度泊松统计）；'
+                                 'cps_bg_sub 扣背景后的 σ 未单独计'
+                                 '（基线不确定度未计入）'),
+                    },
                 })
             except Exception as _qerr:           # noqa: BLE001
                 emit({'t': 'log',
@@ -9272,6 +9298,12 @@ class Worker:
         drift_cps, drift_pct, slope = _st.drift_cps, _st.drift_pct, _st.slope
         # ★ 2026-12-15（D 阶段）：质量摘要结构化写进 meta.json（同 do_scan）
         try:
+            _wlc_t = wl_cal.load()
+            _wt_ext = (wl_cal.extrapolated(wl_act, None, _wlc_t)
+                       if wl_act else None)
+        except Exception:                        # noqa: BLE001
+            _wlc_t, _wt_ext = None, None
+        try:
             self._set_meta_quality(csv_path, {
                 'points_ok': nn, 'points_fail': fail_pts,
                 'partial_nrec': partial_pts,
@@ -9284,6 +9316,13 @@ class Worker:
                 'qc': None,
                 'aborted': bool(aborted), 'terminated': bool(terminated),
                 'state': _state or 'complete',
+                'wlcal': ({'coverage': wl_cal.coverage(_wlc_t),
+                           'extrapolated': _wt_ext} if _wlc_t is not None else None),
+                'uncertainty': {
+                    'sigma_column': None,
+                    'note': ('本文件未单列 σ；cps 未扣背景、cps_net 已扣背景；'
+                             '背景基线不确定度未计入'),
+                },
             })
         except Exception as _qerr_t:             # noqa: BLE001
             emit({'t': 'log',

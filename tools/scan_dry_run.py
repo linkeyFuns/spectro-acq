@@ -11304,6 +11304,26 @@ def main():
               and _d106.get('data_file') == 'x.csv'
               and bool(_d106.get('finished_at')), str(_d106)[:200])
 
+    check('106e 标定覆盖范围/外推判定（范围外 True、范围内 False）',
+          sp_worker.wl_cal.coverage({'enabled': True, 'updated': 'x',
+                                     'grating1': [[300, 0.0], [500, 0.1]],
+                                     'grating2': [[600, 0.0], [700, 0.05]]})
+          ['grating1'] == [300.0, 500.0]
+          and sp_worker.wl_cal.extrapolated(
+              250, 1, {'grating1': [[300, 0.0], [500, 0.1]]}) is True
+          and sp_worker.wl_cal.extrapolated(
+              400, 1, {'grating1': [[300, 0.0], [500, 0.1]]}) is False
+          and sp_worker.wl_cal.extrapolated(
+              800, 2, {'grating2': [[600, 0.0], [700, 0.05]]}) is True)
+    check('106f meta.config 带 wlcal_coverage，quality 带 wlcal/uncertainty',
+          "'wlcal_coverage': _wlc_cov" in _w106
+          and "'wlcal': _wlcal_q" in _w106
+          and _w106.count("'uncertainty': {") >= 2
+          and "'extrapolated_n': len(_over_wl)" in _w106)
+    check('106g CSV 头注释区分 cps_sigma(原始) 与 cps_bg_sub(扣背景)',
+          u'cps_sigma 只对应「原始强度 cps」' in _w106
+          and u'不要把 cps_sigma 当 cps_bg_sub 的 σ' in _w106)
+
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
         print('=' * 64)

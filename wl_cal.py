@@ -170,6 +170,41 @@ def delta_for(wl, grating=None):
     return _interp(pts, float(wl))
 
 
+def coverage(d=None):
+    """标定表覆盖范围 → {'enabled','updated','grating1':[lo,hi],'grating2':[lo,hi]}。
+
+    ★ 2026-12-16（D 阶段）：以前 meta 只记 updated/哈希，读数据的人
+    看不出"这段波长在不在标定覆盖内"。覆盖范围与外推状态一并写进 meta。
+    """
+    if d is None:
+        d = load()
+
+    def _rng(pts):
+        try:
+            xs = [float(p[0]) for p in (pts or [])]
+        except (TypeError, ValueError, IndexError):
+            return None
+        return [min(xs), max(xs)] if xs else None
+
+    return {'enabled': bool(d.get('enabled', True)),
+            'updated': d.get('updated'),
+            'grating1': _rng(d.get('grating1')),
+            'grating2': _rng(d.get('grating2'))}
+
+
+def extrapolated(wl, grating=None, d=None):
+    """wl 是不是落在所用光栅段标定点范围之外（范围外 Δ 被钳到端点）。"""
+    if d is None:
+        d = load()
+    g = grating if grating in (1, 2) else grating_for(wl)
+    pts = d.get('grating1' if g == 1 else 'grating2') or []
+    try:
+        xs = [float(p[0]) for p in pts]
+        return not (min(xs) <= float(wl) <= max(xs))
+    except (TypeError, ValueError, IndexError):
+        return True
+
+
 def snapshot():
     """读一份标定表快照（深拷贝）—— 供长任务在**开始时**拍一次、循环内只读内存。
 
