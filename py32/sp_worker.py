@@ -489,8 +489,18 @@ def hv_ramp_plan(cur_mag, target_mag, rate_v_s,
     return ([cur + (target - cur) * (i + 1) / n for i in range(n)], rate)
 
 
-os.environ['PATH'] = DLL_DIR + ';' + os.environ.get('PATH', '')
-os.add_dll_directory(DLL_DIR)
+# ★ rc44（复审 P1-03）：没有厂商 DLL 的离线/CI 环境必须能 import 本模块。
+#   原来无条件 add_dll_directory(DLL_DIR) —— 目录不存在会抛 FileNotFoundError，
+#   连假仪器离线回归都启动不了。现在只在目录确实存在时注册，并保存注册句柄
+#   （add_dll_directory 的返回值必须在需要搜索期间存活，否则注册会失效）。
+_DLL_DIR_HANDLE = None
+if DLL_DIR and os.path.isdir(DLL_DIR):
+    os.environ['PATH'] = DLL_DIR + ';' + os.environ.get('PATH', '')
+    if hasattr(os, 'add_dll_directory'):
+        try:
+            _DLL_DIR_HANDLE = os.add_dll_directory(DLL_DIR)
+        except OSError:
+            _DLL_DIR_HANDLE = None
 
 
 def lock_path_import():
@@ -600,9 +610,17 @@ def summary_capture_begin():
 
 
 def summary_capture_end(frame):
+    """结束捕获并把内层 summary 向上合并到外层（rc44 P1-01）。
+
+    `@result_contract` 自己会开一层 frame，daemon 的 inline 命令（auxstat）又在
+    外层开了一层。旧实现只 pop 内层，成功 summary 留在被丢弃的 frame 里，外层
+    永远拿不到 ⇒ 成功的 auxstat 被判成 auxstat_no_result。现在内层结果并入父层。
+    """
     stack = getattr(_SUMMARY_TLS, 'stack', None)
     if stack and stack[-1] is frame:
         stack.pop()
+        if stack:
+            stack[-1].extend(frame)
     return frame
 
 
@@ -1427,7 +1445,18 @@ class Worker:
         with self.io_lock:
             try:
                 if self.g is not None and self.ud:
-                    self.g.ibonl(self.ud, 0)
+                    # ★ rc44（复审 P0-01）：ibonl 返回状态必须核对 —— 返回非 0
+                    #   时 Python 不会抛异常，旧实现却当成释放成功并清空句柄。
+                    _rcv = self.g.ibonl(self.ud, 0)
+                    # 测试桩/旧包装可能返回 None（无返回值）：按 0=成功处理；
+                    # 真实 ctypes 绑定返回 int 状态字，非 0 即失败。
+                    _rc = 0 if _rcv is None else int(_rcv)
+                    if _rc != 0:
+                        ok = False
+                        emit({'t': 'issue', 'code': 'gpib_release_failed',
+                              'severity': 'warn',
+                              'msg': u'GPIB 句柄释放失败（ibonl ud,0 返回 %r）——'
+                                     u'句柄保留待重试；请人工确认设备占用' % (_rc,)})
             except Exception as e:               # noqa: BLE001
                 ok = False
                 emit({'t': 'issue', 'code': 'gpib_release_failed',
@@ -1438,7 +1467,7 @@ class Worker:
                 self.g = None
                 self.ud = 0
                 self.sr430_err = None        # 主动断开：不是故障
-            self.gpib_ok = False
+                self.gpib_ok = False         # ★ rc44：只有确认释放才清连接标志
         return ok
 
     def close_shamrock(self):
@@ -1454,7 +1483,15 @@ class Worker:
         ok = True
         if self.cif is not None:
             try:
-                self.cif.ShamrockClose()
+                # ★ rc44（复审 P0-01）：ShamrockClose 返回码必须核对（20202=OK）。
+                #   旧实现只看异常 ⇒ SDK 返回错误码仍被当作释放成功。
+                _rc = self.cif.ShamrockClose()
+                _rc = 0xFFFFFFFF if _rc is None else (int(_rc) & 0xFFFFFFFF)
+                if _rc != SHAMROCK_OK:
+                    ok = False
+                    emit({'t': 'issue', 'code': 'shamrock_release_failed',
+                          'msg': u'单色仪 SDK 句柄释放失败（ShamrockClose rc=%s）——'
+                                 u'句柄保留，请人工核对设备占用' % self._rc_text(_rc)})
             except Exception as e:               # noqa: BLE001
                 ok = False
                 emit({'t': 'issue', 'code': 'shamrock_release_failed',
@@ -1483,7 +1520,14 @@ class Worker:
           前者（USB 没插 / 控制器没电）等多久都不会出现 —— 现在直接快速失败，
           不再白等 2 分多钟、也不再误报成 "timeout"。
         """
-        self.close_shamrock()        # ★ 先释放自己的句柄，避免自锁
+        # ★ rc44（复审 P0-01）：旧句柄释放失败必须停手，不能带着旧句柄继续连。
+        if self.close_shamrock() is False:
+            self.sham_err = 'release_failed'
+            self.sham_ok = False
+            emit({'t': 'issue',
+                  'msg': u'旧的单色仪 SDK 句柄未能释放 → 本次不再重复 Initialize；'
+                         u'请关闭多余程序/重开服务后重试'})
+            return False
         occ = self.ftdi_busy()
         if occ.get('busy'):
             self.sham_err = 'busy'
@@ -1750,19 +1794,33 @@ class Worker:
         """探测已确认设备可用后，在本进程内建立 SDK 句柄（后续调用都走它）"""
         try:
             c = ctypes.WinDLL(os.path.join(DLL_DIR, 'ShamrockCIF.dll'))
-        except OSError:
+        except OSError as e:
+            # ★ rc44（复审 P1-03）：无厂商 DLL 时模块可以 import/离线测试，
+            #   但真正连接仪器必须给出明确错误，不能静默失败。
             self.sham_ok = False
+            self.sham_err = 'dll'
+            emit({'t': 'issue', 'code': 'shamrock_dll_missing',
+                  'msg': u'单色仪 SDK（ShamrockCIF.dll）加载失败：%r\n'
+                         u'   离线环境无需连接仪器；需要真机采集时请把厂商 DLL 放到 %s'
+                         % (e, DLL_DIR)})
             return False
         c.ShamrockInitialize.argtypes = [ctypes.c_char_p]
         c.ShamrockGetNumberDevices.argtypes = [ctypes.POINTER(ctypes.c_int)]
         c.ShamrockClose.argtypes = []
+        c.ShamrockClose.restype = ctypes.c_uint32
         if (c.ShamrockInitialize(None) & 0xFFFFFFFF) != SHAMROCK_OK:
             self.sham_ok = False
+            self.sham_err = 'init'
+            emit({'t': 'issue', 'code': 'shamrock_init_failed',
+                  'msg': u'单色仪 SDK 初始化失败（ShamrockInitialize 返回非 20202）'})
             return False
         n = ctypes.c_int(0)
         c.ShamrockGetNumberDevices(ctypes.byref(n))
         if n.value == 0:
             self.sham_ok = False
+            self.sham_err = 'no_device'
+            emit({'t': 'issue', 'code': 'no_device',
+                  'msg': u'单色仪 SDK 未枚举到设备（USB 没插 / 控制器没电）'})
             return False
         c.ShamrockGetGrating.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
         c.ShamrockGetWavelength.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_float)]
@@ -3089,11 +3147,23 @@ class Worker:
         self._hv_at_disconnect = _hv
         self._ever_disconnected = True
         self.stop_keepalive()
-        self.close_gpib()
-        self.close_shamrock()
-        self.gpib_ok = False
-        self.sham_ok = False
+        # ★ rc44（复审 P0-01）：不得先清连接标志再释放 —— 只有底层确认释放
+        #   成功（close_* 内部才会复位 gpib_ok/sham_ok）才算断开。
+        #   兼容测试桩返回 None 的旧约定：只有明确 False 才算失败。
+        _g_res = self.close_gpib()
+        _s_res = self.close_shamrock()
+        _g_ok = _g_res is not False
+        _s_ok = _s_res is not False
         self.send_status()
+        if not (_g_ok and _s_ok):
+            emit({'t': 'issue', 'code': 'disconnect_release_failed',
+                  'msg': u'★ 仪器断开未完成（GPIB=%s / 单色仪=%s）—— '
+                         u'句柄仍保留，仪器连接状态未复位；请人工核对设备占用后再试'
+                         % ('已释放' if _g_ok else '释放失败',
+                            '已释放' if _s_ok else '释放失败')})
+            log_to_file('仪器断开未完成（GPIB=%s 单色仪=%s）'
+                        % (_g_ok, _s_ok))
+            return
         if _hv is None:
             emit({'t': 'issue',
                   'msg': u'★ 仪器已断开，但「断开前高压未知」（Local 未登记 / AUX2 读失败）。'
@@ -9080,17 +9150,23 @@ class Worker:
                        ('%.2f nm @ %.0f cps' % (peak_nm, peak_cps)) if peak_nm else '无',
                        el / 60.0,
                        '（终止·数据作废未保留）' if _drop_tm else ''))
-        # ★ rc43（P0-03）：扫描完成必须有明确业务结论，不能让 CLI 掉进
-        #   "no_business_result → 退出码 3"。
-        _scan_ok = bool(ok_pts) and not _drop_tm and not _ab and not _tm
-        _scan_dv = bool(csv_path and os.path.exists(csv_path)) and not _drop_tm
+        # ★ rc44（复审 P0-03）：三个维度独立判定：
+        #   completed = 计划点是否全部跑到且无失败（_state == ''）
+        #   succeeded = 业务是否达标（必须有有效点且完整完成）
+        #   data_valid = 已落盘数据是否可用（不能只看 CSV 存在 —— 只有表头不算）
+        _scan_completed = bool(_state == '' and not _drop_tm)
+        _scan_ok = bool(ok_pts) and _scan_completed
+        _scan_dv = (bool(ok_pts)
+                    and bool(csv_path and os.path.exists(csv_path))
+                    and not _drop_tm)
         _arts = {'data_file': csv_path, 'bins_file': bins_path,
                  'meta_file': (os.path.splitext(csv_path)[0] + '.meta.json'
                                if csv_path else None),
                  'provenance_file': (os.path.splitext(csv_path)[0]
                                      + '.provenance.jsonl' if csv_path else None)}
         business_summary(_scan_ok, 'scan_%s' % (_state or 'complete'),
-                         data_valid=_scan_dv, artifacts=_arts)
+                         data_valid=_scan_dv, artifacts=_arts,
+                         completed=_scan_completed)
 
     # ---------- 单波长时间扫描（稳定性 / 漂移） ----------
     # 与 do_scan 的分工：do_scan 是"扫波长、出光谱"；do_tscan 是"波长不动、看光强随时间怎么变"。
@@ -9428,6 +9504,10 @@ class Worker:
         #   与 do_scan 的口径不一致（fun 要求两者必须能区分）。
         aborted = False
         terminated = False
+        # ★ rc44（复审 P0-03）：完成/熔断与中止分开记 —— 连续失败熔断退出时
+        #   不能因为"前面采到过点"就报完整成功。
+        fused = False
+        goal_reached = False
         # ★ 2026-11-11（P1）：暂停累计秒数。时间轴（elapsed_s/el）**不含**暂停
         #   （暂停不该在趋势里造成一段假平台），尾行把暂停时长单独写出来。
         paused_s = 0.0
@@ -9467,9 +9547,11 @@ class Worker:
                 while True:
                     # ★ 先到先停：进点之前先判两个停止条件，避免超时/超点后还多采一点
                     if n_want > 0 and idx >= n_want:
+                        goal_reached = True
                         break
                     el_now = time.time() - t_start
                     if dur_want > 0 and el_now >= dur_want:
+                        goal_reached = True
                         break
                     if self.terminated(term0):
                         terminated = True
@@ -9518,6 +9600,7 @@ class Worker:
                         emit({'t': 'log', 'msg': '  第 %d 点读数失败（连续第 %d 次）'
                                                  % (idx + 1, consec_fail)})
                         if consec_fail >= self.TSCAN_MAX_FAIL:
+                            fused = True
                             emit({'t': 'issue',
                                   'msg': '连续 %d 次读不到计数 → 停止。'
                                          '最常见原因是触发没被接受（AUX1→TRIGGER 那根线），'
@@ -9696,9 +9779,11 @@ class Worker:
 
         # ★ rc67：被中止/终止（或有点失败）→ 文件名标原因，数据照留。
         # ★ 2026-11-11：正常跑完但只有 1~2 点 → 标 incomplete（以前是直接删文件）。
+        # ★ rc44（复审 P0-03）：熔断/提前停下也标 incomplete，文件名一眼可见。
         _state = ('terminated' if terminated
                   else ('aborted' if aborted
-                        else ('incomplete' if len(rows) < 3
+                        else ('incomplete' if (fused or not goal_reached
+                                               or len(rows) < 3)
                               else ('fail%d' % fail_pts if fail_pts > 0 else ''))))
         if _state and os.path.exists(csv_path):
             csv_path, _ = _rename_with_state(csv_path, None, _state)
@@ -9814,12 +9899,26 @@ class Worker:
               'drift_cps': drift_cps, 'drift_pct': drift_pct, 'slope': slope})
         log_to_file('时间扫描 %.2f nm：%d 点，均值 %.0f cps（CV %.2f%%），漂移 %+.2f%%，用时 %.1f 分钟'
                     % (wl_act, nn, mean, cv, drift_pct, el / 60.0))
-        # ★ rc43（P0-03）：时间扫描同样给出明确业务结论与产物路径。
-        _ts_ok = bool(nn > 0) and not aborted and not terminated
-        _ts_why = ('tscan_aborted' if aborted else
-                   ('tscan_terminated' if terminated else 'tscan_complete'))
-        business_summary(_ts_ok, _ts_why,
-                         data_valid=bool(nn > 0) and not terminated,
+        # ★ rc44（复审 P0-03）：完成 / 业务成功 / 数据有效三者独立：
+        #   熔断或提前停下 = completed False、succeeded False；已采到的点仍有效。
+        _ts_completed = bool(goal_reached and not aborted and not terminated
+                             and not fused)
+        _ts_ok = bool(_ts_completed and fail_pts == 0 and nn > 0)
+        _ts_dv = bool(nn > 0) and not terminated
+        if terminated:
+            _ts_why = 'tscan_terminated'
+        elif aborted:
+            _ts_why = 'tscan_aborted'
+        elif fused:
+            _ts_why = 'tscan_fused'
+        elif not goal_reached:
+            _ts_why = 'tscan_incomplete'
+        elif fail_pts > 0:
+            _ts_why = 'tscan_fail%d' % fail_pts
+        else:
+            _ts_why = 'tscan_complete'
+        business_summary(_ts_ok, _ts_why, data_valid=_ts_dv,
+                         completed=_ts_completed,
                          artifacts={'data_file': csv_path,
                                     'meta_file': (os.path.splitext(csv_path)[0]
                                                   + '.meta.json'),
@@ -10407,12 +10506,30 @@ class Worker:
         log_to_file('开启光路监测')
 
     def mon_stop(self):
+        # ★ rc44（复审 P1-02）：`mon['on']=False` 不等于线程已经结束。
+        #   先请求停止时线程可能超时未退；之后再次调用（例如 Worker.quit）
+        #   不能因为 on 已是 False 就直接返回成功。这里始终核对线程真实状态。
+        _th_stop = self.mon.get('th')
+        _csv_stop = self.mon.get('csv')
         if not self.mon['on']:
-            emit({'t': 'mon', 'on': False})     # 幂等：后端本就没在监测
+            if _th_stop is not None and _th_stop.is_alive():
+                _th_stop.join(timeout=15)
+                if _th_stop.is_alive():
+                    emit({'t': 'issue', 'code': 'monitor_still_running',
+                          'msg': u'监测线程仍在收尾（可能卡在一次读数）→ 不能视为已停止；'
+                                 u'数据文件暂不关闭，请等待读数结束或人工核对'})
+                    return False
+            if _th_stop is not None and not _th_stop.is_alive():
+                try:
+                    if _csv_stop and not _csv_stop.closed:
+                        _csv_stop.close()
+                except Exception:
+                    pass
+                self.mon['csv'] = None
+                self.mon['th'] = None
+            emit({'t': 'mon', 'on': False})     # 幂等：后端没在监测且线程已结束
             return True
         self.mon['on'] = False
-        _csv_stop = self.mon.get('csv')
-        _th_stop = self.mon.get('th')
         if _th_stop:
             _th_stop.join(timeout=15)
         _still_alive = bool(_th_stop and _th_stop.is_alive())
@@ -10425,11 +10542,19 @@ class Worker:
                          '在它结束前不能再次开始监测'})
             def _close_later():
                 _th_stop.join(timeout=120)
+                if _th_stop.is_alive():
+                    # ★ rc44（复审 P1-02）：线程确认结束前绝不关闭文件
+                    emit({'t': 'issue', 'code': 'monitor_thread_still_alive',
+                          'msg': u'监测线程 120 s 后仍未结束 → 数据文件保持打开，'
+                                 u'请重启服务并人工核对监测文件'})
+                    return
                 try:
                     if _csv_stop and not _csv_stop.closed:
                         _csv_stop.close()
                 except Exception:
                     pass
+                self.mon['csv'] = None
+                self.mon['th'] = None
             threading.Thread(target=_close_later, daemon=True).start()
         else:
             try:
@@ -10438,6 +10563,7 @@ class Worker:
             except Exception:
                 pass
             self.mon['csv'] = None
+            self.mon['th'] = None
         if self.gpib_ok:
             with self.io_lock:
                 self.wr('PAUS')
@@ -10684,12 +10810,15 @@ def apply_control(w, cmd):
 #   而不是悄悄跑一次真的扫描。
 
 
-def business_summary(ok, why=None, data_valid=None, artifacts=None):
+def business_summary(ok, why=None, data_valid=None, artifacts=None,
+                     completed=None):
     """命令的**业务结论**唯一产生点：emit 一条 summary 给 daemon 汇总。
 
     ★ 2026-12-16（第三轮审查 P0-03）：安全守卫拒绝 / 未知命令 / 参数校验失败
       以前只发 issue 就 return，daemon 见不到 summary 便按"无摘要即成功"处理。
       这些路径必须显式给出结论；`ok=None` 表示**未判定**，不是成功。
+    ★ rc44（复审 P0-03）：completed（计划是否完整跑完）与 succeeded（业务是否
+      达标）、data_valid（数据是否可用）三者独立，不再互相推导。
     """
     ev = {'t': 'summary', 'ok': (None if ok is None else bool(ok)),
           'why': why or ''}
@@ -10697,6 +10826,8 @@ def business_summary(ok, why=None, data_valid=None, artifacts=None):
         ev['data_valid'] = data_valid
     if artifacts is not None:
         ev['artifacts'] = artifacts
+    if completed is not None:
+        ev['completed'] = bool(completed)
     emit(ev)
     stack = getattr(_SUMMARY_TLS, 'stack', None)
     if stack:

@@ -787,6 +787,10 @@ class Hub:
                     _state = 'completed'
                 _req_done = {'stage': 'completed' if _ok else 'exception',
                              'succeeded': _succeeded,
+                             # ★ rc44：completed（计划是否完整跑完）独立上报，
+                             #   不与 succeeded / data_valid 互相推导。
+                             'completed': ((_sum or {}).get('completed')
+                                           if isinstance(_sum, dict) else None),
                              'reason': (_sum or {}).get('why') if isinstance(_sum, dict) else None,
                              'summary': _sum,
                              'data_valid': _data_valid,
@@ -868,9 +872,39 @@ class Hub:
         self.auto_zero_state = 'zeroing'
         self.auto_zero_retry_at = 0.0
         self.emit({'t': 'log', 'msg': '无人值守自动归零（前置条件已复核，模式=%s）' % mode})
-        sw.dispatch(self.w, 'hv:0')
-        self.auto_zero_state = 'confirmed'
-        self.last_client_gone = None
+        # ★ rc44（复审 P0-02）：必须消费 do_hv 的**真实业务结果**，
+        #   不能因为 dispatch 正常返回就宣称 confirmed。
+        _frame = sw.summary_capture_begin()
+        try:
+            sw.dispatch(self.w, 'hv:0')
+        finally:
+            _sums = sw.summary_capture_end(_frame)
+        _sum = _sums[-1] if _sums else None
+        if not (_sum and _sum.get('ok') is True):
+            # 写入/读回未确认 → 保持待重试，且绝不清空闲计时（否则不再重试）
+            self.auto_zero_state = 'failed'
+            self.auto_zero_pending = True
+            self.auto_zero_retry_at = time.time() + AUTO_ZERO_RETRY_S
+            self.emit({'t': 'issue', 'code': 'auto_zero_failed',
+                       'msg': u'自动归零未确认（%s）→ 未标记成功，%.0f s 后重试；'
+                              u'请同时人工确认面板高压'
+                              % (((_sum or {}).get('why') or '无业务结果'),
+                                 AUTO_ZERO_RETRY_S)})
+            return
+        if mode == 'remote':
+            self.auto_zero_pending = False
+            self.auto_zero_state = 'pmt_zero_confirmed'
+            self.auto_zero_retry_at = 0.0
+            self.last_client_gone = None
+        else:
+            # Local：AUX2 归零 ≠ PMT 断压 —— 只能记 AUX2 已归零，PMT 交人工确认。
+            self.auto_zero_pending = False
+            self.auto_zero_state = 'operator_action_required'
+            self.auto_zero_retry_at = 0.0
+            self.last_client_gone = None
+            self.emit({'t': 'issue', 'code': 'auto_zero_local_operator_required',
+                       'msg': u'自动归零：AUX2 已确认归零，但增压方式为 Local —— '
+                              u'该通道不控制真实 PMT 高压，请人工确认面板高压已断'})
 
     def _stuck_msg(self, now=None):
         """正在执行的命令是否"静默卡死" → 人读提示或 None。
