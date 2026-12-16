@@ -5701,6 +5701,37 @@ class Worker:
             return 0.0
         return (-abs(v)) if v else 0.0
 
+    def _mono_snapshot(self):
+        """单色仪状态读取 + 每个查询的 SDK 返回码（P1-15）。
+
+        ★ 旧实现调用各类 Shamrock 查询函数后直接拿输出写头/meta，**从不核对 rc**：
+          通信失败时 ctypes 输出缓冲区仍是初始 0 ⇒ "光栅 0 / 滤光片 0 / 缝 0"
+          被当成实测值落盘。现在 rc≠SHAMROCK_OK 的字段**不进条件**，
+          返回码原样记进 facts，meta/质量报告都能看出是"读不到"。
+        """
+        out, rc = {}, {}
+        if not getattr(self, 'sham_ok', False):
+            return out, rc
+        calls = (
+            ('grating', 'ShamrockGetGrating', ctypes.c_int, ()),
+            ('wl', 'ShamrockGetWavelength', ctypes.c_float, ()),
+            ('filter', 'ShamrockGetFilter', ctypes.c_int, ()),
+            ('flipper2', 'ShamrockGetFlipperMirror', ctypes.c_int, (2,)),
+            ('slit', 'ShamrockGetAutoSlitWidth', ctypes.c_float, (1,)),
+        )
+        for key, name, typ, extra in calls:
+            val = typ()
+            try:
+                _args = (0,) + tuple(extra) + (ctypes.byref(val),)
+                _rc = int(getattr(self.cif, name)(*_args)) & 0xFFFFFFFF
+            except Exception as e:                    # noqa: BLE001
+                rc[key] = 'exception:%s' % type(e).__name__
+                continue
+            rc[key] = _rc
+            if _rc == SHAMROCK_OK:
+                out[key] = int(val.value) if typ is ctypes.c_int else float(val.value)
+        return out, rc
+
     def _capture_measurement_facts(self):
         """一次性采集本次任务的**原始事实** —— CSV 头与 meta 的唯一数据源。
 
@@ -5718,25 +5749,9 @@ class Worker:
             hv, hv_src, aux2 = None, 'unknown', None
         f['hv'], f['hv_src'], f['aux2_raw'] = hv, hv_src, aux2
         # ---- 单色仪：头写全部字段，条件字典只用 grating/filter/flipper2/slit ----
-        mono = {}
-        if self.sham_ok:
-            try:
-                gr = ctypes.c_int(0)
-                self.cif.ShamrockGetGrating(0, ctypes.byref(gr))
-                wl = ctypes.c_float(0)
-                self.cif.ShamrockGetWavelength(0, ctypes.byref(wl))
-                fl = ctypes.c_int(0)
-                self.cif.ShamrockGetFilter(0, ctypes.byref(fl))
-                fp = ctypes.c_int(0)
-                self.cif.ShamrockGetFlipperMirror(0, 2, ctypes.byref(fp))
-                sw = ctypes.c_float(0)
-                self.cif.ShamrockGetAutoSlitWidth(0, 1, ctypes.byref(sw))
-                mono = {'grating': int(gr.value), 'wl': float(wl.value),
-                        'filter': int(fl.value), 'flipper2': int(fp.value),
-                        'slit': float(sw.value)}
-            except Exception:                    # noqa: BLE001
-                mono = {}
-        f['mono'] = mono
+        # ★ P1-15：每个字段核对 SDK rc，失败不拿初始 0 冒充实测值。
+        mono, mono_rc = self._mono_snapshot()
+        f['mono'], f['mono_rc'] = mono, mono_rc
         # ---- 人工登记项（程序读不到，只登记原值 + 登记时间）----
         try:
             f['exit_slit'] = sp_optics.exit_slit_text() or ''
@@ -5936,11 +5951,16 @@ class Worker:
                 'serial': _caps.get('serial') or None,
                 'n_gratings': _caps.get('n_gratings'),
                 'turret': _caps.get('turret'),
+                # P1-15：状态查询rc（0=成功；其余/字符串=读不到，不当实测值）
+                'mono_query_rc': f.get('mono_rc') or {},
             },
             'config': {
                 'wlcal_sha': _wlsha if _wlsha not in (None, '?') else None,
                 'wlcal_updated': _wlu if _wlu not in (None, '?', '') else None,
                 'wlcal_coverage': _wlc_cov,
+                # ★ P1-19：锚点覆盖 / 独立验证 / 外推 / 未验证分开记。
+                'wlcal_regions': (wl_cal.regions(f['wlcal_data'])
+                                  if f.get('wlcal_data') else None),
                 'baseline_sha': {
                     'scan': _sha.get('scan') if _sha.get('scan') != '-' else None,
                     'fixed': _sha.get('fixed') if _sha.get('fixed') != '-' else None,
@@ -5995,6 +6015,26 @@ class Worker:
                 'line': self._render_meta_line(title, f),
                 'meta': self._render_meta_dict(title, f)}
 
+    def _mark_meta_incomplete(self, data_path, why):
+        """meta 写失败 → 数据保留，但落一个明确的"溯源不完整"旁证文件（P1-16）。
+
+        CSV 一个字节都不改；旁证文件叫 `<stem>.meta.status.json`，下游想严格验收
+        就查它，不查也不影响原有按 CSV/meta 读取的流程。
+        """
+        p = os.path.splitext(data_path)[0] + '.meta.status.json'
+        d = {'data_file': os.path.basename(data_path),
+             'meta_complete': False, 'marked_at': time.strftime('%Y-%m-%d %H:%M:%S'),
+             'issues': [str(why)]}
+        try:
+            sp_optics.atomic_write_text(
+                p, json.dumps(d, ensure_ascii=False, indent=1))
+        except Exception:                            # noqa: BLE001
+            pass
+        emit({'t': 'issue', 'code': 'meta_write_failed',
+              'msg': u'meta 写入失败：%s → 原始 CSV 保留，但本次溯源标记为不完整（%s）'
+                     % (why, os.path.basename(p))})
+        return p
+
     def _write_meta_json(self, data_path, title, params=None, snap=None):
         """同目录写 `<stem>.meta.json`；失败只记日志，**不影响数据本身**。
 
@@ -6013,8 +6053,10 @@ class Worker:
                 p, json.dumps(d, ensure_ascii=False, indent=1))
             return p
         except Exception as e:                   # noqa: BLE001
+            # ★ P1-16：不能再只记日志——数据保留，但必须明确标记溯源不完整。
             emit({'t': 'log',
                   'msg': u'meta.json 写入失败（不影响 CSV 本身）：%r' % (e,)})
+            self._mark_meta_incomplete(data_path, repr(e))
             return None
 
     def _set_meta_quality(self, data_path, quality, runtime=None):
@@ -6030,9 +6072,12 @@ class Worker:
         try:
             with open(mp, 'r', encoding='utf-8') as f:
                 d = json.load(f)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as e:
+            # P1-16：meta 不在/读坏 ⇒ 质量信息无处可写，明确标记。
+            self._mark_meta_incomplete(data_path, 'meta 读不到：%r' % (e,))
             return None
         if not isinstance(d, dict):
+            self._mark_meta_incomplete(data_path, 'meta 顶层不是 JSON 对象')
             return None
         d['finished_at'] = time.strftime('%Y-%m-%d %H:%M:%S')
         d['quality'] = quality
@@ -6047,6 +6092,36 @@ class Worker:
             return mp
         except Exception as e:                   # noqa: BLE001
             emit({'t': 'log', 'msg': u'meta 质量字段写入失败（不影响数据）：%r' % (e,)})
+            self._mark_meta_incomplete(data_path, 'quality: %r' % (e,))
+            return None
+
+    def _append_scan_provenance(self, data_path, snap, run_no, skipped):
+        """每次续扫/新建追加一条独立 provenance 记录（P1-18）。
+
+        CSV 头只反映任务启动时的条件；同一份文件后续追加的每一轮可能换了
+        标定/基线/高压。这里把每轮的条件快照单独写进 `<stem>.provenance.jsonl`，
+        既不改 9 列契约，也能事后按 run 号精确追溯每一段数据。
+        """
+        p = os.path.splitext(data_path)[0] + '.provenance.jsonl'
+        f = (((snap or {}).get('facts') or {}))
+        rec = {'run': run_no, 'ts': time.strftime('%Y-%m-%d %H:%M:%S'),
+               'mode': 'resume' if run_no > 1 else 'new',
+               'skipped_points': skipped,
+               'version': f.get('version'),
+               'hv': f.get('hv'), 'hv_src': f.get('hv_src'),
+               'trig_mode': f.get('trig_mode'), 'hv_mode': f.get('hv_mode'),
+               'bwth_raw': f.get('bwth_raw'),
+               'wlcal_updated': f.get('wlcal_updated'),
+               'wlcal_sha': f.get('wlcal_sha'),
+               'baseline_sha': f.get('baseline_sha') or {},
+               'mono': f.get('mono') or {}, 'mono_query_rc': f.get('mono_rc') or {}}
+        try:
+            with open(p, 'a', encoding='utf-8') as fh:
+                fh.write(json.dumps(rec, ensure_ascii=False) + '\n')
+            return p
+        except OSError as e:                      # noqa: BLE001
+            emit({'t': 'log',
+                  'msg': u'续扫 provenance 写入失败（不影响数据）：%r' % (e,)})
             return None
 
     # ============================================================
@@ -8055,11 +8130,18 @@ class Worker:
         qc_pts = []                  # [(波长, cps, total_counts), ...]
         sat_pts = []                 # 2026-10-28：饱和点（波长, cps, 原因），尾行留痕
         partial_pts = 0              # 2026-11-05：本点实采条数 < nrec 的点数
+        # ★ 2026-12-16（P1-14）：计划点 / 实测点 / 有效点分开记。
+        #   外推统计只能基于**实际采到且可信**的点，不能拿计划栅格凑数。
+        measured_wl = []
+        valid_wl = []
         paused_s = 0.0               # 2026-11-11：暂停累计秒数（尾行留痕）
         got_set = set()              # 实际每点采到的记录条数（rc69：留痕用）
         bg_peak = 0.0            # 峰点处用的基线值（逐波长扣减时不是常数）
         t_start = time.time()
         peak_nm, peak_cps = None, 0.0
+        # ★ P1-18：续扫也要有自己的条件快照（每轮 provenance 独立记录）。
+        #   新建时它同时是 CSV 头/meta 的唯一来源；续扫时只喂 provenance。
+        _snap = self._freeze_snapshot(u'波长扫描（光谱）')
         # ★ 2026-11-09：逐段统计（续扫跳过的段也保留，ok/fail 为 0）。
         seg_stats = [{'i': _i + 1, 'start': _s['start'], 'stop': _s['stop'],
                       'step': _s['step'], 'nrec': _s['nrec'], 'n': _s['n'],
@@ -8069,7 +8151,6 @@ class Worker:
             with open(csv_path, 'a' if not is_new else 'w', encoding='utf-8') as f:
                 if is_new:
                     # ★ 冻结一次：CSV 头与 meta.json 同源（审查 2 / T15）
-                    _snap = self._freeze_snapshot(u'波长扫描（光谱）')
                     f.write('# %s\n' % _snap['line'])
                     f.write('# 触发模式=%s  start=%.4f stop=%.4f step=%.4f nrec=%d\n'
                             % (sp_optics.trig_csv_text(self.trig_mode),
@@ -8138,6 +8219,12 @@ class Worker:
                 f.write('# run_begin run=%d ts=%s mode=%s skipped=%d\n'
                         % (_run_no, time.strftime('%Y-%m-%d %H:%M:%S'),
                            ('resume' if _run_no > 1 else 'new'), len(done)))
+                # ★ P1-18：每一轮独立 provenance（续扫跨多次采集条件时不再混成一笔）
+                _prov_path = self._append_scan_provenance(
+                    csv_path, _snap, _run_no, len(done))
+                if _prov_path:
+                    f.write('# provenance=%s run=%d\n'
+                            % (os.path.basename(_prov_path), _run_no))
                 # ★ 2026-10-29：新连接后的第一条扫描先预热（见 _scan_warmup）
                 if self._warmup_pending:
                     self._warmup_pending = False
@@ -8368,6 +8455,11 @@ class Worker:
                     if total <= 0:
                         zero_pts += 1
                     qc_pts.append((w, cps, total))
+                    # ★ P1-14：实测/有效口径独立于计划 tasks（失败/跳过/饱和不算有效）
+                    _wl_key = round(float(w), 4)
+                    measured_wl.append(_wl_key)
+                    if not _sr and total > 0 and int(n_got) == int(t_nrec):
+                        valid_wl.append(_wl_key)
                     # ★ 2026-11-10（P0-C）：接缝比值 —— 只**记录**，不改任何数值。
                     #   触发条件：本点是分界重叠点（用新光栅重测分界前最后一点），
                     #   且上一个成功点正是**同波长、另一片光栅**。
@@ -8581,11 +8673,25 @@ class Worker:
             # ★ P1-13：用任务启动时冻结的标定表，不再在结束时现读磁盘。
             _wlc_q = (((_snap or {}).get('facts') or {}).get('wlcal_data')
                       or wl_cal.load())
+            # 兼容旧字段：仍按**计划点**给 extrapolated_n（下游口径不变）。
             _over_wl = [round(float(_t['w']), 4) for _t in tasks
                         if wl_cal.extrapolated(_t['w'], _t.get('g'), _wlc_q)]
+            # P1-14 新增：按**实际有效点**统计，失败/跳过/饱和不混进来。
+            _wl_g = {round(float(_t['w']), 4): _t.get('g') for _t in tasks}
+            _valid_over = [round(float(_w), 4) for _w in valid_wl
+                           if wl_cal.extrapolated(_w, _wl_g.get(round(float(_w), 4)),
+                                                  _wlc_q)]
+            _classes = {}
+            for _w in valid_wl:
+                _k = wl_cal.classify(_w, _wl_g.get(round(float(_w), 4)), _wlc_q)
+                _classes[_k] = _classes.get(_k, 0) + 1
             _wlcal_q = {'coverage': wl_cal.coverage(_wlc_q),
+                        'regions': wl_cal.regions(_wlc_q),
                         'extrapolated_n': len(_over_wl),
-                        'extrapolated_wl': _over_wl[:20]}
+                        'extrapolated_wl': _over_wl[:20],
+                        'extrapolated_valid_n': len(set(_valid_over)),
+                        'extrapolated_valid_wl': sorted(set(_valid_over))[:20],
+                        'valid_class_counts': _classes}
         except Exception:                        # noqa: BLE001
             _wlcal_q = None
         # ★ 2026-12-15（D 阶段）：质量摘要结构化写进 meta.json 的 `quality`。
@@ -8595,6 +8701,14 @@ class Worker:
                 self._set_meta_quality(csv_path, {
                     'points_ok': ok_pts, 'points_fail': fail_pts,
                     'points_skip': skip_pts, 'points_total': n_tasks,
+                    # ★ P1-14：计划 / 实测 / 有效三套口径分开，外推只认有效点。
+                    'point_counts': {
+                        'planned': n_tasks,
+                        'measured': len(measured_wl),
+                        'measured_unique': len(set(measured_wl)),
+                        'valid': len(valid_wl),
+                        'valid_unique': len(set(valid_wl)),
+                        'failed': fail_pts, 'skipped': skip_pts},
                     'partial_nrec': partial_pts,
                     'zero_counts': {'n': zero_pts, 'of': ok_pts,
                                     'all_zero': bool(ok_pts and zero_pts == ok_pts)},
@@ -8607,6 +8721,10 @@ class Worker:
                     'aborted': bool(_ab), 'terminated': bool(_tm),
                     'state': _state or 'complete',
                     'wlcal': _wlcal_q,
+                    # ★ P1-15：仪器状态查询的 SDK 返回码随数据走，读不到记 unknown。
+                    'sdk_status': {
+                        'mono_query_rc': (((_snap or {}).get('facts') or {})
+                                          .get('mono_rc') or {})},
                     'uncertainty': {
                         'sigma_column': 'cps_sigma',
                         'sigma_of': 'cps',
@@ -9091,6 +9209,8 @@ class Worker:
         rows = []
         sat_pts = []                 # 2026-10-28：饱和点（序号, cps）
         zero_pts = 0                 # ★ 2026-12-15（D 阶段）：total_counts=0 的点数
+        # ★ P1-17：时间扫描的独立不确定度序列（主 CSV 仍保持 9 列契约）
+        sigma_pts = []               # [(index, elapsed_s, cps, cps_sigma)]
         fail_pts = 0
         partial_pts = 0              # 2026-11-05：实采条数 < nrec 的点数
         consec_fail = 0
@@ -9123,6 +9243,11 @@ class Worker:
                     f.write('# 模式 A 外部 TTL 触发：t=0 来自外部源，有物理意义\n')
                 f.write('time_iso,elapsed_s,index,wl_nm,cps,cps_net,total_counts,'
                         'peak_bin_counts,nrec\n')
+                # ★ P1-17：不确定度**独立成列**放在旁证 CSV，主表仍是下游约定的 9 列。
+                f.write('# uncertainty_sidecar=%s  '
+                        'index,elapsed_s,cps,cps_sigma,sigma_of,sigma_model\n'
+                        % (os.path.splitext(os.path.basename(csv_path))[0]
+                           + '_uncertainty.csv'))
                 f.flush()
                 # ★ 2026-11-11（P1）：补机器可读元数据（与波长扫描同口径）。
                 #   以前只有 do_scan 写 meta.json，时间扫描的产物只能靠 CSV 注释头
@@ -9228,6 +9353,9 @@ class Worker:
                                 % (datetime.datetime.now().isoformat(timespec='seconds'),
                                    el, idx, wl_act, cps, cps - bg, total, pk, n_got))
                         f.flush()
+                        # ★ P1-17：每点泊松 σ 写入独立列（旁证文件，不动主表 9 列）
+                        _sig_t = (cps / (float(total) ** 0.5)) if total > 0 else 0.0
+                        sigma_pts.append((idx, el, cps, _sig_t))
                         self._mark_bg_applied(bg_src)  # ★ P1-11：落盘才算扣过
                         if total <= 0:
                             zero_pts += 1
@@ -9272,6 +9400,17 @@ class Worker:
                 if paused_s > 0:
                     f.write('# paused_s=%.1f（elapsed_s 是时间轴、不含暂停；'
                             '实际墙钟 ≈ elapsed_s + paused_s）\n' % paused_s)
+                # ★ P1-17：独立不确定度列（旁路文件；主 CSV 9 列保持不变）
+                _upath = (os.path.splitext(csv_path)[0] + '_uncertainty.csv')
+                try:
+                    with open(_upath, 'w', encoding='utf-8') as uf:
+                        uf.write('index,elapsed_s,cps,cps_sigma,sigma_of,sigma_model\n')
+                        for _i, _e, _c, _s in sigma_pts:
+                            uf.write('%d,%.2f,%.1f,%.3f,cps,poisson_sqrt_N\n'
+                                     % (_i, _e, _c, _s))
+                except OSError as e:                # noqa: BLE001
+                    emit({'t': 'log',
+                          'msg': u'时间扫描不确定度旁证写入失败（不影响数据）：%r' % (e,)})
         finally:
             self.task_name = ''
 
@@ -9379,11 +9518,20 @@ class Worker:
                 'aborted': bool(aborted), 'terminated': bool(terminated),
                 'state': _state or 'complete',
                 'wlcal': ({'coverage': wl_cal.coverage(_wlc_t),
+                           'regions': wl_cal.regions(_wlc_t),
                            'extrapolated': _wt_ext} if _wlc_t is not None else None),
+                # ★ P1-17：主 CSV 仍是 9 列；σ 在独立旁证文件里逐点成列。
                 'uncertainty': {
-                    'sigma_column': None,
-                    'note': ('本文件未单列 σ；cps 未扣背景、cps_net 已扣背景；'
-                             '背景基线不确定度未计入'),
+                    'sigma_column': 'cps_sigma',
+                    'sigma_of': 'cps',
+                    'sigma_model': 'poisson_sqrt_N',
+                    'sidecar': (os.path.splitext(os.path.basename(csv_path))[0]
+                                + '_uncertainty.csv'),
+                    'points': [{'index': int(x[0]), 'elapsed_s': round(float(x[1]), 2),
+                                'cps_sigma': round(float(x[3]), 3)}
+                               for x in sigma_pts],
+                    'note': ('cps_sigma=cps/√N 写在旁证 CSV；cps_net 扣背景后的 σ '
+                             '未单独计（基线不确定度未计入）'),
                 },
             }, runtime=self._baseline_runtime())  # ★ P1-12：结束时的真实用量
         except Exception as _qerr_t:             # noqa: BLE001
@@ -10382,6 +10530,12 @@ def _move_meta(old_csv, new_csv):
             d = json.load(f)
         if isinstance(d, dict):
             d['data_file'] = os.path.basename(new_csv)
+            # ★ P1-17：不确定度旁证也随主数据改名，meta 里的指向同步改。
+            _u = (d.get('quality') or {}).get('uncertainty') \
+                if isinstance(d.get('quality'), dict) else None
+            if isinstance(_u, dict) and _u.get('sidecar'):
+                _u['sidecar'] = (os.path.splitext(os.path.basename(new_csv))[0]
+                                 + '_uncertainty.csv')
         sp_optics.atomic_write_text(
             dst, json.dumps(d, ensure_ascii=False, indent=1))
         try:
@@ -10393,6 +10547,73 @@ def _move_meta(old_csv, new_csv):
         emit({'t': 'issue',
               'msg': '元数据未随主数据改名（数据本身不受影响）：%r' % (e,)})
         return None
+
+
+def _rewrite_provenance_ref(csv_path, old_stem, new_stem):
+    """主数据改名后，把 CSV 头里的 provenance 文件名改成新 stem。
+
+    只替换 `# provenance=` 注释行；数据行一个字节都不碰。
+    """
+    # 头里写的是 basename（写头时按 os.path.basename 拼的），这里也要按 basename 比。
+    old_ref = os.path.splitext(os.path.basename(old_stem))[0] + '.provenance.jsonl'
+    new_ref = os.path.splitext(os.path.basename(new_stem))[0] + '.provenance.jsonl'
+    try:
+        with open(csv_path, 'r', encoding='utf-8') as f:
+            lines = f.readlines()
+        changed = False
+        for i, line in enumerate(lines):
+            if line.startswith('# provenance=' + old_ref):
+                lines[i] = line.replace(old_ref, new_ref, 1)
+                changed = True
+        if changed:
+            sp_optics.atomic_write_text(csv_path, ''.join(lines))
+    except (OSError, ValueError) as e:                 # noqa: BLE001
+        emit({'t': 'issue',
+              'msg': 'provenance 引用未随主数据改名（数据本身不受影响）：%r' % (e,)})
+
+
+def _move_data_sidecars(old_csv, new_csv):
+    """主数据改名时同步搬 P1-16/17/18 新增的旁证文件 → 搬走的路径列表。
+
+    ★ 2026-12-16（P1-18）：CSV 头只反映任务启动时的条件，续扫每轮的独立条件
+      在 `.provenance.jsonl`；主数据一旦因不完整改名（`_fail1` / `_incomplete`），
+      旁证必须跟着走，否则下游按 stem 找溯源会扑空。
+    """
+    old_stem = os.path.splitext(old_csv)[0]
+    new_stem = os.path.splitext(new_csv)[0]
+    moved = []
+    # (后缀, 是否需要改内部 data_file)
+    for suffix, fix_ref in (('.meta.status.json', True),
+                            ('.provenance.jsonl', False),
+                            ('_uncertainty.csv', False)):
+        src, dst = old_stem + suffix, new_stem + suffix
+        if not os.path.exists(src):
+            continue
+        if os.path.exists(dst):
+            emit({'t': 'issue',
+                  'msg': '旁证未随主数据改名：目标已存在（%s）' % os.path.basename(dst)})
+            continue
+        try:
+            if fix_ref:
+                with open(src, 'r', encoding='utf-8') as f:
+                    d = json.load(f)
+                if isinstance(d, dict):
+                    d['data_file'] = os.path.basename(new_csv)
+                sp_optics.atomic_write_text(
+                    dst, json.dumps(d, ensure_ascii=False, indent=1))
+                try:
+                    os.remove(src)
+                except OSError:
+                    pass
+            else:
+                os.replace(src, dst)
+            moved.append(dst)
+        except (OSError, ValueError) as e:            # noqa: BLE001
+            emit({'t': 'issue',
+                  'msg': '旁证未随主数据改名（数据本身不受影响）：%r' % (e,)})
+    if old_stem != new_stem:
+        _rewrite_provenance_ref(new_csv, old_stem, new_stem)
+    return moved
 
 
 def _discard_data_files(csv_path, bins_path=None):
@@ -10417,6 +10638,10 @@ def _discard_data_files(csv_path, bins_path=None):
         root = os.path.splitext(csv_path)[0]
         cands.append(root + '_bins.csv')
         cands.append(root + '.meta.json')
+        # ★ P1-16/18：溯源旁证与逐轮 provenance 也属于本次数据，作废时一起删。
+        cands.append(root + '.meta.status.json')
+        cands.append(root + '.provenance.jsonl')
+        cands.append(root + '_uncertainty.csv')
     if bins_path:
         cands.append(bins_path)
     for p in cands:
@@ -10465,6 +10690,7 @@ def _rename_with_state(csv_path, bins_path, state):
     #   `..._terminated_<戳>.csv`，meta 里的 data_file 字段还指向不存在的旧名。
     #   2026-11-11 10:24 那份终止扫描就是现成例子（按 stem 找元数据的下游全部落空）。
     _move_meta(csv_path, new)
+    _move_data_sidecars(csv_path, new)   # ★ P1-16/17/18：旁证随主数据一起走
     if not bins_path:
         return new, bins_path
     new_bins = new.replace('.csv', '_bins.csv')

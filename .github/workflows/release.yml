@@ -123,8 +123,10 @@ jobs:
       - name: 发布产物验收（完整性 + 离线回归）
         shell: pwsh
         run: |
-          py32/python.exe tools/check_dist_drift.py
-          if ($LASTEXITCODE -ne 0) { throw "发布包完整性核对未通过 —— 终止发布" }
+          # ★ P1-25/26：验的是最终 ZIP 解压后的内容，不是构建目录本身；
+          #   同时整包扫厂商 DLL（不再只看 dll\ 子目录）。
+          py32/python.exe tools/check_dist_drift.py --zip SpectroConsole-nodll.zip --no-vendor-dll
+          if ($LASTEXITCODE -ne 0) { throw "最终 ZIP 解压验收未通过 —— 终止发布" }
           py32/python.exe tools/scan_dry_run.py
           if ($LASTEXITCODE -ne 0) { throw "后端离线回归未通过 —— 终止发布" }
           python tools/check_gui_style.py

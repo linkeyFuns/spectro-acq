@@ -3070,7 +3070,7 @@ def main():
                 src20d = src('py32/spectro_daemon.py')
                 check('20b★ daemon 在 hub.push 之前先 apply_control（控制命令不入队列）',
                       'apply_control' in src20d
-                      and src20d.index('apply_control') < src20d.rindex('hub.push(_real'))
+                      and src20d.index('apply_control') < src20d.rindex('hub.push(cmd, _req_id)'))
 
                 # ---- 20c do_hv 高压上限校验 ----
                 ev20, fake20 = [], FakeInstrument()
@@ -5578,9 +5578,9 @@ def main():
     # --- 41j 看门狗：读不到 AUX2 不再当成 0 V 跳过归零 ---
     _dm41 = _src41['py32/spectro_daemon.py']
     check('41j 看门狗：读不到 AUX2 时明确告警（不再把 None 当 0 V 静默跳过归零）',
-          u'无法判断当前高压' in _dm41)
+          'auto_zero_aux2_unreadable' in _dm41 and u'保留待确认' in _dm41)
     check('41j 看门狗：归零异常不再 pass（有 issue 留痕）',
-          u'自动归零高压时出错' in _dm41)
+          'auto_zero_mode_unknown' in _dm41 and "def _safe_auto_zero" in _dm41)
 
     # --- 41k 基线/配置写入全部走原子写 ---
     check('41k 暗本底基线 JSON 与 CSV 都走 atomic_write_text',
@@ -7274,7 +7274,7 @@ def main():
     _sd66 = io.open(os.path.join(BASE, 'py32', 'spectro_daemon.py'),
                      encoding='utf-8').read()
     _i_aux66 = _sd66.find("if cmd == 'auxstat':")
-    _i_push66 = _sd66.find('hub.push(_real')
+    _i_push66 = _sd66.find('hub.push(cmd, _req_id)')
     check('66e daemon 把 auxstat 放在 push 之前就地执行（不排进队列）',
           0 <= _i_aux66 < _i_push66,
           'auxstat@%d push@%d' % (_i_aux66, _i_push66))
@@ -10980,9 +10980,10 @@ def main():
           'MANIFEST.sha256 是空清单' in _cd102)
     check('102c 双向集合：包内多出的 .py 也要报',
           'pkg_unlisted' in _cd102 and 'pkg_py - set(listed)' in _cd102)
-    check('102d 资产清单参与判定（缺失/被改都计入 bad）',
+    check('102d 资产清单参与判定（缺失/被改/未登记都计入 bad）',
           'asset_changed' in _cd102 and 'asset_missing' in _cd102
-          and 'len(asset_changed) + len(asset_missing)' in _cd102)
+          and 'asset_unlisted' in _cd102
+          and 'len(asset_unlisted)' in _cd102)
     _am102 = os.path.join(_root95, '发布包', 'SpectroConsole', 'ASSET_MANIFEST.sha256')
     if os.path.isfile(_am102):
         _lines102 = [l for l in open(_am102, encoding='utf-8').read().splitlines() if l.strip()]
@@ -11249,16 +11250,25 @@ def main():
         _sP.sendall(b'req:P1:taskp\n')
         _evsP = _rP(lambda ev, evs: _ready_p(ev, evs, 1), evs=_evsP)
         _sP.sendall(b'pause\n')
+        # ★ P1-06：收到 pause 只记"请求已收到"，不提前宣称 paused；
+        #   paused 状态要等 Worker 闸门真的走到检查点（scan_paused）才发。
+        _evsP = _rP(lambda ev, evs: ev.get('t') == 'control_state'
+                    and ev.get('state') == 'requested', evs=_evsP)
+        _ctrl105 = [e for e in _evsP if e.get('t') == 'control_state'
+                    and e.get('state') == 'requested']
+        _early105 = [e for e in _evsP if e.get('t') == 'task_state'
+                     and e.get('state') == 'paused']
+        _hub_p.emit({'t': 'scan_paused', 'i': 1, 'n': 1, 'nm': 500.0})
         _evsP = _rP(lambda ev, evs: ev.get('t') == 'task_state'
                     and ev.get('state') == 'paused', evs=_evsP)
         _paused105 = [e for e in _evsP if e.get('t') == 'task_state'
                       and e.get('state') == 'paused']
         _run105 = [e for e in _evsP if e.get('t') == 'task_state'
                    and e.get('state') == 'running' and e.get('req_id') == 'P1']
-        check('105h 运行中 pause → task_state paused（同 task_id）',
-              bool(_paused105) and bool(_run105)
+        check('105h 运行中 pause：请求与到检查点分开，paused 仍是同 task_id',
+              bool(_ctrl105) and not _early105 and bool(_paused105) and bool(_run105)
               and _paused105[0].get('task_id') == _run105[0].get('task_id'),
-              str(_paused105[:1]))
+              'ctrl=%r paused=%r' % (_ctrl105[:1], _paused105[:1]))
         _sP.sendall(b'cancel\n')
         _evsP = _rP(lambda ev, evs: ev.get('t') == 'cmd_end'
                     and ev.get('req_id') == 'P1', evs=_evsP)
@@ -11844,6 +11854,421 @@ def main():
         _ok111 = ('"schema": "spectro-meta/1"'
                   in io.open(_meta_path111, encoding='utf-8').read())
     check('111g 下游 meta_json 适配器可识别并解析新 meta', _ok111)
+
+    title('[112] 第三轮 P1-14~19：有效点口径 / SDK rc / 溯源旁证 / 验证边界')
+    _emit112 = sp_worker.emit
+
+    # 112a/b：P1-15 单色仪查询 rc 必须随数据走；失败字段不写成实测 0
+    _f112a = FakeInstrument()
+    _f112a.flipper_rc = 999                      # 摆镜查询失败（其余字段正常）
+    _w112a = make_worker(_f112a, tmp)
+    _facts112a = _w112a._capture_measurement_facts()
+    _meta112a = _w112a._render_meta_dict(u'P1-15', _facts112a)
+    check('112a P1-15 SDK 非 OK 字段不当实测值，也不进条件字典',
+          'flipper2' not in (_facts112a.get('mono') or {})
+          and _facts112a.get('mono_rc', {}).get('flipper2') == 999
+          and 'flipper2' not in (_facts112a.get('conditions') or {})
+          and (_facts112a.get('mono') or {}).get('grating') == 1
+          and (_facts112a.get('mono') or {}).get('slit') == 10.0,
+          repr(_facts112a.get('mono_rc')))
+    check('112b P1-15 meta.instrument.mono_query_rc 逐字段留返回码',
+          _meta112a['instrument']['mono_query_rc'] == _facts112a['mono_rc']
+          and 'flipper2' not in _meta112a['conditions'],
+          repr(_meta112a['instrument']['mono_query_rc']))
+
+    # 112c/d：P1-19 锚点覆盖 ≠ 独立验证；G2 >580 nm 单独标未验证
+    _cal112 = {'enabled': True, 'updated': 'TEST-112',
+               'grating1': [[313.155, 0.0], [435.84, 0.0], [546.07, 0.0],
+                            [570.0, 0.0]],
+               'grating2': [[576.96, 0.0], [579.066, 0.0], [706.72, 0.0]]}
+    _reg112 = wl_cal.regions(_cal112)
+    check('112c P1-19 覆盖 / 独立验证 / 未验证分段写在 meta.config',
+          _reg112['grating1']['anchor_coverage'] == [313.155, 570.0]
+          and _reg112['grating1']['validated'] == [313.155, 546.07]
+          and _reg112['grating2']['anchor_coverage'] == [576.96, 706.72]
+          and _reg112['grating2']['validated'] == [576.96, 579.066]
+          and '580.0' in (_reg112['grating2']['unverified_note'] or '')
+          and _reg112['discontinuity_nm'] == 575.0,
+          repr(_reg112))
+    _cls112 = [wl_cal.classify(x, g, _cal112) for x, g in
+               ((500, 1), (300, 1), (560, 1), (575, None),
+                (578, 2), (600, 2), (706.72, 2))]
+    check('112d P1-19 锚点 / 外推 / 575 不连续 / >580 未验证分类正确',
+          _cls112 == ['anchor_validated', 'extrapolated', 'anchor_unverified',
+                      'grating_boundary', 'anchor_validated',
+                      'unverified_gt_580', 'unverified_gt_580'],
+          repr(_cls112))
+
+    # 112e：P1-16 meta 写失败 → CSV 原样保留 + 明确旁证 + issue
+    _csv112m = os.path.join(tmp, 'meta_write_fail_112.csv')
+    with io.open(_csv112m, 'w', encoding='utf-8', newline='') as _fh112m:
+        _fh112m.write(u'a,b\n1,2\n')
+    _bytes112m = io.open(_csv112m, 'rb').read()
+    _ev112m = []
+    _atomic112m = sp_worker.sp_optics.atomic_write_text
+
+    def _atomic112m_fail(path, text, *args, **kwargs):
+        if str(path).endswith('.meta.json'):
+            raise IOError(u'simulated meta write failure')
+        return _atomic112m(path, text, *args, **kwargs)
+
+    sp_worker.emit = _ev112m.append
+    sp_worker.sp_optics.atomic_write_text = _atomic112m_fail
+    try:
+        _w112a._write_meta_json(_csv112m, u'P1-16', {})
+    finally:
+        sp_worker.emit = _emit112
+        sp_worker.sp_optics.atomic_write_text = _atomic112m
+    _status112m = _csv112m.replace('.csv', '.meta.status.json')
+    _sd112m = (json.load(io.open(_status112m, encoding='utf-8'))
+               if os.path.isfile(_status112m) else {})
+    check('112e P1-16 meta 写失败：CSV 不变 + status 旁证 + issue 点名',
+          io.open(_csv112m, 'rb').read() == _bytes112m
+          and _sd112m.get('meta_complete') is False
+          and _sd112m.get('data_file') == 'meta_write_fail_112.csv'
+          and any(e.get('code') == 'meta_write_failed' for e in _ev112m),
+          repr(_sd112m))
+    check('112f P1-16 `<stem>.meta.status.json` 归派生件，不混进主数据',
+          sp_paths.is_derived(_status112m) is True
+          and sp_paths.is_derived(_csv112m) is False)
+
+    # 112g/h：P1-17 时间扫描 σ 独立成列，主 CSV 仍是 9 列
+    _before112t = snap(tmp)
+    _w112t = make_worker(FakeInstrument(), tmp)
+    _ev112t = []
+    sp_worker.emit = _ev112t.append
+    try:
+        _w112t.do_tscan({'wl': 'cur', 'n': 4, 'dur': 0, 'nrec': 1,
+                         'bwth': 14, 'bg_sub': 'none', 'tag': 'p117'})
+    finally:
+        sp_worker.emit = _emit112
+    _main112t = new_data_csvs(tmp, _before112t, 'timescan')
+    check('112g P1-17 主数据仍只有一份 9 列 CSV',
+          len(_main112t) == 1 and sp_paths.is_derived(_main112t[0]) is False,
+          repr(_main112t))
+    _upath112t = (os.path.splitext(os.path.join(tmp, _main112t[0]))[0]
+                  + '_uncertainty.csv') if _main112t else ''
+    _trows112t, _urows112t = [], []
+    if _main112t:
+        with io.open(os.path.join(tmp, _main112t[0]), encoding='utf-8') as _fh112t:
+            for _ln112t in _fh112t:
+                if _ln112t.startswith('#') or _ln112t.startswith('time_iso'):
+                    continue
+                if _ln112t.strip():
+                    _trows112t.append(_ln112t.strip().split(','))
+    if os.path.isfile(_upath112t):
+        with io.open(_upath112t, encoding='utf-8') as _fh112u:
+            _urows112t = [_ln112u.strip().split(',') for _ln112u in _fh112u
+                          if _ln112u.strip() and not _ln112u.startswith('index,')]
+    check('112h P1-17 σ=cps/√N 逐点写在旁证，不动主表列契约',
+          os.path.isfile(_upath112t)
+          and len(_trows112t) == len(_urows112t) == 4
+          and all(len(r) == 9 for r in _trows112t)
+          and all(len(u) == 6 and u[4:6] == ['cps', 'poisson_sqrt_N']
+                  for u in _urows112t)
+          and all(abs(float(u[3]) - float(r[4]) / (float(r[6]) ** 0.5)) < 0.02
+                  for r, u in zip(_trows112t, _urows112t))
+          and sp_paths.is_derived(_upath112t) is True,
+          repr(_urows112t[:2]))
+    if _main112t:
+        _mpath112t = os.path.join(tmp, _main112t[0]).replace('.csv', '.meta.json')
+        _md112t = (json.load(io.open(_mpath112t, encoding='utf-8'))
+                   if os.path.isfile(_mpath112t) else {})
+        _uq112t = (_md112t.get('quality') or {}).get('uncertainty') or {}
+        check('112i P1-17 meta 指到旁证文件并留逐点 σ',
+              _uq112t.get('sidecar') == os.path.basename(_upath112t)
+              and _uq112t.get('sigma_model') == 'poisson_sqrt_N'
+              and len(_uq112t.get('points') or []) == 4,
+              repr(_uq112t)[:160])
+
+    # 112j/k：P1-14 计划/实测/有效分离，外推只数有效点；旁证随状态改名搬走
+    _load112 = sp_worker.wl_cal.load
+    sp_worker.wl_cal.load = lambda: {
+        'enabled': True, 'updated': 'P1-14',
+        'grating1': [[402.0, 0.0], [403.0, 0.0]],
+        'grating2': [[700.0, 0.0], [710.0, 0.0]]}
+    _before112p = snap(tmp)
+    _f112p = FakeInstrument()
+    _f112p.fail_arms = 1                            # 第 1 点（400 nm）读数失败
+    _w112p = make_worker(_f112p, tmp)
+    _base112p = _f112p._read_bina
+
+    def _read112p(mult=None):
+        _vals112p = list(_base112p(mult))
+        if abs(_f112p.wl - 401.0) < 1e-6:           # 第 2 点持续饱和
+            _vals112p[10] = 32767
+        return _vals112p
+
+    _w112p._read_bina = _read112p
+    _w112p._read_bins = _read112p
+    try:
+        _w112p.do_scan({'start': 400, 'stop': 403, 'step': 1, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'none', 'retry': 0,
+                        'tag': 'p114'})
+    finally:
+        sp_worker.wl_cal.load = _load112
+    _new112p = new_data_csvs(tmp, _before112p, 'spectrum')
+    check('112j P1-14 失败/饱和点仍落盘，但文件名标出不完整',
+          len(_new112p) == 1
+          and (sp_paths.parse_name(_new112p[0]) or {}).get('state') is not None,
+          repr(_new112p))
+    _csv112p = os.path.join(tmp, _new112p[0]) if _new112p else ''
+    _mpp112p = os.path.splitext(_csv112p)[0] + '.meta.json'
+    _md112p = (json.load(io.open(_mpp112p, encoding='utf-8'))
+               if os.path.isfile(_mpp112p) else {})
+    _q112p = _md112p.get('quality') or {}
+    _pc112p = _q112p.get('point_counts') or {}
+    _wq112p = _q112p.get('wlcal') or {}
+    check('112k P1-14 计划/实测/有效三口径分离，外推只数有效点',
+          _pc112p.get('planned') == 4
+          and _pc112p.get('measured') == 3
+          and _pc112p.get('valid') == 2
+          and _pc112p.get('failed') == 1
+          and (_q112p.get('saturated') or {}).get('n', 0) >= 1
+          and _wq112p.get('extrapolated_n') == 2
+          and _wq112p.get('extrapolated_valid_n') == 0
+          and _wq112p.get('valid_class_counts', {}).get('anchor_validated') == 2,
+          repr(_pc112p) + ' / ' + repr(_wq112p)[:180])
+    _prov112p = os.path.splitext(_csv112p)[0] + '.provenance.jsonl'
+    _recs112p = [json.loads(_ln112p) for _ln112p in io.open(_prov112p, encoding='utf-8')
+                 if _ln112p.strip()] if os.path.isfile(_prov112p) else []
+    _head112p = io.open(_csv112p, encoding='utf-8').read(4000) if _csv112p else ''
+    check('112l P1-18 主数据改名后 provenance 随走且引用同步',
+          len(_recs112p) == 1
+          and _recs112p[0].get('run') == 1
+          and _recs112p[0].get('mode') == 'new'
+          and _recs112p[0].get('wlcal_updated') == 'P1-14'
+          and ('# provenance=%s run=1'
+               % (os.path.splitext(os.path.basename(_csv112p))[0]
+                  + '.provenance.jsonl')) in _head112p,
+          repr(_recs112p[:1]))
+
+    # 112m：P1-18 续扫每轮独立 provenance，不共用第一轮的标定/高压快照
+    _before112r = snap(tmp)
+    _f112r1 = FakeInstrument()
+    _w112r1 = make_worker(_f112r1, tmp)
+    sp_worker.wl_cal.load = lambda: {
+        'enabled': True, 'updated': 'RUN1',
+        'grating1': [[500.0, 0.0], [501.0, 0.0]], 'grating2': []}
+    try:
+        _w112r1.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
+                         'bwth': 14, 'bg_sub': 'none', 'tag': 'p118'})
+    finally:
+        sp_worker.wl_cal.load = _load112
+    _first112r = new_data_csvs(tmp, _before112r, 'spectrum')
+    check('112m P1-18 新建扫描写出第一轮 provenance',
+          len(_first112r) == 1
+          and os.path.isfile(os.path.join(tmp, _first112r[0]).replace(
+              '.csv', '.provenance.jsonl')),
+          repr(_first112r))
+    _f112r2 = FakeInstrument()
+    _w112r2 = make_worker(_f112r2, tmp)
+    sp_worker.wl_cal.load = lambda: {
+        'enabled': True, 'updated': 'RUN2',
+        'grating1': [[500.0, 0.0], [501.0, 0.0]], 'grating2': []}
+    try:
+        _w112r2.do_scan({'start': 500, 'stop': 501, 'step': 1, 'nrec': 1,
+                         'bwth': 14, 'bg_sub': 'none', 'tag': 'p118',
+                         'resume_from': os.path.join(tmp, _first112r[0])})
+    finally:
+        sp_worker.wl_cal.load = _load112
+    _prov112r = os.path.join(tmp, _first112r[0]).replace(
+        '.csv', '.provenance.jsonl') if _first112r else ''
+    _recs112r = [json.loads(_ln112r) for _ln112r in io.open(_prov112r, encoding='utf-8')
+                 if _ln112r.strip()] if os.path.isfile(_prov112r) else []
+    check('112n P1-18 续扫追加第二轮，标定版本与跳过点数逐轮记清',
+          len(_recs112r) == 2
+          and [r.get('run') for r in _recs112r] == [1, 2]
+          and [r.get('mode') for r in _recs112r] == ['new', 'resume']
+          and _recs112r[0].get('skipped_points') == 0
+          and _recs112r[1].get('skipped_points') == 2
+          and [r.get('wlcal_updated') for r in _recs112r] == ['RUN1', 'RUN2']
+          and all('mono_query_rc' in r for r in _recs112r),
+          repr(_recs112r))
+
+    title('[113] 第三轮 P1-20~27：发布工程边界与门禁')
+    import contextlib
+    import zipfile
+    import check_dist_drift as _cd113
+    import build_dist as _bd113
+
+    # 113a：P1-20 清单坏行不再静默跳过
+    _badman113 = os.path.join(tmp, 'bad_manifest_113.sha256')
+    with io.open(_badman113, 'w', encoding='utf-8', newline='') as _fh113m:
+        _fh113m.write(u'%s  a.py\n' % ('a' * 64))
+        _fh113m.write(u'deadbeef  b.py\n')          # 哈希长度不对
+        _fh113m.write(u'%s  ../secret.py\n' % ('b' * 64))  # 路径穿越
+    _parsed113, _problems113 = _cd113.read_manifest_checked(_badman113)
+    check('113a P1-20 清单格式/路径守卫拦住坏行（旧实现静默跳过）',
+          list(_parsed113) == ['a.py'] and len(_problems113) >= 2
+          and any(u'路径' in p for p in _problems113),
+          repr(_problems113))
+
+    # 113b：P1-21 资产白名单是单一来源，且能反扫包内资产
+    _apkg113 = tempfile.mkdtemp(prefix='spectro_asset113_')
+    with io.open(os.path.join(_apkg113, 'VERSION'), 'w', encoding='utf-8') as _fh113v:
+        _fh113v.write(u'1.2.3\n')
+    try:
+        _assets113 = _cd113.asset_files(_apkg113)
+        check('113b P1-21 资产白名单与打包共用，反扫包内文件供双向核对',
+              'VERSION' in _assets113
+              and 'ASSET_PATTERNS' in io.open(
+                  os.path.join(_root95, 'tools', 'build_dist.py'),
+                  encoding='utf-8').read(),
+              repr(sorted(_assets113)))
+    finally:
+        shutil.rmtree(_apkg113, ignore_errors=True)
+
+    # 113c：P1-23 py32 非 .py 白名单
+    _ok113 = ('python.exe', 'python313.dll', '_ctypes.pyd',
+              'python313.zip', 'python313._pth', 'LICENSE.txt')
+    _no113 = ('sp_worker.py.bak_20261201_细扫前', 'notes.txt', 'evil.dll.bak')
+    check('113c P1-23 py32 非 Python 文件按白名单进包',
+          all(_bd113.py32_nonpy_ok(x) for x in _ok113)
+          and not any(_bd113.py32_nonpy_ok(x) for x in _no113),
+          repr([x for x in _no113 if _bd113.py32_nonpy_ok(x)]))
+
+    # 113d：P1-24 AST 递归扫模块级 try import，仍跳过函数内可选 import
+    _astsrc113 = os.path.join(tmp, 'ast_guard_113.py')
+    with io.open(_astsrc113, 'w', encoding='utf-8') as _fh113a:
+        _fh113a.write(u'import os\ntry:\n    import sp_baseline\n'
+                      u'except Exception:\n    pass\ndef f():\n'
+                      u'    import build_dist\n')
+    _mods113 = _bd113._imports(_astsrc113)
+    check('113d P1-24 递归扫模块级 try import，但函数内可选依赖不强制进包',
+          'os' in _mods113 and 'sp_baseline' in _mods113
+          and 'build_dist' not in _mods113,
+          repr(sorted(_mods113)))
+
+    # 113e：P1-22 staging 替换失败时旧包自动回滚
+    _sroot113 = tempfile.mkdtemp(prefix='spectro_stage113_')
+    _final113 = os.path.join(_sroot113, 'pkg')
+    _stage113 = _final113 + '.staging'
+    _old113 = _final113 + '.old'
+    os.makedirs(_final113)
+    with io.open(os.path.join(_final113, 'MARK'), 'w', encoding='utf-8') as _fh113f:
+        _fh113f.write(u'OLD')
+    _savedbd113 = (_bd113.DIST, _bd113.check_manifest,
+                   _bd113._build, _bd113.os.replace)
+    _realrep113 = _bd113.os.replace
+
+    def _fakebuild113(_args113):
+        with io.open(os.path.join(_bd113.DIST, 'NEW'), 'w', encoding='utf-8') as _fh113n:
+            _fh113n.write(u'NEW')
+        return 0
+
+    def _failstage113(_src113, _dst113):
+        if str(_src113) == _stage113:
+            raise OSError(u'simulated stage replace failure')
+        return _realrep113(_src113, _dst113)
+
+    _raised113 = False
+    try:
+        _bd113.DIST = _final113
+        _bd113.check_manifest = lambda: (True, [])
+        _bd113._build = _fakebuild113
+        _bd113.os.replace = _failstage113
+        try:
+            _bd113.main([])
+        except SystemExit:
+            _raised113 = True
+    finally:
+        (_bd113.DIST, _bd113.check_manifest,
+         _bd113._build, _bd113.os.replace) = _savedbd113
+    check('113e P1-22 替换失败自动回滚：正式路径仍是旧包，新包留在 staging',
+          _raised113
+          and io.open(os.path.join(_final113, 'MARK'), encoding='utf-8').read() == 'OLD'
+          and not os.path.exists(_old113)
+          and os.path.isfile(os.path.join(_stage113, 'NEW')),
+          'final=%s old=%s stage=%s' % (os.path.isdir(_final113),
+                                        os.path.exists(_old113),
+                                        os.path.isdir(_stage113)))
+    shutil.rmtree(_sroot113, ignore_errors=True)
+
+    # 113f/g：P1-25/26 最终 ZIP 解压验收 + 整包 DLL 边界
+    _zroot113 = tempfile.mkdtemp(prefix='spectro_zip113_')
+    _zpkg113 = os.path.join(_zroot113, 'SpectroConsole')
+    os.makedirs(_zpkg113)
+    _zfiles113 = {
+        'a.py': u'# a\n',
+        'python.exe': u'MZ',
+        'VERSION': u'1.2.3\n',
+        'BUILD_INFO.txt': u'版本号: 1.2.3\ngit 提交: abcdef1234\n',
+    }
+    for _rel113, _txt113 in _zfiles113.items():
+        _fp113 = os.path.join(_zpkg113, _rel113)
+        with io.open(_fp113, 'w', encoding='utf-8', newline='') as _fh113z:
+            _fh113z.write(_txt113)
+    _h113 = _cd113.sha256
+
+    def _wm113(path, pairs):
+        with io.open(path, 'w', encoding='utf-8', newline='') as _fh113w:
+            for _r113, _x113 in pairs:
+                _fh113w.write(u'%s  %s\n' % (_x113, _r113))
+
+    _wm113(os.path.join(_zpkg113, 'MANIFEST.sha256'),
+           [('a.py', _h113(os.path.join(_zpkg113, 'a.py')))])
+    _wm113(os.path.join(_zpkg113, 'BINARY_MANIFEST.sha256'),
+           [('python.exe', _h113(os.path.join(_zpkg113, 'python.exe')))])
+    _wm113(os.path.join(_zpkg113, 'ASSET_MANIFEST.sha256'),
+           [('VERSION', _h113(os.path.join(_zpkg113, 'VERSION')))])
+
+    def _zip113(path, extra=None):
+        with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as _z113:
+            for _b113, _d113, _fs113 in os.walk(_zpkg113):
+                for _fn113 in _fs113:
+                    _full113 = os.path.join(_b113, _fn113)
+                    _r113 = os.path.relpath(_full113, _zpkg113).replace('\\', '/')
+                    _z113.write(_full113, 'SpectroConsole/' + _r113)
+            for _r113, _data113 in (extra or {}).items():
+                _z113.writestr('SpectroConsole/' + _r113, _data113)
+
+    _zipgood113 = os.path.join(_zroot113, 'good.zip')
+    _zipbad113 = os.path.join(_zroot113, 'vendor.zip')
+    _zip113(_zipgood113)
+    _zip113(_zipbad113, {'evil/SHAMROCKCIF.DLL': 'not really a dll'})
+    _savedcd113 = (_cd113.MODE, _cd113.PKG, _cd113.DEV)
+    try:
+        _out113 = io.StringIO()
+        with contextlib.redirect_stdout(_out113):
+            _rcgood113 = _cd113.main(['--zip', _zipgood113, '--no-vendor-dll'])
+            _rcbad113 = _cd113.main(['--zip', _zipbad113, '--no-vendor-dll'])
+    finally:
+        _cd113.MODE, _cd113.PKG, _cd113.DEV = _savedcd113
+        shutil.rmtree(_zroot113, ignore_errors=True)
+    check('113f P1-25 最终 ZIP 解压后按同一套清单规则验收通过',
+          _rcgood113 == 0, repr(_out113.getvalue()[-200:]))
+    check('113g P1-26 厂商 DLL 出现在任何子目录都被拦（不只 dll\\）',
+          _rcbad113 == 1 and u'厂商 DLL' in _out113.getvalue(),
+          'rc=%s' % _rcbad113)
+
+    _wf113 = io.open(os.path.join(_root95, '.github/workflows/release.yml'),
+                     encoding='utf-8').read()
+    check('113h P1-25/26 CI 验最终 ZIP 且整包扫 DLL 边界',
+          '--zip SpectroConsole-nodll.zip' in _wf113
+          and '--no-vendor-dll' in _wf113
+          and 'check_dist_drift.py' in _wf113)
+
+    # 113i：P1-27 发布清单不一致时，硬件写入命令拿不到仪器；只读/控制/退出仍放行
+    import spectro_daemon as _dm113
+    _hub113 = _dm113.Hub(make_worker(FakeInstrument(), tmp))
+    _hub113.dist_mismatch = True
+    _ev113 = []
+    _hub113.emit = _ev113.append
+    _hub113.push('scan:start=400,stop=402,step=1', 'req-block113')
+    _hub113.push('status', 'req-status113')
+    _hub113.push('shutdown', 'req-exit113')
+    _hub113.push(_dm113.AUTO_HV_CMD)
+    _queued113 = [c for c, _r, _t in _hub113.pending]
+    check('113i P1-27 清单不一致：硬件命令被拒，只读/控制/退出/安全归零可用',
+          any(e.get('code') == 'dist_manifest_blocked' for e in _ev113)
+          and any(e.get('t') == 'cmd_rejected'
+                  and e.get('reason') == 'dist_mismatch'
+                  and e.get('req_id') == 'req-block113' for e in _ev113)
+          and len(_queued113) == 3
+          and 'status' in _queued113 and 'shutdown' in _queued113
+          and _dm113.AUTO_HV_CMD in _queued113,
+          repr(_queued113))
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

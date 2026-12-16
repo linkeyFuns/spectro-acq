@@ -23,6 +23,7 @@ import datetime
 import hashlib
 import io
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -92,12 +93,37 @@ def _skip(name):
     low = name.lower()
     return low.endswith(SKIP_SUFFIX) or low.startswith(SKIP_PREFIX)
 
+
+def py32_nonpy_ok(name):
+    """py32\\ 下非 .py 文件是否允许进包（P1-23 白名单）。
+
+    ★ 2026-12-16：原实现"非 .py 一律照搬"，于是 `sp_worker.py.bak_20261201_细扫前`
+      这类重构残留也进了发布包；它们不会被 import，但会混淆现场排查，还可能是
+      旧版代码的载体。改为**白名单**：只认嵌入式解释器本体 + 标准库二进制。
+      `.pyd/.dll/.exe/.zip/._pth` 是 python.org embeddable 的固定结构；
+      LICENSE/README/python.cat 是它的许可/说明文件。
+    """
+    if name in ('LICENSE.txt', 'README.md', 'python.cat'):
+        return True
+    return name.lower().endswith(('.exe', '.dll', '.pyd', '.zip', '._pth'))
+
 # ---- 文档（《光谱仪使用手册》md + html + 图示）----
 # ★ 许可类文件必须随包分发 —— 内嵌 Python 是 PSF 许可、Andor DLL 有再分发限制，
 #   THIRD_PARTY_NOTICES.md 是说明"哪些能跟着这个包走、哪些不能"的唯一凭据。
 #   CHANGELOG.md 让现场能看"这个版本和上一个差在哪"（更新/回滚时用得上）。
 DOCS = ['光谱仪使用手册.md', '光谱仪使用手册.html', '程序说明.md',
         'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']
+
+# ★ 2026-12-16（第三轮审查 P1-21）：资产清单的白名单**唯一来源**。
+#   以前这个表藏在 write_build_info() 里，check_dist_drift 只验"清单里列的还在"，
+#   不验"包里多出来的资产有没有登记"—— VERSION 被手塞一份新的也不会报。
+#   把表提到模块级，打包与核对共用一份；新增资产必须同步登记。
+ASSET_PATTERNS = (
+    'VERSION', 'README.md', '*.bat',
+    u'文档/LICENSE', u'文档/THIRD_PARTY_NOTICES.md', u'文档/CHANGELOG.md',
+    u'文档/*.md', u'文档/*.html',
+    'assets/icons/*.ttf', 'py32/*.bat', 'py32/*._pth',
+)
 
 # ---- DLL（开发布局：LAB_work\\LAB\\2011andorSR430积分）----
 # ★ P0-07（2026-12-16）：默认参数构建的是**本地完整包**，仅供同一台仪器的
@@ -1181,8 +1207,6 @@ def write_build_info():
     #   .bat 被改会直接影响启动参数。这里按**白名单**钉住这几类：
     #   范围刻意收窄（不含 runtime64 的 tcl/tk 库，那是解释器整包拷贝）。
     import glob as _glob
-    ASSET_PATTERNS = ('VERSION', 'README.md', '*.bat',
-                      'assets/icons/*.ttf', 'py32/*.bat', 'py32/*._pth')
     asset_rels = []
     for _pat in ASSET_PATTERNS:
         for _p in _glob.glob(os.path.join(DIST, _pat)):
@@ -1243,15 +1267,35 @@ def _imports(path):
     with io.open(path, encoding='utf-8') as f:
         tree = ast.parse(f.read(), filename=path)
     mods = set()
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            for a in node.names:
-                mods.add(a.name.split('.')[0])
-        elif isinstance(node, ast.ImportFrom):
-            if node.level == 0 and node.module:
-                mods.add(node.module.split('.')[0])
-        # 注意：ast.Try / def / class 里的 import 都**不在** tree.body 这一层，
-        # 自然不会被扫到 —— 那正是我们要的（函数内 / try 内 = 可选依赖）。
+
+    def _walk(nodes):
+        """递归走**语句块**，但不进函数/类体。
+
+        ★ 2026-12-16（P1-24）：旧实现只看 `tree.body` 这一层，模块级
+          `try: import sp_xxx` / `if TYPE_CHECKING: import ...` 会被漏掉 ——
+          那些 import 是**必需**的，漏拷同样在现场炸。函数/类里的 import
+          仍不扫：那是可选依赖（典型：check_dist_drift 函数里的 build_dist）。
+        """
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    mods.add(a.name.split('.')[0])
+                continue
+            if isinstance(node, ast.ImportFrom):
+                if node.level == 0 and node.module:
+                    mods.add(node.module.split('.')[0])
+                continue
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                 ast.ClassDef)):
+                continue
+            for attr in ('body', 'orelse', 'finalbody'):
+                _child = getattr(node, attr, None)
+                if isinstance(_child, list):
+                    _walk(_child)
+            for _handler in getattr(node, 'handlers', []) or []:
+                _walk(getattr(_handler, 'body', []) or [])
+
+    _walk(tree.body)
     return mods
 
 
@@ -1352,16 +1396,29 @@ def main(argv=None):
         shutil.rmtree(_stage, ignore_errors=True)
         raise
     # 成功：旧包 → .old，新包 → 正式位置，再删 .old
+    # ★ 2026-12-16（P1-22）：第二步失败时旧包必须**自动回滚归位**，
+    #   不能把现场留在"正式路径没有包"的状态——那比构建失败本身更糟。
+    _old_moved = False
     try:
         if os.path.isdir(_old):
             shutil.rmtree(_old)
         if os.path.isdir(_final):
             os.replace(_final, _old)
+            _old_moved = True
         os.replace(_stage, _final)
     except OSError as e:
         DIST = _final
+        if _old_moved and not os.path.exists(_final):
+            try:
+                os.replace(_old, _final)
+                _old_moved = False
+            except OSError as e2:
+                raise SystemExit(
+                    '[FAIL] 新包替换失败（%s），且旧包回滚也失败（%s）：'
+                    '旧包在 %s，新包在 %s —— 需人工恢复'
+                    % (e, e2, _old, _stage))
         raise SystemExit('[FAIL] 新包已建好但替换旧包失败（%s）；'
-                         '新包仍在 %s' % (e, _stage))
+                         '旧包已恢复原位，新包仍在 %s' % (e, _stage))
     DIST = _final
     shutil.rmtree(_old, ignore_errors=True)
     print('  ✓ 新包已就位（旧包在构建期间未动）')
@@ -1418,9 +1475,11 @@ def _build(args):
             if name in PY32_PY:
                 shutil.copy2(src, os.path.join(d32, name))
                 n_py += 1
-        else:
+        elif py32_nonpy_ok(name):
             shutil.copy2(src, os.path.join(d32, name))
             n_bin += 1
+        else:
+            print('  - py32\\%s  （非白名单文件，不进包）' % name)
     print('  + py32\\  (%d 个运行时 .py + %d 个解释器文件)' % (n_py, n_bin))
     missing = [x for x in PY32_PY if not os.path.isfile(os.path.join(d32, x))]
     if missing:

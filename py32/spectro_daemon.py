@@ -21,6 +21,7 @@ import datetime
 import hmac
 import json
 import os
+import queue
 import secrets
 import select
 import socket
@@ -86,6 +87,18 @@ DEDUPE_VERBS = ('scan', 'tscan', 'darkscan', 'darkbase', 'base',
 READONLY_NO_SUMMARY = ('status', 'ping', 'help', 'mono:state', 'wl:state',
                        'auxstat')
 MAX_CONN = 16             # rc58：并发连接上限（每连接一个线程）
+# ★ 2026-12-16（第三轮审查 P1-09）：emit 跑在采集线程里，绝不直接 sendall。
+#   每个客户端一个**有界**发送队列 + 独立发送线程：慢客户端只堵自己的发送线程，
+#   队列满了就摘掉它；采集线程只做一次 put_nowait，不会因为对端不读而卡住。
+MAX_CLIENT_QUEUE = 64
+# ★ 2026-12-16（第三轮审查 P1-27）：发布清单不一致时，只放行"读状态/控制/退出"
+#   与无人值守安全动作；可能写仪器或采数据的命令一律拒绝，不让旧包碰硬件。
+SAFE_WITH_DIST_MISMATCH = (
+    'status', 'ping', 'help', 'auxstat', 'mono:state', 'wl:state',
+    'sr430:read', 'version', 'shutdown', 'daemon:stop', 'stop',
+    'abort', 'cancel', 'terminate', 'pause', 'resume', 'quit', 'exit',
+)
+AUTO_HV_CMD = 'safety:auto_hv0'   # 无人值守归零：执行时必须重新判前置条件
 
 # ★ 2026-12-16（第三轮审查 P0-01）：关闭生命周期有明确状态与单一资源所有者。
 #   关闭一旦开始，队列里的旧命令不得再取得仪器执行权；任务卡在 SDK 时
@@ -177,6 +190,9 @@ class Hub:
         self.require_token = bool(require_token) and bool(self.token)
         self.clients = []              # [sock, ...]
         self.lock = threading.Lock()
+        # P1-09：发送队列与发送线程（按 socket 索引；reader 仍用原 socket 阻塞读）
+        self.send_queues = {}          # {sock: queue.Queue}
+        self.send_started = {}         # {sock: bool}
         self.q_lock = threading.Lock()      # ★ P1：pending 的"检查 + 追加"必须原子
         self.cmd_q = threading.Semaphore(0)
         self.pending = []
@@ -204,8 +220,15 @@ class Hub:
         self._rid = 0
         self.cur_rid = None
         self.cur_req_id = None
+        self.cur_task_id = None
+        # ★ P1-07：业务结果按任务上下文保存，不再用一个全局 last_summary
+        #   让并发任务互相串台。last_summary 仅作旧测试/日志的兼容镜像。
+        self.task_summaries = {}
         self.last_summary = None
         self.task_state = None
+        # ★ P1-27：发布完整性门禁（启动时算一次，只放行安全只读命令）
+        self.dist_mismatch = False
+        self.auto_zero_pending = False   # P1-10：读不到 AUX2 后保留待确认状态
 
     def _task_state(self, state, task_id=None, cmd=None, req_id=None, **extra):
         """广播任务状态迁移（唯一出口）。状态集合见 sp_proto.TASK_STATES。
@@ -251,57 +274,114 @@ class Hub:
         self.shutdown_event.set()
 
     # ---- 事件广播 ----
+    def _queue_for_locked(self, c, to_start):
+        """拿到 c 的发送队列；首次见到的 socket 惰性建队列（测试可直接 append）。"""
+        q = self.send_queues.get(c)
+        if q is None:
+            q = queue.Queue(maxsize=MAX_CLIENT_QUEUE)
+            self.send_queues[c] = q
+            self.send_started[c] = False
+        if not self.send_started.get(c):
+            self.send_started[c] = True
+            to_start.append((c, q))
+        return q
+
+    def _sender_loop(self, c, q):
+        """每个客户端一个发送线程：慢客户端只堵这里，堵不到采集线程。"""
+        while True:
+            try:
+                line = q.get()
+            except Exception:
+                return
+            if line is None:
+                return
+            try:
+                # ★ 不在 emit 线程里 sendall：这里即使卡住，也只是这一个慢客户端。
+                #   暂时不可写时**重试同一条**，不丢事件（旧版 select(0) 后直接
+                #   continue 会把终态 cmd_end 丢掉，客户端永远等不到）。
+                #   ⚠ 不再调用 _peer_gone()：select 判可读后、recv(MSG_PEEK) 前
+                #   数据可能被 client_thread 抢先读走 ⇒ peek 阻塞，发送线程假死。
+                #   对端关闭时 sendall 自己会抛异常，足够判定。
+                while True:
+                    _r, _w, _x = select.select([], [c], [], 0.05)
+                    if _w:
+                        c.sendall(line)
+                        break
+            except Exception:
+                break
+        with self.lock:
+            if c in self.clients:
+                self.clients.remove(c)
+            self.send_queues.pop(c, None)
+            self.send_started.pop(c, None)
+        try:
+            c.close()
+        except Exception:
+            pass
+
+    def _stop_sender(self, c):
+        q = None
+        with self.lock:
+            if c in self.clients:
+                self.clients.remove(c)
+            q = self.send_queues.pop(c, None)
+            self.send_started.pop(c, None)
+        if q is not None:
+            try:
+                q.put_nowait(None)
+            except queue.Full:
+                pass
+
     def emit(self, obj):
-        """向所有客户端广播一个事件。
+        """向所有客户端广播一个事件（采集线程只入队，绝不 sendall）。
 
-        ★ 关键约束（2026-09-23 现场踩到，务必保持）：
-        这里跑在**命令执行线程**里。任何一个死客户端都不能让 sendall 阻塞，
-        否则整个长任务（扫描）会在第 1 个事件上卡死、且看不出原因。
-        防御三层：
-          1) 发送前探测（MSG_PEEK 非阻塞）—— 半关的连接直接摘掉，不做无谓等待
-          2) **非阻塞发送**：缓冲满 = 对端不读 = 直接摘掉，绝不阻塞
-          3) 任何异常一律当"客户端已死"
+        ★ 2026-12-16（第三轮审查 P1-09）：旧实现 select 判可写后**阻塞 sendall**
+          仍在采集线程里 —— select 可写只保证能写一部分，慢客户端仍能把扫描拖死。
+          现在每个 socket 一个有界队列 + 独立发送线程：队满即摘除该客户端，
+          不影响采集，也不改一行 socket 协议。
 
-        ★★ 反面教训（别重犯）：不要用 `conn.settimeout()` 给连接设超时！
-           这根 socket 同时被 client_thread 用于**阻塞读**命令。设了超时后，
-           客户端只要安静 5 秒（长任务本来就安静），读循环就抛 socket.timeout
-           → 正常客户端被误判断开 → 扫描中途掉线。要限制发送请用非阻塞发送。
+        ★ 仍不能用 conn.settimeout()：这根 socket 同时被 client_thread 阻塞读。
         """
-        # ★ 2026-12-14（审查 4.4）：任务自己的业务结论走 `summary` 事件
-        #   （chain / 各类扫描都已发）。在这里留一份，runner 收尾时并进
-        #   cmd_end.result —— 不动任何任务的产出逻辑。
-        if isinstance(obj, dict) and obj.get('t') == 'summary':
-            self.last_summary = obj
+        if isinstance(obj, dict):
+            # 任务自己的业务结论按 task_id 归档（P1-07），last_summary 只做兼容镜像。
+            if obj.get('t') == 'summary':
+                self.last_summary = obj
+                if self.cur_task_id is not None:
+                    self.task_summaries[self.cur_task_id] = obj
+            # ★ P1-06：真正的暂停/恢复发生在 Worker 的闸门里，不是收到 pause 的瞬间。
+            if self.cur_rid is not None:
+                if obj.get('t') == 'scan_paused':
+                    self._task_state('paused', task_id=self.cur_rid,
+                                     cmd=self.cur_cmd, req_id=self.cur_req_id)
+                elif obj.get('t') == 'scan_resumed':
+                    self._task_state('running', task_id=self.cur_rid,
+                                     cmd=self.cur_cmd, req_id=self.cur_req_id,
+                                     reason='resume')
         line = (json.dumps(obj, ensure_ascii=False) + '\n').encode('utf-8')
         # ★ 2026-11-04：给"卡死判定"留心跳痕迹（见 _stuck_msg）。
         self.last_event = time.time()
+        dead, to_start = [], []
         with self.lock:
-            dead = []
-            for c in list(self.clients):
+            clients = list(self.clients)
+            for c in clients:
+                q = self._queue_for_locked(c, to_start)
                 try:
-                    if self._peer_gone(c):
-                        dead.append(c)
-                        continue
-                    # ★ rc58：不要临时 setblocking(False) —— 这根 socket
-                    #   同时被 client_thread 阻塞读，切模式会让读抛 BlockingIOError，
-                    #   长扫描被误判断开。改用 select 判可写后再阻塞发小事件。
-                    try:
-                        _r, _w, _x = select.select([], [c], [], 0)
-                    except Exception:
-                        _w = []
-                    if not _w:
-                        dead.append(c)
-                        continue
-                    c.sendall(line)
-                except Exception:
+                    q.put_nowait(line)
+                except queue.Full:
                     dead.append(c)
             for d in dead:
                 if d in self.clients:
                     self.clients.remove(d)
-                    try:
-                        d.close()
-                    except Exception:
-                        pass
+                self.send_queues.pop(d, None)
+                self.send_started.pop(d, None)
+        for c, q in to_start:
+            threading.Thread(target=self._sender_loop, args=(c, q),
+                             daemon=True).start()
+        for d in dead:
+            try:
+                d.close()
+            except Exception:
+                pass
         # 广播绝不阻塞在日志 I/O 上；失败也静默（不能影响采集）
         try:
             self._log_line(line.decode('utf-8').strip())
@@ -346,9 +426,8 @@ class Hub:
         self.last_client_gone = None
 
     def drop_client(self, conn, f):
+        self._stop_sender(conn)
         with self.lock:
-            if conn in self.clients:
-                self.clients.remove(conn)
             n = len(self.clients)
         if n == 0:
             self.last_client_gone = time.time()
@@ -371,6 +450,20 @@ class Hub:
                        'msg': '服务正在关闭，该命令未受理'})
             self._task_state('rejected', cmd=cmd, req_id=req_id,
                              reason='shutting_down')
+            return
+        # ★ 2026-12-16（P1-27）：发布包与清单不一致时，不允许这份代码碰硬件。
+        #   只读查询、控制命令与退出仍放行，否则连停服务都做不到。
+        if (self.dist_mismatch and cmd != AUTO_HV_CMD
+                and cmd not in SAFE_WITH_DIST_MISMATCH
+                and cmd.split(':', 1)[0] not in SAFE_WITH_DIST_MISMATCH):
+            self.emit({'t': 'issue', 'code': 'dist_manifest_blocked',
+                       'severity': 'warn',
+                       'msg': '发布包与清单不一致 → 已阻止命令取得仪器：%s' % cmd[:60]})
+            self.emit({'t': 'cmd_rejected', 'cmd': cmd, 'req_id': req_id,
+                       'reason': 'dist_mismatch',
+                       'msg': '发布包完整性未通过，硬件命令已禁用（只读查询可用）'})
+            self._task_state('rejected', cmd=cmd, req_id=req_id,
+                             reason='dist_mismatch')
             return
         # ★ 2026-10-24（P1）：队列有上限。客户端连刷命令时，参数是**串行**
         #   执行的 —— 无限排队等于把后面的操作拖到几小时后，而且占内存。
@@ -417,7 +510,8 @@ class Hub:
             #   现场一次 48 分钟扫描里被 wl:state 刷了 953 条红字，把真正的
             #   告警淹掉了；用户动作类命令仍然必须报。
             _poll = (cmd == 'wl:state' or cmd in ('status', 'ping'))
-            if not _poll:
+            # ★ P1-08：带身份的请求必须得到可判定终态，轮询也不能静默吞掉。
+            if not _poll or req_id is not None:
                 self.emit({'t': 'issue', 'code': 'cmd_queue_full', 'severity': 'warn',
                            'msg': '命令队列已满（%d 条）→ 丢弃：%s'
                                   % (MAX_PENDING, cmd[:60])})
@@ -460,7 +554,8 @@ class Hub:
             self.last_event = self.cur_t0
             self.stuck_warned = False
             _ok = True
-            # ★ 2026-12-14（审查 4.4）：清掉上一条命令的 summary，只认本条
+            # ★ P1-07：业务结论按 task_id 存，不再让上一条命令的全局残留串台。
+            self.cur_task_id = _rid
             self.last_summary = None
             # ★ 2026-12-15（B 阶段）：记下执行前的中止/终止序号 —— 收尾时据此
             #   判断终态是 aborted（保留数据）还是 terminated（数据作废）。
@@ -470,6 +565,10 @@ class Hub:
             try:
                 if cmd == 'ping':
                     self.emit({'t': 'log', 'msg': 'pong'})
+                elif cmd == AUTO_HV_CMD:
+                    # ★ P1-10：无人值守归零在**真正执行时**再判一次前置条件，
+                    #   与人工 hv:0 分开记录原因，避免队列等待期间条件已变。
+                    self._safe_auto_zero()
                 else:
                     sp_log.write('daemon', '执行命令：%s' % cmd[:120])
                     sw.dispatch(self.w, cmd)
@@ -478,6 +577,10 @@ class Hub:
                 self.emit({'t': 'issue', 'code': 'cmd_exception',
                            'msg': '命令 %s 异常: %r' % (cmd, e)})
             finally:
+                # ★ P1-07：只取**本任务**的 summary，取完即清，防止串台/内存增长。
+                _task_sum = self.task_summaries.pop(_rid, None)
+                if _task_sum is not None:
+                    self.last_summary = _task_sum
                 # ★ P0-03：执行完仍无业务结论 ⇒ 只读查询可判成功，其余只能
                 #   "未判定"。绝不再用"没异常 = 业务成功"掩盖守卫提前 return。
                 if self.last_summary is None:
@@ -491,6 +594,7 @@ class Hub:
                 self.cur_cmd = None
                 self.cur_rid = None
                 self.cur_req_id = None
+                self.cur_task_id = None
                 # ★ 明确的"命令结束"信号（2026-09-23 加）：
                 #   客户端原来是靠"静默 3 秒"猜命令结束的 —— 但长任务（扫描）
                 #   每点 6.7 秒，第一次心跳就晚于 3 秒，客户端会在扫描中途误判完成
@@ -540,6 +644,54 @@ class Hub:
                 self.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': _ok, 'rid': _rid,
                            'task_id': _rid, 'req_id': _req_id, 'state': _state,
                            'result': _req_done})
+
+    def _safe_auto_zero(self):
+        """无人值守归零的**执行时**前置复核（P1-10）。
+
+        看门狗只负责"看起来该归零"，真正碰 AUX2 前必须重新确认：
+        客户端仍断开、没有任务/监测占用、没有进入关闭流程、高压模式可读。
+        任一条件不成立就跳过；AUX2 读失败保留 auto_zero_pending，下一轮再试。
+        """
+        def _skip(code, msg):
+            self.emit({'t': 'issue', 'code': code, 'severity': 'warn', 'msg': msg})
+            self.emit({'t': 'summary', 'ok': False, 'why': code,
+                       'data_valid': False})
+
+        if self._closing():
+            _skip('auto_zero_skipped', '自动归零：服务正在关闭，已跳过（由关闭流程统一收尾）')
+            return
+        busy = (getattr(self.w, 'task_running', False)
+                or getattr(self.w, 'mon', {}).get('on', False))
+        if busy:
+            self.last_client_gone = time.time()
+            _skip('auto_zero_skipped', '自动归零排队期间任务开始占用 → 已跳过，计时重新开始')
+            return
+        if self.last_client_gone is None:
+            _skip('auto_zero_skipped', '自动归零排队期间客户端重连 → 已跳过')
+            return
+        try:
+            mode = self.w._hv_mode_strict()
+        except Exception:                            # noqa: BLE001
+            mode = 'unknown'
+        if mode == 'unknown':
+            _skip('auto_zero_mode_unknown',
+                  '自动归零：高压模式无法确认 → 不执行写入，请人工核对面板高压')
+            return
+        try:
+            a = self.w.fv('AUX2?') if getattr(self.w, 'gpib_ok', False) else None
+            if a is None:
+                a = self.w.fv('AUX2?') if getattr(self.w, 'gpib_ok', False) else None
+        except Exception:                            # noqa: BLE001
+            a = None
+        if a is None:
+            self.auto_zero_pending = True
+            _skip('auto_zero_aux2_unreadable',
+                  '自动归零：执行时仍读不到 AUX2 → 未写入，保留待确认，下轮重试')
+            return
+        self.auto_zero_pending = False
+        self.emit({'t': 'log', 'msg': '无人值守自动归零（前置条件已复核，模式=%s）' % mode})
+        sw.dispatch(self.w, 'hv:0')
+        self.last_client_gone = None
 
     def _stuck_msg(self, now=None):
         """正在执行的命令是否"静默卡死" → 人读提示或 None。
@@ -604,38 +756,20 @@ class Hub:
             if _stuck:
                 self.emit({'t': 'issue', 'code': 'cmd_stuck', 'msg': _stuck})
                 sp_log.write('daemon', _stuck)
-            # 无客户端超时 → 高压归零（安全默认，但长任务/监测进行中必须让路）
-            if self.idle_hv_due():
-                busy = (getattr(self.w, 'task_running', False)
-                        or getattr(self.w, 'mon', {}).get('on', False))
-                if busy:
+            # 无客户端超时 → 排队一个**带执行时复核**的安全动作。
+            # ★ P1-10：看门狗这里不再直接读 AUX2/发 hv:0 —— 队列等待期间条件可能变，
+            #   真正碰高压前由 _safe_auto_zero() 再判一次占用、连接、模式与回读。
+            #   读失败保留 auto_zero_pending，下一轮继续重试，不把待确认状态清掉。
+            if self.auto_zero_pending or self.idle_hv_due():
+                busy_now = (getattr(self.w, 'task_running', False)
+                            or getattr(self.w, 'mon', {}).get('on', False))
+                if busy_now:
                     # 长任务在跑：不归零，并且把计时起点往后推，
                     # 免得任务结束时"积攒的超时"立刻把高压打掉。
                     self.last_client_gone = time.time()
                     continue
-                self.last_client_gone = None
-                try:
-                    if self.w.gpib_ok:
-                        # ★★ 2026-10-20：`fv()` 超时**不抛异常、返回 None**。
-                        #   改之前：`hv = -abs(None→0.0)` ⇒ hv=0.0 ⇒ `abs(0)>20` 为假
-                        #   ⇒ **直接跳过归零**。读不到 ≠ 没高压 —— 这条"防 PMT 空烧"
-                        #   的安全默认在链路抖动时是静默失效的。
-                        a = self.w.fv('AUX2?')
-                        if a is None:
-                            a = self.w.fv('AUX2?')          # 读不到，重试一次
-                        if a is None:
-                            self.emit({'t': 'issue', 'code': 'aux2_read_fail',
-                                       'msg': '读不到 AUX2 → 无法判断当前高压，'
-                                              '未执行自动归零（请人工确认高压是否已关）'})
-                            continue
-                        hv = -abs(a) * sw.HV_SCALE
-                        if abs(hv) > 20:
-                            self.emit({'t': 'log', 'msg': '无客户端连接 → 自动归零高压'})
-                            self.push('hv:0')
-                except Exception as e:                    # noqa: BLE001
-                    # 不再 pass：归零是安全动作，失败必须留痕
-                    self.emit({'t': 'issue', 'code': 'hv_zero_error',
-                               'msg': '自动归零高压时出错：%r（请人工确认高压是否已关）' % (e,)})
+                self.emit({'t': 'log', 'msg': '无客户端连接 → 排队自动归零（执行前复核条件）'})
+                self.push(AUTO_HV_CMD)
 
 
 def client_thread(hub, conn):
@@ -664,7 +798,10 @@ def client_thread(hub, conn):
                 while raw and not raw.endswith('\n'):
                     raw = f.readline(MAX_CMD_LEN + 1)
                 continue
-            cmd = raw.strip()
+            # ★ P1-03：请求身份在协议入口统一解析。原来在 apply_control /
+            #   auxstat 分流之后才拆 `req:` 前缀，带着 ID 的 pause/abort/auxstat
+            #   会被当成未知控制命令或直接漏掉归属。
+            _req_id, cmd = split_req(raw.strip())
             if not cmd:
                 continue
             if cmd.startswith('auth:'):
@@ -704,15 +841,23 @@ def client_thread(hub, conn):
             #    GUI 的按钮点下去毫无反应（实测：只打一行日志就算回过了）。
             #    apply_control 只是改 Worker 上的计数器/布尔位，必须立刻做。
             if sw.apply_control(hub.w, cmd):
-                # ★ 2026-12-15（B 阶段）：暂停/继续是任务运行中的状态迁移，
-                #   跟随 task_id 发 task_state（不产生新任务）。
-                if cmd == 'pause' and hub.cur_cmd:
-                    _st = ('paused' if getattr(hub.w, 'pause_req', False)
-                           else 'running')
-                    hub._task_state(_st, task_id=hub.cur_rid, cmd=hub.cur_cmd,
-                                    req_id=hub.cur_req_id,
-                                    reason=('pause' if _st == 'paused'
-                                            else 'resume'))
+                # ★ P1-06：这里只是"收到暂停/继续请求"，不是任务已到暂停检查点。
+                #   paused/running 的权威状态由 Worker.wait_if_paused() 发出的
+                #   scan_paused / scan_resumed 事件转换，避免界面提前显示已暂停。
+                if cmd in ('pause', 'resume'):
+                    hub.emit({'t': 'control_state', 'control': cmd,
+                              'state': 'requested', 'task_id': hub.cur_rid,
+                              'req_id': _req_id,
+                              'msg': ('收到暂停请求' if cmd == 'pause'
+                                      else '收到继续请求')})
+                if _req_id is not None:
+                    hub.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': True,
+                              'req_id': _req_id, 'task_id': hub.cur_rid,
+                              'state': 'completed',
+                              'result': {'stage': 'completed', 'succeeded': True,
+                                         'summary': {'ok': True,
+                                                     'why': 'control_applied'},
+                                         'data_valid': None}})
                 continue
             # ★★ rc66（修②）：auxstat 必须**就地**执行，不能进命令队列。
             #   它是纯只读诊断（不写任何寄存器），代价只有 5 条查询；
@@ -726,10 +871,13 @@ def client_thread(hub, conn):
                     sw.dispatch(hub.w, cmd)
                 except Exception as e:
                     hub.emit({'t': 'issue', 'msg': 'auxstat 执行异常：%r' % (e,)})
-                hub.emit({'t': 'cmd_end', 'cmd': cmd})
+                hub.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': True,
+                          'req_id': _req_id, 'state': 'completed',
+                          'result': {'stage': 'completed', 'succeeded': True,
+                                     'summary': {'ok': True, 'why': 'auxstat_ok'},
+                                     'data_valid': None}})
                 continue
-            _req_id, _real = split_req(cmd)
-            hub.push(_real, _req_id)
+            hub.push(cmd, _req_id)
     except Exception as e:
         # ★ 2026-10-08：原来整段静默 —— 客户端"莫名掉线"时没有任何线索可查。
         sp_log.write('daemon', '客户端命令循环异常（本连接将关闭）：%s: %s'
@@ -856,8 +1004,12 @@ def main():
     except Exception as e:                            # noqa: BLE001
         _mi = ['清单核对异常：%r' % e]
     if _mi:
-        hub.emit({'t': 'issue', 'code': 'dist_manifest_mismatch', 'severity': 'warn',
-                  'msg': '发布包完整性：%d 项与清单不一致（只告警，不阻止启动）' % len(_mi)})
+        # ★ P1-27：从"只告警"升级为"阻止硬件写入"。只读查询/控制/退出仍可用，
+        #   但任何可能设置高压、采数据或改光学件的命令都不得取得仪器。
+        hub.dist_mismatch = True
+        hub.emit({'t': 'issue', 'code': 'dist_manifest_mismatch', 'severity': 'err',
+                  'msg': '发布包完整性：%d 项与清单不一致 → 已禁用硬件写入命令；'
+                         '只读查询与控制仍可用' % len(_mi)})
         for _s in _mi[:5]:
             hub.emit({'t': 'issue', 'msg': '  · %s' % _s})
 

@@ -183,7 +183,7 @@ KINDS = ('spectrum', 'timescan', 'monitor', 'darkbase', 'darkscan', 'wlcal',
 #:   报告是给人看的派生件）。不登记的话 is_derived 认不出它，扫目录时
 #:   会被当成"主数据"混进来。
 DERIVED_SUFFIXES = ('_bins', '_done', '_excel', u'_曲线', u'_摘要', u'_光谱图',
-                    u'_报告')
+                    u'_报告', '_uncertainty')
 
 #: 带序号的历史派生件：`<stem>_excel_10.csv`（★ 2026-11-11）
 #: 2026-10-23 之前的导出会在数据目录里吐出一大批 `<stem>_excel_N.csv`（实测 175 个，
@@ -559,8 +559,10 @@ def is_derived(path):
     base = os.path.basename(str(path))
     # ★ 2026-11-10：`<stem>.meta.json` 是自描述派生件（P0-A），
     #   按"主数据 = spectrum_*.csv"扫目录时不能把它算进去。
+    # ★ 2026-12-16（P1-16/18）：meta 写入失败标记与续扫溯源也是旁证文件，
+    #   同样不能混进主数据列表。
     #   不塞进 DERIVED_SUFFIXES —— 那张表会拼进文件名解析正则（`.` 是通配符）。
-    if base.endswith('.meta.json'):
+    if base.endswith(('.meta.json', '.meta.status.json', '.provenance.jsonl')):
         return True
     stem, ext = os.path.splitext(base)
     if any(stem.endswith(p) for p in DERIVED_SUFFIXES):

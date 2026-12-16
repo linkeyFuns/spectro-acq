@@ -22,25 +22,42 @@ MANIFEST.sha256。本脚本反向核对，输出三类差异：
    却没重新打包"这种现场事故：
        py32\\python.exe tools\\check_dist_drift.py
 
+★ 2026-12-16（第三轮审查 P1-20/21/25/26）新增：
+   --zip <文件>            先把最终 ZIP 解压到临时目录再验收（CI 上传前用）；
+   --no-vendor-dll         扫描**整包**，出现 ShamrockCIF.dll / atshamrock.dll
+                           即失败（不再只看 dll\\ 子目录）；
+   清单行严格格式校验 + 资产清单**双向**集合核对。
+
 退出码：0 = 一致；1 = 有漂移。可以挂进 SELFTEST.bat 或打包前的闸门。
 """
+import argparse
+import glob
 import hashlib
 import io
 import os
+import re
+import shutil
 import sys
+import tempfile
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)                       # 本脚本所在目录的上一级
 
 # 开发布局：根/发布包/SpectroConsole ；包布局：根 本身就是包
-if os.path.isfile(os.path.join(ROOT, 'MANIFEST.sha256')):
-    MODE = 'self'
-    PKG = ROOT
-    DEV = None
-else:
-    MODE = 'dev'
-    PKG = os.path.join(ROOT, u'发布包', 'SpectroConsole')
-    DEV = ROOT
+def _detect_mode():
+    if os.path.isfile(os.path.join(ROOT, 'MANIFEST.sha256')):
+        return 'self', ROOT, None
+    return 'dev', os.path.join(ROOT, u'发布包', 'SpectroConsole'), ROOT
+
+
+MODE, PKG, DEV = _detect_mode()
+
+# ★ P1-20：清单行必须恰好是 `<64 位 sha256>␠␠<相对路径>`。
+#   旧 read_manifest 对坏行静默跳过 ——  Manifest 里塞一行乱码照样"全绿"。
+MANIFEST_LINE_RE = re.compile(r'^([0-9a-fA-F]{64})  (\S.*)$')
+# ★ P1-26：公开包边界。这两个 DLL 的许可禁止再分发，出现在**任何**目录都要拦。
+VENDOR_DLLS = frozenset(('shamrockcif.dll', 'atshamrock.dll'))
 
 # 顶层运行时脚本：它们必须出现在清单里，缺一个就是打包漏了
 # ★ 2026-10-20（审查第 22 条）：不再手写三份 —— 直接取 build_dist 的拷贝清单。
@@ -60,6 +77,19 @@ def _top_runtime():
 
 
 TOP_RUNTIME = _top_runtime()
+
+
+def _asset_patterns():
+    """资产白名单与打包共用一份（P1-21）；发布包里没有 build_dist 时用副本。"""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from build_dist import ASSET_PATTERNS             # noqa: E402
+        return tuple(ASSET_PATTERNS)
+    except Exception:                                     # noqa: BLE001
+        return ('VERSION', 'README.md', '*.bat',
+                u'文档/LICENSE', u'文档/THIRD_PARTY_NOTICES.md', u'文档/CHANGELOG.md',
+                u'文档/*.md', u'文档/*.html',
+                'assets/icons/*.ttf', 'py32/*.bat', 'py32/*._pth')
 
 
 def sha256(path):
@@ -86,17 +116,45 @@ def pkg_path(rel):
     return os.path.join(PKG, *rel.replace('\\', '/').split('/'))
 
 
-def read_manifest(path):
-    listed = {}
+def _valid_manifest_rel(rel):
+    """相对路径守卫：拒绝绝对路径、反斜杠、`..` 与空段。"""
+    if not rel or rel.endswith('/') or '\\' in rel:
+        return False
+    if rel.startswith('/') or re.match(r'^[A-Za-z]:', rel):
+        return False
+    return all(seg not in ('', '.', '..') for seg in rel.split('/'))
+
+
+def read_manifest_checked(path):
+    """读清单 → (dict, 问题列表)。坏行**不再静默跳过**（P1-20）。"""
+    listed, problems = {}, []
+    if not os.path.isfile(path):
+        return listed, problems
     with io.open(path, encoding='utf-8') as f:
-        for line in f:
-            line = line.rstrip('\r\n')
+        for no, raw in enumerate(f, 1):
+            line = raw.rstrip('\r\n')
             if not line.strip():
                 continue
-            parts = line.split(None, 1)
-            if len(parts) == 2:
-                listed[parts[1].strip()] = parts[0].strip().lower()
-    return listed
+            m = MANIFEST_LINE_RE.match(line)
+            if not m:
+                problems.append(u'%s:%d 行格式不合法（要求 64 位 sha256 + 两个空格 + 相对路径）：%s'
+                                % (os.path.basename(path), no, line[:80]))
+                continue
+            dig, rel = m.group(1).lower(), m.group(2).strip()
+            if not _valid_manifest_rel(rel):
+                problems.append(u'%s:%d 路径不是合法相对路径：%s'
+                                % (os.path.basename(path), no, rel[:80]))
+                continue
+            if rel in listed and listed[rel] != dig:
+                problems.append(u'%s:%d 同一路径出现两个哈希：%s'
+                                % (os.path.basename(path), no, rel))
+            listed[rel] = dig
+    return listed, problems
+
+
+def read_manifest(path):
+    """兼容旧调用方：只要 dict；格式问题请用 read_manifest_checked。"""
+    return read_manifest_checked(path)[0]
 
 
 def read_build_info(path):
@@ -109,6 +167,50 @@ def read_build_info(path):
                 elif line.startswith(u'git 提交'):
                     commit = line.split(u':', 1)[1].strip()
     return ver, commit
+
+
+def asset_files(root):
+    """按打包白名单扫出的资产相对路径集合（P1-21 反向核对用）。"""
+    found = set()
+    for pat in _asset_patterns():
+        parts = pat.replace('\\', '/').split('/')
+        for p in glob.glob(os.path.join(root, *parts)):
+            if os.path.isfile(p):
+                found.add(os.path.relpath(p, root).replace('\\', '/'))
+    return found
+
+
+def vendor_dll_hits(root):
+    """整包找厂商 DLL（P1-26）：子目录不限、大小写不敏感。"""
+    hits = []
+    for base, _dirs, files in os.walk(root):
+        for fn in files:
+            if fn.lower() in VENDOR_DLLS:
+                hits.append(os.path.relpath(os.path.join(base, fn), root)
+                            .replace('\\', '/'))
+    return sorted(hits)
+
+
+def extract_release_zip(path, dest):
+    """验收最终 ZIP：坏 ZIP / 路径穿越直接拒；返回解压后的包根目录。"""
+    with zipfile.ZipFile(path) as z:
+        bad = z.testzip()
+        if bad:
+            raise ValueError(u'ZIP 内文件 CRC 校验失败：%s' % bad)
+        names = z.namelist()
+        if not names:
+            raise ValueError(u'ZIP 是空的')
+        for name in names:
+            n = name.replace('\\', '/')
+            if (n.startswith('/') or re.match(r'^[A-Za-z]:/', n)
+                    or any(seg == '..' for seg in n.split('/'))):
+                raise ValueError(u'ZIP 含不安全路径：%s' % name)
+        z.extractall(dest)
+    items = [x for x in os.listdir(dest) if not x.startswith('.')]
+    if (len(items) == 1 and os.path.isdir(os.path.join(dest, items[0]))
+            and os.path.isfile(os.path.join(dest, items[0], 'MANIFEST.sha256'))):
+        return os.path.join(dest, items[0])
+    return dest
 
 
 def check_slot_um():
@@ -134,7 +236,7 @@ def check_slot_um():
     return hits
 
 
-def main():
+def _check(no_vendor_dll=False):
     print(u'=' * 62)
     if MODE == 'dev':
         print(u' 发布包 vs 开发版 漂移核对')
@@ -152,15 +254,17 @@ def main():
             print(u'       无法核对。在开发机重新打包：tools\\build_dist.py')
         return 1
 
-    listed = read_manifest(man)
+    listed, man_problems = read_manifest_checked(man)
     # ★ 2026-10-24（P1）：二进制清单（python.exe / *.pyd / *.dll）。
-    #   它们没有开发版对照，只能查"包内文件是否与构建时一致"—— 防的是
-    #   发布后被人替换 DLL/pyd 而无人察觉。
     _bin_man = os.path.join(PKG, 'BINARY_MANIFEST.sha256')
-    bin_listed = read_manifest(_bin_man) if os.path.isfile(_bin_man) else {}
+    bin_listed, bin_problems = ({}, [])
+    if os.path.isfile(_bin_man):
+        bin_listed, bin_problems = read_manifest_checked(_bin_man)
     # ★ 2026-12-14（审查 P0-06）：资产清单（VERSION / 启动脚本 / 字体）
     _asset_man = os.path.join(PKG, 'ASSET_MANIFEST.sha256')
-    asset_listed = read_manifest(_asset_man) if os.path.isfile(_asset_man) else {}
+    asset_listed, asset_problems = ({}, [])
+    if os.path.isfile(_asset_man):
+        asset_listed, asset_problems = read_manifest_checked(_asset_man)
     ver, commit = read_build_info(os.path.join(PKG, 'BUILD_INFO.txt'))
     print(u'  版本     : %s   （git %s）' % (ver, commit))
     if not listed:
@@ -177,6 +281,13 @@ def main():
     print(u'  比对基准 : %s' % (u'包内文件 + 开发版源码' if MODE == 'dev'
                                 else u'包内文件自身'))
     print()
+
+    problems = man_problems + bin_problems + asset_problems
+    if problems:
+        print(u'✗ 清单格式不合法（%d 行）—— 坏行会被旧脚本静默跳过：' % len(problems))
+        for p in problems:
+            print(u'    %s' % p)
+        print()
 
     # ---- ① 包内文件 vs 清单：抓「包被手改 / 打进去的就是旧版」----
     pkg_changed, pkg_missing = [], []
@@ -207,9 +318,6 @@ def main():
                 src_changed.append(rel)
 
     # ---- ①c 双向集合：包内 .py 必须在清单里（多出来的也是问题）----
-    #   ★ 2026-12-14（审查 P0-06）：原来只从清单往包内查 —— 包里多一个
-    #   没人登记的 .py（手工塞的、旧版残留的）永远不会被发现，而它照样会被
-    #   解释器加载。这里做一次真正的集合比较。
     pkg_py = set()
     for _root, _dirs, _files in os.walk(PKG):
         for _fn in _files:
@@ -218,9 +326,8 @@ def main():
             _full = os.path.join(_root, _fn)
             pkg_py.add(os.path.relpath(_full, PKG).replace('\\', '/'))
     pkg_unlisted = sorted(pkg_py - set(listed))
-    src_unlisted = [] if MODE == 'dev' else []
 
-    # ---- ①d 资产清单核对（VERSION / .bat / 字体）----
+    # ---- ①d 资产清单核对（正向哈希 + 反向集合）----
     asset_changed, asset_missing = [], []
     for rel, expect in asset_listed.items():
         p = pkg_path(rel)
@@ -228,6 +335,7 @@ def main():
             asset_missing.append(rel)
         elif sha256(p) != expect:
             asset_changed.append(rel)
+    asset_unlisted = sorted(asset_files(PKG) - set(asset_listed))
 
     # ---- ③ 应进包的顶层脚本漏了 ----
     leaked = []
@@ -237,11 +345,15 @@ def main():
             if os.path.isfile(p) and name not in listed:
                 leaked.append(name)
 
-    bad = (len(pkg_changed) + len(pkg_missing) + len(src_changed)
+    # ---- ④ P1-26：整包 DLL 边界（CI 传 --no-vendor-dll）----
+    dll_hits = vendor_dll_hits(PKG) if no_vendor_dll else []
+
+    bad = (len(problems) + len(pkg_changed) + len(pkg_missing) + len(src_changed)
            + len(src_missing) + len(leaked)
            + len(bin_changed) + len(bin_missing) + (0 if bin_listed else 1)
            + len(pkg_unlisted) + len(asset_changed) + len(asset_missing)
-           + (0 if asset_listed else 1))
+           + len(asset_unlisted) + (0 if asset_listed else 1)
+           + len(dll_hits))
 
     if pkg_changed:
         print(u'✗ 包内文件与构建清单不符（%d 个）—— 包被手改过，或打进去的就是旧版：'
@@ -257,15 +369,24 @@ def main():
             print(u'    %s' % r)
         print()
 
-    if asset_changed or asset_missing or not asset_listed:
+    if asset_changed or asset_missing or asset_unlisted or not asset_listed:
         if not asset_listed:
             print(u'✗ 包里没有 ASSET_MANIFEST.sha256 —— VERSION/.bat/字体是否被改无法核对。')
         for r in asset_missing:
             print(u'✗ 资产清单列了、包里没有：%s' % r)
         for r in asset_changed:
             print(u'✗ 资产被改过（与构建时不一致）：%s' % r)
-        if asset_missing or asset_changed:
+        for r in asset_unlisted:
+            print(u'✗ 包里有、资产清单里没有（新增未登记）：%s' % r)
+        if asset_missing or asset_changed or asset_unlisted:
             print(u'   回开发机重新打包：py32\\python.exe tools\\build_dist.py')
+        print()
+
+    if dll_hits:
+        print(u'✗ 公开包内出现厂商 DLL（%d 个）—— Andor 许可禁止再分发：'
+              % len(dll_hits))
+        for r in dll_hits:
+            print(u'    %s' % r)
         print()
 
     if pkg_missing:
@@ -282,13 +403,13 @@ def main():
     if bin_changed:
         print(u'✗ 包内二进制与构建清单不符（%d 个）—— 被替换过，或打进去的就是旧版：'
               % len(bin_changed))
-        for r in sorted(bin_changed):
+        for r in bin_changed:
             print(u'    %s' % r)
         print()
 
     if bin_missing:
         print(u'✗ 二进制清单列了、包里却没有（%d 个）：' % len(bin_missing))
-        for r in sorted(bin_missing):
+        for r in bin_missing:
             print(u'    %s' % r)
         print()
 
@@ -340,6 +461,33 @@ def main():
         print(u'   这个包被改过，或者打的时候就不干净。')
         print(u'   回开发机重新打包：py32\\python.exe tools\\build_dist.py')
     return 1
+
+
+def main(argv=None):
+    """CLI 入口。--zip 时解压到临时目录后按同一套规则验收。"""
+    global MODE, PKG, DEV
+    ap = argparse.ArgumentParser(description=u'发布包漂移核对（源码 / 二进制 / 资产）')
+    ap.add_argument('--zip', help=u'先验这个 ZIP：解压后核对（CI 上传前用）')
+    ap.add_argument('--no-vendor-dll', action='store_true',
+                    help=u'整包禁止出现 ShamrockCIF.dll / atshamrock.dll')
+    args = ap.parse_args(argv)
+
+    tmp = None
+    try:
+        if args.zip:
+            tmp = tempfile.mkdtemp(prefix='spectro_zip_check_')
+            try:
+                PKG = extract_release_zip(args.zip, tmp)
+            except (OSError, ValueError, zipfile.BadZipFile) as e:
+                print(u'[FAIL] ZIP 解压验收失败：%s' % e)
+                return 1
+            MODE, DEV = 'self', None
+        else:
+            MODE, PKG, DEV = _detect_mode()
+        return _check(no_vendor_dll=args.no_vendor_dll)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == '__main__':

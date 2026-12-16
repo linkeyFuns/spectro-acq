@@ -42,6 +42,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import uuid
 from tkinter import filedialog, messagebox, ttk
 
 # ★★ 2026-10-20（审查第 19 条）：改成**硬导入**。
@@ -756,6 +757,11 @@ class App:
         #   _reader_th  —— 接收线程句柄，_drain 每 120 ms 查它还活着没
         self._sock_lost = False
         self._send_warned = False
+        # ★ 2026-12-16（P1-05）：请求身份与任务状态。daemon 声明 req_id 能力后，
+        #   界面每条命令带 req:<id>: 前缀；终态事件按 ID 归属，避免并发任务串台。
+        self._task_state = 'idle'
+        self._req_capable = False
+        self._own_reqs = {}              # {req_id: 命令头}；旧 daemon 时为空
         self._reader_th = None
         self._log_started = False       # 诊断日志是否已写过"会话开始"标头（见 _session_log）
         self.monitoring = False
@@ -8555,10 +8561,18 @@ class App:
         if '\n' in cmd or '\r' in cmd:
             self._log(u'命令含换行，已拒绝发送（协议是单行命令）：%r' % cmd, 'err')
             return False
+        # ★ P1-05：请求身份由界面分配；旧 daemon 没有 caps 时保持原协议。
+        wire, rid = cmd, None
+        if self._req_capable and not cmd.startswith(('req:', 'auth:')):
+            rid = uuid.uuid4().hex[:8]
+            wire = 'req:%s:%s' % (rid, cmd)
+            self._own_reqs[rid] = cmd.split(':', 1)[0]
         try:
-            self.sock.sendall((cmd + '\n').encode('utf-8'))
+            self.sock.sendall((wire + '\n').encode('utf-8'))
             return True
         except Exception as e:
+            if rid:
+                self._own_reqs.pop(rid, None)
             self._disconnected('发送失败 %s' % type(e).__name__)
             return False
 
@@ -8721,6 +8735,8 @@ class App:
         #   GUI 的忙态复位/进度仍由 cmd_end / scan_paused 等现有事件驱动，
         #   这里登记 handler 只是记账（45c 对账要求每种后端事件都有接住的地方）。
         'task_state': '_ev_task_state',
+        # ★ 2026-12-16（P1-06）：暂停/继续"请求已收到"，不是"任务已暂停"
+        'control_state': '_ev_control_state',
         # ★ 2026-12-16（P0-01）：关闭阶段迁移（shutting_down/draining/...）。
         'shutdown_state': '_ev_shutdown_state',
         'mono': '_ev_mono',
@@ -8755,6 +8771,8 @@ class App:
             pass
         if ev.get('app'):
             self._log('后端版本：%s' % ev.get('app'), 'dev')
+        # P1-05：服务端声明 req_id 后才给命令加前缀（旧 daemon 不剥离前缀）。
+        self._req_capable = bool((ev.get('caps') or {}).get('req_id'))
         self._log('后端已就绪')
 
     def _ev_log(self, ev):
@@ -9612,33 +9630,51 @@ class App:
         if ev['sr430'] and not self.sr_shown and not self.closing:
             self.root.after(300, lambda: self.send('sr430:read'))
 
+    def _own_req(self, ev):
+        """事件是否属于本界面发出的请求；无 req_id 时沿用旧按命令名口径。"""
+        rid = ev.get('req_id')
+        if rid is None:
+            return True
+        return rid in self._own_reqs
+
+    def _finish_own_req(self, ev, head=''):
+        """本请求的终态：按请求身份复位忙态并清掉登记，别人的事件不碰。"""
+        rid = ev.get('req_id')
+        if rid is not None:
+            head = self._own_reqs.pop(rid, head)
+        self._on_cmd_end(head or (ev.get('cmd') or ''))
+
     def _ev_cmd_end(self, ev):
-        """后端某条命令跑完（兜底复位，见 _on_cmd_end）"""
-        self._on_cmd_end(ev.get('cmd') or '')
+        """后端某条命令跑完（兜底复位，但先核对请求身份，P1-05）"""
+        if not self._own_req(ev):
+            return
+        self._finish_own_req(ev)
 
     def _ev_cmd_rejected(self, ev):
-        """命令未被受理（队列满）→ 复位界面忙态。
-
-        ★ 2026-12-10（审查 P1-18）：以前只有一条 cmd_queue_full 的 issue，
-          界面靠 cmd_end 复位 —— 被拒的命令永远不会有 cmd_end，于是界面
-          一直停在"忙"，用户以为后端在跑。
-        """
+        """命令未被受理（队列满 / 关闭中 / 发布不一致）→ 复位界面忙态。"""
+        if not self._own_req(ev):
+            return
         _c = ev.get('cmd') or ''
         self._log('✗ 命令未受理：%s（%s）→ 界面已复位，请稍后重试'
                   % (_c, ev.get('msg') or ev.get('reason') or ''), 'warn')
-        self._on_cmd_end(_c)
+        self._finish_own_req(ev, _c)
 
     def _ev_task_state(self, ev):
-        """任务状态迁移（B 阶段）：只记账，不改变界面刷新逻辑。
-
-        界面现有的忙态复位仍由 cmd_end / cmd_rejected 触发，暂停显示由
-        scan_paused / scan_resumed 触发；task_state 是给 CLI 与自动化统一
-        读取任务生命周期的。这里保存最近一条，供诊断/后续界面复用。
-        """
+        """任务状态迁移：本请求的终态才复位；暂停仍由 scan_paused 权威驱动。"""
         _st = ev.get('state')
-        if _st in ('accepted', 'running', 'paused', 'completed', 'failed',
-                   'aborted', 'terminated', 'rejected'):
-            self._task_state = _st
+        if _st not in ('accepted', 'running', 'paused', 'completed', 'failed',
+                       'aborted', 'terminated', 'rejected'):
+            return
+        if not self._own_req(ev):
+            return
+        self._task_state = _st
+        if _st in ('completed', 'failed', 'aborted', 'terminated', 'rejected'):
+            self._finish_own_req(ev)
+
+    def _ev_control_state(self, ev):
+        """暂停/继续只是请求已收到；真正 paused 等 Worker 闸门事件。"""
+        self._log('%s（等待任务到检查点）' % (ev.get('msg') or ev.get('control') or ''),
+                  'dev')
 
     def _ev_mono_caps(self, ev):
         """单色仪能力快照（rc52）：连接时后端只读探测一次。
