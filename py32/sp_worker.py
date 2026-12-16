@@ -4128,6 +4128,8 @@ class Worker:
         _ok, aux2, _why = hv_guard(volts, _hv_mode)
         if not _ok:
             emit({'t': 'issue', 'msg': _why})
+            # ★ P0-03：安全守卫拒绝是明确的**业务失败**，不能只发告警后静默 return。
+            business_summary(False, 'hv_guard_rejected', data_valid=False)
             return
         if _hv_mode == 'local':
             emit({'t': 'log', 'msg': u'增压方式 = Local：AUX2 归零已执行（该通道不控制'
@@ -10060,8 +10062,34 @@ class Worker:
 
     # ---------- 收尾 ----------
     def quit(self):
+        """释放资源并返回**结构化关闭结果**。
+
+        ★ 2026-12-16（第三轮审查 P0-02）：旧实现只发 emit / 打日志，归零失败
+          被 except 吞掉后仍返回 None，daemon 于是把它当干净退出（码 0）。
+          现在由本函数给出明确事实，调用方按字段判定，不再从日志推断。
+          emit 文案保留，旧客户端行为不变。
+
+          ⚠ Local 模式下 AUX2 归零≠PMT 断压：`pmt_hv_state` 写 local-unknown，
+          不冒充 remote-zero-confirmed；归零**失败**才计入 issues。
+        """
+        res = {
+            'stage': 'completed',
+            'aux2_write_ok': False,
+            'aux2_zero_confirmed': False,
+            'pmt_hv_state': 'unknown',
+            'instrument_released': False,
+            'cleanup_complete': False,
+            'issues': [],
+            'ok': False,
+        }
+        issues = res['issues']
+
         self.stop_keepalive()
-        self.mon_stop()
+        try:
+            self.mon_stop()
+        except Exception as _e:
+            issues.append('monitor: %r' % (_e,))
+
         if self.gpib_ok:
             try:
                 with self.io_lock:
@@ -10072,37 +10100,58 @@ class Worker:
                     self.wr('AUX1 %g' % AUX1_REST)
                     self.wr('*CLS')
                     self.wr('CLRS')
-                # ★ 2026-10-24（P0）：归零也要**确认**。写失败或读不回时，
-                #   以前仍打「高压已归零」，停止脚本随之宣称已归零 ——
-                #   而 PMT 可能还挂在 1250 V。说不清就明确说"无法确认"。
+                # 归零也要**确认**：写失败或读不回都不能当成已归零。
                 try:
                     _zero = bool(wrote0) and v is not None and abs(float(v)) <= 0.05
                 except (TypeError, ValueError):
                     _zero = False
-                # ★ 2026-12-14（审查 P0-03 收尾）：还要看增压模式 —— Local 下面板
-                #   电位器才是真实高压来源，AUX2 归零不代表 PMT 断高压。
-                #   ★ 同轮 4.1：改走 _hv_mode_strict()，只有**确认的** remote 才敢
-                #   说"高压已归零"；local / unknown 一律只陈述 AUX2 事实。
+                res['aux2_write_ok'] = bool(wrote0)
+                res['aux2_zero_confirmed'] = bool(_zero)
+                # 只有确认的 remote 才敢说"高压已归零"；local/unknown 只陈述 AUX2 事实。
                 _hvm = self._hv_mode_strict()
                 if _zero:
                     if _hvm == 'remote':
+                        res['pmt_hv_state'] = 'remote-zero-confirmed'
                         emit({'t': 'log', 'msg': '高压已归零（读回 %s）' % v})
                     else:
+                        res['pmt_hv_state'] = ('local-unknown' if _hvm == 'local'
+                                               else 'unknown-mode')
                         emit({'t': 'log',
                               'msg': u'AUX2 已归零（读回 %s）—— 增压方式 = %s，'
                                      u'该通道不控制真实高压；PMT 是否断高压请以面板表头为准'
                                      % (v, _hvm)})
                 else:
+                    res['pmt_hv_state'] = 'unknown'
+                    issues.append('hv_zero_unconfirmed')
                     emit({'t': 'issue', 'code': 'hv_zero_unconfirmed',
                           'msg': '★ 高压是否归零无法确认：写%s，回读 %r —— '
                                  '请人工确认面板高压表（Local 模式程序本来就关不掉）'
                                  % ('成功' if wrote0 else '失败', v)})
             except Exception as e:
-                emit({'t': 'log', 'msg': '收尾异常 %r' % e})
-        if self.sham_ok or self.cif is not None:
-            self.close_shamrock()        # 关句柄 + 补软复位，让设备处于干净状态
+                res['pmt_hv_state'] = 'unknown'
+                issues.append('hv_cleanup: %r' % (e,))
+                emit({'t': 'issue', 'code': 'hv_zero_unconfirmed',
+                      'msg': '★ 收尾异常 %r —— 请人工确认面板高压表' % (e,)})
+        else:
+            # 没连 SR430（例如只连单色仪）：没有可归零的 AUX2，不算失败。
+            res['pmt_hv_state'] = 'not-applicable'
+
+        try:
+            if self.sham_ok or self.cif is not None:
+                self.close_shamrock()    # 关句柄 + 补软复位，让设备处于干净状态
+            res['instrument_released'] = bool(
+                self.cif is None and not self.sham_ok)
+        except Exception as e:
+            issues.append('instrument_release: %r' % (e,))
+            emit({'t': 'issue', 'code': 'instrument_release_failed',
+                  'msg': '★ 单色仪句柄释放异常 %r —— 请人工核对设备占用' % (e,)})
+
         log_to_file('会话结束')
         emit({'t': 'log', 'msg': '连接已释放（设备已复位，下次可直接连接）'})
+        res['cleanup_complete'] = not issues
+        res['ok'] = bool(res['cleanup_complete'] and res['instrument_released'])
+        res['stage'] = 'completed' if res['ok'] else 'unconfirmed'
+        return res
 
 
 def apply_control(w, cmd):
@@ -10159,6 +10208,23 @@ def apply_control(w, cmd):
 #   老代码用裸 `cmd.startswith('scan')`，于是 `scanxyz` 也会被当成 scan 跑起来；
 #   现在要求「完全相等」或「name: 前缀」—— 手抖打错的名字会明确报"未知命令"，
 #   而不是悄悄跑一次真的扫描。
+
+
+def business_summary(ok, why=None, data_valid=None):
+    """命令的**业务结论**唯一产生点：emit 一条 summary 给 daemon 汇总。
+
+    ★ 2026-12-16（第三轮审查 P0-03）：安全守卫拒绝 / 未知命令 / 参数校验失败
+      以前只发 issue 就 return，daemon 见不到 summary 便按"无摘要即成功"处理。
+      这些路径必须显式给出结论；`ok=None` 表示**未判定**，不是成功。
+    """
+    ev = {'t': 'summary', 'ok': (None if ok is None else bool(ok)),
+          'why': why or ''}
+    if data_valid is not None:
+        ev['data_valid'] = data_valid
+    emit(ev)
+    return ev
+
+
 COMMANDS = []
 
 
@@ -10886,12 +10952,14 @@ def _c_mode(w, arg):
     for m in _msgs_v:
         emit({'t': 'issue', 'msg': u'★ %s' % m})
     if not _okv:
+        business_summary(False, 'optics_set_hv_manual_failed')
         return
     if 'trig_hz' in p:
         _okh, _vh, _msgs_h = sp_optics.set_trig_hz(p['trig_hz'])
         for m in _msgs_h:
             emit({'t': 'log' if _okh else 'issue', 'msg': u'★ %s' % m})
         if not _okh:
+            business_summary(False, 'optics_set_trig_hz_failed')
             return
     ok, t, h, msgs = sp_optics.set_mode(p.get('trig'), p.get('hv'))
     for m in msgs:
@@ -11017,6 +11085,8 @@ def dispatch(w, cmd):
         if (form == 'exact' and raw == cname) or (form == 'prefix' and name == cname):
             return fn(w, arg)
     emit({'t': 'log', 'msg': '未知命令 %s' % cmd})
+    # ★ P0-03：未知命令必须明确失败，不能因"没异常、没 summary"被判成功。
+    business_summary(False, 'unknown_command', data_valid=False)
     return None
 
 def main():

@@ -81,7 +81,41 @@ STUCK_SILENT_S = 120.0
 #   它们要么立即执行（apply_control），要么重发是正常的。
 DEDUPE_VERBS = ('scan', 'tscan', 'darkscan', 'darkbase', 'base',
                 'wlcal', 'hgcheck', 'discscan', 'mon:start')
+# ★ 2026-12-16（第三轮审查 P0-03）：这些纯查询命令本来就不发 summary。
+#   除此之外"执行完但没给业务结论"一律记**未判定**，不再默认成功。
+READONLY_NO_SUMMARY = ('status', 'ping', 'help', 'mono:state', 'wl:state',
+                       'auxstat')
 MAX_CONN = 16             # rc58：并发连接上限（每连接一个线程）
+
+# ★ 2026-12-16（第三轮审查 P0-01）：关闭生命周期有明确状态与单一资源所有者。
+#   关闭一旦开始，队列里的旧命令不得再取得仪器执行权；任务卡在 SDK 时
+#   不让关闭线程同时操作同一台仪器（宁可退出码 3 让人来核查）。
+CLOSE_STATES = ('running', 'shutting_down', 'draining', 'releasing',
+                'stopped', 'shutdown_unconfirmed')
+EXIT_QUIT_WAIT_S = 10.0   # w.quit() 自己的上界；15 s 只约束前面的任务等待
+
+
+def _quit_bounded(worker, timeout=EXIT_QUIT_WAIT_S):
+    """在独立线程里执行 worker.quit()，主线程有界等待。
+
+    返回 ``(结构化结果 | None, err | None)``；超时返回 ``(None, 'timeout')``。
+    ★ 为什么单独起线程：quit 内部会触碰厂商 SDK，卡住时不能陪它无限等；
+      主线程把上界管住，超时后尽快 os._exit 收掉整个进程。
+    """
+    box = {}
+
+    def _run():
+        try:
+            box['res'] = worker.quit()
+        except Exception as e:                   # noqa: BLE001
+            box['err'] = e
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        return None, 'timeout'
+    return box.get('res'), box.get('err')
 
 
 def _read_app_version():
@@ -150,6 +184,9 @@ class Hub:
         self.client_count = 0
         self.conn_count = 0            # 含未认证连接（rc58 并发上限）
         self.shutdown_event = threading.Event()   # 收到 shutdown 命令时置位
+        # ★ P0-01：关闭状态是**唯一权威**，push / runner 都先看它再碰仪器。
+        self.close_state = 'running'
+        self.close_lock = threading.Lock()
         # ★ 2026-11-04：长任务是否**真的活着**的判据。
         #   现场踩过（18:41）：`optics:grating=2` 进了 SDK 后一直不返回，
         #   队列里后面所有命令都排着，客户端 3 秒静默就断开 ⇒ 表现为
@@ -186,11 +223,31 @@ class Hub:
         self.task_state = ev
         self.emit(ev)
 
+    def _closing(self):
+        """是否已进入关闭流程（push / runner 在碰仪器前都必须先问）。"""
+        with self.close_lock:
+            return self.close_state != 'running'
+
+    def set_close_state(self, state):
+        """关闭阶段迁移的唯一出口；广播 `shutdown_state` 供 UI / 测试对账。"""
+        if state not in CLOSE_STATES:
+            raise ValueError('unknown close state: %s' % state)
+        with self.close_lock:
+            old = self.close_state
+            self.close_state = state
+        if old != state:
+            self.emit({'t': 'shutdown_state', 'state': state, 'prev': old})
+
     def request_shutdown(self, why='客户端请求'):
-        """请服务优雅退出：归零高压 → 释放仪器 → 释放锁 → 关端口"""
-        if self.shutdown_event.is_set():
-            return
-        self.emit({'t': 'log', 'msg': '收到停止请求（%s）→ 正在降高压、释放仪器…' % why})
+        """请服务优雅退出：先停止收命令 → 排空任务 → 单一所有者释放资源。"""
+        with self.close_lock:
+            if self.close_state != 'running':
+                return
+            self.close_state = 'shutting_down'
+        self.emit({'t': 'shutdown_state', 'state': 'shutting_down',
+                   'prev': 'running', 'why': why})
+        self.emit({'t': 'log', 'msg': '收到停止请求（%s）→ 不再接受新命令，'
+                                      '正在等任务到安全点…' % why})
         self.shutdown_event.set()
 
     # ---- 事件广播 ----
@@ -303,6 +360,18 @@ class Hub:
 
     # ---- 命令队列（唯一执行线程，保证串行） ----
     def push(self, cmd, req_id=None):
+        # ★ P0-01：关闭开始后不再受理任何命令（shutdown 本身走 client_thread，
+        #   不进队列）。带身份的请求必须得到可判定的 rejected，不能无声丢弃。
+        if self._closing():
+            self.emit({'t': 'issue', 'code': 'cmd_during_shutdown',
+                       'severity': 'warn',
+                       'msg': '服务正在关闭，命令不受理：%s' % cmd[:60]})
+            self.emit({'t': 'cmd_rejected', 'cmd': cmd, 'req_id': req_id,
+                       'reason': 'shutting_down',
+                       'msg': '服务正在关闭，该命令未受理'})
+            self._task_state('rejected', cmd=cmd, req_id=req_id,
+                             reason='shutting_down')
+            return
         # ★ 2026-10-24（P1）：队列有上限。客户端连刷命令时，参数是**串行**
         #   执行的 —— 无限排队等于把后面的操作拖到几小时后，而且占内存。
         # ★ 2026-11-04：同一条长任务还在队列里时，再收到一模一样的命令就合并。
@@ -331,6 +400,10 @@ class Hub:
                 self._rid += 1
                 task_id = self._rid
                 self.pending.append((cmd, req_id, task_id))
+                # ★ P1-01（第三轮审查）：accepted 必须在 release **之前**发出。
+                #   runner 拿到信号量后立刻发 running；原来在 lock 外补 accepted，
+                #   多客户端并发时会出现 running→accepted 倒序。
+                self._task_state('accepted', task_id=task_id, cmd=cmd, req_id=req_id)
                 self.cmd_q.release()
         if merged:
             self.emit({'t': 'log',
@@ -355,12 +428,23 @@ class Hub:
                            'msg': '队列已满（%d 条）→ 该命令未受理' % MAX_PENDING})
                 self._task_state('rejected', cmd=cmd, req_id=req_id,
                                  reason='queue_full')
-        if task_id is not None:
-            self._task_state('accepted', task_id=task_id, cmd=cmd, req_id=req_id)
 
     def runner(self):
         while True:
             self.cmd_q.acquire()
+            # ★ P0-01：关闭一旦开始，队列里的旧命令一律不得取得仪器执行权。
+            #   shutdown 本身不进队列，所以这里拒绝的确实是被遗留的业务命令。
+            if self._closing():
+                with self.q_lock:
+                    _old = self.pending.pop(0) if self.pending else None
+                if _old:
+                    _oc, _or, _ot = _old
+                    self._task_state('rejected', task_id=_ot, cmd=_oc,
+                                     req_id=_or, reason='shutting_down')
+                    self.emit({'t': 'cmd_rejected', 'cmd': _oc, 'req_id': _or,
+                               'reason': 'shutting_down',
+                               'msg': '服务正在关闭，队列中的命令未执行'})
+                continue
             with self.q_lock:
                 cmd, _req_id, _rid = self.pending.pop(0)
                 # ★ 2026-11-04：记录"现在正在跑哪条、从什么时候开始"，
@@ -394,6 +478,16 @@ class Hub:
                 self.emit({'t': 'issue', 'code': 'cmd_exception',
                            'msg': '命令 %s 异常: %r' % (cmd, e)})
             finally:
+                # ★ P0-03：执行完仍无业务结论 ⇒ 只读查询可判成功，其余只能
+                #   "未判定"。绝不再用"没异常 = 业务成功"掩盖守卫提前 return。
+                if self.last_summary is None:
+                    _verb = cmd.split(':', 1)[0]
+                    if cmd in READONLY_NO_SUMMARY or _verb in READONLY_NO_SUMMARY:
+                        self.last_summary = {'t': 'summary', 'ok': True,
+                                             'why': 'no_summary_readonly'}
+                    else:
+                        self.last_summary = {'t': 'summary', 'ok': None,
+                                             'why': 'no_business_result'}
                 self.cur_cmd = None
                 self.cur_rid = None
                 self.cur_req_id = None
@@ -412,16 +506,20 @@ class Hub:
                 #   `ok` 字段保留原义（无异常），旧客户端行为不变。
                 _sum = getattr(self, 'last_summary', None)
                 _sum_ok = None if _sum is None else _sum.get('ok')
+                _sum_dv = None if _sum is None else _sum.get('data_valid')
                 if not _ok:
                     _succeeded = False
-                elif _sum is None:
-                    _succeeded = True        # 无汇总的命令（status 等）跑完即成功
                 elif _sum_ok is None:
-                    _succeeded = None        # 任务自己说"未判定"（如等不到外部触发）
+                    _succeeded = None        # 任务自己说"未判定"，或压根没给结论
                 else:
                     _succeeded = bool(_sum_ok)
-                _data_valid = (None if _sum is None
-                               else ('unknown' if _sum_ok is None else bool(_sum_ok)))
+                if _sum_dv is not None:
+                    # ★ P1-02：数据能不能用由任务自己判定，不从"执行成功"推导。
+                    _data_valid = _sum_dv
+                elif _sum is None:
+                    _data_valid = None
+                else:
+                    _data_valid = ('unknown' if _sum_ok is None else bool(_sum_ok))
                 # ★ 2026-12-15（B 阶段）：终态判定（优先级 终止 > 中止 > 失败 > 完成）
                 _aborted = getattr(self.w, 'abort_seq', _ab0) != _ab0
                 _terminated = getattr(self.w, 'terminate_seq', _tm0) != _tm0
@@ -827,12 +925,13 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        hub.emit({'t': 'log', 'msg': '服务退出：归零高压并释放连接'})
+        hub.emit({'t': 'log', 'msg': '服务退出：停止收命令，准备释放连接'})
         _remove_session(_token)
-        # ★ rc60：退出时如果还有长任务在跑，先请求中止/终止，让它在下一个
-        #   检查点退出，再走 quit 的归零流程（不无限等，避免服务关不掉）。
+        hub.set_close_state('shutting_down')
+        # ★ rc60 / P0-01：退出时若还有长任务，先请求中止/终止并在安全点排空。
         EXIT_TASK_WAIT_S = 15.0
         _exit_ok = True
+        _task_still_running = False
         try:
             if getattr(w, 'task_running', False):
                 w.abort_seq += 1
@@ -840,28 +939,62 @@ def main():
                 hub.emit({'t': 'issue', 'code': 'exit_with_task',
                           'msg': '服务退出时仍有任务在跑 → 已请求中止/终止；'
                                  '当前点可能未落盘，请核对数据文件'})
-                # ★ 2026-12-10（审查 P0-05）：请求中止 ≠ 已收尾。限时等它退到安全点，
-                #   超时则明确记失败。**不无限等** —— "服务必须能关掉"是本仓原有约束。
+                hub.set_close_state('draining')
+                # 限时等它退到安全点；**不无限等** —— "服务必须能关掉"是原有约束。
                 _t_exit = time.time()
                 while (getattr(w, 'task_running', False)
                        and (time.time() - _t_exit) < EXIT_TASK_WAIT_S):
                     time.sleep(0.2)
-                if getattr(w, 'task_running', False):
+                _task_still_running = bool(getattr(w, 'task_running', False))
+                if _task_still_running:
                     _exit_ok = False
                     hub.emit({'t': 'issue', 'code': 'exit_task_timeout',
                               'msg': '服务退出：任务 %.0f s 内未收尾（可能卡在 SDK 调用）'
-                                     '→ 继续退出，本次数据尾可能不完整'
+                                     '→ 不再调用 quit，避免与任务线程同时操作仪器；'
+                                     '本次数据尾可能不完整'
                                      % EXIT_TASK_WAIT_S})
         except Exception:
             pass
-        try:
-            w.quit()
-        except Exception as _e:
-            # ★ 2026-12-10（审查 P1-14）：关不掉不能假装关掉了
-            _exit_ok = False
-            hub.emit({'t': 'issue', 'code': 'exit_quit_failed',
-                      'msg': '服务退出：释放仪器/归零时异常 %r —— 请人工确认面板高压'
-                             % (_e,)})
+        # ★ P0-02：Worker.quit() 返回结构化结果，daemon 按字段判定。
+        # ★ P0-01：任务没退到安全点时**绝不调用 quit** —— 卡在 SDK 里的
+        #   任务线程与关闭线程不能同时操作同一台仪器。
+        if _task_still_running:
+            hub.emit({'t': 'issue', 'code': 'exit_cleanup_skipped',
+                      'msg': '服务退出：跳过硬件归零（任务仍在运行）—— '
+                             '请人工确认面板高压与设备状态'})
+        else:
+            hub.set_close_state('releasing')
+            _shutdown, _quit_err = _quit_bounded(w)
+            if _quit_err is not None:
+                _exit_ok = False
+                if _quit_err == 'timeout':
+                    hub.emit({'t': 'issue', 'code': 'exit_quit_timeout',
+                              'msg': '服务退出：quit %.0f s 内未返回（SDK 卡住）'
+                                     '→ 按收尾未确认处理' % EXIT_QUIT_WAIT_S})
+                else:
+                    # ★ 2026-12-10（审查 P1-14）：关不掉不能假装关掉了
+                    hub.emit({'t': 'issue', 'code': 'exit_quit_failed',
+                              'msg': '服务退出：释放仪器/归零时异常 %r —— 请人工确认面板高压'
+                                     % (_quit_err,)})
+            if isinstance(_shutdown, dict):
+                if not _shutdown.get('ok'):
+                    _exit_ok = False
+                    hub.emit({'t': 'issue', 'code': 'exit_cleanup_unconfirmed',
+                              'msg': '服务退出：收尾未确认（%s）—— 请人工核对面板高压与设备占用'
+                                     % (', '.join(_shutdown.get('issues') or ['结果未确认']),),
+                              'shutdown_result': _shutdown})
+                else:
+                    hub.emit({'t': 'log',
+                              'msg': '关闭结果已确认：AUX2=%s，PMT=%s，仪器释放=%s'
+                                     % ('归零' if _shutdown.get('aux2_zero_confirmed') else '未操作',
+                                        _shutdown.get('pmt_hv_state'),
+                                        _shutdown.get('instrument_released'))})
+            elif _quit_err is None:
+                # 没给结果 = 无法判定，按未确认处理，不再默认成功。
+                _exit_ok = False
+                hub.emit({'t': 'issue', 'code': 'exit_result_missing',
+                          'msg': '服务退出：Worker 未给出结构化关闭结果，按收尾未确认处理'})
+        hub.set_close_state('stopped' if _exit_ok else 'shutdown_unconfirmed')
         sp_lock.release()
         try:
             srv.close()

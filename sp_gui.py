@@ -8721,6 +8721,8 @@ class App:
         #   GUI 的忙态复位/进度仍由 cmd_end / scan_paused 等现有事件驱动，
         #   这里登记 handler 只是记账（45c 对账要求每种后端事件都有接住的地方）。
         'task_state': '_ev_task_state',
+        # ★ 2026-12-16（P0-01）：关闭阶段迁移（shutting_down/draining/...）。
+        'shutdown_state': '_ev_shutdown_state',
         'mono': '_ev_mono',
         'mono_caps': '_ev_mono_caps',
         'done': '_ev_done',
@@ -8764,6 +8766,24 @@ class App:
         if m:
             self._topbar_wl(m.group(1))
         self._log(msg)
+
+    def _ev_shutdown_state(self, ev):
+        """服务关闭阶段迁移（P0-01）：只显示阶段，不碰任何硬件状态。
+
+        ★ 关闭的权威判定在 daemon（worker 返回的结构化结果）；GUI 这里
+          只让操作者看得见"正在停 / 等任务 / 放仪器 / 未确认"，不自行推断。
+        """
+        state = ev.get('state') or '?'
+        text = {'shutting_down': '停止接收新命令',
+                'draining': '等待任务收尾',
+                'releasing': '释放仪器',
+                'stopped': '已停止',
+                'shutdown_unconfirmed': '收尾未确认 —— 请核对面板高压与设备占用'
+                }.get(state, state)
+        if state == 'shutdown_unconfirmed':
+            self._log('服务状态：%s' % text, 'issue')
+        else:
+            self._log('服务状态：%s' % text)
 
     def _ev_issue(self, ev):
         """后端告警行（★ 影响正确结果/有危险）"""

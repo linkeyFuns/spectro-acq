@@ -11055,6 +11055,8 @@ def main():
             time.sleep(0.05)
             hub.emit({'t': 'tick', 'i': 1, 'n': 2, 'nm': 500.0, 'cps': 1.0})
             time.sleep(0.25)
+            # P0-03：假采集命令也要给业务结论；无结论的另由 109 组覆盖。
+            hub.emit({'t': 'summary', 'ok': True, 'n': 2, 'why': '假命令成功'})
             return
         if cmd == 'status':
             hub.emit({'t': 'log', 'msg': 'fake status'})
@@ -11569,6 +11571,148 @@ def main():
     check('109d 本地完整包构建保留：--no-dll 是开关，DLL 拷贝分支仍在',
           "'--no-dll'" in _bd109 and 'if args.no_dll:' in _bd109
           and 'DLL_NAMES' in _bd109)
+
+    title('[110] M1 安全闭环行为测试（第三轮审查 T01-T06）')
+    import spectro_daemon as _dm110
+    _dmn110 = io.open(os.path.join(_root95, 'py32/spectro_daemon.py'),
+                      encoding='utf-8').read()
+
+    # T01：quit 卡在 SDK 时必须有界返回
+    class _SlowQuit110(object):
+        def quit(self):
+            time.sleep(0.5)
+            return {'ok': True}
+
+    _t110 = time.time()
+    _qr110, _qe110 = _dm110._quit_bounded(_SlowQuit110(), 0.05)
+    _dt110 = time.time() - _t110
+    check('110a T01 quit 卡住时有界返回 timeout，不无限等',
+          _qr110 is None and _qe110 == 'timeout' and _dt110 < 0.3,
+          'dt=%.2f err=%r' % (_dt110, _qe110))
+
+    # T02 / T04：Worker.quit 的结构化结果
+    _ev110 = []
+    _orig_emit110 = sp_worker.emit
+    _orig_log110 = sp_worker.log_to_file
+    _orig_slp110 = sp_worker.time.sleep
+    sp_worker.emit = _ev110.append
+    sp_worker.log_to_file = lambda msg: None
+    sp_worker.time.sleep = lambda s: None
+    try:
+        import tempfile as _tf110
+        import shutil as _sh110
+        _snap110 = _tf110.mkdtemp()
+        try:
+            _f110 = FakeInstrument()       # aux2=7.24 → 回读非零，归零失败
+            _w110 = make_worker(_f110, _snap110)
+            _w110.mode_locked = True
+            _w110.hv_mode = 'remote'
+            _w110.sham_ok = False
+            _w110.cif = None
+            _r110 = sp_worker.Worker.quit(_w110)
+            check('110b T02 归零失败：结构化结果 ok=False 且 issue 明确',
+                  _r110.get('ok') is False
+                  and 'hv_zero_unconfirmed' in _r110.get('issues', [])
+                  and _r110.get('aux2_zero_confirmed') is False,
+                  repr(_r110))
+
+            _f110b = FakeInstrument()
+            _f110b.aux2 = 0.0              # 写 0 后回读 0 → 确认归零
+            _w110b = make_worker(_f110b, _snap110)
+            _w110b.mode_locked = True
+            _w110b.hv_mode = 'local'
+            _w110b.sham_ok = False
+            _w110b.cif = None
+            _r110b = sp_worker.Worker.quit(_w110b)
+            check('110c T02 Local 归零只记 local-unknown，不冒充 PMT 断压',
+                  _r110b.get('ok') is True
+                  and _r110b.get('pmt_hv_state') == 'local-unknown'
+                  and _r110b.get('aux2_zero_confirmed') is True,
+                  repr(_r110b))
+
+            _ev110[:] = []
+            _f110g = FakeInstrument()
+            _w110g = make_worker(_f110g, _snap110)
+            _w110g.mode_locked = True
+            _w110g.hv_mode = 'remote'
+            sp_worker.Worker.do_hv(_w110g, -99999)
+            _sums110g = [e for e in _ev110 if e.get('t') == 'summary']
+            check('110g T04 高压守卫拒绝：发出明确失败 summary',
+                  any(e.get('ok') is False and e.get('why') == 'hv_guard_rejected'
+                      for e in _sums110g), repr(_sums110g))
+        finally:
+            _sh110.rmtree(_snap110, ignore_errors=True)
+    finally:
+        sp_worker.emit = _orig_emit110
+        sp_worker.log_to_file = _orig_log110
+        sp_worker.time.sleep = _orig_slp110
+
+    # T03：关闭期间不得受理新命令 / 旧队列不得取得仪器执行权
+    class _W110(object):
+        abort_seq = 0
+        terminate_seq = 0
+        task_running = False
+        gpib_ok = False
+        sham_ok = False
+
+        def send_status(self):
+            pass
+
+    _hub110 = _dm110.Hub(_W110())
+    _hub110._log_line = lambda line: None
+    _evshut110 = []
+    _hub110.emit = lambda obj: _evshut110.append(obj)
+    _hub110.set_close_state('shutting_down')
+    _hub110.push('status', req_id='X1')
+    check('110d T03 关闭后 push 被拒：带身份的 rejected，不无声丢弃',
+          not _hub110.pending
+          and any(e.get('t') == 'cmd_rejected'
+                  and e.get('reason') == 'shutting_down'
+                  and e.get('req_id') == 'X1' for e in _evshut110)
+          and any(e.get('t') == 'task_state' and e.get('state') == 'rejected'
+                  and e.get('req_id') == 'X1' for e in _evshut110),
+          repr(_evshut110))
+
+    _hub110b = _dm110.Hub(_W110())
+    _hub110b._log_line = lambda line: None
+    _hub110b.emit = lambda obj: None
+    _called110 = []
+    _orig_disp110 = _dm110.sw.dispatch
+    _dm110.sw.dispatch = lambda w, c: _called110.append(c)
+    try:
+        _hub110b.push('slow')
+        _hub110b.set_close_state('shutting_down')
+        threading.Thread(target=_hub110b.runner, daemon=True).start()
+        time.sleep(0.15)
+    finally:
+        _dm110.sw.dispatch = _orig_disp110
+    check('110e T03 关闭后队列旧命令不取得仪器执行权',
+          not _called110, repr(_called110))
+
+    # T05：未知命令必须明确失败
+    _ev110u = []
+    _orig_emit110u = sp_worker.emit
+    sp_worker.emit = _ev110u.append
+    try:
+        sp_worker.dispatch(_FakeW105(), 'no_such_command_xyz')
+    finally:
+        sp_worker.emit = _orig_emit110u
+    _sums110u = [e for e in _ev110u if e.get('t') == 'summary']
+    check('110f T05 未知命令明确失败，不被判成功',
+          any(e.get('ok') is False and e.get('why') == 'unknown_command'
+              for e in _sums110u), repr(_sums110u))
+
+    # T06：accepted 先于 running；daemon 按结构化结果判退出
+    _push110 = _dmn110[_dmn110.index('def push('):_dmn110.index('def runner(')]
+    check('110h T06 accepted 在 cmd_q.release 之前发（状态不倒挂）',
+          _push110.index("self._task_state('accepted'")
+          < _push110.index('self.cmd_q.release()'))
+    check('110i T02 daemon 按结构化结果判退出，不再从日志推断',
+          'if isinstance(_shutdown, dict):' in _dmn110
+          and "'code': 'exit_result_missing'" in _dmn110)
+    check('110j T01 任务未收尾时跳过 quit，不与卡死线程并发操作仪器',
+          'if _task_still_running:' in _dmn110
+          and 'exit_cleanup_skipped' in _dmn110)
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))
