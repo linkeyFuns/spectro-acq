@@ -192,6 +192,63 @@ def coverage(d=None):
             'grating2': _rng(d.get('grating2'))}
 
 
+# ★ 2026-12-16（P1-19）：**独立验证**区间 ≠ 锚点覆盖区间。
+#   这是人工登记的实测事实：G1 四个锚点经细扫残差复核；G2 只有 576.96/579.066
+#   双线复核，706.72 是同量外推、>580 nm 未逐段验证。改表时必须同步复核这里。
+VALIDATED_ANCHORS = {
+    'grating1': (313.155, 404.656, 435.84, 546.07),
+    'grating2': (576.96, 579.066),
+}
+G2_UNVERIFIED_FROM_NM = 580.0
+
+
+def regions(d=None):
+    """区分锚点覆盖、独立验证、外推与未验证区域（P1-19）。
+
+    字段名保持 additive：`coverage()` 的旧口径不动，新字段给读数据的人
+    明确边界，避免把"有锚点但没独立复核"当成"已验证"。
+    """
+    d = d if d is not None else load()
+    cov = coverage(d)
+    out = {'enabled': cov['enabled'], 'updated': cov['updated'],
+           'grating1': {'anchor_coverage': cov['grating1'],
+                        'validated': None, 'unverified_note': None},
+           'grating2': {'anchor_coverage': cov['grating2'],
+                        'validated': None, 'unverified_note': None},
+           'discontinuity_nm': GRATING_CROSS_NM}
+    for key in ('grating1', 'grating2'):
+        anchors = VALIDATED_ANCHORS[key]
+        out[key]['validated'] = [min(anchors), max(anchors)]
+    out['grating2']['unverified_note'] = (
+        '>%.1f nm 无独立验证；706.72 为同量外推' % G2_UNVERIFIED_FROM_NM)
+    out['grating1']['unverified_note'] = '<%.3f nm 为外推（钳端点）'
+    out['grating1']['unverified_note'] %= VALIDATED_ANCHORS['grating1'][0]
+    return out
+
+
+def classify(wl, grating=None, d=None):
+    """把某个实测波长归类 → anchor_validated / anchor_unverified /
+    extrapolated / unverified_gt_580 / grating_boundary（P1-19）。
+    """
+    d = d if d is not None else load()
+    g = grating if grating in (1, 2) else grating_for(wl)
+    key = 'grating1' if g == 1 else 'grating2'
+    x = float(wl)
+    if abs(x - GRATING_CROSS_NM) < 1e-9:
+        return 'grating_boundary'
+    pts = d.get(key) or []
+    try:
+        xs = [float(p[0]) for p in pts]
+    except (TypeError, ValueError, IndexError):
+        return 'unknown'
+    if not xs or x < min(xs) or x > max(xs):
+        return 'extrapolated'
+    if g == 2 and x > G2_UNVERIFIED_FROM_NM:
+        return 'unverified_gt_580'
+    lo, hi = (min(VALIDATED_ANCHORS[key]), max(VALIDATED_ANCHORS[key]))
+    return 'anchor_validated' if lo <= x <= hi else 'anchor_unverified'
+
+
 def extrapolated(wl, grating=None, d=None):
     """wl 是不是落在所用光栅段标定点范围之外（范围外 Δ 被钳到端点）。"""
     if d is None:
