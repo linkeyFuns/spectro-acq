@@ -6173,8 +6173,10 @@ class Worker:
                 'mono_query_rc': f.get('mono_rc') or {},
             },
             'config': {
-                'wlcal_sha': _wlsha if _wlsha not in (None, '?') else None,
-                'wlcal_updated': _wlu if _wlu not in (None, '?', '') else None,
+                # ★ rc44：与 CSV 头同源同形 —— 标定文件缺失时头里写 `?`，
+                #   meta 也保留 `?`（不再一边 `?` 一边 null 互相矛盾）。
+                'wlcal_sha': _wlsha,
+                'wlcal_updated': _wlu,
                 'wlcal_coverage': _wlc_cov,
                 # ★ rc43（P0-04）：唯一快照的哈希/回退/可靠性随数据走。
                 'wlcal_snapshot': ({

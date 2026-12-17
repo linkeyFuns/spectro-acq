@@ -12750,6 +12750,10 @@ def main():
     _orig_bg114q = _w114q.bg_at
     _w114q.bg_at = lambda wl, mode: ((0.0, 'fixed') if mode == 'fixed'
                                      else _orig_bg114q(wl, mode))
+    # ★ rc44 CI 修复：do_scan 在扣基线时还会读 load_baseline 做条件/高压核对；
+    #   该测试只关心 provenance，必须给它一份确定基线（CI 干净检出没有本地基线文件）。
+    _w114q.load_baseline = lambda kind='fixed': {
+        'age_h': 0.0, 'hv': None, 'cond': {}}
     _before114q = snap(tmp)
     sp_worker.emit = lambda e: None
     try:
