@@ -12,6 +12,17 @@
 
 ---
 
+## [1.23.0-rc44] - 2026-12-16
+
+### rc43 复审整改：释放返回码、自动归零结果、三态分离与无 DLL 离线可用
+- **资源释放按底层返回码判定**：`ibonl` 非 0、`ShamrockClose` 非 `20202` 都判释放失败并保留句柄；释放失败时不再复位连接状态。`do_disconnect` 如遇释放失败会明确告警"断开未完成"，`open_shamrock_attempts` 旧句柄释放失败即停手，不再带着旧句柄重复初始化。
+- **自动高压归零消费真实结果**：`_safe_auto_zero()` 捕获 `do_hv` 的业务结论；写入/读回失败保持 `failed` 待重试、不清空闲计时；Remote 成功才标 `pmt_zero_confirmed`，Local 仅标 `operator_action_required` 并要求人工确认面板高压。
+- **完成 / 成功 / 数据有效三态分离**：波长扫描与时间扫描分别给出 `completed`、`succeeded`、`data_valid`；连续失败熔断、提前停下或部分点失败不再报完整成功，空 CSV 不再报 `data_valid=True`；已采到的有效部分数据仍标记为可用。
+- **嵌套 summary 捕获去丢包**：内层 `result_contract` 的 summary 会并入外层捕获栈，成功的 `auxstat` 不再被误判为 `auxstat_no_result`。
+- **监测停止幂等性**：`mon_stop()` 始终核对线程真实存活状态；停止超时后再次调用仍返回失败；线程确认结束前不关闭监测 CSV。
+- **无厂商 DLL 环境可离线运行**：`sp_worker` 仅在 DLL 目录存在时注册搜索路径并保存句柄；无 DLL 时仍可导入并跑离线回归，真正连接仪器时才返回明确的缺失/初始化错误。
+- **runtime64 启动配置纳入资产清单**：`runtime64/*._pth` 现在受 `ASSET_MANIFEST.sha256` 哈希保护，被篡改会被发布验收拦下。
+
 ## [1.23.0-rc43] - 2026-12-16
 
 ### rc42 复审整改：关闭安全、结果契约、单一标定与发布白名单

@@ -91,7 +91,8 @@ def _asset_patterns():
         return ('VERSION', 'README.md', '*.bat',
                 u'文档/LICENSE', u'文档/THIRD_PARTY_NOTICES.md', u'文档/CHANGELOG.md',
                 u'文档/*.md', u'文档/*.html',
-                'assets/icons/*.ttf', 'py32/*.bat', 'py32/*._pth')
+                'assets/icons/*.ttf', 'py32/*.bat', 'py32/*._pth',
+                'runtime64/*._pth')
 
 
 def sha256(path):

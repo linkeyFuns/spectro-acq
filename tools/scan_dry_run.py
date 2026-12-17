@@ -446,6 +446,12 @@ def make_worker(fake, snap_dir):
             fake.flipper_set_calls += 1
             return fake.rc_over.get('flipper', sp_worker.SHAMROCK_OK)
 
+        @staticmethod
+        def ShamrockClose():
+            # ★ rc44（复审 P0-01）：close_shamrock 现在核对返回码；假 Cif 必须
+            #   像真实 SDK 一样返回成功码。
+            return sp_worker.SHAMROCK_OK
+
     w.cif = Cif()
     w.set = lambda name, *a: getattr(Cif, name)(*a) if hasattr(Cif, name) else None
     w._meta_line = lambda title, snap=None: 'TEST %s' % title
@@ -12442,10 +12448,11 @@ def main():
         _gpib_ok114e = _w114e.close_gpib()
     finally:
         sp_worker.emit = _emit114_orig
-    check('114e P0-02 GPIB 释放失败：句柄保留且返回 False',
+    check('114e P0-02 GPIB 释放失败：句柄保留、连接状态不复位且返回 False',
           _gpib_ok114e is False and _w114e.g is not None
-          and _w114e.ud == 5 and _w114e.gpib_ok is False,
-          'ok=%r g=%r ud=%r' % (_gpib_ok114e, _w114e.g, _w114e.ud))
+          and _w114e.ud == 5 and _w114e.gpib_ok is True,
+          'ok=%r g=%r ud=%r gpib_ok=%r' % (_gpib_ok114e, _w114e.g,
+                                           _w114e.ud, _w114e.gpib_ok))
 
     # 114f：P0-03 波长扫描成功必须给业务结果
     _w114f = make_worker(FakeInstrument(), tmp)
@@ -12743,6 +12750,10 @@ def main():
     _orig_bg114q = _w114q.bg_at
     _w114q.bg_at = lambda wl, mode: ((0.0, 'fixed') if mode == 'fixed'
                                      else _orig_bg114q(wl, mode))
+    # ★ rc44 CI 修复：do_scan 在扣基线时还会读 load_baseline 做条件/高压核对；
+    #   该测试只关心 provenance，必须给它一份确定基线（CI 干净检出没有本地基线文件）。
+    _w114q.load_baseline = lambda kind='fixed': {
+        'age_h': 0.0, 'hv': None, 'cond': {}}
     _before114q = snap(tmp)
     sp_worker.emit = lambda e: None
     try:
@@ -12832,6 +12843,374 @@ def main():
     check('114u P1-05 包内多出未登记二进制（evil.exe）→ 验收失败',
           _rc114s == 1 and u'二进制清单里没有' in _out114s.getvalue(),
           _out114s.getvalue()[-200:])
+
+    # ================================================================
+    # 115：rc44 复审整改（资源释放返回码 / 自动归零结果 / 三态分离 / DLL / runtime64 / auxstat）
+    # ================================================================
+    title('[115] rc44 复审整改：释放返回码 / 自动归零结果 / 三态 / 离线导入 / 资产')
+    _emit115_orig = sp_worker.emit
+    _sleep115_orig = sp_worker.time.sleep
+
+    # 115a：ShamrockClose 返回非成功码（不抛异常）→ 不能判成功，句柄必须保留
+    class _CifRc115(object):
+        def ShamrockClose(self):
+            return 20201
+
+    _w115a = make_worker(FakeInstrument(), tmp)
+    _w115a.sham_ok = True
+    _w115a.cif = _CifRc115()
+    _ev115a = []
+    sp_worker.emit = _ev115a.append
+    try:
+        _ok115a = _w115a.close_shamrock()
+    finally:
+        sp_worker.emit = _emit115_orig
+    check('115a P0-01 ShamrockClose 返回非 20202：判释放失败、保留句柄',
+          _ok115a is False and isinstance(_w115a.cif, _CifRc115)
+          and _w115a.sham_ok is True
+          and any(e.get('code') == 'shamrock_release_failed' for e in _ev115a),
+          'ok=%r cif=%r sham=%r' % (_ok115a, _w115a.cif, _w115a.sham_ok))
+
+    # 115b：ibonl 返回错误状态（不抛异常）→ 不得当成功
+    class _GBadRc115(object):
+        def ibonl(self, ud, mode):
+            return 0x4000
+
+    _w115b = make_worker(FakeInstrument(), tmp)
+    _w115b.g, _w115b.ud, _w115b.gpib_ok = _GBadRc115(), 7, True
+    _ev115b = []
+    sp_worker.emit = _ev115b.append
+    try:
+        _ok115b = _w115b.close_gpib()
+    finally:
+        sp_worker.emit = _emit115_orig
+    check('115b P0-01 ibonl 返回非 0 状态：判释放失败、保留句柄与连接状态',
+          _ok115b is False and isinstance(_w115b.g, _GBadRc115)
+          and _w115b.ud == 7 and _w115b.gpib_ok is True
+          and any(e.get('code') == 'gpib_release_failed' for e in _ev115b),
+          'ok=%r ud=%r gpib_ok=%r' % (_ok115b, _w115b.ud, _w115b.gpib_ok))
+
+    # 115c：do_disconnect 遇到释放失败不得把连接状态复位成"已断开"
+    _w115c = make_worker(FakeInstrument(), tmp)
+    _w115c.gpib_ok, _w115c.sham_ok = True, True
+    _w115c.g, _w115c.ud = _GBadRc115(), 7
+    _w115c.cif = _CifRc115()
+    _ev115c = []
+    sp_worker.emit = _ev115c.append
+    try:
+        _w115c.do_disconnect()
+    finally:
+        sp_worker.emit = _emit115_orig
+    check('115c P0-01 断开时释放失败：状态不复位、明确告警（不报告正常断开）',
+          _w115c.gpib_ok is True and _w115c.sham_ok is True
+          and _w115c.g is not None and _w115c.cif is not None
+          and any(e.get('code') == 'disconnect_release_failed' for e in _ev115c)
+          and not any(u'仪器已断开' in e.get('msg', '') for e in _ev115c),
+          repr([e.get('msg') for e in _ev115c])[:260])
+
+    # 115d：自动归零写入失败 → 绝不能标 confirmed；保持 pending 重试且不清空闲计时
+    class _AuxFail115(FakeInstrument):
+        def wr(self, c):
+            if c.startswith('AUX2'):
+                self.wr_log.append(c)
+                return False
+            return FakeInstrument.wr(self, c)
+
+    _w115d = make_worker(_AuxFail115(), tmp)
+    _w115d.gpib_ok = True
+    _w115d.mode_locked = True
+    _w115d.hv_mode = 'remote'
+    _hub115d = _dm114.Hub(_w115d)
+    _ev115d = []
+    _hub115d.emit = _ev115d.append
+    sp_worker.emit = _ev115d.append
+    sp_worker.time.sleep = lambda s: None
+    try:
+        _hub115d.last_client_gone = time.time() - 100
+        _hub115d._safe_auto_zero()
+    finally:
+        sp_worker.emit = _emit115_orig
+        sp_worker.time.sleep = _sleep115_orig
+    check('115d P0-02 自动归零写入失败：state=failed、不标 confirmed、保留待重试',
+          _hub115d.auto_zero_state == 'failed'
+          and _hub115d.auto_zero_state != 'confirmed'
+          and _hub115d.auto_zero_pending is True
+          and _hub115d.last_client_gone is not None
+          and _hub115d.auto_zero_retry_at > 0
+          and any(e.get('code') == 'auto_zero_failed' for e in _ev115d),
+          'state=%r pending=%r gone=%r' % (_hub115d.auto_zero_state,
+                                           _hub115d.auto_zero_pending,
+                                           _hub115d.last_client_gone))
+
+    # 115e：Local 模式自动归零成功也只能标 operator_action_required
+    class _AuxOk115(FakeInstrument):
+        def wr(self, c):
+            if c.startswith('AUX2'):
+                self.wr_log.append(c)
+                self.aux2 = float(c.split()[1])
+                return True
+            return FakeInstrument.wr(self, c)
+
+    _w115e = make_worker(_AuxOk115(), tmp)
+    _w115e.gpib_ok = True
+    _w115e.mode_locked = True
+    _w115e.hv_mode = 'local'
+    _hub115e = _dm114.Hub(_w115e)
+    _ev115e = []
+    _hub115e.emit = _ev115e.append
+    sp_worker.emit = _ev115e.append
+    sp_worker.time.sleep = lambda s: None
+    try:
+        _hub115e.last_client_gone = time.time() - 100
+        _hub115e._safe_auto_zero()
+    finally:
+        sp_worker.emit = _emit115_orig
+        sp_worker.time.sleep = _sleep115_orig
+    check('115e P0-02 Local 模式自动归零：只记 AUX2 归零，状态为需人工确认',
+          _hub115e.auto_zero_state == 'operator_action_required'
+          and _hub115e.auto_zero_state not in ('confirmed', 'pmt_zero_confirmed')
+          and _hub115e.auto_zero_pending is False
+          and any(e.get('code') == 'auto_zero_local_operator_required'
+                  for e in _ev115e),
+          'state=%r ev=%r' % (_hub115e.auto_zero_state,
+                              [e.get('code') for e in _ev115e]))
+
+    # 115f：波长扫描熔断（已采部分有效点）→ 不能报完整成功；data_valid 仍为 True
+    _w115f = make_worker(FakeInstrument(), tmp)
+    _orig_rr115f = _w115f.read_records
+    _n115f = [0]
+
+    def _rr115f(n, term0=None):
+        _n115f[0] += 1
+        if _n115f[0] > 2:
+            return None
+        return _orig_rr115f(n, term0)
+
+    _w115f.read_records = _rr115f
+    _ev115f = []
+    sp_worker.emit = _ev115f.append
+    try:
+        _w115f.do_scan({'start': 500, 'stop': 520, 'step': 1, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'none', 'retry': 0})
+    finally:
+        sp_worker.emit = _emit115_orig
+    _sum115f = [e for e in _ev115f if e.get('t') == 'summary'][-1]
+    check('115f P0-03 波长扫描熔断：completed=False / succeeded=False / 已采数据仍有效',
+          _sum115f.get('completed') is False
+          and _sum115f.get('ok') is False
+          and _sum115f.get('data_valid') is True
+          and str(_sum115f.get('why') or '').startswith('scan_'),
+          repr(_sum115f)[:240])
+
+    # 115g：时间扫描连续失败熔断 → 不能报完整成功；文件名标 incomplete
+    _w115g = make_worker(FakeInstrument(), tmp)
+    _orig_rr115g = _w115g.read_records
+    _n115g = [0]
+
+    def _rr115g(n, term0=None):
+        _n115g[0] += 1
+        if _n115g[0] > 3:
+            return None
+        return _orig_rr115g(n, term0)
+
+    _w115g.read_records = _rr115g
+    _ev115g = []
+    sp_worker.emit = _ev115g.append
+    try:
+        _w115g.do_tscan({'wl': 'cur', 'n': 20, 'dur': 0, 'nrec': 1,
+                         'bwth': 14, 'bg_sub': 'none', 'retry': 0})
+    finally:
+        sp_worker.emit = _emit115_orig
+    _sum115g = [e for e in _ev115g if e.get('t') == 'summary'][-1]
+    _art115g = _sum115g.get('artifacts') or {}
+    check('115g P0-03 时间扫描熔断：completed=False / succeeded=False / 数据仍有效',
+          _sum115g.get('completed') is False
+          and _sum115g.get('ok') is False
+          and _sum115g.get('data_valid') is True
+          and _sum115g.get('why') == 'tscan_fused'
+          and '_incomplete_' in os.path.basename(
+              str(_art115g.get('data_file') or '')),
+          repr(_sum115g)[:260])
+
+    # 115h：空 CSV（只有表头，没有任何成功点）→ data_valid 必须 False
+    _w115h = make_worker(FakeInstrument(), tmp)
+    _w115h.read_records = lambda n, term0=None: None
+    _ev115h = []
+    sp_worker.emit = _ev115h.append
+    try:
+        _w115h.do_scan({'start': 500, 'stop': 520, 'step': 1, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'none', 'retry': 0})
+    finally:
+        sp_worker.emit = _emit115_orig
+    _sum115h = [e for e in _ev115h if e.get('t') == 'summary'][-1]
+    _csv115h = ((_sum115h.get('artifacts') or {}).get('data_file') or '')
+    _data115h = 0
+    if _csv115h and os.path.isfile(_csv115h):
+        with io.open(_csv115h, encoding='utf-8') as _fh115h:
+            _data115h = sum(1 for _l115h in _fh115h
+                            if _l115h.strip() and not _l115h.startswith('#')
+                            and not _l115h.startswith('wavelength_nm'))
+    check('115h P0-03 空 CSV（无成功测量点）不得报 data_valid=True',
+          _sum115h.get('ok') is False
+          and _sum115h.get('data_valid') is False
+          and _sum115h.get('completed') is False
+          and _data115h == 0,
+          'sum=%r rows=%d' % (_sum115h, _data115h))
+
+    # 115i：auxstat 成功路径返回 succeeded=True（真实嵌套 summary 捕获）
+    _w115i = make_worker(FakeInstrument(), tmp)
+    _w115i.gpib_ok = True
+    _w115i.sham_ok = False
+    _hub115i = _dm114.Hub(_w115i)
+    _hub115i._log_line = lambda line: None
+    _s1_115i, _s2_115i = socket.socketpair()
+    sp_worker.emit = _hub115i.emit
+    try:
+        threading.Thread(target=_dm114.client_thread,
+                         args=(_hub115i, _s1_115i), daemon=True).start()
+        _s2_115i.sendall(b'req:A115:auxstat\n')
+        _s2_115i.settimeout(2.0)
+        _buf115i, _events115i, _end115i = '', [], None
+        _t_end115i = time.time() + 2.0
+        while time.time() < _t_end115i:
+            try:
+                _chunk115i = _s2_115i.recv(65536)
+            except socket.timeout:
+                break
+            if not _chunk115i:
+                break
+            _buf115i += _chunk115i.decode('utf-8', 'replace')
+            while '\n' in _buf115i:
+                _ln115i, _buf115i = _buf115i.split('\n', 1)
+                if not _ln115i.strip():
+                    continue
+                try:
+                    _e115i = json.loads(_ln115i)
+                except ValueError:
+                    continue
+                _events115i.append(_e115i)
+                if (_e115i.get('t') == 'cmd_end'
+                        and _e115i.get('req_id') == 'A115'):
+                    _end115i = _e115i
+                    break
+            if _end115i is not None:
+                break
+    finally:
+        sp_worker.emit = _emit115_orig
+        try:
+            _s2_115i.close()
+        except OSError:
+            pass
+    check('115i P1-01 auxstat 成功路径（socketpair）：succeeded=True / no_result 不再出现',
+          _end115i is not None
+          and _end115i.get('ok') is True
+          and _end115i.get('state') == 'completed'
+          and _end115i.get('result', {}).get('succeeded') is True
+          and _end115i.get('result', {}).get('reason') == 'auxstat_ok',
+          repr(_end115i))
+
+    # 115j：监测线程停止超时后再次调用仍必须识别存活（不能因 on=False 报成功）
+    class _AliveThread115(object):
+        def is_alive(self):
+            return True
+
+        def join(self, timeout=None):
+            return None
+
+    _w115j = make_worker(FakeInstrument(), tmp)
+    _w115j.gpib_ok = False
+    _w115j.sham_ok = False
+    _w115j.mon['on'] = True
+    _w115j.mon['th'] = _AliveThread115()
+    _w115j.mon['csv'] = None
+    _ev115j = []
+    sp_worker.emit = _ev115j.append
+    try:
+        _r1_115j = _w115j.mon_stop()
+        _r2_115j = _w115j.mon_stop()
+    finally:
+        sp_worker.emit = _emit115_orig
+    check('115j P1-02 监测线程仍存活：首次与再次 mon_stop 都返回 False',
+          _r1_115j is False and _r2_115j is False
+          and _w115j.mon['on'] is False
+          and any(e.get('code') == 'monitor_still_running' for e in _ev115j),
+          'r1=%r r2=%r on=%r' % (_r1_115j, _r2_115j, _w115j.mon['on']))
+
+    # 115k：runtime64/python313._pth 纳入资产清单；被改后发布验收必须失败
+    import check_dist_drift as _cd115
+    _zp115k = tempfile.mkdtemp(prefix='spectro_pth115_')
+    _pkg115k = os.path.join(_zp115k, 'SpectroConsole')
+    os.makedirs(os.path.join(_pkg115k, 'runtime64'))
+    for _rel115k, _txt115k in {
+            'a.py': '# a\n', 'python.exe': 'MZ',
+            'VERSION': '1.0\n',
+            'runtime64/python313._pth': 'python313.zip\n.\n#import site\n',
+            'BUILD_INFO.txt': u'版本号: 1.0\ngit 提交: abc\n'}.items():
+        with io.open(os.path.join(_pkg115k, _rel115k), 'w',
+                     encoding='utf-8', newline='') as _fh115k:
+            _fh115k.write(_txt115k)
+    with io.open(os.path.join(_pkg115k, 'MANIFEST.sha256'), 'w',
+                 encoding='utf-8', newline='') as _fh115k:
+        _fh115k.write('%s  a.py\n' % _cd115.sha256(
+            os.path.join(_pkg115k, 'a.py')))
+    with io.open(os.path.join(_pkg115k, 'BINARY_MANIFEST.sha256'), 'w',
+                 encoding='utf-8', newline='') as _fh115k:
+        _fh115k.write('%s  python.exe\n' % _cd115.sha256(
+            os.path.join(_pkg115k, 'python.exe')))
+    with io.open(os.path.join(_pkg115k, 'ASSET_MANIFEST.sha256'), 'w',
+                 encoding='utf-8', newline='') as _fh115k:
+        _fh115k.write('%s  VERSION\n' % _cd115.sha256(
+            os.path.join(_pkg115k, 'VERSION')))
+        _fh115k.write('%s  runtime64/python313._pth\n' % _cd115.sha256(
+            os.path.join(_pkg115k, 'runtime64/python313._pth')))
+    # 篡改 runtime64/_pth（改变启动后模块搜索路径）
+    with io.open(os.path.join(_pkg115k, 'runtime64/python313._pth'), 'a',
+                 encoding='utf-8', newline='') as _fh115k:
+        _fh115k.write('evil_path\n')
+    _zip115k = os.path.join(_zp115k, 'badpth.zip')
+    with zipfile.ZipFile(_zip115k, 'w', zipfile.ZIP_DEFLATED) as _z115k:
+        for _b115k, _d115k, _fs115k in os.walk(_pkg115k):
+            for _fn115k in _fs115k:
+                _full115k = os.path.join(_b115k, _fn115k)
+                _z115k.write(_full115k, 'SpectroConsole/'
+                             + os.path.relpath(_full115k, _pkg115k).replace('\\', '/'))
+    _saved_cd115 = (_cd115.MODE, _cd115.PKG, _cd115.DEV)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as _out115k:
+            _rc115k = _cd115.main(['--zip', _zip115k])
+    finally:
+        _cd115.MODE, _cd115.PKG, _cd115.DEV = _saved_cd115
+        shutil.rmtree(_zp115k, ignore_errors=True)
+    check('115k P1-04 runtime64/python313._pth 被篡改 → 资产验收失败',
+          _rc115k == 1
+          and u'runtime64/python313._pth' in _out115k.getvalue()
+          and u'资产被改过' in _out115k.getvalue(),
+          _out115k.getvalue()[-260:])
+
+    # 115l：无厂商 DLL 环境也能 import sp_worker（CI 阻断项）
+    _sw115_src = io.open(os.path.join(_root95, 'py32/sp_worker.py'),
+                         encoding='utf-8').read()
+    _code115l = (
+        'import sys\n'
+        'sys.path.insert(0, %r)\n'
+        'sys.path.insert(0, %r)\n'
+        'import sp_paths\n'
+        'sp_paths._DLL_CANDIDATES = (r"Z:\\\\__spectro_no_such_dll__",)\n'
+        'sp_paths.DLL_DIR = sp_paths.dll_dir()\n'
+        'import sp_worker\n'
+        'print("IMPORT_OK", sp_worker.DLL_DIR, sp_worker._DLL_DIR_HANDLE)\n'
+        % (os.path.join(_root95, 'py32'), _root95))
+    _p115l = subprocess.run([sys.executable, '-c', _code115l],
+                            capture_output=True, text=True,
+                            encoding='utf-8', errors='replace',
+                            cwd=_root95, timeout=60)
+    check('115l P1-03 无厂商 DLL 目录时 sp_worker 可正常导入（add_dll_directory 有守卫）',
+          _p115l.returncode == 0 and 'IMPORT_OK' in (_p115l.stdout or '')
+          and 'if DLL_DIR and os.path.isdir(DLL_DIR):' in _sw115_src
+          and '_DLL_DIR_HANDLE = os.add_dll_directory(DLL_DIR)' in _sw115_src,
+          'rc=%r out=%r err=%r' % (_p115l.returncode,
+                                   (_p115l.stdout or '')[-120:],
+                                   (_p115l.stderr or '')[-160:]))
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

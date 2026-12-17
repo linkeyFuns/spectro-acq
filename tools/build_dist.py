@@ -135,6 +135,9 @@ ASSET_PATTERNS = (
     u'文档/LICENSE', u'文档/THIRD_PARTY_NOTICES.md', u'文档/CHANGELOG.md',
     u'文档/*.md', u'文档/*.html',
     'assets/icons/*.ttf', 'py32/*.bat', 'py32/*._pth',
+    # ★ rc44（复审 P1-04）：runtime64 的 ._pth 直接控制启动时的模块搜索路径，
+    #   必须与 VERSION / 启动脚本一样受资产清单哈希保护。
+    'runtime64/*._pth',
 )
 
 # ---- DLL（开发布局：LAB_work\\LAB\\2011andorSR430积分）----
