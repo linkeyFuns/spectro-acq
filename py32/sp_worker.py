@@ -3000,15 +3000,17 @@ class Worker:
 
         调用方必须已持有 io_lock。返回 (ok, t0, why)。
         """
+        t0 = time.time()
+        # ★ rc46（P0-03）：设备配置异常（如 RSCN 恢复失败）未清除 → 先拒绝，
+        #   连一条读查询都不发（真机故障注入验证：故障状态下零仪器访问）。
+        if getattr(self, 'device_cfg_fault', None):
+            return False, t0, 'device_cfg_fault:%s' % self.device_cfg_fault
         # 等待判据与 cps 分母必须先跟仪器当前实际档位对齐（见 _sync_window）
         # ★ rc46（P0-03）：窗口无法确认（BWTH 读不到/非法）⇒ 本点作废，
         #   不拿旧窗口算 cps（不同档位可差 4 倍且不报错）。
         _ok_w, _why_w = self._sync_window()
-        t0 = time.time()
         if not _ok_w:
             return False, t0, 'window_unconfirmed:%s' % _why_w
-        if getattr(self, 'device_cfg_fault', None):
-            return False, t0, 'device_cfg_fault:%s' % self.device_cfg_fault
         # 上膛前先确认 MCS 空闲（上一点可能还没收尾）。忙时 CLRS 不生效；
         # 先 PAUS 再等一次，仍忙则记一行，让本点按调用方的重试规则走。
         _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)

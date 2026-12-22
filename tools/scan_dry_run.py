@@ -13953,6 +13953,9 @@ def main():
               and not any(c == 'SSCN' for c in _f117i.wr_log),
               repr([e.get('msg', '')[:60] for e in _ev117
                     if e.get('t') == 'issue'][:1]))
+        _src117i = inspect.getsource(sp_worker.Worker._acq_prepare)
+        check('117i 设备配置异常检查早于任何仪器查询（故障状态下零仪器访问）',
+              _src117i.index('device_cfg_fault') < _src117i.index('_sync_window()'))
 
         # ---- 117k：控制命令绑定 task_id（P1）----
         check('117k parse_control 解析 pause/resume:task_id 与畸形写法',

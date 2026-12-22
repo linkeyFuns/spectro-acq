@@ -12,6 +12,16 @@
 
 ---
 
+## [1.23.0-rc47] - 2026-12-22
+
+### 真机验收补丁：设备配置异常检查提前到仪器查询之前
+- `_acq_prepare` 先检查 `device_cfg_fault` 再调用 `_sync_window()`（BWTH? 查询）：故障状态下不再向仪器发出任何命令（真机故障注入发现此前仍会发一条只读 BWTH? 查询）。
+- **真机故障注入与 1 小时连续采集验收（2026-12-22，SR-2357 + SR430，Local −1000 V / 汞灯）**：
+  - 故障注入：BWTH 读回失败 → 本点作废且零写入；RSCN 恢复写入丢失（设备真实停在 RSCN=2）→ 本点作废、`device_cfg_fault=rscn_restore_fail`、后续采集零访问拒绝；`setup:sr430` 真实写回 RSCN=1 后故障清除、采集恢复。另实测保活线程存活时 `close_gpib` 拒绝释放（`gpib_release_keepalive_running`）。
+  - 60 分钟连续时间扫描（dur=3600 s，wl=903.289 nm，BWTH=14，nrec=1）：1732 有效点 / 1 失败点（52 次 `mcs_not_idle` 中 51 次由重试恢复，最终 1 点重试后仍失败 → 文件名标 `_fail1`、`succeeded=false`、`completed=true`、`data_valid=true`、`quality_ok=true`、`provenance_complete=true`）；均值 347 cps、CV 10.33%、漂移 +4.48%。失败点未写入数据文件。
+
+---
+
 ## [1.23.0-rc46] - 2026-12-22
 
 ### rc46 收口整改：命令策略单一来源、释放入口保护、采集事务闭环、状态与质量收敛
