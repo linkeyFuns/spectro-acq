@@ -3064,12 +3064,17 @@ def main():
                 check('20b terminate → 只动 terminate_seq，且不动 abort_seq',
                       sp_worker.apply_control(w20, 'terminate') is True
                       and w20.terminate_seq == t20 + 1 and w20.abort_seq == a20 + 1)
-                p20f = w20.pause_req
-                check('20b pause → pause_req 翻转（再调一次翻回来）',
+                # ★ rc45（P1-03）：pause / resume 是幂等的**目标状态**（不是翻转）——
+                #   重复的暂停请求必须保持暂停，不能把第二次请求当成"继续"。
+                check('20b pause 幂等（两次 pause 都保持暂停，不翻转）；resume 复位',
                       sp_worker.apply_control(w20, 'pause') is True
-                      and w20.pause_req is (not p20f)
+                      and w20.pause_req is True
                       and sp_worker.apply_control(w20, 'pause') is True
-                      and w20.pause_req is p20f)
+                      and w20.pause_req is True
+                      and sp_worker.apply_control(w20, 'resume') is True
+                      and w20.pause_req is False
+                      and sp_worker.apply_control(w20, 'resume') is True
+                      and w20.pause_req is False)
                 check('20b 普通命令返回 False（必须继续交给 dispatch）',
                       sp_worker.apply_control(w20, 'scan:start=200,stop=202') is False)
                 # daemon 必须在 push 之前就地处理，否则会被长任务堵死
@@ -4076,10 +4081,14 @@ def main():
             _sw31 = src('py32/sp_worker.py')
             _sc31 = src('py32/spectro_console.py')
             _sd31 = src('py32/spectro_daemon.py')
-            check('31b do_scan 参数无法识别时**报出来**'
+            # ★ rc45（P1-02）：从"告警后改用默认值"升级为"显式非法参数一律拒绝启动"
+            check('31b do_scan 参数无法识别时**拒绝启动**'
                   '（原来静默改用默认值，人以为按自己说的扫了）',
-                  u'扫描参数 %s=%r 无法识别' in _sw31)
-            check('31c do_tscan 同上', u'时间扫描参数 %s=%r 无法识别' in _sw31)
+                  u'扫描参数被拒绝（本次不启动' in _sw31
+                  and u'未知参数：' in _sw31 and u'无法识别/非法取值：' in _sw31)
+            check('31c do_tscan 同上',
+                  u'时间扫描参数被拒绝（本次不启动' in _sw31
+                  and u'tscan_params_invalid' in _sw31)
             check('31d 控制台业务日志写失败不再静默', '_LOG_ERR_ONCE' in _sc31)
             check('31e ★ 写基线失败不再照样报「已存 …与 暗本底基线.json」'
                   '（数据没落盘却报成功，是最坏的一种静默）',
@@ -4585,7 +4594,8 @@ def main():
 
             _w35 = src('py32/sp_worker.py')
             _long5 = ('do_scan', 'do_tscan', 'do_darkscan', 'do_darkbase', 'do_wlcal')
-            _miss = [n for n in _long5 if "self.mon.get('on')" not in _fn_seg(_w35, n)]
+            # ★ rc45（P0-03）：门禁判据从 mon['on'] 收敛为 _monitor_busy()（含停止未确认）
+            _miss = [n for n in _long5 if "self._monitor_busy()" not in _fn_seg(_w35, n)]
             check('35a 后端 5 个长任务都拒绝"监测在跑"'
                   '（监测线程与扫描抢同一个 SR430 采样通道，且不报错）',
                   not _miss, '未拦的：%s' % _miss)
@@ -5084,9 +5094,11 @@ def main():
     # --- 39b 自动选档探针：必须先把单色仪归到本次起始波长 ---
     # ★ 2026-10-19：归位走 _set_wl，带标定修正 —— 600 nm 在 G2 段 Δ≈+0.09，
     #   探针实际应停在 600−Δ（这正是"标定写进程序"生效的证据）。
+    # ★ rc45（P0-02）：修正表按**实际光栅**选（假仪器默认停在 grating=1，
+    #   本次扫描 grating=0 沿用当前光栅 ⇒ 实际是 1，套 G1 的 Δ，不再按波长猜成 G2）。
     import wl_cal as _wlc39b
-    _wlc39b_dl = _wlc39b.delta_for(600.0, 2)
     fk39b = FakeInstrument()
+    _wlc39b_dl = _wlc39b.delta_for(600.0, fk39b.grating)
     wk39b = make_worker(fk39b, tmp)
     fk39b.wl = 500.0                      # 假设上一次扫描停在 500 nm（遗留位置）
     _probe_wls = []
@@ -6859,8 +6871,10 @@ def main():
     _hub57b = _dm57.Hub(make_worker(FakeInstrument(), tmp))
     _ev57e = []
     _hub57b.emit = _ev57e.append
+    # ★ rc45（P0-04）：互斥硬件命令（hv:0 等）忙时拒绝、不再堆队列 ⇒
+    #   用非互斥、非合并的只读查询 'help' 才能把队列灌满验证上限本身。
     for _i57 in range(_dm57.MAX_PENDING + 5):
-        _hub57b.push('hv:0')          # 用户动作类命令：队满必须报 issue
+        _hub57b.push('help')          # 用户动作类命令：队满必须报 issue
     check('57d 待执行队列到上限后拒绝继续排队',
           len(_hub57b.pending) == _dm57.MAX_PENDING
           and any(u'队列已满' in e.get('msg', '') for e in _ev57e),
@@ -6868,13 +6882,15 @@ def main():
 
     # ★ rc78：轮询类命令（wl:state/status/ping）队满时静默丢弃，不再刷红字。
     #   现场一次 48 分钟扫描被 wl:state 刷了 953 条「队列已满」。
+    # ★ rc45（P0-04）：轮询命令改为**排队合并**（同一条已在队里不再堆）——
+    #   连发多次只会保留 1 条，也就不会刷「队列已满」。
     _hub57c = _dm57.Hub(make_worker(FakeInstrument(), tmp))
     _ev57f = []
     _hub57c.emit = _ev57f.append
     for _i57 in range(_dm57.MAX_PENDING + 5):
         _hub57c.push('wl:state')
-    check('57d 轮询命令队满 → 静默丢弃（不刷 issue）',
-          len(_hub57c.pending) == _dm57.MAX_PENDING
+    check('57d 轮询命令合并（连发只保留 1 条，不堆队列/不刷 issue）',
+          len(_hub57c.pending) == 1
           and not any(u'队列已满' in e.get('msg', '') for e in _ev57f),
           'pending=%d ev=%r' % (len(_hub57c.pending),
                                 [e.get('msg', '')[:30] for e in _ev57f[:2]]))
@@ -6911,13 +6927,20 @@ def main():
                                 [e.get('msg', '')[:30] for e in _ev57g2]))
 
     _hub57h = _dm57.Hub(make_worker(FakeInstrument(), tmp))
-    _hub57h.emit = lambda *a: None
+    _ev57h = []
+    _hub57h.emit = _ev57h.append
     _hub57h.push('scan:start=400,stop=401,step=0.1')
     _hub57h.push('scan:start=500,stop=501,step=0.1')
     _hub57h.push('hv:0')
     _hub57h.push('hv:0')
-    check('57h 只是"同类"不合并：不同参数的扫描都保留；控制类命令不参与合并',
-          len(_hub57h.pending) == 4, repr(_hub57h.pending))
+    # ★ rc45（P0-04）：互斥硬件命令忙时**拒绝**而不是排队 —— 不同参数的第二个
+    #   扫描不会被排在几小时后意外执行；hv:0 同理。队列里只留第一条扫描。
+    check('57h 忙时拒绝不同参数的第二个扫描与硬件写（只保留第一条，不排长队）',
+          len(_hub57h.pending) == 1
+          and _hub57h.pending[0][0] == 'scan:start=400,stop=401,step=0.1'
+          and sum(1 for e in _ev57h if e.get('t') == 'cmd_rejected'
+                  and e.get('reason') == 'busy') == 3,
+          repr(_hub57h.pending))
 
     # 卡死判定：判据是"多久没有事件"，不是"跑了多久"（扫描本来很长）
     _hub57i = _dm57.Hub(make_worker(FakeInstrument(), tmp))
@@ -8011,13 +8034,14 @@ def main():
           and _st60e.get('hv_at_disconnect') == -1000.0
           and _st60e.get('disconnected') is True, str(_st60e))
 
-    # 60f close_gpib 调 ibonl(ud,0) 并清句柄
+    # 60f close_gpib 调 ibonl(ud,0) 并清句柄（★ rc45：按 ibsta 状态字判成功）
     class _G60:
         def __init__(self):
             self.calls = []
 
         def ibonl(self, ud, mode):
             self.calls.append((ud, mode))
+            return 0x2100      # END(0x2000) | CMPL(0x0100) —— 正常状态字，无 ERR/TIMO
 
     _g60 = _G60()
     _w60f = make_worker(FakeInstrument(), tmp)
@@ -10502,9 +10526,10 @@ def main():
     check('90a ★ A 档触发到达 → 真 read_once 能采到点（返回 cps/计数，不是 None）',
           isinstance(_r90, tuple) and len(_r90) == 2 and _r90[1] > 0, str(_r90))
     _aux90 = [c for c in _f90.wr_log if c.startswith('AUX1')]
+    # ★ rc45（P0-03）：模式 A 的收尾也不再写 AUX1（不介入外部触发线）——
+    #   全程零 AUX1 命令才是"不碰外部触发线路"的完整口径。
     check('90b ★ A 档全程不下发 AUX1 ±5 V 门控（会与外部 TTL 抢 TRIGGER 线）',
-          bool(_aux90) and all(c.split()[-1] in ('0', '0.0') for c in _aux90)
-          and _f90.aux1 == 0.0, repr(_aux90[:6]))
+          not _aux90 and _f90.aux1 == 0.0, repr(_aux90[:6]))
     check('90c A 档触发到达时不报 trig_timeout',
           not any(e.get('code') == 'trig_timeout' for e in _ev90), str(_ev90[:2]))
 
@@ -10966,7 +10991,8 @@ def main():
     check('101d summary.ok 为 None（未判定）时 succeeded 也是 None，不当成功',
           "_succeeded = None        # 任务自己说\"未判定\"" in _dmn94)
     check('101e READY 声明能力位，旧客户端/旧服务端互不干扰',
-          "'caps': {'req_id': 1, 'cmd_result': 1, 'task_state': 1}" in _dmn94)
+          "'caps': {'req_id': 1, 'cmd_result': 1, 'task_state': 1," in _dmn94
+          and "'task_snapshot': 1}" in _dmn94)
     _cl101 = open(os.path.join(_root95, 'py32/sp_client.py'), encoding='utf-8').read()
     check('101f 客户端先读 READY 再决定是否加前缀；收尾优先按 req_id 归属',
           '_use_req = bool((_hv.get(\'caps\') or {}).get(\'req_id\'))' in _cl101
@@ -11163,12 +11189,14 @@ def main():
               str(_st_b))
 
         # 105c 队列满拒绝
+        # ★ rc45（P0-04）：互斥硬件命令忙时被拒、不再堆队列 ⇒ 用非互斥的只读
+        #   查询 'help' 填满队列来验证上限（上限本身仍在）。
         _hub_q, _ = _new_hub105()
         _ev_q = []
         _hub_q.emit = _ev_q.append
         for _iq in range(_dm105.MAX_PENDING):
-            _hub_q.push('hv:0')
-        _hub_q.push('hv:1', req_id='rx')
+            _hub_q.push('help')
+        _hub_q.push('help', req_id='rx')
         _q_st = [e for e in _ev_q if e.get('t') == 'task_state']
         check('105c 队列满 → task_state rejected(queue_full) 且保留 cmd_rejected',
               _q_st[-1]['state'] == 'rejected'
@@ -13211,6 +13239,448 @@ def main():
           'rc=%r out=%r err=%r' % (_p115l.returncode,
                                    (_p115l.stdout or '')[-120:],
                                    (_p115l.stderr or '')[-160:]))
+
+    # ================================================================
+    title('[116] rc45 复审整改：模式 fail-safe / 资源生命周期 / 采集事务 / 命令调度 / 事件语义')
+    _emit116_orig = sp_worker.emit
+    # ★ 本组在 _undo_sandbox() 之后运行：必须自建沙箱（BASE / 日志 / 光学条件
+    #   都指到独立 tmp），绝不读写工作区的真实 光学条件.json / 日志。
+    _d116 = tempfile.mkdtemp(prefix='rc45116_')
+    _old116_sbx = (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
+                   sp_optics.BASE, sp_optics.FILE)
+    sp_worker.BASE = _d116
+    sp_worker.SNAP_DIR = _d116
+    sp_log.BASE = _d116
+    sp_optics.BASE = _d116
+    sp_optics.FILE = os.path.join(_d116, u'光学条件.json')
+    with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _f116:
+        _f116.write(u'{"exit_slit_manual": "10", "trig_mode": "B", '
+                    u'"hv_mode": "remote", "updated": "2026-12-22 00:00", "note": ""}')
+    _opt116_orig = io.open(sp_optics.FILE, encoding='utf-8').read()
+    _ev116 = []
+    try:
+        sp_worker.emit = _ev116.append
+
+        # ---- 116a~116d：模式读取 fail-safe（P0-01）----
+        with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _f116:
+            _f116.write('{not valid json')
+        _t116, _h116, _bad116 = sp_optics.acq_mode_strict()
+        _ev116[:] = []
+        _f116a = FakeInstrument()
+        _w116a = make_worker(_f116a, tmp)
+        _w116a.do_hv(-1000)
+        check('116a 配置损坏 → acq_mode_strict 报问题（不再把默认 remote 当已登记）',
+              bool(_bad116) and _h116 == 'remote', repr(_bad116))
+        check('116a 配置损坏 → 非零高压写入被拒（一个字节都没写 AUX2）',
+              not any(c.startswith('AUX2') for c in _f116a.wr_log)
+              and any(e.get('t') == 'summary' and e.get('ok') is False
+                      and e.get('why') == 'hv_guard_rejected' for e in _ev116),
+              repr(_ev116[-2:]))
+        check('116a 配置损坏 → _hv_mode_strict()="unknown"',
+              _w116a._hv_mode_strict() == 'unknown')
+        _ev116[:] = []
+        _w116a.do_hv(0)
+        check('116a 配置损坏 → 归零 hv:0 仍放行（安全动作）',
+              any(c.startswith('AUX2 0') for c in _f116a.wr_log),
+              repr(_f116a.wr_log[-2:]))
+
+        os.remove(sp_optics.FILE)
+        _t116b, _h116b, _bad116b = sp_optics.acq_mode_strict()
+        check('116b 配置文件不存在 → 模式状态=未知（不拿展示默认值当硬件事实）',
+              bool(_bad116b) and any(u'不可用' in x for x in _bad116b),
+              repr(_bad116b))
+        _ev116[:] = []
+        _f116b = FakeInstrument()
+        _w116b = make_worker(_f116b, tmp)
+        _w116b.do_hv(-1000)
+        check('116b 配置文件不存在 → 非零高压写入被拒',
+              not any(c.startswith('AUX2') for c in _f116b.wr_log))
+        _ev116[:] = []
+        _w116b.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1, 'bwth': 14})
+        check('116b 配置文件不存在 → 扫描任务拒绝启动（要求人工确认模式）',
+              not any(e.get('t') == 'scan_done' for e in _ev116)
+              and any(e.get('t') == 'summary' and e.get('ok') is False for e in _ev116),
+              repr([e.get('msg', '')[:40] for e in _ev116 if e.get('t') == 'issue'][:2]))
+
+        with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _f116:
+            _f116.write('{"exit_slit_manual": "10"}')
+        _t116c, _h116c, _bad116c = sp_optics.acq_mode_strict()
+        _w116c = make_worker(FakeInstrument(), tmp)
+        check('116c 缺模式字段 → 模式状态=未知（不是静默默认 B/remote）',
+              len(_bad116c) >= 2 and _w116c._hv_mode_strict() == 'unknown',
+              repr(_bad116c))
+        with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _f116:
+            _f116.write('{"trig_mode": 1, "hv_mode": ["x"]}')
+        _t116d, _h116d, _bad116d = sp_optics.acq_mode_strict()
+        check('116c2 模式字段类型非法 → 不崩溃且判未知', bool(_bad116d), repr(_bad116d))
+        _ok116m, _t116m, _h116m, _msg116m = sp_optics.set_mode('B', None)
+        check('116c3 配置不可用时只给半套模式 → 拒绝写入（不把未知写成已确认）',
+              _ok116m is False and any(u'同时' in x for x in _msg116m),
+              repr(_msg116m))
+        with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _f116:
+            _f116.write(_opt116_orig)
+
+        # 116d 模式未知 → once / 监测都拒绝执行（不能默认成 B 去驱动 AUX1）
+        with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _f116:
+            _f116.write('{bad')
+        _ev116[:] = []
+        _f116d = FakeInstrument()
+        _w116d = make_worker(_f116d, tmp)
+        _w116d.read_once = types.MethodType(sp_worker.Worker.read_once, _w116d)
+        _r116d = _w116d.read_once()
+        check('116d 模式未知 → read_once 不碰仪器并返回 None',
+              _r116d is None and not _f116d.wr_log
+              and any(e.get('code') == 'acq_mode_unknown' for e in _ev116),
+              repr(_ev116[-2:]))
+        _ev116[:] = []
+        _w116d2 = make_worker(FakeInstrument(), tmp)
+        _w116d2.mon_start()
+        check('116d 模式未知 → mon_start 拒绝启动（不建立监测文件）',
+              _w116d2.mon['on'] is False
+              and _w116d2.mon.get('state') != 'running'
+              and any(e.get('t') == 'mon' and e.get('on') is False for e in _ev116),
+              repr(_ev116[-2:]))
+        with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _f116:
+            _f116.write(_opt116_orig)
+
+        # ---- 116e：监测生命周期 / 资源占用（P0-02）----
+        _w116e = make_worker(FakeInstrument(), tmp)
+        _w116e.mon['on'] = True
+        _w116e.mon['th'] = _AliveThread115()
+        _w116e.mon['csv'] = None
+        _ev116[:] = []
+        _r116e = _w116e.mon_stop()
+        check('116e 监测停止超时 → 状态 stop_unconfirmed 且仍判忙',
+              _r116e is False and _w116e._monitor_state() == 'stop_unconfirmed'
+              and _w116e._monitor_busy() is True,
+              'state=%r' % (_w116e._monitor_state(),))
+        _ev116[:] = []
+        _w116e.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1, 'bwth': 14})
+        _w116e.do_disconnect()
+        check('116e 停止未确认 → 扫描/断开被拒（不开放采集门禁）',
+              not any(e.get('t') == 'scan_done' for e in _ev116)
+              and any(u'尚未确认退出' in e.get('msg', '')
+                      or u'先停止' in e.get('msg', '') for e in _ev116),
+              repr([e.get('msg', '')[:40] for e in _ev116 if e.get('t') == 'issue'][:3]))
+        _ev116[:] = []
+        _hub116e = _dm114.Hub(_w116e)
+        _hub116e.emit = _ev116.append
+        _hub116e.last_client_gone = time.time() - 100
+        check('116e daemon 看门狗：监测停止未确认也算占用（不自动归零）',
+              _hub116e.idle_hv_due() is False)
+
+        # ---- 116f/116g：采集事务（P0-03）----
+        class _FailWr116(FakeInstrument):
+            def __init__(self, fail_cmd):
+                FakeInstrument.__init__(self)
+                self.fail_cmd = fail_cmd
+
+            def wr(self, c):
+                if c == self.fail_cmd or c.startswith(self.fail_cmd + ' '):
+                    self.wr_log.append(c)
+                    return False
+                return FakeInstrument.wr(self, c)
+
+        _f116f = _FailWr116('CLRS')
+        _w116f = make_worker(_f116f, tmp)
+        _w116f.trig_mode = 'B'
+        _ev116[:] = []
+        _r116f = _w116f.read_records(1)
+        check('116f CLRS 写入失败 → 本点失败（不保存为有效采集点）',
+              _r116f is None
+              and any(e.get('code') == 'acq_prepare_failed' for e in _ev116)
+              and not any(c == 'SSCN' for c in _f116f.wr_log),
+              repr(_ev116[-2:]))
+        _f116f2 = _FailWr116('SSCN')
+        _w116f2 = make_worker(_f116f2, tmp)
+        _w116f2.trig_mode = 'B'
+        _ev116[:] = []
+        _r116f2 = _w116f2.read_records(1)
+        check('116f SSCN 上膛失败 → 本点失败，且不发 AUX1 门控脉冲',
+              _r116f2 is None
+              and any(e.get('code') == 'acq_arm_failed' for e in _ev116)
+              and not any(c.startswith('AUX1 5') or c.startswith('AUX1 -5')
+                          for c in _f116f2.wr_log),
+              repr(_ev116[-2:]))
+        _f116f3 = _FailWr116('PAUS')
+        _w116f3 = make_worker(_f116f3, tmp)
+        _w116f3.trig_mode = 'B'
+        _ev116[:] = []
+        _r116f3 = _w116f3.read_records(1)
+        check('116f PAUS 收尾写入失败 → 本点作废（不把半条/仍在变的记录当有效点）',
+              _r116f3 is None
+              and any(e.get('code') == 'acq_tail_failed' for e in _ev116),
+              repr(_ev116[-2:]))
+
+        class _NoClear116(FakeInstrument):
+            """CLRS 假装成功但缓冲没清（MCS 忙时真机就是这样）。"""
+            def wr(self, c):
+                if c == 'CLRS':
+                    self.wr_log.append(c)
+                    return True
+                return FakeInstrument.wr(self, c)
+
+        _f116f4 = _NoClear116()
+        _f116f4.scan_count = 5
+        _w116f4 = make_worker(_f116f4, tmp)
+        _w116f4.trig_mode = 'B'
+        _ev116[:] = []
+        _r116f4 = _w116f4.read_records(1)
+        check('116f CLRS 未真正清空（旧缓冲残留）→ 本点失败，不拿残留当新数据',
+              _r116f4 is None
+              and any(e.get('code') == 'acq_prepare_failed' for e in _ev116),
+              repr(_ev116[-2:]))
+
+        _f116g = FakeInstrument()
+        _w116g = make_worker(_f116g, tmp)
+        _w116g.trig_mode = 'A'
+        _ev116[:] = []
+        _r116g = _w116g.read_records(1)
+        _aux116g = [c for c in _f116g.wr_log if c.startswith('AUX1')]
+        check('116g 模式 A：采集全程（含收尾）不下发任何 AUX1 命令',
+              _r116g is not None and not _aux116g, repr(_aux116g))
+
+        class _G116w(object):
+            def __init__(self, st):
+                self.st = st
+            def ibwrt(self, ud, buf, n):
+                return self.st
+
+        _w116w = sp_worker.Worker()      # 真 Worker.wr（不替换成假仪器的 wr）
+        _w116w.g, _w116w.ud = _G116w(0x4000), 1     # TIMO（无 ERR）
+        check('116w wr：ibsta TIMO 也判写入失败（旧 &0x8000 会漏）',
+              _w116w.wr('X') is False)
+        _w116w.g = _G116w(0x2100)                  # END | CMPL（正常状态字）
+        check('116w wr：ibsta END/CMPL 置位不算失败', _w116w.wr('X') is True)
+
+        # ---- 116h：pause / resume 幂等（P1-03）----
+        _w116h = sp_worker.Worker()
+        _w116h.task_running = True
+        sp_worker.apply_control(_w116h, 'pause')
+        _p1_116 = _w116h.pause_req
+        sp_worker.apply_control(_w116h, 'pause')
+        _p2_116 = _w116h.pause_req
+        sp_worker.apply_control(_w116h, 'resume')
+        _p3_116 = _w116h.pause_req
+        sp_worker.apply_control(_w116h, 'resume')
+        _p4_116 = _w116h.pause_req
+        check('116h pause 幂等（重复暂停保持暂停）；resume 幂等',
+              (_p1_116, _p2_116, _p3_116, _p4_116) == (True, True, False, False),
+              repr((_p1_116, _p2_116, _p3_116, _p4_116)))
+
+        # ---- 116i：命令调度（P0-04）----
+        import spectro_daemon as _dm116
+        _w116i = make_worker(FakeInstrument(), tmp)
+        _hub116i = _dm116.Hub(_w116i)
+        _hub116i._log_line = lambda line: None
+        _ev116i = []
+        _hub116i.emit = _ev116i.append
+        _w116i.task_running = True
+        _hub116i.push('scan:start=400,stop=401,step=0.1', req_id='b1')
+        check('116i 任务忙时新扫描被拒（reason=busy，不排进队列延后执行）',
+              not _hub116i.pending
+              and any(e.get('t') == 'cmd_rejected' and e.get('reason') == 'busy'
+                      and e.get('req_id') == 'b1' for e in _ev116i)
+              and any(e.get('t') == 'issue' and e.get('code') == 'cmd_busy_rejected'
+                      for e in _ev116i),
+              repr([e for e in _ev116i if e.get('t') in ('cmd_rejected', 'task_state')]))
+        _w116i.task_running = False
+        _w116i._monitor_busy = lambda: True
+        _hub116i.push('hv:0', req_id='b2')
+        _hub116i.push('status', req_id='b3')
+        check('116i 监测占用时 hv 被拒；只读 status 可排队',
+              any(e.get('t') == 'cmd_rejected' and e.get('reason') == 'busy'
+                  and e.get('req_id') == 'b2' for e in _ev116i)
+              and [c for c, *_ in _hub116i.pending] == ['status'],
+              repr(_hub116i.pending))
+        _w116i._monitor_busy = lambda: False
+
+        _hub116i2 = _dm116.Hub(make_worker(FakeInstrument(), tmp))
+        _hub116i2._log_line = lambda line: None
+        _ev116i2 = []
+        _hub116i2.emit = _ev116i2.append
+        _hub116i2.push('scan:start=400,stop=401,step=0.1', req_id='s1')
+        _hub116i2.push('scan:start=500,stop=501,step=0.1', req_id='s2')
+        check('116i 不同参数的第二个扫描在排队阶段被拒（不会几小时后意外执行）',
+              len(_hub116i2.pending) == 1
+              and _hub116i2.pending[0][0] == 'scan:start=400,stop=401,step=0.1'
+              and any(e.get('t') == 'cmd_rejected' and e.get('reason') == 'busy'
+                      and e.get('req_id') == 's2' for e in _ev116i2),
+              repr(_hub116i2.pending))
+        _hub116i2.push(_dm116.AUTO_HV_CMD, req_id='z1')
+        check('116i 安全动作（自动归零）插入队首优先执行',
+              _hub116i2.pending[0][0] == _dm116.AUTO_HV_CMD
+              and len(_hub116i2.pending) == 2,
+              repr(_hub116i2.pending))
+
+        # ★ rc45（真机验证 2026-12-22 发现）：运行中任务被"忙时拒绝"的无主
+        #   task_state(rejected, task_id=None) 覆盖 → task_snapshot 把 paused 读成 running
+        _hub116i2.cur_rid = 10
+        _hub116i2.cur_cmd = 'scan:start=400,stop=401,step=0.1'
+        _hub116i2.task_state = {'t': 'task_state', 'task_id': 10,
+                                'cmd': _hub116i2.cur_cmd, 'state': 'paused'}
+        _hub116i2.w.task_running = True
+        _hub116i2.push('scan:start=600,stop=601,step=0.1', req_id='s3')
+        _snap116i = _hub116i2.task_snapshot()
+        check('116i 忙时拒绝不覆盖运行中任务的权威状态（task_snapshot 保持 paused）',
+              _hub116i2.task_state.get('state') == 'paused'
+              and _hub116i2.task_state.get('task_id') == 10
+              and _snap116i.get('state') == 'paused'
+              and _snap116i.get('task_id') == 10,
+              repr((_hub116i2.task_state, _snap116i)))
+        _hub116i2.w.task_running = False
+        _hub116i2.cur_rid = None
+        _hub116i2.cur_cmd = None
+
+        _hub116i3 = _dm116.Hub(make_worker(FakeInstrument(), tmp))
+        _hub116i3._log_line = lambda line: None
+        _hub116i3.emit = lambda obj: None
+        for _k116 in range(5):
+            _hub116i3.push('wl:state')
+        check('116i 轮询命令合并（同一条排队中只保留一条，不堆队列）',
+              [c for c, *_ in _hub116i3.pending] == ['wl:state'],
+              repr(_hub116i3.pending))
+
+        _hub116i4 = _dm116.Hub(make_worker(FakeInstrument(), tmp))
+        _hub116i4._log_line = lambda line: None
+        _ev116i4 = []
+        _hub116i4.emit = _ev116i4.append
+        _disp116 = []
+        _orig_d116 = _dm116.sw.dispatch
+        _dm116.sw.dispatch = lambda w, c: _disp116.append(c)
+        try:
+            _hub116i4.push('wl:state', req_id='p-old')
+            _hub116i4.pending_ts[_hub116i4.pending[0][2]] = (
+                time.time() - (_dm116.POLL_TTL_S + 5.0))
+            threading.Thread(target=_hub116i4.runner, daemon=True).start()
+            _t116e = time.time() + 2.0
+            while (time.time() < _t116e
+                   and not any(e.get('t') == 'cmd_rejected' for e in _ev116i4)):
+                time.sleep(0.02)
+        finally:
+            _dm116.sw.dispatch = _orig_d116
+        check('116i 队列里过期的轮询命令被丢弃（不执行、答复 stale）',
+              not _disp116
+              and any(e.get('t') == 'cmd_rejected' and e.get('reason') == 'stale'
+                      and e.get('req_id') == 'p-old' for e in _ev116i4),
+              repr(_ev116i4[-3:]))
+
+        # 控制命令绑定当前任务：无任务时 pause 被忽略（不留残留标志）
+        _hub116j = _dm116.Hub(make_worker(FakeInstrument(), tmp))
+        _hub116j._log_line = lambda line: None
+        _ev116j = []
+        _hub116j.emit = _ev116j.append
+        _s1_116j, _s2_116j = socket.socketpair()
+        _th116j = threading.Thread(target=_dm116.client_thread,
+                                   args=(_hub116j, _s1_116j), daemon=True)
+        _th116j.start()
+        _s2_116j.sendall(b'pause\n')
+        _t116j = time.time() + 2.0
+        while (time.time() < _t116j
+               and not any(u'已忽略' in (e.get('msg') or '') for e in _ev116j)):
+            time.sleep(0.02)
+        _s2_116j.close()
+        check('116j 无活动任务时 pause 被忽略（不残留 pause_req，不伪装收到）',
+              _hub116j.w.pause_req is False
+              and any(u'已忽略' in (e.get('msg') or '') for e in _ev116j)
+              and not _hub116j.pending,
+              repr([e.get('msg', '')[:40] for e in _ev116j][-3:]))
+
+        # 116t：task:state 快照命令（重连恢复的数据源）
+        _hub116t = _dm116.Hub(make_worker(FakeInstrument(), tmp))
+        _hub116t._log_line = lambda line: None
+        _hub116t.w.gpib_ok = False
+        _hub116t.w.sham_ok = False
+        _hub116t.w.mon = {'on': False, 'state': 'idle'}
+        _s1_116t, _s2_116t = socket.socketpair()
+        _s2_116t.settimeout(3.0)
+        _th116t = threading.Thread(target=_dm116.client_thread,
+                                   args=(_hub116t, _s1_116t), daemon=True)
+        _th116t.start()
+        _s2_116t.sendall(b'req:T1:task:state\n')
+        _buf116t = b''
+        _snap116t, _end116t = None, None
+        _t116t = time.time() + 3.0
+        while time.time() < _t116t and (_snap116t is None or _end116t is None):
+            try:
+                _chunk116t = _s2_116t.recv(65536)
+            except socket.timeout:
+                break
+            if not _chunk116t:
+                break
+            _buf116t += _chunk116t
+            while b'\n' in _buf116t:
+                _line116t, _buf116t = _buf116t.split(b'\n', 1)
+                try:
+                    _ev116t = json.loads(_line116t.decode('utf-8', 'replace'))
+                except ValueError:
+                    continue
+                if _ev116t.get('t') == 'task_snapshot':
+                    _snap116t = _ev116t
+                if (_ev116t.get('t') == 'cmd_end'
+                        and _ev116t.get('req_id') == 'T1'):
+                    _end116t = _ev116t
+        try:
+            _s2_116t.close()
+            _s1_116t.close()
+        except OSError:
+            pass
+        check('116t 重连快照命令 task:state：返回权威 task_snapshot + cmd_end',
+              _snap116t is not None and _snap116t.get('req_id') == 'T1'
+              and _snap116t.get('state') == 'idle'
+              and _end116t is not None
+              and _end116t.get('result', {}).get('reason') == 'task_snapshot',
+              repr((_snap116t, bool(_end116t))))
+
+        # ---- 116x：参数严格校验（P1-02）----
+        _pk116, _ek116 = sp_worker.parse_kv_strict(
+            'start=400,stop=402,step=1,segs=400:402:1;500:502:1',
+            allowed=set(sp_worker.Worker.SCAN_DEFAULTS), list_key='segs')
+        check('116x parse_kv_strict 保住 segs 逗号续写且无错误',
+              not _ek116 and 'segs' in _pk116 and ';' in _pk116.get('segs', ''),
+              repr((_pk116, _ek116)))
+        _w116p = make_worker(FakeInstrument(), tmp)
+        for _cmd116p in ('scan:step=abc', 'scan:start=400,start=500',
+                         'scan:wat=1', 'scan:start=400,,stop=402',
+                         'tscan:n=abc', 'tscan:wl=cur,n=2,wat=1'):
+            _ev116[:] = []
+            sp_worker.dispatch(_w116p, _cmd116p)
+            _ok116p = (any(e.get('t') == 'summary' and e.get('ok') is False
+                           and e.get('kind') == 'business' for e in _ev116)
+                       and not any(e.get('t') in ('scan_done', 'tscan_done')
+                                   for e in _ev116))
+            check('116x 显式非法/未知/重复参数拒绝启动：%s' % _cmd116p,
+                  _ok116p,
+                  repr([e.get('msg', '')[:50] for e in _ev116
+                        if e.get('t') == 'issue'][:2]))
+
+        # ---- 116l：仪器占用锁改为用户级共享目录（P1-05）----
+        _sl116 = src('py32/sp_lock.py')
+        _stop116 = src('py32/sp_daemon_stop.py')
+        check('116l 仪器占用锁在用户级共享目录（开发版/发布版共用一把锁）',
+              "os.path.join(SESSION_DIR, '.spectro_lock.json')" in _sl116
+              and 'LOCK = sp_lock.lock_path()' in _stop116
+              and "LOCK = os.path.join(BASE, '.spectro_lock.json')" not in _stop116)
+
+        # ---- 116q：质量标记（全部饱和不得算质量合格）----
+        _f116q = FakeInstrument()
+        _f116q.sat_peak = True
+        _w116q = make_worker(_f116q, tmp)
+        _ev116[:] = []
+        _w116q.do_scan({'start': 500, 'stop': 502, 'step': 1, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'none'})
+        _sum116q = [e for e in _ev116 if e.get('t') == 'summary'
+                    and e.get('kind') == 'business']
+        _qf116q = (_sum116q[-1].get('quality_flags') or {}) if _sum116q else {}
+        check('116q 全部测量点饱和 → all_saturated=True 且 quality_ok=False',
+              bool(_sum116q) and _qf116q.get('all_saturated') is True
+              and _qf116q.get('quality_ok') is False,
+              repr(_qf116q))
+    finally:
+        sp_worker.emit = _emit116_orig
+        (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
+         sp_optics.BASE, sp_optics.FILE) = _old116_sbx
+        shutil.rmtree(_d116, ignore_errors=True)
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

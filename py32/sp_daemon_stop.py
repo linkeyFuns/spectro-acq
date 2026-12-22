@@ -24,7 +24,9 @@ import sp_proto  # noqa: E402  通道 HOST/PORT 单源
 import sp_lock  # noqa: E402  rc59：会话 token 在用户私有目录
 HOST = sp_proto.HOST
 PORT = sp_proto.PORT
-LOCK = os.path.join(BASE, '.spectro_lock.json')
+# ★ rc45（P1-05）：锁文件路径走 sp_lock 的唯一来源（用户级共享目录）——
+#   不再在本文件里按程序目录拼一份（开发版/发布版会各指各的）。
+LOCK = sp_lock.lock_path()
 
 
 def out(msg):

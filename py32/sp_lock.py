@@ -17,7 +17,6 @@ import sys
 import time
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LOCK = os.path.join(BASE, '.spectro_lock.json')
 # ★ 2026-10-24（P3）：daemon 每次启动写一份会话凭据（token/pid/port）。
 #   客户端连上后先发 `auth:<token>`。
 # ★ rc58（安全加固）：**默认强制认证**；只有显式设 SPECTRO_REQUIRE_TOKEN=0
@@ -28,6 +27,12 @@ LOCK = os.path.join(BASE, '.spectro_lock.json')
 _LA = os.environ.get('LOCALAPPDATA') or ''
 SESSION_DIR = os.path.join(_LA, 'SpectroConsole') if _LA else BASE
 SESSION = os.path.join(SESSION_DIR, '.spectro_session.json')
+# ★ rc45（P1-05）：**仪器占用锁**与 SESSION 同放到用户级共享目录，不再跟着
+#   程序目录走 —— 旧实现下开发版与发布版（两套目录）各持一把 `BASE/.spectro_lock.json`，
+#   两把锁互不知情，同时启动就能同时连同一台仪器。没有 LOCALAPPDATA 时才退回
+#   程序目录（兼容旧环境）。`holder()/acquire()/release()` 一律经 lock_path() 取它。
+LOCK = (os.path.join(SESSION_DIR, '.spectro_lock.json')
+        if _LA else os.path.join(BASE, '.spectro_lock.json'))
 
 
 def read_session():
