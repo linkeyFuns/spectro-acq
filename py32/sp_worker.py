@@ -9440,7 +9440,9 @@ class Worker:
                                  and skip_pts >= n_tasks)
         _scan_completed = bool(_state == '' and not _drop_tm)
         _scan_ok = bool((ok_pts > 0 or _already_complete) and _scan_completed)
-        _scan_dv = (bool(ok_pts)
+        # ★ rc45（真机验证 2026-12-22 补）：续扫"全部点已存在"时本轮 ok_pts=0，
+        #   但目标文件完整且在盘上 ⇒ 数据可用（data_valid 不能只因本轮没新增点就 False）。
+        _scan_dv = (bool(ok_pts or _already_complete)
                     and bool(csv_path and os.path.exists(csv_path))
                     and not _drop_tm)
         _scan_retained = bool(csv_path and os.path.exists(csv_path))
@@ -9454,9 +9456,11 @@ class Worker:
             'already_complete': bool(_already_complete),
             # ★ rc45：科学数据质量结论与"文件完整/执行完成"分开 ——
             #   全部饱和 / 全零计数 / 部分累加不足 都不算质量合格。
-            'quality_ok': bool(ok_pts and _state == '' and not _drop_tm
-                               and not sat_pts and partial_pts == 0
-                               and zero_pts < ok_pts),
+            #   "续扫且全部点已存在"（本轮没测新点）→ 本轮无法重新评判质量，留 None（未判定）。
+            'quality_ok': (None if (_already_complete and ok_pts == 0) else
+                           bool(ok_pts and _state == '' and not _drop_tm
+                                and not sat_pts and partial_pts == 0
+                                and zero_pts < ok_pts)),
         }
         _arts = {'data_file': csv_path, 'bins_file': bins_path,
                  'meta_file': (os.path.splitext(csv_path)[0] + '.meta.json'

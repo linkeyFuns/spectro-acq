@@ -9050,6 +9050,18 @@ def main():
           'SELFTEST、.spectro_*锁、本脚本自身）',
           not _root_diff, '；'.join(_root_diff[:8]) or '')
 
+    # ★ rc45（P0-01 fail-safe）：以下各组（87/88/89 等）仍在"真实路径"下跑，
+    #   但不该依赖开发机根目录恰好存在 光学条件.json —— 干净检出（CI）里没有该
+    #   文件，fail-safe 会把「未登记模式」判为未知并拒绝采集（这正是设计）。
+    #   这里给后续用例发一份独立的合法配置沙箱（退出时清理），真实文件不被触碰。
+    _post_opt = tempfile.mkdtemp(prefix='scan_dry_opt_')
+    atexit.register(shutil.rmtree, _post_opt, True)
+    sp_optics.BASE = _post_opt
+    sp_optics.FILE = os.path.join(_post_opt, u'光学条件.json')
+    with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _fpo:
+        _fpo.write(u'{"exit_slit_manual": "10", "trig_mode": "B", '
+                   u'"hv_mode": "remote", "updated": "2026-12-22 00:00", "note": ""}')
+
     print()
     title('[51] 链路自检解卡与 ERRS 解码（2026-10-23 现场：MCSS=1 被误判成线断）')
     _sw = src('py32/sp_worker.py')
@@ -13676,6 +13688,30 @@ def main():
               bool(_sum116q) and _qf116q.get('all_saturated') is True
               and _qf116q.get('quality_ok') is False,
               repr(_qf116q))
+
+        # ---- 116r：续扫"全部点已存在"（真机验证补）----
+        _w116r = make_worker(FakeInstrument(), _d116)
+        _ev116[:] = []
+        _w116r.do_scan({'start': 902.0, 'stop': 902.5, 'step': 0.5, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'none'})
+        _done116r = [e for e in _ev116 if e.get('t') == 'scan_done']
+        _csv116r = (_done116r[-1].get('file') if _done116r else '')
+        _ev116[:] = []
+        if _csv116r:
+            _w116r.do_scan({'start': 902.0, 'stop': 902.5, 'step': 0.5, 'nrec': 1,
+                            'bwth': 14, 'bg_sub': 'none', 'resume': 1,
+                            'resume_from': _csv116r})
+        _sum116r = [e for e in _ev116 if e.get('t') == 'summary'
+                    and e.get('kind') == 'business']
+        _r116r = _sum116r[-1] if _sum116r else {}
+        _qf116r = _r116r.get('quality_flags') or {}
+        check('116r 续扫已完整文件：ok/completed/data_valid=True，already_complete=True，quality_ok=None',
+              bool(_csv116r) and _r116r.get('ok') is True
+              and _r116r.get('completed') is True
+              and _r116r.get('data_valid') is True
+              and _qf116r.get('already_complete') is True
+              and _qf116r.get('quality_ok') is None,
+              repr((_r116r.get('why'), _r116r.get('data_valid'), _qf116r)))
     finally:
         sp_worker.emit = _emit116_orig
         (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
