@@ -756,6 +756,73 @@ def main():
     print('   %s rc45 task_snapshot 重连恢复：在跑→界面恢复在跑 / 空闲→复位'
           % ('✅' if _snap_ok else '✗'))
     ok = ok and _snap_ok
+    # ★ rc46：质量字段键名统一（后端发 partial_nrec_n；旧 GUI 读了 partial_nrec）
+    _n_rc46 = len(app.log_lines)
+    app._handle({'t': 'summary', 'ok': True, 'why': 'scan_complete',
+                 'kind': 'business',
+                 'quality_flags': {'quality_ok': False, 'partial_nrec_n': 2}})
+    _txt_rc46 = u' | '.join(m for _ts, _lv, m in app.log_lines[_n_rc46:])
+    _part_ok = u'累计不足 2 点' in _txt_rc46
+    print('   %s rc46 质量字段 partial_nrec_n 统一（%s）'
+          % ('✅' if _part_ok else '✗', _txt_rc46[:80]))
+    ok = ok and _part_ok
+
+    # ★ rc46：pause 携带目标 task_id；快照恢复实际进度 / 数据文件 / 辅助任务
+    _old_scan_rc46 = app.scan_active
+    _old_paused_rc46 = app.scan_paused
+    _old_send_rc46 = app.send
+    _old_tid_rc46 = app._active_task_id
+    try:
+        app.scan_active = True
+        app._scan_busy(True)
+        app.scan_paused = False
+        app._active_task_id = None
+        app._ev_task_state({'t': 'task_state', 'task_id': 9,
+                            'cmd': 'scan:start=400', 'req_id': None,
+                            'state': 'accepted'})
+        _cap46 = []
+        app.send = _cap46.append
+        app._apply_task_controls()
+        app.btn_task_pause.invoke()
+        _ctl_ok = _cap46 == ['pause:9'] and app.scan_paused
+        app.scan_paused = False
+        app._handle({'t': 'task_snapshot', 'task_id': 12,
+                     'cmd': 'scan:start=400,stop=410',
+                     'state': 'running', 'task_running': True, 'paused': False,
+                     'monitoring': False, 'pending': 0,
+                     'progress': {'t': 'tick', 'i': 3, 'n': 10, 'nm': 500.0},
+                     'data_file': r'C:\data\spectrum_test.csv'})
+        _st_txt = app.var_scan_state.get()
+        _snap_prog_ok = (app.scan_active and u'3/10' in _st_txt
+                         and u'spectrum_test.csv' in _st_txt
+                         and app._active_task_id == 12)
+        app._handle({'t': 'task_snapshot', 'task_id': None, 'cmd': None,
+                     'state': 'idle', 'task_running': False, 'paused': False,
+                     'monitoring': False, 'pending': 0})
+        app._handle({'t': 'task_snapshot', 'task_id': 13,
+                     'cmd': 'wlcal:253.65,2.0,0.1', 'state': 'running',
+                     'task_running': True, 'paused': False, 'monitoring': False,
+                     'pending': 0})
+        _aux_ok = app.aux_task == u'波长标定'
+        app._handle({'t': 'task_snapshot', 'task_id': None, 'cmd': None,
+                     'state': 'idle', 'task_running': False, 'paused': False,
+                     'monitoring': False, 'pending': 0})
+        _aux_clr_ok = app.aux_task is None
+    finally:
+        app.send = _old_send_rc46
+        app.scan_active = _old_scan_rc46
+        app.scan_paused = _old_paused_rc46
+        app._active_task_id = _old_tid_rc46
+        try:
+            app._scan_busy(False)
+        except Exception:                      # noqa: BLE001
+            pass
+    _rc46_ctl_ok = _ctl_ok and _snap_prog_ok and _aux_ok and _aux_clr_ok
+    print('   %s rc46 pause 带 task_id / 快照恢复进度+文件+辅助任务'
+          '（ctl=%s prog=%s aux=%s clr=%s）'
+          % ('✅' if _rc46_ctl_ok else '✗', _ctl_ok, _snap_prog_ok,
+             _aux_ok, _aux_clr_ok))
+    ok = ok and _rc46_ctl_ok
 
     # ★ rc54：底栏进度只报「短任务名 n/N」—— 完整 nm/cps 在状态行/顶栏，
     #   单行 1280 宽放不下两段长文本（长进度文本会把状态行挤出屏幕）。

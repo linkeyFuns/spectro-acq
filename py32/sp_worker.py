@@ -699,6 +699,9 @@ def long_task(fn):
                      getattr(self, 'mode_bad', None))
         self.mode_locked = False
         self.mode_bad = []
+        # ★ rc46（P1）：当前任务正在写的数据文件（重连快照 task_snapshot 用）
+        prev_file = getattr(self, 'current_data_file', None)
+        self.current_data_file = None
         # ★ 2026-11-03：触发频率登记与 Rate Error 统计跟着长任务走。
         #   触发频率由 do_scan/do_tscan 按参数设置；别的任务默认 0（未登记）。
         prev_trig_hz = getattr(self, '_task_trig_hz', 0.0)
@@ -716,6 +719,7 @@ def long_task(fn):
             return fn(self, *a, **kw)
         finally:
             self.task_running = prev
+            self.current_data_file = prev_file
             self.hv_manual = prev_hv
             self.hv_manual_given = prev_hv_given
             (self.trig_mode, self.hv_mode,
@@ -907,6 +911,9 @@ class Worker:
         #   ⚠️ 绝不要改 abort_seq 的语义（改成布尔会破坏现有中止逻辑）。
         self.task_running = False     # 长任务（扫描等）进行中 → 后台逻辑让路
         self.task_name = ''           # 当前长任务名（供界面/日志显示）
+        # ★ rc46（P0-03）：设备配置异常状态（如 RSCN 恢复失败）——非 None 时
+        #   采集事务拒绝继续（不带着已知配置异常继续采数据），由标准配置/重连清除。
+        self.device_cfg_fault = None
         self.mon = {'on': False, 'th': None, 'csv': None, 't0': 0.0, 'rows': 0,
                     'peak': 0.0, 'csv_path': None,
                     'drops': 0, 'retries': 0,   # 丢弃点 / 本点重试次数
@@ -1088,6 +1095,7 @@ class Worker:
             self.sr430_err = None
             self._gpib_stale = 0          # ★ 连接干净 ⇒ 脏计数归零（诊断口径）
             self.last_gpib_stale = None
+            self.device_cfg_fault = None  # ★ rc46：新会话清除上次的配置异常状态
             with self.io_lock:
                 self.drain_gpib()          # 收尾：清掉可能残留的尾巴
                 self._gpib_dirty = False
@@ -1529,6 +1537,13 @@ class Worker:
           重试，同时如实返回 False，关闭结果据此报 gpib_released=False。
         ★ rc45：按 **ibsta 状态字**判定（ERR/TIMO 才算失败），不再是 `!= 0`。
         """
+        # ★ rc46（P0-02）：保活线程未确认退出时不得释放 GPIB 句柄（它可能正在用）。
+        if self._keepalive_busy():
+            emit({'t': 'issue', 'code': 'gpib_release_keepalive_running',
+                  'severity': 'warn',
+                  'msg': u'保活线程仍在运行 → 不释放 GPIB 句柄（避免与保活线程并发'
+                         u'访问仪器）；句柄保留，请稍后再试'})
+            return False
         ok = True
         with self.io_lock:
             try:
@@ -1564,7 +1579,13 @@ class Worker:
         ★ rc43（复审 P0-02）：ShamrockClose 抛异常时不能把 cif 置 None 假装
           已释放；保留句柄并返回 False，让关闭结果如实报告 shamrock_released。
         """
-        self.stop_keepalive()
+        # ★ rc46（P0-02）：保活线程未确认退出时**不得释放** SDK 句柄 ——
+        #   保活线程可能正卡在 SDK 调用里，释放句柄会与它并发访问同一设备。
+        if not self.stop_keepalive():
+            emit({'t': 'issue', 'code': 'shamrock_release_keepalive_running',
+                  'msg': u'保活线程未确认退出 → 不释放单色仪 SDK 句柄（句柄保留，'
+                         u'请稍后再试或重启服务）'})
+            return False
         ok = True
         if self.cif is not None:
             try:
@@ -1779,7 +1800,7 @@ class Worker:
                 #   正确判据是"最近刚收到过中止"（短暂让路），用时间戳窗口判断。
                 #   ⚠️ abort_seq 本身的语义（长任务序号比对）不动。
                 recent_abort = (time.time() - self.abort_at) < 10.0
-                if self.task_running or recent_abort or self.mon['on']:
+                if self.task_running or recent_abort or self._monitor_busy():
                     continue
 
                 # ---------------- 单色仪 ----------------
@@ -1869,18 +1890,25 @@ class Worker:
         self.keepalive_th = threading.Thread(target=loop, daemon=True)
         self.keepalive_th.start()
 
+    def _keepalive_busy(self):
+        """保活线程是否仍存活（停止请求已发出但未确认退出也算占用）。"""
+        _th = getattr(self, 'keepalive_th', None)
+        return bool(_th is not None and _th.is_alive())
+
     def stop_keepalive(self):
         """停保活线程并等它退出 → True=已退出 / False=仍在跑（rc45 P0-03）。
 
         ★ 以前只置停止事件就返回：线程可能还在访问仪器，调用方（关闭流程）
           以为"保活已停"就继续归零/释放 —— 两个线程同时碰同一台仪器。
           现在等它退出（最多 5 s），退出状态如实返回。
+        ★ rc46（P0-02）：所有释放入口（close_gpib / close_shamrock / do_disconnect）
+          都消费这个结果：未确认退出就不释放底层句柄、不复位连接状态。
         """
         self.keepalive_stop.set()
         _th = getattr(self, 'keepalive_th', None)
         if _th is not None and _th.is_alive():
             _th.join(timeout=5)
-        return not (_th is not None and _th.is_alive())
+        return not self._keepalive_busy()
 
     def open_shamrock(self):
         return self.open_shamrock_attempts()
@@ -2936,15 +2964,28 @@ class Worker:
             ① 等待 0.686 s < 1.342 s ⇒ **采集没采满就被判超时**（数据不完整）
             ② cps = tot / 0.336 ⇒ **比真值大 4 倍**，而且**不报错**（最危险的地方）
           实测可对上：监测路径每点 1.61 s（等待被截到 0.686 s），正确时应 ≈2.2 s。
+
+        ★ rc46（P0-03）：返回 (ok, why)。以前读不到 BWTH 直接 return，调用方
+          继续用**上一次的窗口**算 cps —— 实际档位变了就会把计数率算错几倍
+          而且不报错。现在读不到/非法 ⇒ 本次采集作废（window_unconfirmed）。
         """
         v = self.fv('BWTH?')
         if v is None:
-            return
-        bw = int(round(v))
-        if 0 <= bw < len(BIN_WIDTH) and bw != self.bwth:
+            return False, 'bwth_unreadable'
+        try:
+            _f = float(v)
+        except (TypeError, ValueError):
+            return False, 'bwth_invalid(%r)' % (v,)
+        if not math.isfinite(_f):
+            return False, 'bwth_invalid(%r)' % (v,)
+        bw = int(round(_f))
+        if not (0 <= bw < len(BIN_WIDTH)):
+            return False, 'bwth_out_of_range(%r)' % (v,)
+        if bw != self.bwth:
             self.bwth = bw
             self.t_bin = BIN_WIDTH[bw]
             self.rec_window = NBINS * self.t_bin
+        return True, ''
 
     # ---------- 采集时序的公共段（read_once / read_records 唯一实现） ----------
     # ★ 2026-11-05：这两条路径原来各写一遍"等空闲 → CLRS/SSCN → AUX1 门控 →
@@ -2960,8 +3001,14 @@ class Worker:
         调用方必须已持有 io_lock。返回 (ok, t0, why)。
         """
         # 等待判据与 cps 分母必须先跟仪器当前实际档位对齐（见 _sync_window）
-        self._sync_window()
+        # ★ rc46（P0-03）：窗口无法确认（BWTH 读不到/非法）⇒ 本点作废，
+        #   不拿旧窗口算 cps（不同档位可差 4 倍且不报错）。
+        _ok_w, _why_w = self._sync_window()
         t0 = time.time()
+        if not _ok_w:
+            return False, t0, 'window_unconfirmed:%s' % _why_w
+        if getattr(self, 'device_cfg_fault', None):
+            return False, t0, 'device_cfg_fault:%s' % self.device_cfg_fault
         # 上膛前先确认 MCS 空闲（上一点可能还没收尾）。忙时 CLRS 不生效；
         # 先 PAUS 再等一次，仍忙则记一行，让本点按调用方的重试规则走。
         _ok_idle, _mc0 = self._wait_mcs_idle(timeout=0.5)
@@ -3034,7 +3081,11 @@ class Worker:
         if not self.wr('PAUS'):
             ok, why = False, 'pause_failed'
         time.sleep(0.10)                 # SR430 停累加要落实
-        self._wait_mcs_idle(timeout=0.5)  # 停完再读：确保不是半条记录
+        # ★ rc46（P0-03）：停累加后的"等 MCS 空闲"结果必须消费 —— 仍忙说明
+        #   可能读到半条/仍在变的记录，本点不能算有效。
+        _ok_idle, _mc_tail = self._wait_mcs_idle(timeout=0.5)
+        if not _ok_idle and ok:
+            ok, why = False, 'mcs_not_idle_after_pause(MCSS?=%s)' % _mc_tail
         _tg = getattr(self, 'trig_mode', None)
         if _tg != 'A':
             if not self.wr('AUX1 %g' % AUX1_REST):
@@ -3319,6 +3370,15 @@ class Worker:
             self.send_status()
             business_summary(True, 'disconnect_already', data_valid=None)
             return
+        # ★ rc46（P0-02）：先用统一判据确认保活线程已退出；未确认 → 不断开、
+        #   不记录断开、不复位连接状态（句柄保留，避免并发访问仪器）。
+        if not self.stop_keepalive():
+            emit({'t': 'issue', 'code': 'disconnect_keepalive_running',
+                  'msg': u'★ 保活线程未确认退出 → 本次不断开仪器（句柄保留，避免并发'
+                         u'访问仪器）；请稍后重试或重启服务'})
+            log_to_file('仪器断开中止：保活线程未确认退出')
+            business_summary(False, 'disconnect_keepalive_running', data_valid=False)
+            return
         # 断开前先记高压（Remote 读 AUX2；Local 读登记值；未知就 None）
         try:
             _hv = self.current_hv()
@@ -3326,7 +3386,6 @@ class Worker:
             _hv = None
         self._hv_at_disconnect = _hv
         self._ever_disconnected = True
-        self.stop_keepalive()
         # ★ rc44（复审 P0-01）：不得先清连接标志再释放 —— 只有底层确认释放
         #   成功（close_* 内部才会复位 gpib_ok/sham_ok）才算断开。
         #   兼容测试桩返回 None 的旧约定：只有明确 False 才算失败。
@@ -3707,6 +3766,10 @@ class Worker:
                           'msg': 'SR430 标准参数写入后回读不一致（%d 项）：%s'
                                  % (len(_bad),
                                     '；'.join('%s 写 %s 读 %r' % b for b in _bad))})
+                else:
+                    self.device_cfg_fault = None   # rc46：标准配置写回成功 → 清除
+                if _bad:
+                    pass
                 elif _skip_trig:
                     emit({'t': 'log',
                           'msg': 'SR430 标准参数已写入 ✅（逐项回读一致；'
@@ -4830,6 +4893,8 @@ class Worker:
             except (TypeError, ValueError):
                 same = False
             if same:
+                if k in ('RSCN', 'BREC', 'BOFF'):
+                    self.device_cfg_fault = None   # rc46：关键配置已回读确认
                 emit({'t': 'log', 'msg': '%s → %s  ✅ 读回一致' % (cn, sval)})
                 log_to_file('SR430 配置 %s=%s' % (k, sval))
             else:
@@ -8506,6 +8571,7 @@ class Worker:
                 csv_path = rp        # ★ 校验通过才认这个路径（越界/步长不符已 return）
 
         is_new = not os.path.exists(csv_path)
+        self.current_data_file = csv_path   # ★ rc46：供重连快照给出当前数据文件
         # 预估耗时：用现场实测的固定成本（见文件头 SCAN_*_S 注释）
         # ★ 2026-09-26：改用提速后的固定等待 + 二进制读数成本
         # ★ 2026-10-20：settle 按步长估（c['settle']>0 时用它强制值）
@@ -9446,36 +9512,24 @@ class Worker:
                     and bool(csv_path and os.path.exists(csv_path))
                     and not _drop_tm)
         _scan_retained = bool(csv_path and os.path.exists(csv_path))
-        _qflags = {
-            'zero_counts_n': int(zero_pts),
-            'all_zero': bool(ok_pts and zero_pts == ok_pts),
-            'saturated_n': int(len(sat_pts)),
-            'all_saturated': bool(ok_pts and len(sat_pts) >= ok_pts),
-            'partial_nrec_n': int(partial_pts),
-            'round_discarded': bool(_drop_tm),
-            'already_complete': bool(_already_complete),
-            # ★ rc45：科学数据质量结论与"文件完整/执行完成"分开 ——
-            #   全部饱和 / 全零计数 / 部分累加不足 都不算质量合格。
-            #   "续扫且全部点已存在"（本轮没测新点）→ 本轮无法重新评判质量，留 None（未判定）。
-            'quality_ok': (None if (_already_complete and ok_pts == 0) else
-                           bool(ok_pts and _state == '' and not _drop_tm
-                                and not sat_pts and partial_pts == 0
-                                and zero_pts < ok_pts)),
-        }
+        _qflags = build_quality_flags(
+            ok_pts, zero_pts=zero_pts, saturated_n=len(sat_pts),
+            partial_nrc_n=partial_pts, discarded=_drop_tm,
+            completed_ok=(_state == ''), already_complete=_already_complete)
         _arts = {'data_file': csv_path, 'bins_file': bins_path,
                  'meta_file': (os.path.splitext(csv_path)[0] + '.meta.json'
                                if csv_path else None),
                  'provenance_file': (os.path.splitext(csv_path)[0]
                                      + '.provenance.jsonl' if csv_path else None)}
+        # ★ rc46（P1）：溯源完整性不再只看文件是否存在 —— 核验 JSONL 内容
+        #   （坏行 / 缺本轮 started / 缺 finished / data_file 不符都算不完整）。
+        _prov_ok, _prov_info = provenance_status(csv_path, _run_no)
         business_summary(_scan_ok, 'scan_%s' % (_state or 'complete'),
                          data_valid=_scan_dv, artifacts=_arts,
                          completed=_scan_completed,
                          data_retained=_scan_retained,
                          quality_flags=_qflags,
-                         provenance_complete=bool(
-                             csv_path
-                             and os.path.isfile(os.path.splitext(csv_path)[0]
-                                                + '.provenance.jsonl')))
+                         provenance_complete=bool(_prov_ok))
 
     # ---------- 单波长时间扫描（稳定性 / 漂移） ----------
     # 与 do_scan 的分工：do_scan 是"扫波长、出光谱"；do_tscan 是"波长不动、看光强随时间怎么变"。
@@ -9793,6 +9847,7 @@ class Worker:
                                         bwth=self.bwth, nrec=nrec,
                                         trig=self.trig_mode, st=_stamp()) + '.csv')
         csv_path = unique_path(os.path.join(SNAP_DIR, fname))
+        self.current_data_file = csv_path   # ★ rc46：供重连快照给出当前数据文件
 
         per_pt = (SCAN_FIX_FAST_S + nrec * (self.rec_window + 0.05) + SCAN_BINB_S + interval)
         if n_want > 0:
@@ -9872,6 +9927,13 @@ class Worker:
                 self._write_meta_json(csv_path, u'单波长时间扫描', {
                     'wl': wl_act, 'n': n_want, 'dur': dur_want, 'nrec': nrec,
                     'interval': interval, 'bg': bg}, snap=_snap)
+                # ★ rc46（P1）：时间扫描与波长扫描同一套溯源（provenance.jsonl）
+                _prov_path = self._append_scan_provenance(
+                    csv_path, _snap, 1, 0, phase='started',
+                    extra={'scan_type': 'tscan', 'bg_mode': bg_mode})
+                if _prov_path:
+                    f.write('# provenance=%s run=1\n'
+                            % os.path.basename(_prov_path))
 
                 idx = 0
                 while True:
@@ -10064,6 +10126,10 @@ class Worker:
                   'hv_eff': _hv_eff, 'hv_mode': self.hv_mode,
                   'trig_mode': self.trig_mode})
             business_summary(False, 'tscan_terminated', data_valid=False,
+                             data_retained=False,
+                             quality_flags=build_quality_flags(
+                                 0, discarded=True, completed_ok=False),
+                             provenance_complete=False,
                              artifacts={'data_file': None, 'discarded': True})
             return
         # ---- 一个点都没采到：**才**丢弃文件 ----
@@ -10089,6 +10155,10 @@ class Worker:
                 os.remove(os.path.splitext(csv_path)[0] + '.meta.json')
             except OSError:
                 pass
+            try:
+                os.remove(os.path.splitext(csv_path)[0] + '.provenance.jsonl')
+            except OSError:
+                pass
             emit({'t': 'log', 'msg': '═' * 58})
             emit({'t': 'log', 'msg': '时间扫描结束：一个点都没采到 → 未生成数据文件'})
             emit({'t': 'log', 'msg': '═' * 58})
@@ -10104,6 +10174,10 @@ class Worker:
                                        + ('（已终止）' if terminated
                                           else ('（已中止）' if aborted else ''))})
             business_summary(False, 'tscan_no_points', data_valid=False,
+                             data_retained=False,
+                             quality_flags=build_quality_flags(
+                                 0, discarded=True, completed_ok=False),
+                             provenance_complete=False,
                              artifacts={'data_file': None, 'discarded': True})
             return
 
@@ -10247,13 +10321,33 @@ class Worker:
             _ts_why = 'tscan_fail%d' % fail_pts
         else:
             _ts_why = 'tscan_complete'
+        # ★ rc46（P1）：与波长扫描同一套质量摘要 / 数据留存 / 溯源结构
+        _ts_retained = bool(csv_path and os.path.exists(csv_path))
+        if _ts_retained:
+            self._append_scan_provenance(
+                csv_path, _snap, 1, 0, phase='finished',
+                extra={'scan_type': 'tscan', 'data_file': os.path.basename(csv_path),
+                       'bg_mode': bg_mode, 'points_ok': nn, 'points_fail': fail_pts,
+                       'points_valid': nn, 'partial': partial_pts,
+                       'aborted': bool(aborted), 'terminated': bool(terminated),
+                       'state': _state or 'complete'})
+        _ts_qf = build_quality_flags(
+            nn, zero_pts=zero_pts, saturated_n=len(sat_pts),
+            partial_nrc_n=partial_pts, discarded=not _ts_retained,
+            completed_ok=_ts_completed)
+        _ts_prov_ok, _ = provenance_status(csv_path, 1)
         business_summary(_ts_ok, _ts_why, data_valid=_ts_dv,
                          completed=_ts_completed,
+                         data_retained=_ts_retained,
+                         quality_flags=_ts_qf,
+                         provenance_complete=bool(_ts_prov_ok),
                          artifacts={'data_file': csv_path,
                                     'meta_file': (os.path.splitext(csv_path)[0]
                                                   + '.meta.json'),
                                     'uncertainty_file': (os.path.splitext(csv_path)[0]
-                                                         + '_uncertainty.csv')})
+                                                         + '_uncertainty.csv'),
+                                    'provenance_file': (os.path.splitext(csv_path)[0]
+                                                        + '.provenance.jsonl')})
 
     def _probe_bwth(self, where, seq0=None, term0=None):
         """自动选档探针：连读几条、判稳之后才给档位。返回 (bwth, 判稳后的 cps)。
@@ -10504,6 +10598,7 @@ class Worker:
         _rscn_changed = False
         _er = None
         _tail_fail = None
+        _restore_failed = False
         with self.io_lock:
             if not self.gpib_ok:
                 return None
@@ -10652,13 +10747,14 @@ class Worker:
             #   恢复失败时的补救动作要先 CLRS（有些固件只在 CLEAR 态收 RSCN），
             #   而 CLRS 会把刚采到的累加数据清掉。
             if _rscn_changed:
-                self._restore_rscn()
+                # ★ rc46（P0-03）：RSCN 恢复失败 ⇒ 设备配置异常，本点作废并留状态
+                _restore_failed = not self._restore_rscn()
         self.last_timing = (_t[1] - _t[0], _t[2] - _t[1], _t[3] - _t[2])
         if _er is not None:
             self._note_rate_error(_er, u'采集')
         if not vals or len(vals) != NBINS:
             return None
-        if got == 0 or _tail_fail:
+        if got == 0 or _tail_fail or _restore_failed:
             return None
         # 逐条累加：SR430 侧 BINA? 读到的是当前累加结果，
         # 多次触发会自己在仪器内累加，这里只需读一次即可拿到和。
@@ -10681,10 +10777,17 @@ class Worker:
           第 2 条 ⇒ 表现为"读数/监测卡住不动"。标准配置就是 RSCN=1
           （do_setup 与连接自检都按这个口径）。
         """
+        def _rscn_is_one(_rv):
+            try:
+                return _rv is not None and int(float(str(_rv).strip())) == 1
+            except (TypeError, ValueError):
+                return False
+
         self.wr('RSCN 1')
         rv = self.fv('RSCN?')
-        if rv is not None and int(rv) == 1:
-            return
+        if _rscn_is_one(rv):
+            self.device_cfg_fault = None
+            return True
         # 有些固件只在 CLEAR 态收 RSCN ⇒ 先 CLRS 再写。
         # （此时数据已经读走了，清掉不心疼。）
         self.wr('CLRS')
@@ -10692,11 +10795,18 @@ class Worker:
         self.wr('RSCN 1')
         time.sleep(0.05)
         rv = self.fv('RSCN?')
-        if rv is None or int(rv) != 1:
+        if not _rscn_is_one(rv):
+            # ★ rc46（P0-03）：不只是告警 —— 记成明确的设备配置异常状态，
+            #   后续采集事务在 _acq_prepare 直接拒绝（直到标准配置/重连清除）。
+            self.device_cfg_fault = 'rscn_restore_fail'
             emit({'t': 'issue', 'code': 'rscn_restore_fail',
-                  'msg': u'RSCN 没能恢复成 1（读回 %s）→ 请在 SR430 面板上把'
-                         u'「每轮记录数」设回 1，否则单次读数与光路监测会卡住'
-                         % ('无回应' if rv is None else int(rv))})
+                  'msg': u'RSCN 没能恢复成 1（读回 %s）→ 设备配置异常：后续采集将拒绝'
+                         u'继续；请在 SR430 面板上把「每轮记录数」设回 1（或运行'
+                         u'「恢复 SR430 标准值」/重连）'
+                         % ('无回应' if rv is None else rv)})
+            return False
+        self.device_cfg_fault = None
+        return True
 
     # ---------- 监测 ----------
     def _refresh_mode_if_idle(self):
@@ -10955,9 +11065,12 @@ class Worker:
             # ★ 2026-10-24（P2）：线程可能正卡在一次 read_once（BINB 最长 ~10 s）。
             #   以前这里照样 close()，线程下一次 write 在后台静默抛异常 ⇒
             #   监测"看起来停了"但数据文件尾部缺失。现在交给它自己结束后再关。
-            emit({'t': 'issue',
-                  'msg': '监测线程仍在收尾（可能卡在一次读数）→ 数据文件由它自己关闭；'
-                         '在它结束前不能再次开始监测'})
+            # ★ rc46（P0-02）：线程未确认退出时**不再抢 io_lock / 写 PAUS / 读波长** ——
+            #   线程可能正持有 io_lock，等它就是无限阻塞。立即返回 False，只留
+            #   一个后台线程等它自然结束后关闭 CSV。
+            emit({'t': 'issue', 'code': 'monitor_still_running',
+                  'msg': u'监测线程仍在收尾（可能卡在一次读数）→ 不能视为已停止；'
+                         u'数据文件由它自己关闭，在它结束前不能再次开始监测'})
             def _close_later():
                 _th_stop.join(timeout=120)
                 if _th_stop.is_alive():
@@ -10968,9 +11081,10 @@ class Worker:
                     return
                 self._mon_close_csv(_csv_stop, _run_id)
             threading.Thread(target=_close_later, daemon=True).start()
-        else:
-            self._mon_close_csv(_csv_stop, _run_id)
-            self.mon['state'] = 'idle'
+            return False
+        self._mon_close_csv(_csv_stop, _run_id)
+        self.mon['state'] = 'idle'
+        # 只有确认监测线程已退出后才碰仪器（PAUS / 读波长）
         if self.gpib_ok:
             with self.io_lock:
                 self.wr('PAUS')
@@ -10997,7 +11111,7 @@ class Worker:
               'drops': _drops, 'retries': _rets})
         log_to_file('停止监测 %d 点，峰值 %.0f cps%s'
                     % (self.mon['rows'], self.mon['peak'], _tail))
-        return not _still_alive
+        return True
 
     # ---------- 收尾 ----------
     def quit(self):
@@ -11205,19 +11319,22 @@ def apply_control(w, cmd):
     ⚠️ emit 在 daemon 里已被替换成 hub.emit（`sw.emit = hub.emit`），
        本函数走全局 emit ⇒ 两种模式下消息都能送到对的地方。
     """
-    if cmd in ('cancel', 'abort'):
+    action, _target = parse_control(cmd)
+    if action is None:
+        return False
+    if action in ('cancel', 'abort'):
         w.abort_seq += 1
         w.abort_at = time.time()
         emit({'t': 'log', 'msg': '已请求中止当前任务（当前点采完即停，已采数据保留）'})
         return True
-    if cmd == 'terminate':
+    if action == 'terminate':
         # 终止 ≠ 中止：立即停，当前点作废不落盘。两套计数器互相独立，
         # 这里**只动 terminate_seq**，不要顺手加 abort_seq（会破坏 19b 用例的判据）。
         w.terminate_seq += 1
         w.abort_at = time.time()
         emit({'t': 'log', 'msg': '已请求终止（立即停，本次数据作废、不保留落盘）'})
         return True
-    if cmd == 'pause':
+    if action == 'pause':
         # ★ rc45（P1-03）：pause 是**幂等的目标状态**（设为暂停），不是翻转 ——
         #   重复的暂停请求必须保持暂停，不能把第二次请求当成"继续"把任务放跑。
         if w.pause_req:
@@ -11226,7 +11343,7 @@ def apply_control(w, cmd):
             w.pause_req = True
             emit({'t': 'log', 'msg': '收到暂停请求 → 将在当前点结束后暂停'})
         return True
-    if cmd == 'resume':
+    if action == 'resume':
         # 与 pause 对称的幂等目标状态（设为继续）；不再用同一个 pause 命令翻转。
         if w.pause_req:
             w.pause_req = False
@@ -11235,6 +11352,31 @@ def apply_control(w, cmd):
             emit({'t': 'log', 'msg': '当前不在暂停态（重复继续请求不改变状态）'})
         return True
     return False
+
+
+CONTROL_ACTIONS = ('pause', 'resume', 'cancel', 'abort', 'terminate')
+
+
+def parse_control(cmd):
+    """控制命令解析 → (action, target_task_id | None)；不是控制命令 → (None, None)。
+
+    形式：`pause` / `pause:<task_id>` / `resume[:<task_id>]` / `cancel|abort` /
+    `terminate`（均可带 `:<task_id>` 绑定目标任务）。rc46（P1）：
+    控制请求可携带目标 task_id，由 daemon 核对是否为当前活动任务 ——
+    指向已结束任务的旧请求被拒绝，不会误控后续任务。
+    """
+    s = (cmd or '').strip().lower()
+    if not s:
+        return None, None
+    action, sep, rest = s.partition(':')
+    if action not in CONTROL_ACTIONS:
+        return None, None
+    if not sep:
+        return action, None
+    rest = rest.strip()
+    if rest.isdigit():
+        return action, int(rest)
+    return None, None
 
 
 # ============ 命令注册表（★ 2026-10-08 P2：从 24 分支 if/elif 改表驱动）============
@@ -11252,6 +11394,91 @@ def apply_control(w, cmd):
 #   老代码用裸 `cmd.startswith('scan')`，于是 `scanxyz` 也会被当成 scan 跑起来；
 #   现在要求「完全相等」或「name: 前缀」—— 手抖打错的名字会明确报"未知命令"，
 #   而不是悄悄跑一次真的扫描。
+
+
+def build_quality_flags(ok_pts, zero_pts=0, saturated_n=0, partial_nrc_n=0,
+                        discarded=False, completed_ok=True,
+                        already_complete=False):
+    """scan / tscan 共用的质量标记结构（唯一实现，键名一致；rc46 P1）。
+
+    `ok_pts` 本次成功测量点数；`completed_ok` 任务按计划走完且未中止/熔断；
+    `discarded` 本轮数据作废（终止）；`already_complete` 续扫时目标点已全部
+    存在（本轮未测新点 → 质量无法重判，quality_ok=None）。
+    """
+    ok_n = int(ok_pts or 0)
+    zero_n = int(zero_pts or 0)
+    sat_n = int(saturated_n or 0)
+    part_n = int(partial_nrc_n or 0)
+    return {
+        'zero_counts_n': zero_n,
+        'all_zero': bool(ok_n and zero_n >= ok_n),
+        'saturated_n': sat_n,
+        'all_saturated': bool(ok_n and sat_n >= ok_n),
+        'partial_nrec_n': part_n,
+        'round_discarded': bool(discarded),
+        'already_complete': bool(already_complete),
+        'quality_ok': (None if (already_complete and ok_n == 0) else
+                       bool(ok_n and completed_ok and not discarded
+                            and sat_n == 0 and part_n == 0
+                            and zero_n < ok_n)),
+    }
+
+
+def provenance_status(data_path, run_no=None):
+    """核验 `.provenance.jsonl` **内容**（不只检查文件存在）→ (ok, info)。
+
+    判据：每行是合法 JSON 对象（坏行 → False）；给 run_no 时要求存在该 run 的
+    `started` 与 `finished`/`discarded` 结束记录；结束记录的 `data_file`
+    （若有）必须等于主数据文件名（改名后引用同步）。
+    """
+    info = {'path': None, 'records': 0, 'issues': []}
+    if not data_path:
+        info['issues'].append('no_data_path')
+        return False, info
+    p = os.path.splitext(data_path)[0] + '.provenance.jsonl'
+    info['path'] = p
+    if not os.path.isfile(p):
+        info['issues'].append('provenance_missing')
+        return False, info
+    recs = []
+    try:
+        with open(p, 'r', encoding='utf-8') as f:
+            for i, ln in enumerate(f, 1):
+                s_ln = ln.strip()
+                if not s_ln:
+                    continue
+                try:
+                    r = json.loads(s_ln)
+                except ValueError:
+                    info['issues'].append('bad_json_line_%d' % i)
+                    continue
+                if not isinstance(r, dict):
+                    info['issues'].append('bad_record_line_%d' % i)
+                    continue
+                recs.append(r)
+    except OSError as e:
+        info['issues'].append('read_failed:%r' % (e,))
+        return False, info
+    info['records'] = len(recs)
+    if not recs:
+        info['issues'].append('no_records')
+        return False, info
+    if run_no is not None:
+        mine = [r for r in recs if r.get('run') == run_no]
+        phases = [r.get('phase') for r in mine]
+        if 'started' not in phases:
+            info['issues'].append('run%d_started_missing' % run_no)
+        ends = [r for r in mine if r.get('phase') in ('finished', 'discarded')]
+        if not ends:
+            info['issues'].append('run%d_finished_missing' % run_no)
+            return False, info
+        _base = os.path.basename(data_path)
+        for r in ends:
+            df = r.get('data_file')
+            if df and os.path.basename(str(df)) != _base:
+                info['issues'].append('data_file_mismatch')
+                break
+    return (not info['issues']), info
 
 
 def business_summary(ok, why=None, data_valid=None, artifacts=None,
@@ -11295,12 +11522,40 @@ def business_summary(ok, why=None, data_valid=None, artifacts=None,
 COMMANDS = []
 
 
-def command(name, form='exact'):
-    """把一个函数登记为命令处理函数（见本段开头的说明）。"""
+def command(name, form='exact', exclusive=False, poll=False, dedupe=False):
+    """把一个函数登记为命令处理函数（见本段开头的说明）。
+
+    ★ rc46（P0-01）：调度策略随命令**登记在同一处**（唯一来源）——
+    `exclusive` 忙时拒绝（不排队延后执行）、`poll` 轮询合并/过期丢弃、
+    `dedupe` 重复排队合并。daemon 不再另抄一份命令名表（旧表把 `mon:start`
+    等带冒号的项按首段切分导致永远匹配不上）。
+    """
     def deco(fn):
-        COMMANDS.append((name, form, fn))
+        COMMANDS.append((name, form, fn,
+                         {'exclusive': bool(exclusive),
+                          'poll': bool(poll),
+                          'dedupe': bool(dedupe)}))
         return fn
     return deco
+
+
+def command_policy(cmd):
+    """命令的调度策略（唯一来源 = @command 登记项）→ dict。
+
+    匹配顺序与 dispatch 完全一致（先登记先匹配）：`exact` 比整条命令，
+    `prefix` 比首段名。未登记命令返回全 False。
+    """
+    _OUT = {'exclusive': False, 'poll': False, 'dedupe': False,
+            'registered': False}
+    raw = (cmd or '').strip()
+    name, _arg = split_cmd(raw)
+    for cname, form, _fn, meta in COMMANDS:
+        if (form == 'exact' and raw == cname) or (form == 'prefix' and name == cname):
+            out = dict(_OUT)
+            out.update(meta)
+            out['registered'] = True
+            return out
+    return _OUT
 
 
 def split_cmd(cmd):
@@ -11803,56 +12058,56 @@ def parse_kv_listy(arg, list_key='lines'):
 
 def describe_commands():
     """可枚举的命令清单 —— GUI / 文档 / 自测都从这里取，别再各抄一份。"""
-    return [(n, f) for (n, f, _fn) in COMMANDS]
+    return [(n, f) for (n, f, _fn, _meta) in COMMANDS]
 
 
 # ----------------------------- 连接与检查 -----------------------------
-@command('connect')
+@command('connect', exclusive=True)
 def _c_connect(w, arg):
     w.do_connect()
 
 
-@command('instr:on')
+@command('instr:on', exclusive=True)
 def _c_instr_on(w, arg):
     """仪器连接开关 ON（与 `connect` 等价；界面开关用这个入口）。"""
     w.do_connect()
 
 
-@command('connect:sr430')
+@command('connect:sr430', exclusive=True)
 def _c_connect_sr430(w, arg):
     """只重连 SR430（不动已连好的单色仪）。"""
     w.do_connect(('sr430',))
 
 
-@command('connect:mono')
+@command('connect:mono', exclusive=True)
 def _c_connect_mono(w, arg):
     """只重连单色仪（不动已连好的 SR430）。"""
     w.do_connect(('mono',))
 
 
-@command('disconnect')
+@command('disconnect', exclusive=True)
 def _c_disconnect(w, arg):
     """仪器连接开关 OFF：释放 GPIB/单色仪句柄，**不改高压**、不停 daemon。"""
     w.do_disconnect()
 
 
-@command('instr:off')
+@command('instr:off', exclusive=True)
 def _c_instr_off(w, arg):
     w.do_disconnect()
 
 
-@command('check')
+@command('check', exclusive=True)
 def _c_check(w, arg):
     w.do_check()
 
 
-@command('chain')
+@command('chain', exclusive=True)
 def _c_chain(w, arg):
     """触发/计数链路自检（只读 + 一次采集，不动单色仪）。"""
     w.do_chain_check()
 
 
-@command('aux1test', 'prefix')
+@command('aux1test', 'prefix', exclusive=True)
 def _c_aux1test(w, arg):
     """AUX1 电平测试（±5 V 慢方波，供万用表量；测完回 0 V）。
 
@@ -11868,33 +12123,33 @@ def _c_aux1test(w, arg):
 
 
 # ------------------------------- 参数下发 ------------------------------
-@command('setup')
+@command('setup', exclusive=True)
 def _c_setup(w, arg):
     w.do_setup('all')
 
 
-@command('setup:sr430')
+@command('setup:sr430', exclusive=True)
 def _c_setup_sr430(w, arg):
     """只写 SR430，不碰单色仪（避免独立配置 SR430 时驱动狭缝/摆镜电机）。"""
     w.do_setup('sr430')
 
 
-@command('setup:mono')
+@command('setup:mono', exclusive=True)
 def _c_setup_mono(w, arg):
     w.do_setup('mono')
 
 
-@command('mono:state')
+@command('mono:state', poll=True)
 def _c_mono_state(w, arg):
     w.do_mono_state()
 
 
-@command('wl:state')
+@command('wl:state', poll=True)
 def _c_wl_state(w, arg):
     w.do_wl_state()
 
 
-@command('status')
+@command('status', poll=True)
 def _c_status(w, arg):
     w.send_status()
 
@@ -11906,7 +12161,7 @@ def _c_auxstat(w, arg):
 
 
 # ------------------------------- 读数 ----------------------------------
-@command('once')
+@command('once', exclusive=True)
 def _c_once(w, arg):
     res = w.read_once()
     if res:
@@ -11919,18 +12174,18 @@ def _c_once(w, arg):
         emit({'t': 'issue', 'msg': '读数失败'})
 
 
-@command('mon:start')
+@command('mon:start', exclusive=True, dedupe=True)
 def _c_mon_start(w, arg):
     w.mon_start()
 
 
-@command('mon:stop')
+@command('mon:stop', exclusive=True)
 def _c_mon_stop(w, arg):
     w.mon_stop()
 
 
 # ------------------------------- 鉴别器阈值扫描 -------------------------------
-@command('discscan', 'prefix')
+@command('discscan', 'prefix', exclusive=True, dedupe=True)
 def _c_discscan(w, arg):
     """鉴别器阈值扫描：`discscan:start=-0.002,stop=-0.050,step=0.002,nrec=3
     [,hv_manual=-1000][,retry=2][,retry_gap=0.2]`
@@ -11957,7 +12212,7 @@ def _c_discscan(w, arg):
 
 
 # ------------------------------- 基线 ----------------------------------
-@command('darkbase', 'prefix')
+@command('darkbase', 'prefix', exclusive=True, dedupe=True)
 def _c_darkbase(w, arg):
     """定波长暗本底基线：`darkbase` / `darkbase:<点数>`（默认 30 点）。
 
@@ -11991,7 +12246,7 @@ def _c_darkbase(w, arg):
     w.do_darkbase(n, hv_manual=_hvm)
 
 
-@command('darkscan', 'prefix')
+@command('darkscan', 'prefix', exclusive=True, dedupe=True)
 def _c_darkscan(w, arg):
     """逐波长暗本底基线（fun 2026-10-07）。
 
@@ -12027,7 +12282,7 @@ def _c_darkscan(w, arg):
 
 
 # ------------------------------- 标定 ----------------------------------
-@command('wlcal', 'prefix')
+@command('wlcal', 'prefix', exclusive=True, dedupe=True)
 def _c_wlcal(w, arg):
     """Hg 253.65 nm 波长标定。
 
@@ -12065,7 +12320,7 @@ def _c_wlcal(w, arg):
     w.do_wlcal(center, span, step, hv_manual=hv_manual)
 
 
-@command('hgcheck', 'prefix')
+@command('hgcheck', 'prefix', exclusive=True, dedupe=True)
 def _c_hgcheck(w, arg):
     """汞灯特征峰快检（★ 2026-10-23）：扫几条 Hg 标准线，逐条出
     峰位 / 宽度 / 强度 / 信噪比，直接回答"光路正不正常"。
@@ -12100,7 +12355,7 @@ def _c_hgcheck(w, arg):
 
 
 # ---------------------------- L4 验收测试 ------------------------------
-@command('accept', 'prefix')
+@command('accept', 'prefix', exclusive=True)
 def _c_accept(w, arg):
     """L4 验收测试（★ 2026-10-24）：开工前核对"这套设置能不能达到这次的目的"。
 
@@ -12135,7 +12390,7 @@ def _c_accept(w, arg):
 
 
 # ------------------------------- 扫描 ----------------------------------
-@command('tscan', 'prefix')
+@command('tscan', 'prefix', exclusive=True, dedupe=True)
 def _c_tscan(w, arg):
     """单波长时间扫描（稳定性 / 漂移）。语法：
 
@@ -12160,7 +12415,7 @@ def _c_tscan(w, arg):
     w.do_tscan(p)
 
 
-@command('scan', 'prefix')
+@command('scan', 'prefix', exclusive=True, dedupe=True)
 def _c_scan(w, arg):
     """波长扫描。语法：
 
@@ -12208,7 +12463,7 @@ def _c_scan(w, arg):
 
 
 # ----------------------------- 采集模式 -------------------------------
-@command('mode', 'prefix')
+@command('mode', 'prefix', exclusive=True)
 def _c_mode(w, arg):
     """采集模式（接线方式）的**确认与写入** —— 脚本直连时用它代替手改 json。
 
@@ -12317,7 +12572,7 @@ def _c_mode(w, arg):
 
 
 # ----------------------------- 高压与光路 -------------------------------
-@command('hv', 'prefix')
+@command('hv', 'prefix', exclusive=True)
 def _c_hv(w, arg):
     """设 PMT 高压：`hv:-1000`。
 
@@ -12348,20 +12603,20 @@ def _c_hv(w, arg):
     w.do_hv(_v, _ramp)
 
 
-@command('optics', 'prefix')
+@command('optics', 'prefix', exclusive=True)
 def _c_optics(w, arg):
     """光学条件下发：`optics:wl=500,slit=10,grating=1,filter=1,flipper=1`。"""
     w.do_optics(parse_kv(arg))
 
 
-@command('aux2', 'prefix')
+@command('aux2', 'prefix', exclusive=True)
 def _c_aux2(w, arg):
     """直接写 AUX2 寄存器（调试用）：`aux2:7.24`。"""
     w.do_aux2(arg)
 
 
 # ----------------------------- SR430 直读 ------------------------------
-@command('sr430', 'prefix')
+@command('sr430', 'prefix', exclusive=True)
 def _c_sr430(w, arg):
     """SR430 参数直读/直写。
 
@@ -12414,7 +12669,7 @@ def dispatch(w, cmd):
         return None
     raw = (cmd or '').strip()
     name, arg = split_cmd(raw)
-    for cname, form, fn in COMMANDS:
+    for cname, form, fn, _meta in COMMANDS:
         if (form == 'exact' and raw == cname) or (form == 'prefix' and name == cname):
             return fn(w, arg)
     emit({'t': 'log', 'msg': '未知命令 %s' % cmd})
