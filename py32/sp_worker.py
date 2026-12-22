@@ -12258,6 +12258,10 @@ def _c_mode(w, arg):
         emit({'t': 'log', 'msg': u'合法取值：trig ∈ {%s}；hv ∈ {%s}'
                                  % (' / '.join(k for k, _l in sp_optics.TRIG_MODES),
                                     ' / '.join(k for k, _l in sp_optics.HV_MODES))})
+        # ★ rc45（P1-01/真机续验）：查询也要给业务结论（有配置问题 → False）
+        business_summary(not bad, 'mode_query' if not bad else 'mode_query_unconfirmed',
+                         data_valid=None,
+                         artifacts={'trig': t, 'hv': h, 'issues': list(bad)})
         return
     p = parse_kv(_a)
     _known = ('trig', 'hv', 'hv_manual', 'trig_hz')
@@ -12268,6 +12272,7 @@ def _c_mode(w, arg):
                                    u'mode:hv_manual=-1000 或 mode:trig_hz=100'
                                    u'（只认 trig / hv / hv_manual / trig_hz）'
                                    % (_a,)})
+        business_summary(False, 'mode_invalid_params', data_valid=False)
         return
     _okv, _v, _msgs_v = sp_optics.set_hv_manual(p['hv_manual']) \
         if 'hv_manual' in p else (True, None, [])
@@ -12303,8 +12308,12 @@ def _c_mode(w, arg):
                                  % (t, h, sp_optics.trig_hz_text(), _extra)})
         log_to_file(u'采集模式 → 触发=%s 增压=%s 外部触发频率=%s%s'
                     % (t, h, sp_optics.trig_hz_text(), _extra))
+        business_summary(True, 'mode_set', data_valid=None,
+                         artifacts={'trig': t, 'hv': h})
     else:
         emit({'t': 'issue', 'msg': u'采集模式未写入 → 采集任务会被模式闸门拦下'})
+        # ★ rc45：非法/未写入是明确的业务失败（不再落到"未判定"）
+        business_summary(False, 'mode_not_written', data_valid=False)
 
 
 # ----------------------------- 高压与光路 -------------------------------
@@ -12317,6 +12326,7 @@ def _c_hv(w, arg):
     """
     if not arg:
         emit({'t': 'log', 'msg': '未知命令 hv（少了参数，应写成 hv:-1000）'})
+        business_summary(False, 'hv_missing_value', data_valid=False)
         return
     _ramp = 0.0
     _head = arg
@@ -12333,6 +12343,7 @@ def _c_hv(w, arg):
         # ★ 2026-10-20：原来这里裸 float(arg) —— `hv:abc` 会一路抛到 dispatch，
         #   报的是"命令异常"，看不出是自己打错了参数。
         emit({'t': 'issue', 'msg': u'高压设定 %r 不是合法数值（应写成 hv:-1000）' % (arg,)})
+        business_summary(False, 'hv_invalid_value', data_valid=False)
         return
     w.do_hv(_v, _ramp)
 

@@ -13712,6 +13712,29 @@ def main():
               and _qf116r.get('already_complete') is True
               and _qf116r.get('quality_ok') is None,
               repr((_r116r.get('why'), _r116r.get('data_valid'), _qf116r)))
+
+        # ---- 116s：mode / hv 命令的解析拒绝也要给明确业务结论（真机续验补）----
+        _ev116[:] = []
+        sp_worker.dispatch(_w116p, 'mode:trig=Z')
+        check('116s mode 写入非法值 → 明确失败业务结论 mode_not_written',
+              any(e.get('t') == 'summary' and e.get('ok') is False
+                  and e.get('why') == 'mode_not_written'
+                  and e.get('kind') == 'business' for e in _ev116),
+              repr([e for e in _ev116 if e.get('t') == 'summary']))
+        _ev116[:] = []
+        sp_worker.dispatch(_w116p, 'mode:?')
+        check('116s mode:? 查询 → 成功业务结论 mode_query',
+              any(e.get('t') == 'summary' and e.get('ok') is True
+                  and e.get('why') == 'mode_query'
+                  and e.get('kind') == 'business' for e in _ev116),
+              repr([e for e in _ev116 if e.get('t') == 'summary']))
+        _ev116[:] = []
+        sp_worker.dispatch(_w116p, 'hv:abc')
+        check('116s hv:abc → 明确失败业务结论 hv_invalid_value',
+              any(e.get('t') == 'summary' and e.get('ok') is False
+                  and e.get('why') == 'hv_invalid_value'
+                  and e.get('kind') == 'business' for e in _ev116),
+              repr([e for e in _ev116 if e.get('t') == 'summary']))
     finally:
         sp_worker.emit = _emit116_orig
         (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
