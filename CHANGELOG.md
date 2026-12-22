@@ -12,6 +12,19 @@
 
 ---
 
+## [1.23.0-rc46] - 2026-12-22
+
+### rc46 收口整改：命令策略单一来源、释放入口保护、采集事务闭环、状态与质量收敛
+- **命令调度**：调度策略（互斥 `exclusive` / 轮询 `poll` / 重复合并 `dedupe`）随 `@command` 登记在同一处（`command_policy`），daemon 不再另抄命令名表；修复 `mon:start` / `mon:stop` / `instr:on` / `instr:off` 带冒号命令永远匹配不上的分类漏洞（忙时仍会漏放的路径已关闭）。
+- **资源生命周期**：`close_gpib` / `close_shamrock` / `do_disconnect` 消费 `stop_keepalive()` 结果——保活线程未确认退出时不释放 SDK 句柄、不复位连接状态；`mon_stop` 在线程未确认退出时立即返回（不再抢 `io_lock`、不写 `PAUS`、不读波长，避免无限阻塞）；保活循环改用统一监测占用判据。
+- **采集事务**：`_sync_window` 返回明确校验结果——BWTH 读不到/非法/越界时本点作废（不再继续用旧窗口算 cps，杜绝计数率高估数倍）；`_acq_tail` 消费 MCS 空闲校验结果；`_restore_rscn` 返回成功条件并把恢复失败记为设备配置异常状态（后续采集拒绝，标准配置/RSCN 写入/重连清除）。
+- **任务状态与控制**：活动任务权威状态只由当前活动任务（`task_id == cur_rid`）更新，轮询 `accepted` / 拒绝事件不再覆盖；卡死检测只认当前任务线程的进度事件并记录实际进度；`pause` / `resume` 等控制命令支持 `:<task_id>` 绑定目标任务，过期任务的控制请求被拒（`stale_task`）；GUI 记住活动 task_id 并在控制命令中携带。
+- **重连恢复**：`task_snapshot` 增加实际进度（tick/progress）与当前数据文件；GUI 重连按快照恢复进度文本/进度条、辅助任务名（波长标定/暗本底/快检…）与数据文件提示。
+- **科研质量与溯源**：scan / tscan 共用 `build_quality_flags`（键名一致）；tscan 摘要补齐 `quality_flags` / `data_retained` / `provenance_complete` 并写出 `provenance.jsonl`（started/finished）；`provenance_complete` 改为核验 JSONL 内容（坏行、缺起止记录、`data_file` 不符均判不完整）；修复 GUI 读取 `partial_nrec`（后端字段为 `partial_nrec_n`）的问题。
+- **测试口径**：依赖本地 numpy/matplotlib 的出图断言与条件性用例改为显式 `skip`（计入 skipped），CI 的 passed/skipped 可解释、可复现；新增 `[117]` 组行为与故障注入测试。
+
+---
+
 ## [1.23.0-rc45] - 2026-12-22
 
 ### rc45 审查整改：模式 fail-safe、资源生命周期、采集事务、命令调度与状态恢复

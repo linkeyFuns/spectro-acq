@@ -77,12 +77,9 @@ MAX_PENDING = 200         # 待执行命令上限（防单客户端刷屏把队�
 #   正常扫描每点都有 tick（2~3 s），换栅是 56~62 s 且只在开始/结束各一条事件，
 #   所以门槛取 120 s —— 高于换栅、远低于"永久卡死"。
 STUCK_SILENT_S = 120.0
-# ★ 2026-11-04：这些命令**重复排队**几乎一定是"客户端没等到结果又发了一遍"
-#   （旧客户端 3 s 静默就断开，而后端还在跑）。合并成一条，避免同一趟扫描
-#   被跑两三遍（现场 404 细扫跑了三遍、tscan 跑了两遍）。控制类/轮询类不合并：
-#   它们要么立即执行（apply_control），要么重发是正常的。
-DEDUPE_VERBS = ('scan', 'tscan', 'darkscan', 'darkbase', 'base',
-                'wlcal', 'hgcheck', 'discscan', 'mon:start')
+# ★ rc46（P0-01）：命令的互斥/轮询/合并策略只在 sp_worker 的 @command 登记处
+#   声明一次（command_policy）—— 本文件不再另抄命令名表。旧表把 `mon:start` /
+#   `mon:stop` / `instr:on` / `instr:off` 按首段切分比较，永远匹配不上。
 # ★ 2026-12-16（第三轮审查 P0-03）：这些纯查询命令本来就不发 summary。
 #   除此之外"执行完但没给业务结论"一律记**未判定**，不再默认成功。
 READONLY_NO_SUMMARY = ('status', 'ping', 'help', 'mono:state', 'wl:state',
@@ -102,33 +99,38 @@ SAFE_WITH_DIST_MISMATCH = (
 )
 AUTO_HV_CMD = 'safety:auto_hv0'   # 无人值守归零：执行时必须重新判前置条件
 
-# ★ rc45（P0-04）：命令按语义分类调度 —— 不再让所有硬件命令无差别排队：
-#   · EXCLUSIVE_VERBS：会独占仪器/改硬件状态的命令 —— 忙时**直接拒绝**（不排到
-#     几小时后、操作者早换了条件才执行）；queue 里同时最多只排一条。
-#   · POLL_CMDS：轮询类只读查询 —— 同一条已在队列就合并；在队列里待太久
-#     （> POLL_TTL_S）取出时直接丢弃（结果只会是过期快照）。
-#   · 控制命令（pause/resume/cancel/terminate）走 apply_control 就地生效、
-#     不进队列；pause/resume 是幂等目标状态（见 sp_worker.apply_control）。
-#   · 安全动作（AUTO_HV_CMD）插队首，独立优先级，执行时由 _safe_auto_zero 复核。
-EXCLUSIVE_VERBS = (
-    'scan', 'tscan', 'darkscan', 'darkbase', 'base', 'wlcal', 'hgcheck',
-    'discscan', 'accept', 'chain', 'check', 'once', 'mon:start', 'mon:stop',
-    'setup', 'connect', 'disconnect', 'instr:on', 'instr:off',
-    'optics', 'hv', 'aux2', 'sr430', 'aux1test', 'mode',
-)
-POLL_CMDS = ('status', 'ping', 'wl:state', 'mono:state')
+# ★ rc45（P0-04）/ rc46（P0-01）：命令按语义分类调度 —— 不再让所有硬件命令
+#   无差别排队：
+#   · exclusive（@command 登记）：忙时**直接拒绝**（不排到几小时后才执行）；
+#   · poll（@command 登记 + daemon 内置 ping）：同一条已在队列就合并；在队列里
+#     待太久（> POLL_TTL_S）取出时直接丢弃（结果只会是过期快照）；
+#   · dedupe（@command 登记）：重复排队合并；
+#   · 控制命令走 apply_control 就地生效、不进队列；
+#   · 安全动作（AUTO_HV_CMD）插队首，执行时由 _safe_auto_zero 复核。
 POLL_TTL_S = 10.0
+
+
+def _cmd_policy(cmd):
+    """命令调度策略 → dict（唯一来源 = sp_worker.COMMANDS 的 @command 元数据）。"""
+    return sw.command_policy(cmd)
 
 
 def _is_exclusive_cmd(cmd):
     """该命令是否独占仪器/改硬件状态（忙时必须拒绝，不许排队延后执行）。"""
-    if not cmd or cmd == AUTO_HV_CMD or cmd in POLL_CMDS or cmd == 'help':
+    if not cmd or cmd == AUTO_HV_CMD:
         return False
-    return cmd.split(':', 1)[0].strip().lower() in EXCLUSIVE_VERBS
+    return bool(_cmd_policy(cmd).get('exclusive'))
 
 
 def _is_poll_cmd(cmd):
-    return cmd in POLL_CMDS
+    """轮询类只读查询（合并 + 过期丢弃）。ping 是 daemon 内置命令，单独认。"""
+    if cmd == 'ping':
+        return True
+    return bool(_cmd_policy(cmd).get('poll'))
+
+
+def _is_dedupe_cmd(cmd):
+    return bool(_cmd_policy(cmd).get('dedupe'))
 
 
 def _worker_monitor_busy(w):
@@ -354,6 +356,11 @@ class Hub:
         self.task_summaries = {}
         self.last_summary = None
         self.task_state = None
+        # ★ rc46（P1）：活动任务的**实际进度**（只由任务线程的进度事件更新）与
+        #   任务线程身份 —— 卡死判据不再看任意日志/通信事件；重连快照也给出进度。
+        self.task_progress = None
+        self.last_task_progress = 0.0
+        self._runner_tid = None
         # ★ P1-27：发布完整性门禁（启动时算一次，只放行安全只读命令）
         self.dist_mismatch = False
         self.auto_zero_pending = False   # P1-10：读不到 AUX2 后保留待确认状态
@@ -374,10 +381,10 @@ class Hub:
               'req_id': req_id, 'state': state}
         if extra:
             ev.update(extra)
-        # ★ rc45（真机验证发现）：无主拒绝事件（task_id=None，如忙时拒绝/重复合并）
-        #   不得覆盖**正在运行任务**的权威状态 —— 否则 task_snapshot 会把 paused
-        #   读成 running（重连恢复丢失暂停态）。
-        if not (task_id is None and self.cur_rid is not None):
+        # ★ rc45（真机验证发现）/ rc46（P1）：`self.task_state` 只记录**当前活动
+        #   任务**（runner 正在执行、task_id == cur_rid）的权威状态 —— 排队请求
+        #   的 accepted（如轮询）、拒绝事件、无主事件都不得覆盖它。
+        if self.cur_rid is not None and task_id == self.cur_rid:
             self.task_state = ev
         self.emit(ev)
 
@@ -546,7 +553,15 @@ class Hub:
                                      cmd=self.cur_cmd, req_id=self.cur_req_id,
                                      reason='resume')
         line = (json.dumps(obj, ensure_ascii=False) + '\n').encode('utf-8')
-        # ★ 2026-11-04：给"卡死判定"留心跳痕迹（见 _stuck_msg）。
+        # ★ rc46（P1）：卡死判据只认**当前任务线程自己的事件**（任务实际进度）；
+        #   其它线程的日志/状态/轮询/看门狗事件不算任务进度。
+        if (isinstance(obj, dict) and self.cur_rid is not None
+                and threading.get_ident() == self._runner_tid):
+            self.last_task_progress = time.time()
+            if obj.get('t') in ('tick', 'progress', 'sample'):
+                _pg = dict(obj)
+                _pg['ts'] = self.last_task_progress
+                self.task_progress = _pg
         self.last_event = time.time()
         dead, to_start = [], []
         with self.lock:
@@ -664,6 +679,11 @@ class Hub:
                 'monitoring': bool(_worker_monitor_busy(w)),
                 'pending': len(self.pending),
                 'close_state': self.close_state,
+                # ★ rc46（P1）：重连恢复补充实际进度与当前数据文件
+                'progress': (self.task_progress
+                             if self.cur_rid is not None else None),
+                'data_file': (getattr(w, 'current_data_file', None)
+                              if self.cur_rid is not None else None),
                 'ts': time.time()}
         if req_id is not None:
             snap['req_id'] = req_id
@@ -718,7 +738,7 @@ class Hub:
         #   去重比较只看 cmd（同一条物理命令重复发来仍应合并）。
         # ★ 2026-12-15（B 阶段）：队列元素再加 task_id；受理就发 accepted、
         #   拒绝就发 rejected（reason=queue_full / duplicate）。
-        dup = any(cmd == v or cmd.startswith(v + ':') for v in DEDUPE_VERBS)
+        dup = _is_dedupe_cmd(cmd)
         merged = False
         poll_dup = False
         dropped = False
@@ -817,6 +837,7 @@ class Hub:
                                  reason='queue_full')
 
     def runner(self):
+        self._runner_tid = threading.get_ident()
         while True:
             self.cmd_q.acquire()
             # ★ rc43（复审 P0-01）：关闭检查、取命令与标记 active_runner_cmd
@@ -871,6 +892,8 @@ class Hub:
                            'msg': '服务正在关闭，队列中的命令未执行'})
                 continue
             self.last_event = self.cur_t0
+            self.last_task_progress = self.cur_t0
+            self.task_progress = None
             self.stuck_warned = False
             _ok = True
             # ★ P1-07：业务结论按 task_id 存，不再让上一条命令的全局残留串台。
@@ -915,6 +938,8 @@ class Hub:
                 self.cur_rid = None
                 self.cur_req_id = None
                 self.cur_task_id = None
+                self.task_state = None
+                self.task_progress = None
                 # ★ 明确的"命令结束"信号（2026-09-23 加）：
                 #   客户端原来是靠"静默 3 秒"猜命令结束的 —— 但长任务（扫描）
                 #   每点 6.7 秒，第一次心跳就晚于 3 秒，客户端会在扫描中途误判完成
@@ -1085,7 +1110,7 @@ class Hub:
         now = time.time() if now is None else now
         if not self.cur_cmd or self.stuck_warned:
             return None
-        silent = now - max(self.last_event, self.cur_t0)
+        silent = now - max(self.last_task_progress, self.cur_t0)
         if silent < STUCK_SILENT_S:
             return None
         self.stuck_warned = True
@@ -1261,21 +1286,37 @@ def client_thread(hub, conn):
                 continue
             _is_ctrl = False
             _ctrl_no_task = False
+            _ctrl_stale = False
+            _ctl_action, _ctl_target = sw.parse_control(cmd)
+            _cur_rid_at = None
             try:
+                _cur_rid_at = hub.cur_rid
+                _has_task = (_cur_rid_at is not None
+                             or bool(getattr(hub.w, 'task_running', False)))
+                # ★ rc46（P1）：带目标 task_id 的控制请求必须指向**当前活动任务**；
+                #   指向已结束/不存在的任务 → 拒绝（不误控后续任务）。
+                if _ctl_action is not None and _ctl_target is not None:
+                    if _cur_rid_at is None or _ctl_target != _cur_rid_at:
+                        _ctrl_stale = True
                 # ★ rc45（P1-03）：pause/resume 只对**当前活动任务**有意义；
                 #   没有任务时请求被忽略（不留下残留的暂停标志，也不伪装"收到"）。
-                if cmd in ('pause', 'resume') and not (
-                        hub.cur_rid is not None
-                        or bool(getattr(hub.w, 'task_running', False))):
+                elif _ctl_action in ('pause', 'resume') and not _has_task:
                     _ctrl_no_task = True
-                else:
+                if not (_ctrl_stale or _ctrl_no_task):
                     _is_ctrl = sw.apply_control(hub.w, cmd)
             finally:
                 hub.end_inline(_tok_gate)
+            if _ctrl_stale:
+                hub.emit({'t': 'cmd_rejected', 'cmd': cmd, 'req_id': _req_id,
+                          'reason': 'stale_task',
+                          'msg': u'控制请求指向的任务不是当前活动任务'
+                                 u'（target=%s，当前=%s）→ 已拒绝（不会误控后续任务）'
+                                 % (_ctl_target, _cur_rid_at)})
+                continue
             if _ctrl_no_task:
                 hub.emit({'t': 'log',
                           'msg': u'当前没有进行中的任务 → %s请求已忽略'
-                                 % (u'暂停' if cmd == 'pause' else u'继续')})
+                                 % (u'暂停' if _ctl_action == 'pause' else u'继续')})
                 if _req_id is not None:
                     hub.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': True,
                               'req_id': _req_id, 'task_id': hub.cur_rid,
@@ -1291,11 +1332,11 @@ def client_thread(hub, conn):
                 # ★ P1-06：这里只是"收到暂停/继续请求"，不是任务已到暂停检查点。
                 #   paused/running 的权威状态由 Worker.wait_if_paused() 发出的
                 #   scan_paused / scan_resumed 事件转换，避免界面提前显示已暂停。
-                if cmd in ('pause', 'resume'):
-                    hub.emit({'t': 'control_state', 'control': cmd,
+                if _ctl_action in ('pause', 'resume'):
+                    hub.emit({'t': 'control_state', 'control': _ctl_action,
                               'state': 'requested', 'task_id': hub.cur_rid,
                               'req_id': _req_id,
-                              'msg': ('收到暂停请求' if cmd == 'pause'
+                              'msg': ('收到暂停请求' if _ctl_action == 'pause'
                                       else '收到继续请求')})
                 if _req_id is not None:
                     hub.emit({'t': 'cmd_end', 'cmd': cmd, 'ok': True,

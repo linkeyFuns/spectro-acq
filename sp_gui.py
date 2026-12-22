@@ -760,6 +760,9 @@ class App:
         # ★ 2026-12-16（P1-05）：请求身份与任务状态。daemon 声明 req_id 能力后，
         #   界面每条命令带 req:<id>: 前缀；终态事件按 ID 归属，避免并发任务串台。
         self._task_state = 'idle'
+        # ★ rc46（P1）：后端当前活动任务的 task_id（由 task_state / task_snapshot
+        #   维护）；pause / resume 带上目标 task_id，后端拒绝针对过期任务的控制。
+        self._active_task_id = None
         self._req_capable = False
         self._own_reqs = {}              # {req_id: 命令头}；旧 daemon 时为空
         # ★ rc43（复审 P0-03）：GUI 与 CLI 消费同一份命令结果（stage/succeeded/data_valid）
@@ -4102,7 +4105,12 @@ class App:
         self.scan_paused = not self.scan_paused
         # ★ rc45（P1-03）：暂停/继续是幂等的**目标状态**（pause / resume），
         #   不再用同一个 pause 命令翻转 —— 重复的暂停请求不可能把任务放跑。
-        self.send('resume' if not self.scan_paused else 'pause')
+        # ★ rc46（P1）：带上目标 task_id（后端只接受指向当前活动任务的请求，
+        #   旧任务的迟到控制被拒绝，不会误控后续任务）。
+        _cmd = 'resume' if not self.scan_paused else 'pause'
+        if getattr(self, '_active_task_id', None):
+            _cmd = '%s:%s' % (_cmd, self._active_task_id)
+        self.send(_cmd)
         if self.scan_paused:
             self._prog_pause()
             self.var_scan_state.set('已请求暂停')
@@ -4348,7 +4356,11 @@ class App:
             return
         self.tscan_paused = not self.tscan_paused
         # ★ rc45（P1-03）：与波长扫描同一口径（pause / resume 幂等目标状态）
-        self.send('resume' if not self.tscan_paused else 'pause')
+        # ★ rc46（P1）：同样带上目标 task_id
+        _cmd = 'resume' if not self.tscan_paused else 'pause'
+        if getattr(self, '_active_task_id', None):
+            _cmd = '%s:%s' % (_cmd, self._active_task_id)
+        self.send(_cmd)
         if self.tscan_paused:
             self._prog_pause()
             self.var_tscan_state.set('已请求暂停')
@@ -9714,6 +9726,12 @@ class App:
         if not self._own_req(ev):
             return
         self._task_state = _st
+        _tid = ev.get('task_id')
+        if _st in ('accepted', 'running', 'paused'):
+            if _tid is not None:
+                self._active_task_id = _tid
+        elif _tid is not None and _tid == getattr(self, '_active_task_id', None):
+            self._active_task_id = None
         if _st in ('completed', 'failed', 'aborted', 'terminated', 'rejected'):
             self._finish_own_req(ev)
 
@@ -9743,8 +9761,8 @@ class App:
                 _parts.append(u'全部测量点饱和')
             elif _qf.get('saturated_n'):
                 _parts.append(u'饱和 %d 点' % int(_qf.get('saturated_n') or 0))
-            if _qf.get('partial_nrec'):
-                _parts.append(u'累计不足 %d 点' % int(_qf.get('partial_nrec') or 0))
+            if _qf.get('partial_nrec_n'):
+                _parts.append(u'累计不足 %d 点' % int(_qf.get('partial_nrec_n') or 0))
             if _qf.get('all_zero'):
                 _parts.append(u'全部零计数')
             if _qf.get('round_discarded'):
@@ -9753,10 +9771,10 @@ class App:
                       % (u'、'.join(_parts) or u'见质量标记'), 'warn')
 
     def _ev_task_snapshot(self, ev):
-        """后端权威任务快照（rc45 P1-01 重连恢复）。
+        """后端权威任务快照（rc45 P1-01 / rc46 P1 重连恢复）。
 
-        重连后不是把界面布尔位清零去猜：后端仍在跑的任务要恢复成"在跑"态，
-        已结束的任务要复位；监测仍在占用则恢复监测态。
+        恢复的不仅是布尔位：任务/暂停/监测态 + 实际进度（tick/progress 的 i/n）
+        + 当前数据文件 + 辅助任务名（波长标定/暗本底/快检…）都按后端事实恢复。
         """
         _rid = ev.get('req_id')
         if _rid is not None:
@@ -9765,28 +9783,75 @@ class App:
         _cmd = ev.get('cmd') or ''
         _verb = (_cmd.split(':', 1)[0] or '').strip().lower()
         _active = bool(ev.get('task_running')) or _st in ('accepted', 'running', 'paused')
+        _progress = ev.get('progress') if isinstance(ev.get('progress'), dict) else None
+        _data_file = ev.get('data_file')
+        _extra = ''
+        _pi = _pn = None
+        if _progress:
+            try:
+                _pi = int(_progress.get('i')) if _progress.get('i') is not None else None
+                _pn = int(_progress.get('n')) if _progress.get('n') is not None else None
+            except (TypeError, ValueError):
+                _pi = _pn = None
+            if _pi is not None and _pn:
+                _extra += u' %d/%d' % (_pi, _pn)
+                if _progress.get('nm') is not None:
+                    try:
+                        _extra += u' %.2f nm' % float(_progress['nm'])
+                    except (TypeError, ValueError):
+                        pass
+            elif _progress.get('done') is not None and _progress.get('total'):
+                _extra += u' %s/%s' % (_progress.get('done'), _progress.get('total'))
+        if _data_file:
+            _extra += u'  文件：%s' % os.path.basename(str(_data_file))
+        _AUX_MAP = {'wlcal': u'波长标定', 'darkbase': u'暗本底基线',
+                    'darkscan': u'暗本底扫描基线', 'hgcheck': u'汞灯特征峰快检',
+                    'discscan': u'鉴别器阈值扫描', 'accept': u'验收测试'}
         if _active:
             self._task_state = _st or 'running'
-            self._log('重连恢复：后端任务仍在进行（%s，task #%s%s）'
+            if ev.get('task_id') is not None:
+                self._active_task_id = ev.get('task_id')
+            self._log('重连恢复：后端任务仍在进行（%s，task #%s%s）%s'
                       % (_verb or '?', ev.get('task_id'),
-                         u'，已暂停' if ev.get('paused') else ''), 'warn')
-            if _verb == 'scan' and not self.scan_active:
-                self.scan_active = True
-                self.scan_paused = bool(ev.get('paused')) or _st == 'paused'
-                try:
-                    self._scan_busy(True)
-                except Exception:                # noqa: BLE001
-                    pass
-                self.var_scan_state.set('后端仍有扫描任务在跑（已按后端快照恢复状态）')
-            elif _verb == 'tscan' and not self.tscan_active:
-                self.tscan_active = True
-                self.tscan_paused = bool(ev.get('paused')) or _st == 'paused'
-                try:
-                    self._tscan_busy(True)
-                except Exception:                # noqa: BLE001
-                    pass
-                self.var_tscan_state.set('后端仍有时间扫描任务在跑（已按后端快照恢复状态）')
+                         u'，已暂停' if ev.get('paused') else '', _extra), 'warn')
+            if _verb == 'scan':
+                if not self.scan_active:
+                    self.scan_active = True
+                    self.scan_paused = bool(ev.get('paused')) or _st == 'paused'
+                    try:
+                        self._scan_busy(True)
+                    except Exception:            # noqa: BLE001
+                        pass
+                self.var_scan_state.set(
+                    u'后端仍有扫描任务在跑（已按后端快照恢复状态）%s' % _extra)
+                if _pi is not None and _pn:
+                    try:
+                        self._prog_start('scan', 0.0)
+                        self._prog_update('scan', _pi, _pn)
+                    except Exception:            # noqa: BLE001
+                        pass
+            elif _verb == 'tscan':
+                if not self.tscan_active:
+                    self.tscan_active = True
+                    self.tscan_paused = bool(ev.get('paused')) or _st == 'paused'
+                    try:
+                        self._tscan_busy(True)
+                    except Exception:            # noqa: BLE001
+                        pass
+                self.var_tscan_state.set(
+                    u'后端仍有时间扫描任务在跑（已按后端快照恢复状态）%s' % _extra)
+                if _pi is not None and _pn:
+                    try:
+                        self._prog_start('tscan', 0.0)
+                        self._prog_update('tscan', _pi, _pn)
+                    except Exception:            # noqa: BLE001
+                        pass
+            elif _verb in _AUX_MAP:
+                self.aux_task = _AUX_MAP[_verb]
+                self._log('重连恢复：后端「%s」任务仍在进行%s'
+                          % (self.aux_task, _extra), 'warn')
         else:
+            self._active_task_id = None
             # 后端没有活动任务：清掉可能残留的忙态（例如界面曾误以为在扫）
             if self.scan_active:
                 self.scan_active = False
@@ -9800,6 +9865,12 @@ class App:
                 self.tscan_paused = False
                 try:
                     self._tscan_busy(False)
+                except Exception:                # noqa: BLE001
+                    pass
+            if self.aux_task:
+                self.aux_task = None
+                try:
+                    self._prog_reset()
                 except Exception:                # noqa: BLE001
                     pass
         _mon = bool(ev.get('monitoring'))

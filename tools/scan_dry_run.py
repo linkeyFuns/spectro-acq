@@ -1057,7 +1057,14 @@ def main():
             except Exception:
                 plot_py = None
             if not plot_py:
-                print('  ⚠ 跳过：本机找不到带 numpy 的解释器')
+                # ★ rc46：显式 skip（计入 skipped，不再静默少 6 条断言 —— CI 计数可解释）
+                _why_py = '本机找不到带 numpy 的解释器'
+                skip('出图解析 CSV：点数/单bin列', _why_py)
+                skip('元数据行被读到', _why_py)
+                skip('★ CSV 带统计不确定度列 cps_sigma（泊松 √N），且读到非空', _why_py)
+                skip('端到端出 PNG', _why_py)
+                skip('出图无缺字形警告（中文 + ±/σ/λ 混排）', _why_py)
+                skip('--latest 按 mtime 选最新（不按文件名字典序）', _why_py)
             else:
                 r2 = subprocess.run([plot_py, '-c', code],
                                     capture_output=True, text=True,
@@ -6943,23 +6950,39 @@ def main():
           repr(_hub57h.pending))
 
     # 卡死判定：判据是"多久没有事件"，不是"跑了多久"（扫描本来很长）
+    # ★ rc46（P1）：卡死判据只认**当前任务线程的进度事件**（task tick/progress/
+    #   sample 等），任意日志/通信/轮询事件不再刷新任务进度。
     _hub57i = _dm57.Hub(make_worker(FakeInstrument(), tmp))
-    _hub57i.emit = lambda *a: None
+    _hub57i._log_line = lambda line: None
     _hub57i.cur_cmd = 'optics:grating=2'
     _hub57i.cur_t0 = 1000.0
-    _hub57i.last_event = 1000.0
-    check('57i 有事件流（<120 s）不判卡死',
+    _hub57i.cur_rid = 1
+    _hub57i.last_task_progress = 1000.0
+    check('57i 有任务进度（<120 s）不判卡死',
           _hub57i._stuck_msg(now=1000.0 + _dm57.STUCK_SILENT_S - 1) is None)
     _m57i = _hub57i._stuck_msg(now=1000.0 + _dm57.STUCK_SILENT_S + 5)
     check('57i 静默超时 → 给出"卡在哪条命令"的提示',
           _m57i is not None and u'optics:grating=2' in _m57i, repr(_m57i))
     check('57i 同一条命令只报一次（不刷屏）',
           _hub57i._stuck_msg(now=1e9) is None)
-    _hub57i.last_event = 5000.0      # 有新事件 → 不再算静默
+    # 非任务线程的普通事件：刷新 last_event 但**不算**任务进度
     _hub57i.stuck_warned = False
-    _hub57i.cur_t0 = 5000.0
-    check('57i 有新事件就把计时重置（长扫描不会被误判）',
-          _hub57i._stuck_msg(now=5000.0 + 60) is None)
+    _hub57i._runner_tid = -12345
+    _hub57i.last_task_progress = 5000.0
+    _hub57i.last_event = 5000.0
+    _hub57i.emit({'t': 'log', 'msg': '别的线程/轮询事件'})
+    check('57i 非任务线程事件不刷新任务进度（仍判卡死）',
+          _hub57i._stuck_msg(now=5000.0 + _dm57.STUCK_SILENT_S + 5) is not None)
+    # 任务线程自己的进度事件才刷新任务进度
+    _hub57i.stuck_warned = False
+    _hub57i._runner_tid = threading.get_ident()
+    _hub57i.last_task_progress = 5000.0
+    _hub57i.emit({'t': 'tick', 'i': 1, 'n': 9, 'nm': 500.0})
+    check('57i 任务线程进度事件刷新进度（长扫描不会被误判）且记录实际进度',
+          _hub57i._stuck_msg(now=5000.0 + 60) is None
+          and isinstance(_hub57i.task_progress, dict)
+          and _hub57i.task_progress.get('n') == 9,
+          repr(_hub57i.task_progress))
 
     import sp_client as _cl57
     check('57j 客户端的"长命令"表包含会静默 >3 s 的那几条',
@@ -7924,9 +7947,11 @@ def main():
                        encoding='utf-8').read()
     check('60a daemon 启动不再自动 connect',
           "hub.push('connect')" not in _src_d60 and 'def bootstrap' not in _src_d60)
-    check('60i 命令注册：connect / instr:on / disconnect / instr:off',
-          all(x in _src_w60 for x in ("@command('connect')", "@command('instr:on')",
-                                      "@command('disconnect')", "@command('instr:off')")))
+    # ★ rc46：命令注册改成行为断言（策略元数据挂在 @command 登记处）
+    check('60i 命令注册：connect / instr:on / disconnect / instr:off（且均为互斥命令）',
+          all(sp_worker.command_policy(x).get('registered') is True
+              and sp_worker.command_policy(x).get('exclusive') is True
+              for x in ('connect', 'instr:on', 'disconnect', 'instr:off')))
 
     # 60j 意外掉线 → 最后一次高压留证（界面要能提示"可能未归零"）
     _f60j = FakeInstrument()
@@ -10910,7 +10935,7 @@ def main():
               _out96 is not None and _out96['n'] >= 3
               and _out96['wl_max'] > _out96['wl_min'])
     else:
-        check('96e 现场真实基线可解析（本机无基线文件，跳过）', True)
+        skip('96e 现场真实基线可解析（点数/范围/hv 与文件一致）', '本机无基线文件')
     # 4.6：解析器判"可用"就必须满足下游契约 —— bg_at 直接取 b['ts']/b['n']
     _p96, _r96 = _b96.parse_fixed({'mean': 123.0})
     check('96f 缺 ts/n 时补占位并告警（不让下游 KeyError 崩在写数据头之前）',
@@ -11035,7 +11060,7 @@ def main():
               len(_lines102) >= 5
               and any(l.endswith('VERSION') for l in _lines102))
     else:
-        check('102e 现场发布包的资产清单非空且含 VERSION（本机未打包，跳过）', True)
+        skip('102e 现场发布包的资产清单非空且含 VERSION', '本机未打包')
 
     # ================================================================
     title('[103] 基线 loaded / applied 分开记（2026-12-14 第二轮审查 4.7 尾）')
@@ -13740,6 +13765,402 @@ def main():
         (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
          sp_optics.BASE, sp_optics.FILE) = _old116_sbx
         shutil.rmtree(_d116, ignore_errors=True)
+
+    # ================================================================
+    title('[117] rc46 收口整改：命令策略单一来源 / 释放入口 / 采集窗口与收尾 / 任务状态 / 质量与溯源')
+    _emit117_orig = sp_worker.emit
+    _d117 = tempfile.mkdtemp(prefix='rc46117_')
+    _old117_sbx = (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
+                   sp_optics.BASE, sp_optics.FILE)
+    sp_worker.BASE = _d117
+    sp_worker.SNAP_DIR = _d117
+    sp_log.BASE = _d117
+    sp_optics.BASE = _d117
+    sp_optics.FILE = os.path.join(_d117, u'光学条件.json')
+    with io.open(sp_optics.FILE, 'w', encoding='utf-8') as _f117:
+        _f117.write(u'{"exit_slit_manual": "10", "trig_mode": "B", '
+                    u'"hv_mode": "remote", "updated": "2026-12-22 00:00", "note": ""}')
+    _ev117 = []
+    try:
+        sp_worker.emit = _ev117.append
+
+        # ---- 117a~117c：命令调度策略单一来源（P0-01）----
+        import spectro_daemon as _dm117
+        _pol117 = sp_worker.command_policy
+        check('117a 带冒号的互斥命令按整条命令匹配（mon:start/mon:stop/instr:on/instr:off）',
+              all(_pol117(c).get('exclusive') is True
+                  and _dm117._is_exclusive_cmd(c) is True
+                  for c in ('mon:start', 'mon:stop', 'instr:on', 'instr:off'))
+              and _pol117('mon:stop').get('exclusive') is True,
+              repr([(c, _pol117(c)) for c in
+                    ('mon:start', 'mon:stop', 'instr:on', 'instr:off')]))
+        check('117a 全部 @command 登记项都有策略元数据（exclusive/poll/dedupe）',
+              all(len(t) == 4 and isinstance(t[3], dict)
+                  and set(('exclusive', 'poll', 'dedupe')) <= set(t[3])
+                  for t in sp_worker.COMMANDS)
+              and len(sp_worker.COMMANDS) >= 30)
+        check('117b 轮询/合并/互斥归属正确（scan 互斥+合并；wl:state 轮询；help 都不是）',
+              _pol117('scan:start=400').get('exclusive') is True
+              and _pol117('scan:start=400').get('dedupe') is True
+              and _pol117('mon:start').get('dedupe') is True
+              and _pol117('wl:state').get('poll') is True
+              and _dm117._is_poll_cmd('status') is True
+              and _dm117._is_poll_cmd('ping') is True
+              and _pol117('mono:state').get('poll') is True
+              and _pol117('help').get('exclusive') is False
+              and _pol117('help').get('poll') is False
+              and _pol117('unknown_cmd').get('exclusive') is False)
+
+        _w117a = make_worker(FakeInstrument(), _d117)
+        _hub117a = _dm117.Hub(_w117a)
+        _hub117a._log_line = lambda line: None
+        _ev117a = []
+        _hub117a.emit = _ev117a.append
+        _w117a.task_running = True
+        for _mc in ('mon:start', 'mon:stop', 'instr:on', 'instr:off'):
+            _hub117a.push(_mc, req_id='r-' + _mc)
+        check('117c 忙时 mon:start/mon:stop/instr:on/instr:off 全部被拒（旧分类漏洞）',
+              not _hub117a.pending
+              and sum(1 for e in _ev117a if e.get('t') == 'cmd_rejected'
+                      and e.get('reason') == 'busy') == 4,
+              repr([e for e in _ev117a if e.get('t') == 'cmd_rejected']))
+        _w117a.task_running = False
+
+        # ---- 117d~117f：资源生命周期（P0-02）----
+        class _Alive117(object):
+            def is_alive(self):
+                return True
+
+            def join(self, timeout=None):
+                return None
+
+        _f117d = FakeInstrument()
+        _w117d = make_worker(_f117d, _d117)
+        _w117d.keepalive_th = _Alive117()
+        _ev117[:] = []
+        _r117d1 = _w117d.close_shamrock()
+        _r117d2 = _w117d.close_gpib()
+        check('117d 保活线程未确认退出 → close_shamrock / close_gpib 均拒绝释放',
+              _r117d1 is False and _r117d2 is False
+              and _w117d.cif is not None and _w117d.gpib_ok is True
+              and any(e.get('code') == 'shamrock_release_keepalive_running'
+                      for e in _ev117)
+              and any(e.get('code') == 'gpib_release_keepalive_running'
+                      for e in _ev117),
+              repr([e.get('code') for e in _ev117 if e.get('t') == 'issue']))
+
+        _f117e = FakeInstrument()
+        _w117e = make_worker(_f117e, _d117)
+        _w117e.keepalive_th = _Alive117()
+        _closed117e = []
+        _w117e.close_gpib = lambda: _closed117e.append('gpib')
+        _w117e.close_shamrock = lambda: _closed117e.append('sham')
+        _ev117[:] = []
+        _w117e.do_disconnect()
+        check('117e 保活未确认退出 → do_disconnect 拒绝断开且连接状态不复位',
+              not _closed117e and _w117e.gpib_ok is True and _w117e.sham_ok is True
+              and any(e.get('t') == 'summary' and e.get('ok') is False
+                      and e.get('why') == 'disconnect_keepalive_running'
+                      for e in _ev117),
+              repr([e.get('why') for e in _ev117 if e.get('t') == 'summary']))
+
+        _f117f = FakeInstrument()
+        _w117f = make_worker(_f117f, _d117)
+        _w117f.mon['on'] = True
+        _w117f.mon['th'] = _Alive117()
+        _w117f.mon['csv'] = None
+        _ev117[:] = []
+        _t117f = time.time()
+        _r117f = _w117f.mon_stop()
+        _el117f = time.time() - _t117f
+        check('117f 监测线程未确认退出 → mon_stop 立即返回 False、不写 PAUS、不改 idle',
+              _r117f is False
+              and _w117f._monitor_state() == 'stop_unconfirmed'
+              and _w117f.mon['on'] is False
+              and not any(c == 'PAUS' for c in _f117f.wr_log)
+              and _el117f < 3.0
+              and any(e.get('code') == 'monitor_still_running' for e in _ev117),
+              'el=%.2f state=%r wr=%r' % (_el117f, _w117f._monitor_state(),
+                                          _f117f.wr_log[:5]))
+
+        # ---- 117g~117j：采集窗口与收尾（P0-03）----
+        _f117g = FakeInstrument()
+        _w117g = make_worker(_f117g, _d117)
+        _w117g.trig_mode = 'B'
+        _w117g.fv = lambda c: None
+        _ok117g, _why117g = _w117g._sync_window()
+        _ev117[:] = []
+        _r117g = _w117g.read_records(1)
+        check('117g BWTH 读不到 → _sync_window 返回失败且本点作废（不用旧窗口算 cps）',
+              _ok117g is False and _why117g == 'bwth_unreadable'
+              and _r117g is None
+              and any(e.get('code') == 'acq_prepare_failed'
+                      and 'window_unconfirmed' in (e.get('msg') or '')
+                      for e in _ev117)
+              and not any(c == 'SSCN' for c in _f117g.wr_log),
+              repr((_ok117g, _why117g)))
+        _w117g.fv = lambda c: float('nan')
+        _ok117g2, _why117g2 = _w117g._sync_window()
+        check('117g BWTH 非有限/越界 → 同样判窗口未确认',
+              _ok117g2 is False and 'bwth_invalid' in _why117g2, repr(_why117g2))
+
+        _f117h = FakeInstrument()
+        _w117h = make_worker(_f117h, _d117)
+        _w117h.trig_mode = 'B'
+        _seq117h = [(True, 0), (True, 0), (False, '1')]
+        _n117h = [0]
+
+        def _wmi117h(timeout=0.5, poll=0.03):
+            _n117h[0] += 1
+            if _n117h[0] <= len(_seq117h):
+                return _seq117h[_n117h[0] - 1]
+            return True, 0
+        _w117h._wait_mcs_idle = _wmi117h
+        _ev117[:] = []
+        _r117h = _w117h.read_records(1)
+        check('117h _acq_tail 消费 MCS 空闲校验：收尾时仍忙 → 本点作废',
+              _r117h is None
+              and any(e.get('code') == 'acq_tail_failed'
+                      and 'mcs_not_idle_after_pause' in (e.get('msg') or '')
+                      for e in _ev117),
+              repr([e.get('msg', '')[:70] for e in _ev117
+                    if e.get('t') == 'issue'][:2]))
+
+        class _RscnFail117(FakeInstrument):
+            def fv(self, c):
+                if c.startswith('RSCN?'):
+                    return 2.0
+                return FakeInstrument.fv(self, c)
+
+        _f117i = _RscnFail117()
+        _w117i = make_worker(_f117i, _d117)
+        _w117i.trig_mode = 'B'
+        _ev117[:] = []
+        _r117i = _w117i.read_records(2)
+        check('117i RSCN 恢复失败 → 本点作废 + 设备配置异常状态（rscn_restore_fail）',
+              _r117i is None
+              and _w117i.device_cfg_fault == 'rscn_restore_fail'
+              and any(e.get('code') == 'rscn_restore_fail' for e in _ev117),
+              repr((_r117i, _w117i.device_cfg_fault)))
+        _f117i.wr_log.clear()
+        _ev117[:] = []
+        _r117i2 = _w117i.read_records(1)
+        check('117i 设备配置异常状态未清除 → 后续采集在 _acq_prepare 直接拒绝',
+              _r117i2 is None
+              and any(e.get('code') == 'acq_prepare_failed'
+                      and 'device_cfg_fault' in (e.get('msg') or '')
+                      for e in _ev117)
+              and not any(c == 'SSCN' for c in _f117i.wr_log),
+              repr([e.get('msg', '')[:60] for e in _ev117
+                    if e.get('t') == 'issue'][:1]))
+
+        # ---- 117k：控制命令绑定 task_id（P1）----
+        check('117k parse_control 解析 pause/resume:task_id 与畸形写法',
+              sp_worker.parse_control('pause:12') == ('pause', 12)
+              and sp_worker.parse_control('resume:7') == ('resume', 7)
+              and sp_worker.parse_control('pause') == ('pause', None)
+              and sp_worker.parse_control('pause:abc') == (None, None)
+              and sp_worker.parse_control('scan:start=1') == (None, None))
+        _w117k = sp_worker.Worker()
+        _w117k.pause_req = False
+        _ok117k = sp_worker.apply_control(_w117k, 'pause:99')
+        check('117k apply_control 兼容带 task_id 的控制命令',
+              _ok117k is True and _w117k.pause_req is True)
+
+        class _W117Ctl(object):
+            def __init__(self):
+                self.abort_seq = 0
+                self.terminate_seq = 0
+                self.pause_req = False
+                self.task_running = False
+                self.gpib_ok = False
+                self.sham_ok = False
+                self.mon = {'on': False}
+
+            def send_status(self):
+                pass
+
+        _hub117k = _dm117.Hub(_W117Ctl())
+        _hub117k._log_line = lambda line: None
+        _s1_117k, _s2_117k = socket.socketpair()
+        _th117k = threading.Thread(target=_dm117.client_thread,
+                                   args=(_hub117k, _s1_117k), daemon=True)
+        _th117k.start()
+
+        def _read117k(timeout=2.0):
+            _s2_117k.settimeout(0.2)
+            _buf = b''
+            _out = []
+            _t_end = time.time() + timeout
+            while time.time() < _t_end:
+                try:
+                    _ch = _s2_117k.recv(65536)
+                except socket.timeout:
+                    continue
+                if not _ch:
+                    break
+                _buf += _ch
+                while b'\n' in _buf:
+                    _ln, _buf = _buf.split(b'\n', 1)
+                    try:
+                        _out.append(json.loads(_ln.decode('utf-8', 'replace')))
+                    except ValueError:
+                        pass
+                if any(e.get('t') in ('cmd_rejected', 'cmd_end') for e in _out):
+                    break
+            return _out
+
+        _read117k(0.6)      # drain ready/status
+        _hub117k.cur_rid = 5
+        _s2_117k.sendall(b'req:K1:pause:999\n')
+        _ev_k1 = _read117k()
+        _rej_k1 = [e for e in _ev_k1 if e.get('t') == 'cmd_rejected']
+        check('117k 控制请求指向过期/非当前 task_id → cmd_rejected(stale_task)，不生效',
+              bool(_rej_k1) and _rej_k1[0].get('reason') == 'stale_task'
+              and _hub117k.w.pause_req is False,
+              repr(_rej_k1[:1]))
+        _s2_117k.sendall(b'req:K2:pause:5\n')
+        _ev_k2 = _read117k()
+        _end_k2 = [e for e in _ev_k2 if e.get('t') == 'cmd_end'
+                   and e.get('req_id') == 'K2']
+        check('117k 控制请求指向当前 task_id → 生效并回 cmd_end',
+              _hub117k.w.pause_req is True and bool(_end_k2)
+              and any(e.get('t') == 'control_state' and e.get('task_id') == 5
+                      and e.get('control') == 'pause' for e in _ev_k2),
+              repr(_ev_k2[-2:]))
+        _s2_117k.sendall(b'req:K3:resume:5\n')
+        _read117k()
+        check('117k resume:5 恢复', _hub117k.w.pause_req is False)
+        _s2_117k.close()
+        try:
+            _s1_117k.close()
+        except OSError:
+            pass
+
+        # ---- 117l：活动任务状态与排队请求分离（P1）----
+        _w117l = make_worker(FakeInstrument(), _d117)
+        _w117l.task_running = True
+        _hub117l = _dm117.Hub(_w117l)
+        _hub117l._log_line = lambda line: None
+        _hub117l.emit = lambda obj: None
+        _hub117l.cur_rid = 10
+        _hub117l.cur_cmd = 'scan:start=400,stop=401,step=1'
+        _hub117l.task_state = {'t': 'task_state', 'task_id': 10, 'state': 'paused'}
+        _hub117l.push('wl:state', req_id='pl1')
+        check('117l 运行中任务的暂停状态不被轮询 accepted 覆盖',
+              _hub117l.task_state.get('state') == 'paused'
+              and _hub117l.task_state.get('task_id') == 10
+              and any(c == 'wl:state' for c, _r, _t in _hub117l.pending),
+              repr((_hub117l.task_state, _hub117l.pending)))
+        _w117l.task_running = False
+        _hub117l.cur_rid = None
+
+        # ---- 117m：snapshot 带进度与当前数据文件（P1）----
+        class _W117S(object):
+            task_running = True
+            pause_req = False
+            current_data_file = r'C:\data\spectrum_test.csv'
+            mon = {'on': False, 'state': 'idle'}
+
+        _hub117m = _dm117.Hub(_W117S())
+        _hub117m.cur_rid = 7
+        _hub117m.cur_cmd = 'scan:start=400,stop=410,step=1'
+        _hub117m.task_state = {'t': 'task_state', 'task_id': 7, 'state': 'running'}
+        _hub117m.task_progress = {'t': 'tick', 'i': 3, 'n': 10, 'nm': 500.0}
+        _hub117m.emit = lambda obj: None
+        _snap117m = _hub117m.task_snapshot()
+        check('117m task_snapshot 带实际进度与当前数据文件',
+              _snap117m.get('state') == 'running'
+              and isinstance(_snap117m.get('progress'), dict)
+              and _snap117m['progress'].get('i') == 3
+              and _snap117m['progress'].get('n') == 10
+              and _snap117m.get('data_file') == r'C:\data\spectrum_test.csv',
+              repr(_snap117m))
+
+        # ---- 117n~117q：质量摘要统一 / partial 字段 / 溯源内容核验（P1）----
+        _f117n = FakeInstrument()
+        _w117n = make_worker(_f117n, _d117)
+        _ev117[:] = []
+        _w117n.do_scan({'start': 500.0, 'stop': 500.5, 'step': 0.5, 'nrec': 1,
+                        'bwth': 14, 'bg_sub': 'none'})
+        _sd117n = [e for e in _ev117 if e.get('t') == 'scan_done']
+        _sum117n = [e for e in _ev117 if e.get('t') == 'summary'
+                    and e.get('kind') == 'business']
+        _csv117n = (_sd117n[-1].get('file') if _sd117n else '')
+        _prov117n = (os.path.splitext(_csv117n)[0] + '.provenance.jsonl'
+                     if _csv117n else '')
+        _qf117n = (_sum117n[-1].get('quality_flags') or {}) if _sum117n else {}
+        _ok_p117n, _info117n = sp_worker.provenance_status(_csv117n, 1)
+        check('117n 扫描 summary：quality_flags 统一键 + provenance_complete 按内容核验为真',
+              bool(_sum117n) and _sum117n[-1].get('provenance_complete') is True
+              and _ok_p117n is True
+              and set(_qf117n) == set(sp_worker.build_quality_flags(1)),
+              repr((_qf117n, _info117n)))
+
+        # 伪造 provenance 异常 → provenance_status 必须判不完整
+        _badprov1 = os.path.join(_d117, 'prov_a.csv')
+        with io.open(_badprov1, 'w', encoding='utf-8') as _fp:
+            _fp.write('wavelength_nm,cps\n')
+        _provfile1 = os.path.splitext(_badprov1)[0] + '.provenance.jsonl'
+        with io.open(_provfile1, 'w', encoding='utf-8') as _fp:
+            _fp.write(json.dumps({'run': 1, 'phase': 'started'}) + '\n')
+            _fp.write(json.dumps({'run': 1, 'phase': 'finished',
+                                  'data_file': 'prov_a.csv'}) + '\n')
+        _okp1, _inf1 = sp_worker.provenance_status(_badprov1, 1)
+        check('117o provenance 内容完整（started+finished+data_file 一致）→ True',
+              _okp1 is True, repr(_inf1))
+        with io.open(_provfile1, 'w', encoding='utf-8') as _fp:
+            _fp.write(json.dumps({'run': 1, 'phase': 'started'}) + '\n')
+        _okp2, _inf2 = sp_worker.provenance_status(_badprov1, 1)
+        check('117o 缺 finished 记录 → False（不只查文件存在）',
+              _okp2 is False and any('finished_missing' in x
+                                     for x in _inf2.get('issues', [])),
+              repr(_inf2))
+        with io.open(_provfile1, 'w', encoding='utf-8') as _fp:
+            _fp.write(json.dumps({'run': 1, 'phase': 'started'}) + '\n')
+            _fp.write('{bad json\n')
+            _fp.write(json.dumps({'run': 1, 'phase': 'finished',
+                                  'data_file': 'other.csv'}) + '\n')
+        _okp3, _inf3 = sp_worker.provenance_status(_badprov1, 1)
+        check('117o 坏 JSON 行 / data_file 不符 → False 并点名原因',
+              _okp3 is False
+              and any('bad_json_line' in x for x in _inf3.get('issues', []))
+              and any('data_file_mismatch' in x for x in _inf3.get('issues', [])),
+              repr(_inf3))
+
+        _f117q = FakeInstrument()
+        _w117q = make_worker(_f117q, _d117)
+        _ev117[:] = []
+        _w117q.do_tscan({'wl': 'cur', 'n': 3, 'dur': 0.0, 'interval': 0.0,
+                         'nrec': 1, 'bwth': 14, 'bg_sub': 'none'})
+        _sd117q = [e for e in _ev117 if e.get('t') == 'tscan_done']
+        _sum117q = [e for e in _ev117 if e.get('t') == 'summary'
+                    and e.get('kind') == 'business']
+        _csv117q = (_sd117q[-1].get('file') if _sd117q else '')
+        _qf117q = (_sum117q[-1].get('quality_flags') or {}) if _sum117q else {}
+        check('117q tscan summary 与 scan 同一质量结构（quality_flags/data_retained/provenance_complete）',
+              bool(_sum117q)
+              and set(_qf117q) == set(sp_worker.build_quality_flags(1))
+              and _sum117q[-1].get('data_retained') is True
+              and _sum117q[-1].get('provenance_complete') is True
+              and os.path.isfile(os.path.splitext(_csv117q)[0]
+                                 + '.provenance.jsonl')
+              and _qf117q.get('quality_ok') is True,
+              repr((_qf117q, _sum117q[-1].get('provenance_complete')
+                    if _sum117q else None)))
+        _okp117q, _inf117q = sp_worker.provenance_status(_csv117q, 1)
+        check('117q tscan provenance 有 started+finished 且内容核验通过',
+              _okp117q is True and _inf117q.get('records', 0) >= 2,
+              repr(_inf117q))
+        _guisrc117 = open(os.path.join(BASE, 'sp_gui.py'), encoding='utf-8').read()
+        check('117r GUI 质量标记读取与后端一致（partial_nrec_n，不是 partial_nrec）',
+              "_qf.get('partial_nrec_n')" in _guisrc117
+              and "_qf.get('partial_nrec')" not in _guisrc117)
+    finally:
+        sp_worker.emit = _emit117_orig
+        (sp_worker.BASE, sp_worker.SNAP_DIR, sp_log.BASE,
+         sp_optics.BASE, sp_optics.FILE) = _old117_sbx
+        shutil.rmtree(_d117, ignore_errors=True)
 
     if FAILS:
         print(' ✗ 失败 %d 项：%s' % (len(FAILS), ' / '.join(FAILS)))

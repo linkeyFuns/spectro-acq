@@ -1,4 +1,4 @@
-1.23.0-rc45
+1.23.0-rc46
 
 # 第一行是版本号：机读，程序只 readline() 这一行（spectro_daemon / sp_paths / sp_gui）。
 # 使用者能感知的变更 → CHANGELOG.md；内部重构细节与踩坑记录 → docs/archive/内部变更史.md。
