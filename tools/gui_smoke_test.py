@@ -713,6 +713,50 @@ def main():
             print('   ✗ %s → %r' % (ev['t'], e))
             ok = False
 
+    # ★ rc45（P1-01）：业务 summary（kind='business'，没有 n 字段）不得按自检
+    #   口径处理（旧实现失败分支 ev['n'] → KeyError），质量标记要提示需复核。
+    _n_rc45 = len(app.log_lines)
+    _old_act_rc45 = app._health_active
+    try:
+        app._health_active = None
+        app._handle({'t': 'summary', 'ok': False, 'why': 'hv_guard_rejected',
+                     'kind': 'business'})
+        app._handle({'t': 'summary', 'ok': True, 'why': 'scan_complete',
+                     'kind': 'business',
+                     'quality_flags': {'quality_ok': False, 'all_saturated': True,
+                                       'saturated_n': 3}})
+    finally:
+        app._health_active = _old_act_rc45
+    _txt_rc45 = u' | '.join(m for _ts, _lv, m in app.log_lines[_n_rc45:])
+    _biz_ok = (u'自检' not in _txt_rc45 and u'需复核' in _txt_rc45
+               and u'全部测量点饱和' in _txt_rc45)
+    print('   %s rc45 业务 summary 不按自检口径处理、质量标记有提示（%s）'
+          % ('✅' if _biz_ok else '✗', _txt_rc45[:90]))
+    ok = ok and _biz_ok
+
+    # ★ rc45（P1-01）：重连后按后端快照恢复任务态（不是把界面清零去猜）
+    _old_scan_rc45 = app.scan_active
+    try:
+        app.scan_active = False
+        app._handle({'t': 'task_snapshot', 'task_id': 7, 'cmd': 'scan:start=400',
+                     'state': 'running', 'task_running': True, 'paused': False,
+                     'monitoring': False, 'pending': 0})
+        _snap_on = bool(app.scan_active)
+        app._handle({'t': 'task_snapshot', 'task_id': None, 'cmd': None,
+                     'state': 'idle', 'task_running': False, 'paused': False,
+                     'monitoring': False, 'pending': 0})
+        _snap_off = not app.scan_active
+    finally:
+        app.scan_active = _old_scan_rc45
+        try:
+            app._scan_busy(False)
+        except Exception:                          # noqa: BLE001
+            pass
+    _snap_ok = _snap_on and _snap_off
+    print('   %s rc45 task_snapshot 重连恢复：在跑→界面恢复在跑 / 空闲→复位'
+          % ('✅' if _snap_ok else '✗'))
+    ok = ok and _snap_ok
+
     # ★ rc54：底栏进度只报「短任务名 n/N」—— 完整 nm/cps 在状态行/顶栏，
     #   单行 1280 宽放不下两段长文本（长进度文本会把状态行挤出屏幕）。
     app._ev_progress({'what': 'scan', 'done': 26, 'total': 51,
@@ -1290,7 +1334,8 @@ def main():
         app.scan_active = False
         app._scan_busy(False)
     app.var_bg.set('none')
-    # ③ 暂停 / 继续：同一个底部按钮，文案来回切，命令都是 pause
+    # ③ 暂停 / 继续：同一个底部按钮，文案来回切 —— ★ rc45（P1-03）：
+    #    暂停发 pause、继续发 resume（幂等目标状态，不再用同一个 pause 翻转）
     #    ★ 2026-10-22（S2）：入口移到底部（btn_task_pause），态与文案由
     #      _apply_task_controls 按占用者渲染；页面上的暂停键已删。
     cap[:] = []
@@ -1305,8 +1350,8 @@ def main():
         '★ 暂停后底部按钮变「继续」（实际 %s）' % app.btn_task_pause.cget('text'))
     cap[:] = []
     app.btn_task_pause.invoke()
-    chk(cap == ['pause'] and not app.scan_paused,
-        '★ 再点「继续」→ 再发 pause、标志复位（实际 %s）' % (cap,))
+    chk(cap == ['resume'] and not app.scan_paused,
+        '★ 再点「继续」→ 发 resume（不再发 pause 翻转）、标志复位（实际 %s）' % (cap,))
     app._apply_task_controls()
     chk(app.btn_task_pause.cget('text') == '暂停',
         '★ 继续后底部按钮回「暂停」（实际 %s）' % app.btn_task_pause.cget('text'))
@@ -4787,9 +4832,11 @@ def main():
         #   现场实测过：修之前 `once` 用的是 daemon 启动时的默认 B，
         #   A 档下仍写 AUX1 ±5 V 并按 B 档文案解释 bit6；监测的 A 档间隔提示
         #   同样被整段跳过。判据收在 `_refresh_mode_if_idle()` 一处。
-        chk22('self.trig_mode, self.hv_mode = sp_optics.acq_mode()' in _wksrc
+        # ★ rc45（P0-01）：改为严格读取（配置不可用 → 模式未知并拒绝执行），
+        #   不再回退默认 B。
+        chk22('t, h, bad = sp_optics.acq_mode_strict()' in _wksrc
               and _wksrc.count('self._refresh_mode_if_idle()') >= 2,
-              '任务外读数/监测按登记模式刷新（不再沿用启动时的默认 B）')
+              '任务外读数/监测按登记模式刷新（严格读取；未知则拒绝执行）')
     except Exception as _e:                          # noqa: BLE001
         print('   ✗ 22) 执行异常：%s' % _e)
         _s22[0] = False

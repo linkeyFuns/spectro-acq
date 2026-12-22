@@ -2853,8 +2853,9 @@ class App:
         #   时不能当成 remote 悄悄放行（那会让 Local 下拿 AUX2 当高压的判据全程生效）。
         try:
             _tm, _hvmode, _bad = sp_optics.acq_mode_strict()
-        except Exception:                       # noqa: BLE001
-            _tm, _hvmode, _bad = 'B', 'remote', []
+        except Exception as _e:                 # noqa: BLE001
+            # ★ rc45（P0-01）：读取异常 = 模式未知（fail-closed），不再当 remote 放行
+            _tm, _hvmode, _bad = 'B', 'remote', [u'模式读取异常：%r' % (_e,)]
         if _bad:
             self._log(u'★ 工作模式登记异常：%s → 请到「工作模式」页重新确认，'
                       u'或用命令 mode:trig=B,hv=local 显式设置' % u'；'.join(_bad), 'err')
@@ -4099,7 +4100,9 @@ class App:
             self._log('当前没有扫描在跑', 'warn')
             return
         self.scan_paused = not self.scan_paused
-        self.send('pause')
+        # ★ rc45（P1-03）：暂停/继续是幂等的**目标状态**（pause / resume），
+        #   不再用同一个 pause 命令翻转 —— 重复的暂停请求不可能把任务放跑。
+        self.send('resume' if not self.scan_paused else 'pause')
         if self.scan_paused:
             self._prog_pause()
             self.var_scan_state.set('已请求暂停')
@@ -4344,7 +4347,8 @@ class App:
             self._log('当前没有时间扫描在跑', 'warn')
             return
         self.tscan_paused = not self.tscan_paused
-        self.send('pause')
+        # ★ rc45（P1-03）：与波长扫描同一口径（pause / resume 幂等目标状态）
+        self.send('resume' if not self.tscan_paused else 'pause')
         if self.tscan_paused:
             self._prog_pause()
             self.var_tscan_state.set('已请求暂停')
@@ -8737,6 +8741,8 @@ class App:
         #   GUI 的忙态复位/进度仍由 cmd_end / scan_paused 等现有事件驱动，
         #   这里登记 handler 只是记账（45c 对账要求每种后端事件都有接住的地方）。
         'task_state': '_ev_task_state',
+        # ★ rc45（P1-01）：重连后的权威任务快照（restore 真实任务/监测状态）
+        'task_snapshot': '_ev_task_snapshot',
         # ★ 2026-12-16（P1-06）：暂停/继续"请求已收到"，不是"任务已暂停"
         'control_state': '_ev_control_state',
         # ★ 2026-12-16（P0-01）：关闭阶段迁移（shutting_down/draining/...）。
@@ -8774,7 +8780,12 @@ class App:
         if ev.get('app'):
             self._log('后端版本：%s' % ev.get('app'), 'dev')
         # P1-05：服务端声明 req_id 后才给命令加前缀（旧 daemon 不剥离前缀）。
-        self._req_capable = bool((ev.get('caps') or {}).get('req_id'))
+        _caps = ev.get('caps') or {}
+        self._req_capable = bool(_caps.get('req_id'))
+        # ★ rc45（P1-01）：重连恢复 —— 声明 task_snapshot 能力位就向后端要一份
+        #   权威任务快照（正在跑哪个任务/是否暂停/监测是否仍占用），不再只清零猜。
+        if _caps.get('task_snapshot'):
+            self.send('task:state')
         self._log('后端已就绪')
 
     def _ev_log(self, ev):
@@ -8853,7 +8864,16 @@ class App:
           ① 这是哪一层（单元/集成，不能都写"单元测试"）；
           ② 异常原因（后端 summary.why，例如 MCS 忙碌/解压失败）；
           ③ 未判定项（ok=None 既不算通过也不算异常，单独点名）。
+
+        ★ rc45（P1-01）：`summary` 事件现在有两种来源 —— 自检汇总（带 n）与
+          业务结论 `business_summary`（kind='business'，可能没有 n）。旧实现把
+          业务结论也按自检口径处理：失败分支直接读 ev['n'] 触发 KeyError，
+          成功时还会误写成"自检全绿"。现在按来源分开处理。
         """
+        if ev.get('kind') == 'business' or (
+                self._health_active is None and 'n' not in ev):
+            self._ev_business_summary(ev)
+            return
         # ★ 2026-10-23：ok 是**三态**（True 通过 / False 异常 / None 未判定）。
         #   链路自检在模式 A（外部 TTL）下等不到外部触发时判**未判定** ——
         #   那是"没测到"，不是"测出坏"。bool(None)=False 会把它变成异常，
@@ -8884,7 +8904,8 @@ class App:
             # 异常项是 dev 级、默认隐藏 → 这里自动展开，否则用户只看到
             # "发现 N 项问题"却看不到是哪几项（见异常项就藏在明细里）。
             self._log_show_dev()
-            self._log('⚠ %s发现 %d 项问题（见上方红字）' % (_lab, ev['n']), 'issue')
+            self._log('⚠ %s发现 %d 项问题（见上方红字）'
+                      % (_lab, int(ev.get('n') or 0)), 'issue')
             if ev.get('why'):
                 self._log('   原因：%s' % ev['why'], 'issue')
             if self._chk_ok:
@@ -9700,6 +9721,108 @@ class App:
         """暂停/继续只是请求已收到；真正 paused 等 Worker 闸门事件。"""
         self._log('%s（等待任务到检查点）' % (ev.get('msg') or ev.get('control') or ''),
                   'dev')
+
+    def _ev_business_summary(self, ev):
+        """业务命令的结论（business_summary，rc45 P1-01）。不进自检汇总口径。
+
+        业务失败 / 未判定 / 数据质量需复核照实写一行；完成的正常结果已有
+        cmd_end 的 result 处理（_consume_cmd_result），这里不重复写"成功"。
+        """
+        _ok = ev.get('ok')
+        _why = ev.get('why') or ''
+        if _ok is False:
+            self._log('✗ 业务结果：未成功%s'
+                      % (('（%s）' % _why) if _why else ''), 'warn')
+        elif _ok is None:
+            self._log('… 业务结果未判定%s'
+                      % (('（%s）' % _why) if _why else ''), 'warn')
+        _qf = ev.get('quality_flags')
+        if isinstance(_qf, dict) and _qf.get('quality_ok') is False:
+            _parts = []
+            if _qf.get('all_saturated'):
+                _parts.append(u'全部测量点饱和')
+            elif _qf.get('saturated_n'):
+                _parts.append(u'饱和 %d 点' % int(_qf.get('saturated_n') or 0))
+            if _qf.get('partial_nrec'):
+                _parts.append(u'累计不足 %d 点' % int(_qf.get('partial_nrec') or 0))
+            if _qf.get('all_zero'):
+                _parts.append(u'全部零计数')
+            if _qf.get('round_discarded'):
+                _parts.append(u'本轮数据已作废')
+            self._log(u'⚠ 数据质量需复核：%s —— 原始数据已保存，定量分析前请先筛选'
+                      % (u'、'.join(_parts) or u'见质量标记'), 'warn')
+
+    def _ev_task_snapshot(self, ev):
+        """后端权威任务快照（rc45 P1-01 重连恢复）。
+
+        重连后不是把界面布尔位清零去猜：后端仍在跑的任务要恢复成"在跑"态，
+        已结束的任务要复位；监测仍在占用则恢复监测态。
+        """
+        _rid = ev.get('req_id')
+        if _rid is not None:
+            self._own_reqs.pop(_rid, None)
+        _st = ev.get('state')
+        _cmd = ev.get('cmd') or ''
+        _verb = (_cmd.split(':', 1)[0] or '').strip().lower()
+        _active = bool(ev.get('task_running')) or _st in ('accepted', 'running', 'paused')
+        if _active:
+            self._task_state = _st or 'running'
+            self._log('重连恢复：后端任务仍在进行（%s，task #%s%s）'
+                      % (_verb or '?', ev.get('task_id'),
+                         u'，已暂停' if ev.get('paused') else ''), 'warn')
+            if _verb == 'scan' and not self.scan_active:
+                self.scan_active = True
+                self.scan_paused = bool(ev.get('paused')) or _st == 'paused'
+                try:
+                    self._scan_busy(True)
+                except Exception:                # noqa: BLE001
+                    pass
+                self.var_scan_state.set('后端仍有扫描任务在跑（已按后端快照恢复状态）')
+            elif _verb == 'tscan' and not self.tscan_active:
+                self.tscan_active = True
+                self.tscan_paused = bool(ev.get('paused')) or _st == 'paused'
+                try:
+                    self._tscan_busy(True)
+                except Exception:                # noqa: BLE001
+                    pass
+                self.var_tscan_state.set('后端仍有时间扫描任务在跑（已按后端快照恢复状态）')
+        else:
+            # 后端没有活动任务：清掉可能残留的忙态（例如界面曾误以为在扫）
+            if self.scan_active:
+                self.scan_active = False
+                self.scan_paused = False
+                try:
+                    self._scan_busy(False)
+                except Exception:                # noqa: BLE001
+                    pass
+            if self.tscan_active:
+                self.tscan_active = False
+                self.tscan_paused = False
+                try:
+                    self._tscan_busy(False)
+                except Exception:                # noqa: BLE001
+                    pass
+        _mon = bool(ev.get('monitoring'))
+        if _mon and not self.monitoring:
+            self.monitoring = True
+            self._mon_pending = False
+            try:
+                self._mon_ui(True)
+            except Exception:                    # noqa: BLE001
+                pass
+            self._log('重连恢复：后端光路监测仍在运行', 'warn')
+        elif not _mon and self.monitoring:
+            self.monitoring = False
+            self._mon_pending = False
+            try:
+                self._mon_ui(False)
+            except Exception:                    # noqa: BLE001
+                pass
+        try:
+            self._apply_busy_ui()
+            self._apply_task_controls()
+        except Exception:                        # noqa: BLE001
+            pass
 
     def _ev_mono_caps(self, ev):
         """单色仪能力快照（rc52）：连接时后端只读探测一次。

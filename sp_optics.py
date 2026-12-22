@@ -411,6 +411,38 @@ DEFAULTS = {
 }
 
 
+def _read_raw():
+    """读并解析 `光学条件.json` 原始内容 → (dict|None, state, detail)。
+
+    state ∈ 'ok' | 'missing' | 'unreadable' | 'corrupt' | 'not_dict'
+    """
+    try:
+        with open(FILE, encoding='utf-8') as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return None, 'missing', u'文件不存在'
+    except OSError as e:
+        return None, 'unreadable', u'读取失败：%r' % (e,)
+    try:
+        got = json.loads(raw)
+    except ValueError as e:
+        return None, 'corrupt', u'JSON 损坏：%s' % (e,)
+    if not isinstance(got, dict):
+        return None, 'not_dict', u'顶层不是对象（实际 %s）' % type(got).__name__
+    return got, 'ok', ''
+
+
+def config_state():
+    """只读判断 `光学条件.json` 是否可用 → (state, detail)。
+
+    ★ rc45（P0-01 模式读取 fail-safe）：`load()` 为了显示/兼容，读不到时返回
+      DEFAULTS（hv_mode='remote'）。但「文件坏了」与「文件里写了 remote」是两回事 ——
+      判据路径必须能区分：没有可靠证据 ⇒ 模式状态 = 未知，不能当成已登记事实。
+    """
+    _got, st, detail = _read_raw()
+    return st, detail
+
+
 def load():
     d = dict(DEFAULTS)
     try:
@@ -877,8 +909,10 @@ def mode_normalize(trig, hv):
     只做"看起来就是这个意思"的归一（` local ` → `local`、`b` → `B`），
     **不猜**未知值 —— 猜错了比报错更危险（见上面注释）。
     """
-    t = (trig or '').strip().upper()
-    h = (hv or '').strip().lower()
+    # ★ rc45：非字符串（json 里写成数字/数组）不再抛 AttributeError，按空值处理
+    #   （= 未知，由 acq_mode_strict 报出来）。
+    t = trig.strip().upper() if isinstance(trig, str) else ''
+    h = hv.strip().lower() if isinstance(hv, str) else ''
     return t, h
 
 
@@ -920,10 +954,31 @@ def acq_mode_strict():
     """严格读取 → (trig, hv, 问题列表)。
 
     返回值永远是合法模式（不会让下游拿到野值），但**问题列表非空时 caller
-    必须把话说出来** —— 静默吞掉就等于让用户在错的模式下采完一整轮。
+    必须按「模式未知」处理** —— 静默吞掉就等于让用户在错的模式下采完一整轮。
+
+    ★ rc45（P0-01）：读取失败不再静默回退默认 —— 配置文件缺失 / 损坏 /
+      无法读取 / 缺少模式字段都算「模式状态 = 未知」：
+        · 高压写入：`_hv_mode_strict()` 归 'unknown' → 非零写入一律拒绝；
+        · 采集任务：`_task_mode_begin()` 拒绝启动，要求人工确认模式；
+        · 单次读数 / 监测：不默认成模式 B（会去驱动 AUX1）→ 拒绝执行。
+      展示路径仍用宽容的 `acq_mode()`（读不到就显示默认值）。
     """
-    d = load()
-    _ok, t, h, msgs = mode_validate(d.get('trig_mode'), d.get('hv_mode'))
+    raw, st, detail = _read_raw()
+    if st != 'ok' or raw is None:
+        return (TRIG_DEFAULT, HV_DEFAULT,
+                [u'光学条件.json 不可用（%s：%s）→ 采集模式状态=未知，'
+                 u'不能把展示默认值 %s / %s 当作已登记的硬件事实'
+                 % (st, detail, TRIG_DEFAULT, HV_DEFAULT)])
+    msgs = []
+    # ★ rc45：必须看**原始文件**里有没有这两个字段 —— 不能用 load()（它已把
+    #   缺字段补成默认值，那就永远"看起来登记过"）。
+    t_raw, h_raw = raw.get('trig_mode'), raw.get('hv_mode')
+    if not (isinstance(t_raw, str) and t_raw.strip()):
+        msgs.append(u'触发方式（trig_mode）未登记、缺失或类型非法 → 模式状态=未知')
+    if not (isinstance(h_raw, str) and h_raw.strip()):
+        msgs.append(u'增压方式（hv_mode）未登记、缺失或类型非法 → 模式状态=未知')
+    _ok, t, h, m2 = mode_validate(t_raw, h_raw)
+    msgs.extend(m2)
     return t, h, msgs
 
 
@@ -993,7 +1048,14 @@ def set_mode(trig=None, hv=None, hv_manual=None):
     ★ 2026-10-20：`hv_manual` 可选 —— 切到 Local 时**顺手把面板实际高压
       一起登记**（fun 要求），避免"模式对了但高压没记"。
     """
-    cur_t, cur_h, _bad = acq_mode_strict()
+    cur_t, cur_h, _cur_bad = acq_mode_strict()
+    if _cur_bad and (trig is None or hv is None):
+        # ★ rc45（P0-01）：当前配置读不出/缺字段 ⇒ 只给半套模式时，另一半会
+        #   落回展示默认值并写盘，等于把「未知」写成「已确认」→ 拒绝。
+        return (False, TRIG_DEFAULT, HV_DEFAULT,
+                [u'当前模式配置不可用（%s）→ 必须同时显式给出 trig 与 hv'
+                 u'（例如 mode:trig=%s,hv=%s）'
+                 % (u'；'.join(_cur_bad), TRIG_DEFAULT, HV_DEFAULT)])
     t, h = (trig if trig is not None else cur_t), (hv if hv is not None else cur_h)
     ok, t, h, msgs = mode_validate(t, h)
     if not ok:
